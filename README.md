@@ -92,7 +92,7 @@ upstream commits rather than tracking a branch.
 
 Staves, clefs, key and time signatures, noteheads, accidentals, augmentation
 dots, ledger lines, stems, flags, beams, ties, slurs, tuplets, articulations,
-rests and barlines — spaced logarithmically by note value, justified into systems, and
+dynamics, rests and barlines — spaced logarithmically by note value, justified into systems, and
 broken across pages that fill their height. A part spanning several staves,
 such as a piano, is braced and its barlines run between the staves; a family
 of instruments is bracketed, sits closer together than two families do, and
@@ -100,13 +100,18 @@ carries its barlines through if the score says so. Two
 noteheads a step apart straddle the stem instead of overlapping, two voices
 sharing a staff part their rests, and where they sound a unison or a second the
 upper voice steps aside. A key change strikes out whatever the previous
-signature had and the new one does not.
+signature had and the new one does not, and every system after the first is
+numbered from its opening measure.
+
+Dynamics and written instructions share one row per side of a staff, placed
+clear of the music above and below it — which on a grand staff puts them in the
+gap between the hands.
 
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
-Not yet: part names beside the first system, consolidating runs of rests,
-dynamics, lyrics and other text. Quantising an unmetred
+Not yet: hairpins and pedal marks, part names beside the first system,
+consolidating runs of rests, and lyrics. Quantising an unmetred
 performance capture into written note values is also out of scope, so a file
 exported from a MIDI recording imports but does not notate meaningfully.
 Playback, notation recognition and MIDI input remain out of scope.
