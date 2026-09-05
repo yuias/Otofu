@@ -732,6 +732,19 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                     };
                     directions.push(Direction { kind, placement });
                 }
+                "pedal" => {
+                    // `continue` says the pedal is still down, which the
+                    // engraver knows from the mark that put it down.
+                    let kind = match item.attribute("type") {
+                        Some("start") | Some("sostenuto") => DirectionKind::PedalDown {
+                            line: item.attribute("line") == Some("yes"),
+                        },
+                        Some("stop") | Some("discontinue") => DirectionKind::PedalUp,
+                        Some("change") => DirectionKind::PedalChange,
+                        _ => continue,
+                    };
+                    directions.push(Direction { kind, placement });
+                }
                 "words" => {
                     if let Some(text) = item.text() {
                         directions.push(Direction {

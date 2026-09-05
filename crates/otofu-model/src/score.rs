@@ -225,6 +225,15 @@ pub enum DirectionKind {
     /// Where the hairpin of that number closes. Which way it opened is only
     /// recorded at its start, which is where the source puts it too.
     HairpinStop { number: u8 },
+    /// The sustaining pedal going down. `line` asks for the bracket that runs
+    /// under the passage rather than the word Ped., which is the source's
+    /// choice and not the engraver's: the two say the same thing but a reader
+    /// follows them differently.
+    PedalDown { line: bool },
+    /// The pedal coming up.
+    PedalUp,
+    /// The pedal released and taken again without a break in the sound.
+    PedalChange,
 }
 
 /// A direction and the side of the staff it belongs on.

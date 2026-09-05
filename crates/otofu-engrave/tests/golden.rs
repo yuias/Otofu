@@ -356,6 +356,10 @@ fn direction_score() -> Score {
                     },
                     placement: None,
                 },
+                Direction {
+                    kind: DirectionKind::PedalDown { line: true },
+                    placement: None,
+                },
             ],
         ),
         (Step::G, 5, Vec::new()),
@@ -363,10 +367,16 @@ fn direction_score() -> Score {
         (
             Step::E,
             6,
-            vec![Direction {
-                kind: DirectionKind::HairpinStop { number: 1 },
-                placement: None,
-            }],
+            vec![
+                Direction {
+                    kind: DirectionKind::HairpinStop { number: 1 },
+                    placement: None,
+                },
+                Direction {
+                    kind: DirectionKind::PedalChange,
+                    placement: None,
+                },
+            ],
         ),
         (
             Step::C,
@@ -376,6 +386,12 @@ fn direction_score() -> Score {
                 Direction {
                     kind: DirectionKind::Dynamic("sfz".into()),
                     placement: Some(Placement::Above),
+                },
+                // Comes up here, having gone down on the first note and been
+                // retaken on the third.
+                Direction {
+                    kind: DirectionKind::PedalUp,
+                    placement: None,
                 },
                 // Opens here and is never closed, so it runs to the edge.
                 Direction {

@@ -9,15 +9,21 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
       text Direction "Andante" x=15.735 y=6.121 size=1.700 align=Start
-      glyph Direction dynamicPiano x=15.735 y=19.357 scale=1.000
-      glyph Direction dynamicPiano x=17.195 y=19.357 scale=1.000
+      glyph Direction dynamicPiano x=15.735 y=18.493 scale=1.000
+      glyph Direction dynamicPiano x=17.195 y=18.493 scale=1.000
       glyph Direction dynamicSforzando x=86.566 y=6.121 scale=1.000
       glyph Direction dynamicForte x=87.482 y=6.121 scale=1.000
       glyph Direction dynamicZ x=88.938 y=6.121 scale=1.000
-      line Hairpin x1=16.335 y1=19.093 x2=62.356 y2=18.343 w=0.160
-      line Hairpin x1=16.335 y1=19.093 x2=62.356 y2=19.843 w=0.160
+      line Hairpin x1=16.335 y1=18.229 x2=62.356 y2=17.479 w=0.160
+      line Hairpin x1=16.335 y1=18.229 x2=62.356 y2=18.979 w=0.160
       line Hairpin x1=89.966 y1=5.857 x2=87.166 y2=5.107 w=0.160
       line Hairpin x1=89.966 y1=5.857 x2=87.166 y2=6.607 w=0.160
+      line Pedal x1=15.735 y1=22.893 x2=15.735 y2=23.693 w=0.160
+      line Pedal x1=86.566 y1=22.893 x2=86.566 y2=23.693 w=0.160
+      line Pedal x1=15.735 y1=23.693 x2=62.606 y2=23.693 w=0.160
+      line Pedal x1=62.606 y1=23.693 x2=62.956 y2=22.993 w=0.160
+      line Pedal x1=62.956 y1=22.993 x2=63.306 y2=23.693 w=0.160
+      line Pedal x1=63.306 y1=23.693 x2=86.566 y2=23.693 w=0.160
       measure 1 left=8.571 right=111.429
         glyph Clef gClef x=9.171 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=12.855 y=12.429 scale=1.000

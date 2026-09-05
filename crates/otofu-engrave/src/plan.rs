@@ -282,6 +282,21 @@ const HAIRPIN_STUB: f32 = 4.0;
 /// Space kept between a hairpin and a dynamic mark beside it.
 const HAIRPIN_GAP: f32 = 0.6;
 
+/// How far below the dynamics the pedal marks run.
+///
+/// A row of their own, because a pedal belongs to the hands rather than to the
+/// phrase and a reader follows the two separately.
+const PEDAL_ROW: f32 = 2.6;
+
+/// Height of the hooks that turn a pedal line into a bracket.
+const PEDAL_HOOK: f32 = 0.8;
+
+/// Depth of the notch a bracket makes where the pedal is retaken.
+const PEDAL_NOTCH: f32 = 0.7;
+
+/// Half the width of that notch.
+const PEDAL_NOTCH_HALF: f32 = 0.35;
+
 /// How far a slur may arch to clear the notes underneath it.
 ///
 /// Past this the curve stops being read as one gesture, and the answer a real
@@ -2419,12 +2434,122 @@ fn place_directions(
                     size: WORDS_SIZE,
                     align: TextAlign::Start,
                 })),
-                // Drawn once, from the pairing below.
-                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {}
+                // Both are drawn once, from the pairings below.
+                DirectionKind::HairpinStart { .. }
+                | DirectionKind::HairpinStop { .. }
+                | DirectionKind::PedalDown { .. }
+                | DirectionKind::PedalUp
+                | DirectionKind::PedalChange => {}
             }
         }
         emit_hairpins(marks, metrics, staff_anchors, under, over, left, right);
+        let pedal_row = under + side_extent(metrics, staff_anchors, true, false) + PEDAL_ROW;
+        emit_pedals(marks, metrics, staff_anchors, pedal_row, right);
     }
+}
+
+/// Draws the pedal marks of one staff along a row of their own.
+///
+/// A pedal asked for as a bracket runs from where it goes down to where it
+/// comes up, hooked upwards at both ends and notched wherever it is retaken;
+/// asked for as a sign, it is the word Ped. and the star that cancels it. Which
+/// of the two is the source's choice, not the engraver's: they say the same
+/// thing, but a reader follows them differently.
+fn emit_pedals(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    baseline: f32,
+    right: f32,
+) {
+    let mut open: Option<(f32, bool)> = None;
+    let mut notches: Vec<f32> = Vec::new();
+    let close =
+        |marks: &mut Vec<Mark>, open: &mut Option<(f32, bool)>, to: f32, notches: &mut Vec<f32>| {
+            if let Some((from, line)) = open.take() {
+                push_pedal(marks, metrics, from, to, baseline, line, notches);
+                notches.clear();
+            }
+        };
+    for anchor in anchors {
+        match anchor.kind {
+            DirectionKind::PedalDown { line } => {
+                close(marks, &mut open, anchor.x, &mut notches);
+                open = Some((anchor.x, line));
+            }
+            DirectionKind::PedalChange => notches.push(anchor.x),
+            DirectionKind::PedalUp => close(marks, &mut open, anchor.x, &mut notches),
+            _ => {}
+        }
+    }
+    // Still down at the end of the system: it carries on onto the next one.
+    close(marks, &mut open, right, &mut notches);
+}
+
+fn push_pedal(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    from: f32,
+    to: f32,
+    baseline: f32,
+    line: bool,
+    notches: &[f32],
+) {
+    if !line {
+        // The word sits under where the pedal goes down and the star under
+        // where it comes up; nothing joins them.
+        for (glyph, x) in [("keyboardPedalPed", from), ("keyboardPedalUp", to)] {
+            marks.push(Mark::Glyph(GlyphMark {
+                role: MarkRole::Pedal,
+                glyph,
+                position: Point::new(x, baseline),
+                scale: 1.0,
+            }));
+        }
+        return;
+    }
+    if to <= from {
+        return;
+    }
+
+    let mut push = |a: Point, b: Point| {
+        marks.push(Mark::Line(LineMark {
+            role: MarkRole::Pedal,
+            from: a,
+            to: b,
+            thickness: metrics.hairpin,
+        }));
+    };
+    // Hooks rise towards the staff at both ends, which is what makes the line
+    // read as a bracket holding the passage rather than as an underline.
+    push(
+        Point::new(from, baseline - PEDAL_HOOK),
+        Point::new(from, baseline),
+    );
+    push(
+        Point::new(to, baseline - PEDAL_HOOK),
+        Point::new(to, baseline),
+    );
+
+    // The line is broken by a notch wherever the pedal is retaken.
+    let mut cursor = from;
+    for notch in notches {
+        let (left, right) = (notch - PEDAL_NOTCH_HALF, notch + PEDAL_NOTCH_HALF);
+        if left <= cursor || right >= to {
+            continue;
+        }
+        push(Point::new(cursor, baseline), Point::new(left, baseline));
+        push(
+            Point::new(left, baseline),
+            Point::new(*notch, baseline - PEDAL_NOTCH),
+        );
+        push(
+            Point::new(*notch, baseline - PEDAL_NOTCH),
+            Point::new(right, baseline),
+        );
+        cursor = right;
+    }
+    push(Point::new(cursor, baseline), Point::new(to, baseline));
 }
 
 /// Joins the collected hairpin ends into wedges.
@@ -2610,6 +2735,12 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
                     HAIRPIN_SPREAD * 0.5 + centre
                 }]
             }
+            // Pedal marks are not on this row at all, but the room their own
+            // row takes has to be asked for here, or the staff below would sit
+            // on top of them.
+            DirectionKind::PedalDown { .. }
+            | DirectionKind::PedalUp
+            | DirectionKind::PedalChange => vec![if rising { 0.0 } else { PEDAL_ROW }],
         })
         .fold(0.0f32, f32::max)
 }

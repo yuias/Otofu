@@ -328,6 +328,27 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
 }
 
 #[test]
+fn reads_the_pedal_going_down_and_coming_up() {
+    let score = parse(include_str!("fixtures/pedal.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let kinds: Vec<&DirectionKind> = voice
+        .events
+        .iter()
+        .flat_map(|event| &chord(event).directions)
+        .map(|direction| &direction.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            &DirectionKind::PedalDown { line: true },
+            &DirectionKind::PedalChange,
+            &DirectionKind::PedalUp,
+        ]
+    );
+}
+
+#[test]
 fn reads_a_triplet_from_a_time_modification() {
     let score = parse(include_str!("fixtures/triplet.musicxml"));
     let measures = &score.parts[0].staves[0].measures;

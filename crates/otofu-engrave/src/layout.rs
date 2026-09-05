@@ -41,6 +41,7 @@ pub enum MarkRole {
     MeasureNumber,
     Direction,
     Hairpin,
+    Pedal,
 }
 
 /// A music glyph placed at its SMuFL origin.
