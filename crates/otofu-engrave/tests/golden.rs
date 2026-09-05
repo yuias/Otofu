@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use otofu_drawlist::PageSize;
 use otofu_engrave::layout::{Mark, PathCommand};
-use otofu_engrave::{EngraveOptions, Layout, engrave};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue,
@@ -23,11 +23,18 @@ use otofu_model::{
 
 /// Options pinned for the tests, independent of whatever the defaults become.
 fn options() -> EngraveOptions {
+    let defaults = EngraveOptions::default();
     EngraveOptions {
-        page: PageSize::A4,
-        staff_space_mm: 1.75,
-        justify_last_system: true,
-        ..EngraveOptions::default()
+        page: PageStyle {
+            size: PageSize::A4,
+            ..defaults.page
+        },
+        staff: StaffStyle { space_mm: 1.75 },
+        system: SystemStyle {
+            justify_last: true,
+            ..defaults.system
+        },
+        ..defaults
     }
 }
 

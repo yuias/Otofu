@@ -46,46 +46,81 @@ impl Default for Margins {
     }
 }
 
-/// Everything that controls how a score is laid out on paper.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EngraveOptions {
-    pub page: PageSize,
+/// The paper a score is printed on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageStyle {
+    pub size: PageSize,
+    pub margins: Margins,
+}
+
+impl Default for PageStyle {
+    fn default() -> Self {
+        Self {
+            size: PageSize::A4,
+            margins: Margins::default(),
+        }
+    }
+}
+
+/// How large the music is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StaffStyle {
     /// The physical size of one staff space, which sets the size of everything
     /// else on the page.
-    pub staff_space_mm: f32,
-    pub margins: Margins,
-    pub spacing: Spacing,
-    /// Vertical gap between two staves of the same part, such as the two
-    /// halves of a piano's grand staff.
-    ///
-    /// All three of these are measured staff line to staff line, and they only
-    /// read correctly as a hierarchy: two staves of one instrument have to sit
-    /// closer together than two instruments do, or a grand staff stops reading
-    /// as one thing.
+    pub space_mm: f32,
+}
+
+impl Default for StaffStyle {
+    fn default() -> Self {
+        Self {
+            // A common size for a single-instrument part or a piano score; a
+            // full orchestral score uses a smaller value so that twenty staves
+            // still fit on a page.
+            space_mm: 1.75,
+        }
+    }
+}
+
+/// How many systems a page is allowed to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemsPerPage {
+    /// As many as fit.
+    #[default]
+    Fit,
+    /// No more than this many, however much room is left over. Useful for a
+    /// score whose pages should all look alike even where one page could have
+    /// squeezed in another system.
+    AtMost(usize),
+}
+
+/// How the staves and systems of a page are stacked.
+///
+/// The gaps are measured staff line to staff line, and only read correctly as
+/// a hierarchy: two staves of one instrument have to sit closer together than
+/// two instruments do, which in turn sit closer than two systems, or the page
+/// stops showing which staves belong together. A full score adds one more
+/// level between instrument and system — the bracketed family — once the model
+/// carries one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SystemStyle {
+    /// Between two staves of one instrument, such as a piano's grand staff.
     pub staff_gap: f32,
-    /// Vertical gap between two parts of the same system.
+    /// Between two instruments the score brackets together.
     pub part_gap: f32,
-    /// Smallest vertical gap between two systems.
-    pub system_gap: f32,
+    /// Smallest gap between two systems.
+    pub gap: f32,
     /// How far that gap may open up when a page's systems are spread to fill
     /// it. Keeping a ceiling stops a page holding one or two systems from
     /// pulling them to opposite edges.
-    pub max_system_gap: f32,
-    /// Height of the title text, in staff spaces.
-    pub title_size: f32,
+    pub max_gap: f32,
+    pub per_page: SystemsPerPage,
     /// Whether the final system is stretched to the full width like the others.
-    pub justify_last_system: bool,
+    pub justify_last: bool,
 }
 
-impl Default for EngraveOptions {
+impl Default for SystemStyle {
     fn default() -> Self {
         Self {
-            page: PageSize::A4,
-            // A common size for a single-instrument part; a full score would
-            // use a smaller value.
-            staff_space_mm: 1.75,
-            margins: Margins::default(),
-            spacing: Spacing::default(),
             // Measured from engraved piano scores, where the two halves of a
             // grand staff sit a little over two staff heights apart and the
             // systems roughly twice that. Anything tighter and the two hands
@@ -93,12 +128,43 @@ impl Default for EngraveOptions {
             // instrument.
             staff_gap: 9.5,
             part_gap: 12.0,
-            system_gap: 13.0,
-            max_system_gap: 22.0,
-            title_size: 4.0,
+            gap: 13.0,
+            max_gap: 22.0,
+            per_page: SystemsPerPage::Fit,
             // A short final system stretched across the page reads as a
             // mistake, so it keeps its natural width.
-            justify_last_system: false,
+            justify_last: false,
+        }
+    }
+}
+
+/// Everything that controls how a score is laid out on paper.
+///
+/// Grouped the way a reader would change them: the paper, how large the music
+/// is drawn on it, how the staves and systems stack, and how the notes inside a
+/// measure are spread. The grouping is what a saved score setting would mirror,
+/// so that a house style can be described once and applied to any score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngraveOptions {
+    pub page: PageStyle,
+    pub staff: StaffStyle,
+    pub system: SystemStyle,
+    /// Horizontal spacing of the notes inside a measure.
+    pub spacing: Spacing,
+    /// Height of the title text, in staff spaces. Titling will grow into a
+    /// style of its own once the model carries more than a title and a
+    /// composer.
+    pub title_size: f32,
+}
+
+impl Default for EngraveOptions {
+    fn default() -> Self {
+        Self {
+            page: PageStyle::default(),
+            staff: StaffStyle::default(),
+            system: SystemStyle::default(),
+            spacing: Spacing::default(),
+            title_size: 4.0,
         }
     }
 }
@@ -209,12 +275,12 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
         .map(|index| plan_measure(score, &staves, &attributes, index, &metrics))
         .collect();
 
-    let page_width = options.page.width_mm / options.staff_space_mm;
-    let page_height = options.page.height_mm / options.staff_space_mm;
-    let left = options.margins.left / options.staff_space_mm;
-    let right = page_width - options.margins.right / options.staff_space_mm;
-    let top = options.margins.top / options.staff_space_mm;
-    let bottom = page_height - options.margins.bottom / options.staff_space_mm;
+    let page_width = options.page.size.width_mm / options.staff.space_mm;
+    let page_height = options.page.size.height_mm / options.staff.space_mm;
+    let left = options.page.margins.left / options.staff.space_mm;
+    let right = page_width - options.page.margins.right / options.staff.space_mm;
+    let top = options.page.margins.top / options.staff.space_mm;
+    let bottom = page_height - options.page.margins.bottom / options.staff.space_mm;
     let width = (right - left).max(1.0);
 
     let breaks = break_systems(&plans, options, width);
@@ -331,11 +397,13 @@ fn assign_pages(
             let top = match previous {
                 None => 0.0,
                 Some((staff_bottom, ink_bottom)) => {
-                    system_top(staff_bottom, ink_bottom, min_y, options.system_gap)
+                    system_top(staff_bottom, ink_bottom, min_y, options.system.gap)
                 }
             };
             // A page always takes at least one system, however tall it is.
-            if end > start && top + staff_span > available {
+            if end > start
+                && (top + staff_span > available || at_system_limit(end - start, options))
+            {
                 break;
             }
             previous = Some((top + staff_span, top + max_y));
@@ -348,6 +416,14 @@ fn assign_pages(
         pages.push(0..0);
     }
     pages
+}
+
+/// Whether a page already holds as many systems as the style allows.
+fn at_system_limit(taken: usize, options: &EngraveOptions) -> bool {
+    match options.system.per_page {
+        SystemsPerPage::Fit => false,
+        SystemsPerPage::AtMost(limit) => taken >= limit.max(1),
+    }
 }
 
 /// The gap to leave between the systems of one page.
@@ -363,7 +439,7 @@ fn system_spacing(
     is_last_page: bool,
 ) -> f32 {
     if extents.len() < 2 || is_last_page {
-        return options.system_gap;
+        return options.system.gap;
     }
     // Spare height is what the page has left once the systems are packed at
     // the minimum gap.
@@ -373,15 +449,15 @@ fn system_spacing(
         let top = match previous {
             None => 0.0,
             Some((staff_bottom, ink_bottom)) => {
-                system_top(staff_bottom, ink_bottom, *min_y, options.system_gap)
+                system_top(staff_bottom, ink_bottom, *min_y, options.system.gap)
             }
         };
         previous = Some((top + staff_span, top + max_y));
         last_staff_bottom = top + staff_span;
     }
     let spare = available - last_staff_bottom;
-    let gap = options.system_gap + spare / (extents.len() - 1) as f32;
-    gap.clamp(options.system_gap, options.max_system_gap)
+    let gap = options.system.gap + spare / (extents.len() - 1) as f32;
+    gap.clamp(options.system.gap, options.system.max_gap)
 }
 
 /// Where a system's first staff line goes, given what stands above it.
@@ -449,8 +525,8 @@ fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<f32> {
 
 fn new_page(options: &EngraveOptions) -> PageLayout {
     PageLayout {
-        size: options.page,
-        staff_space_mm: options.staff_space_mm,
+        size: options.page.size,
+        staff_space_mm: options.staff.space_mm,
         marks: Vec::new(),
         systems: Vec::new(),
     }
@@ -479,17 +555,37 @@ const STAFF_SPAN: f32 = (STAFF_LINES - 1) as f32;
 ///
 /// Staves of one part sit closer together than staves of different parts, which
 /// is what makes a piano's two halves read as one instrument.
+/// What separates one staff of a system from the one above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaffBoundary {
+    /// Two staves of one instrument, such as a piano's grand staff.
+    SameInstrument,
+    /// Two different instruments.
+    DifferentInstrument,
+}
+
+/// What separates two adjacent staves.
+///
+/// A full score needs one more answer than this — whether two instruments
+/// belong to the same bracketed family — and this is the single place that
+/// will have to give it.
+fn staff_boundary(above: StaffKey, below: StaffKey) -> StaffBoundary {
+    if above.part == below.part {
+        StaffBoundary::SameInstrument
+    } else {
+        StaffBoundary::DifferentInstrument
+    }
+}
+
 fn staff_offsets(staves: &[StaffKey], options: &EngraveOptions) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(staves.len());
     let mut y = 0.0;
     for (index, key) in staves.iter().enumerate() {
         if index > 0 {
-            let same_part = staves[index - 1].part == key.part;
             y += STAFF_SPAN
-                + if same_part {
-                    options.staff_gap
-                } else {
-                    options.part_gap
+                + match staff_boundary(staves[index - 1], *key) {
+                    StaffBoundary::SameInstrument => options.system.staff_gap,
+                    StaffBoundary::DifferentInstrument => options.system.part_gap,
                 };
         }
         offsets.push(y);
@@ -1098,7 +1194,7 @@ fn emit_system(
     top: f32,
     is_last: bool,
 ) -> SystemLayout {
-    let stretch = if is_last && !options.justify_last_system {
+    let stretch = if is_last && !options.system.justify_last {
         1.0
     } else {
         solve_stretch(plans, options, width)

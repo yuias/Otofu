@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_drawlist::PageSize;
-use otofu_engrave::{EngraveOptions, engrave, to_drawlist};
+use otofu_engrave::{
+    EngraveOptions, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave, to_drawlist,
+};
 use otofu_font::{FontLibrary, SmuflFont};
 
 #[derive(Debug, Parser)]
@@ -56,6 +58,9 @@ struct LayoutArgs {
     /// Page margin, in millimetres.
     #[arg(long)]
     margin: Option<f32>,
+    /// Never put more than this many systems on a page.
+    #[arg(long)]
+    systems_per_page: Option<usize>,
     /// Stretch the final system to the full page width like the others.
     #[arg(long)]
     justify_last: bool,
@@ -101,18 +106,29 @@ fn render(args: RenderArgs) -> Result<()> {
 
     let defaults = EngraveOptions::default();
     let options = EngraveOptions {
-        page: args.layout.paper.size(),
-        staff_space_mm: args.layout.staff_size.unwrap_or(defaults.staff_space_mm),
-        margins: match args.layout.margin {
-            Some(margin) => otofu_engrave::Margins {
-                top: margin,
-                right: margin,
-                bottom: margin,
-                left: margin,
+        page: PageStyle {
+            size: args.layout.paper.size(),
+            margins: match args.layout.margin {
+                Some(margin) => otofu_engrave::Margins {
+                    top: margin,
+                    right: margin,
+                    bottom: margin,
+                    left: margin,
+                },
+                None => defaults.page.margins,
             },
-            None => defaults.margins,
         },
-        justify_last_system: args.layout.justify_last,
+        staff: StaffStyle {
+            space_mm: args.layout.staff_size.unwrap_or(defaults.staff.space_mm),
+        },
+        system: SystemStyle {
+            per_page: match args.layout.systems_per_page {
+                Some(limit) => SystemsPerPage::AtMost(limit),
+                None => defaults.system.per_page,
+            },
+            justify_last: args.layout.justify_last,
+            ..defaults.system
+        },
         ..defaults
     };
 
