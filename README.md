@@ -137,14 +137,19 @@ asks for those instead.
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
+A title block stands above the first system — title, subtitle, composer,
+arranger and lyricist, with the rights line at the foot of the page — and the
+parts are named beside the systems, in full on the first and abbreviated after
+it. Words sung to the music are set under their staff, one row per verse, with
+hyphens through a broken word and a line after a held syllable.
+
 Text is set out of the fonts the caller supplies: the run is first split by
 which font holds each character, and each stretch is then laid out by that
 font's own rules, so kerning pairs close up and ligatures are substituted. A
-glyph that stands for several letters still spells all of them when the text is
-copied out.
+marking keeps the italic or bold the source asked for. A glyph that stands for
+several letters still spells all of them when the text is copied out.
 
-Not yet: part names beside the first system, consolidating runs of rests, and
-lyrics. Quantising an unmetred performance capture into written note values is
-also out of scope, so a file exported from a MIDI recording imports but does
-not notate meaningfully. Playback, notation recognition and MIDI input remain
-out of scope.
+Not yet: consolidating runs of rests. Quantising an unmetred performance
+capture into written note values is also out of scope, so a file exported from
+a MIDI recording imports but does not notate meaningfully. Playback, notation
+recognition and MIDI input remain out of scope.
