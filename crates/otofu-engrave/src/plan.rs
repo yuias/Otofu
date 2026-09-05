@@ -1039,7 +1039,14 @@ fn plan_measure(
         number,
         columns,
         prefix_inline: prefix_inline + if absorbed { 0.0 } else { opening },
-        prefix_at_system_start: prefix_at_system_start + opening,
+        // Standing after the clef and key rather than before them, the sign
+        // needs the padding that separates it from the music as well.
+        prefix_at_system_start: prefix_at_system_start
+            + if opening > 0.0 {
+                opening + MEASURE_START_PADDING
+            } else {
+                0.0
+            },
         suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
     }
 }
@@ -1956,20 +1963,23 @@ fn emit_measure(
         return layout;
     };
 
-    let mut x = left;
-    if let Some(form) = left_barline_form(score, key, score_index, at_system_start) {
+    // Opening a system, the repeat sign waits for the clef and key: they say
+    // how the music is read, and the sign says where reading it begins again.
+    // Anywhere else it stands at the measure's own edge.
+    let opening = left_barline_form(score, key, score_index, at_system_start);
+    let mut x = left + MEASURE_START_PADDING;
+    if let Some(form) = opening.filter(|_| !at_system_start) {
         emit_barline(
             &mut layout,
             metrics,
             form,
-            x,
+            left,
             TextAlign::Start,
             staff_top,
             context.barline_bottom,
         );
         x += barline_width(metrics, form);
     }
-    x += MEASURE_START_PADDING;
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
@@ -2022,6 +2032,19 @@ fn emit_measure(
     if attributes.time_changed {
         emit_time_signature(&mut layout, metrics, &attributes.time, x, staff_top);
         x += time_width(metrics, &attributes.time) + PREFIX_GAP;
+    }
+
+    if let Some(form) = opening.filter(|_| at_system_start) {
+        emit_barline(
+            &mut layout,
+            metrics,
+            form,
+            x,
+            TextAlign::Start,
+            staff_top,
+            context.barline_bottom,
+        );
+        x += barline_width(metrics, form) + MEASURE_START_PADDING;
     }
 
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);

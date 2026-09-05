@@ -507,10 +507,10 @@ fn repeat_score() -> Score {
         if number == 19 {
             measure.ending_start = Some(vec![1]);
         }
-        if number == 20 {
+        if number == 19 {
             measure.right_barline = Barline::RepeatEnd;
         }
-        if number == 21 {
+        if number == 20 {
             measure.left_barline = Some(Barline::RepeatStart);
         }
         if number == 22 {
