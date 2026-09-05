@@ -44,7 +44,7 @@ pub fn render_page(list: &DrawList, page: &Page, fonts: &FontLibrary) -> Result<
             DrawItem::Glyph(glyph) => write_glyph(&mut body, &mut defs, list, glyph, fonts)?,
             DrawItem::Line(line) => write_line(&mut body, line),
             DrawItem::Path { path, paint } => write_path(&mut body, path, *paint),
-            DrawItem::Text(text) => write_text(&mut body, list, text)?,
+            DrawItem::Text(text) => write_text(&mut body, list, text, fonts)?,
         }
     }
 
@@ -153,8 +153,30 @@ fn write_path(body: &mut String, path: &Path, paint: Paint) {
     }
 }
 
-fn write_text(body: &mut String, list: &DrawList, text: &Text) -> Result<(), SvgError> {
-    let family = &font_spec(list, text.font)?.family;
+fn write_text(
+    body: &mut String,
+    list: &DrawList,
+    text: &Text,
+    fonts: &FontLibrary,
+) -> Result<(), SvgError> {
+    // The run names a generic family; the fonts the caller actually supplied
+    // go in front of it, so a viewer that has them uses them and one that does
+    // not still sets the text.
+    let generic = &font_spec(list, text.font)?.family;
+    let mut family = String::new();
+    for font in fonts.text() {
+        let _ = write!(family, "'{}', ", font.family().replace("'", ""));
+    }
+    family.push_str(generic);
+
+    // `Text::size` is a cap-to-baseline height, and `font-size` an em, so the
+    // two differ by however tall the font draws a capital. Without a font to
+    // ask, the size is passed through as it always was.
+    let size = match fonts.text().first().map(otofu_font::TextFont::cap_height) {
+        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
+        _ => text.size,
+    };
+
     let anchor = match text.align {
         TextAlign::Start => "start",
         TextAlign::Center => "middle",
@@ -166,8 +188,8 @@ fn write_text(body: &mut String, list: &DrawList, text: &Text) -> Result<(), Svg
          text-anchor=\"{anchor}\">{}</text>",
         text.origin.x,
         text.origin.y,
-        escape(family),
-        text.size,
+        escape(&family),
+        size,
         escape(&text.content)
     );
     Ok(())

@@ -13,9 +13,10 @@ use crate::layout::{Layout, Mark, PageLayout};
 
 /// The family a backend should use for lyrics, titles and instructions.
 ///
-/// Text setting is not part of engraving yet, so the name is left generic and
-/// resolved by the backend.
-pub const TEXT_FONT_FAMILY: &str = "serif";
+/// Which face actually sets the text is the backend's business — it is the one
+/// holding the fonts — so this only says what kind to reach for when it has
+/// nothing better.
+pub const TEXT_FONT_FAMILY: &str = "sans-serif";
 
 /// Converts engraved geometry into drawing operations.
 ///
