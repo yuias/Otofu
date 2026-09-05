@@ -15,6 +15,7 @@
 
 pub mod glyphnames;
 pub mod metadata;
+pub mod text;
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -23,6 +24,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
 pub use metadata::{EngravingDefaults, FontMetadata, GlyphBBox};
+pub use text::{TextFont, text_fonts_in};
 
 /// How many staff spaces one em of a SMuFL font spans.
 ///
@@ -221,10 +223,16 @@ impl SmuflFont {
     }
 }
 
-/// The fonts a render backend may draw with, keyed by family name.
+/// The fonts a render backend may draw with.
+///
+/// Music fonts are looked up by the family a draw list names. Text fonts are
+/// not: no one names the face a title is set in, and one face rarely covers
+/// both the Latin and the CJK of a score, so they are held as a fallback
+/// order and each character is set in the first of them that has it.
 #[derive(Debug, Default)]
 pub struct FontLibrary {
     fonts: std::collections::HashMap<String, SmuflFont>,
+    text: Vec<TextFont>,
 }
 
 impl FontLibrary {
@@ -237,8 +245,28 @@ impl FontLibrary {
         self.fonts.insert(font.family().to_owned(), font);
     }
 
+    /// Appends a text font to the end of the fallback order.
+    pub fn insert_text(&mut self, font: TextFont) {
+        self.text.push(font);
+    }
+
     pub fn get(&self, family: &str) -> Option<&SmuflFont> {
         self.fonts.get(family)
+    }
+
+    /// The text fonts, most preferred first.
+    pub fn text(&self) -> &[TextFont] {
+        &self.text
+    }
+
+    /// The first text font holding `codepoint`, or the first font at all when
+    /// none of them does — something has to be asked to draw the character,
+    /// and its own missing-glyph box says more than nothing does.
+    pub fn text_for(&self, codepoint: char) -> Option<&TextFont> {
+        self.text
+            .iter()
+            .find(|font| font.has(codepoint))
+            .or_else(|| self.text.first())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -316,7 +344,7 @@ pub fn assets_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| dir.is_dir())
 }
 
-fn read(path: &FsPath) -> Result<Vec<u8>, FontError> {
+pub(crate) fn read(path: &FsPath) -> Result<Vec<u8>, FontError> {
     std::fs::read(path).map_err(|source| FontError::Io {
         path: path.to_owned(),
         source,

@@ -1,18 +1,30 @@
-//! Embedding a SMuFL font as a PDF composite font.
+//! Embedding a font as a PDF composite font.
 //!
-//! Music fonts are CFF-flavoured OpenType, so they go into the file as a
-//! `/Type0` font with `/Identity-H` encoding over a single `/CIDFontType0`
-//! descendant whose program is the bare `CFF ` table.
+//! Every font goes into the file as a `/Type0` font with `/Identity-H`
+//! encoding over a single descendant. Which descendant depends on the
+//! outlines: CFF becomes a `/CIDFontType0` whose program is the bare `CFF `
+//! table, and `glyf` a `/CIDFontType2` carrying the whole subsetted file.
+//! Music fonts are always the former; a text font may be either, since the two
+//! flavours are equally common outside music.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use otofu_font::SmuflFont;
-use pdf_writer::types::{CidFontType, FontFlags, SystemInfo};
+use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Finish, Name, Pdf, Rect, Str};
 use subsetter::GlyphRemapper;
 
 use crate::sfnt::cff_table;
 use crate::{FontRefs, PdfError};
+
+/// What a font is being embedded for, which decides how a viewer is told to
+/// treat its character set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// A music font, whose glyphs are outside the Adobe standard Latin set.
+    Music,
+    /// A text font, whose glyphs are ordinary writing.
+    Text,
+}
 
 /// PDF glyph space is fixed at 1000 units per em, whatever the font uses.
 const PDF_UNITS_PER_EM: f32 = 1000.0;
@@ -22,12 +34,18 @@ const PDF_UNITS_PER_EM: f32 = 1000.0;
 pub(crate) struct EmbeddedFont {
     family: String,
     base_font: String,
-    /// The bare `CFF ` table that goes into `/FontFile3`.
+    /// The font program that goes into `/FontFile3` or `/FontFile2`.
     program: Vec<u8>,
+    /// Whether that program is a bare `CFF ` table rather than a whole file.
+    cff: bool,
+    purpose: Purpose,
     /// Original glyph index to the CID the embedded program addresses it by.
     cids: BTreeMap<u16, u16>,
     /// Advance widths in PDF glyph space, ordered by CID.
     widths: Vec<(u16, f32)>,
+    /// What each CID spells, so that the text stays copyable and searchable.
+    /// Empty for a music font, whose glyphs spell nothing.
+    text: BTreeMap<u16, char>,
     metrics: Metrics,
 }
 
@@ -40,35 +58,49 @@ struct Metrics {
 }
 
 impl EmbeddedFont {
-    /// Prepares `font` for embedding, keeping only `glyphs`.
-    pub(crate) fn build(font: &SmuflFont, glyphs: &BTreeSet<u16>) -> Result<Self, PdfError> {
-        let family = font.family().to_owned();
-        // Checked before subsetting so that a TrueType-flavoured font is
-        // rejected with a message about embedding rather than about subsetting.
-        if cff_table(font.data()).is_none() {
-            return Err(PdfError::NotCffFlavoured(family.clone()));
-        }
-
+    /// Prepares a font file for embedding, keeping only `glyphs`.
+    ///
+    /// `text` says what each of those glyphs spells where that is known, which
+    /// is what a `/ToUnicode` map needs; a music font has nothing to say there
+    /// and passes an empty map.
+    pub(crate) fn build(
+        data: &[u8],
+        family: &str,
+        purpose: Purpose,
+        glyphs: &BTreeSet<u16>,
+        text: &BTreeMap<u16, char>,
+    ) -> Result<Self, PdfError> {
+        let family = family.to_owned();
         let ordered: Vec<u16> = glyphs.iter().copied().collect();
         let remapper = GlyphRemapper::new_from_glyphs_sorted(&ordered);
-        let subset =
-            subsetter::subset(font.data(), 0, &remapper).map_err(|source| PdfError::Subset {
-                family: family.clone(),
-                source,
-            })?;
-        let program = cff_table(&subset)
-            .ok_or_else(|| PdfError::NotCffFlavoured(family.clone()))?
-            .to_vec();
+        let subset = subsetter::subset(data, 0, &remapper).map_err(|source| PdfError::Subset {
+            family: family.clone(),
+            source,
+        })?;
+        // A CFF-flavoured font is embedded as its bare outline table; anything
+        // else keeps the whole file, which is what `/FontFile2` expects.
+        let (program, cff) = match cff_table(&subset) {
+            Some(table) => (table.to_vec(), true),
+            None => (subset.to_vec(), false),
+        };
 
-        // The subsetter always emits a CID-keyed CFF with an identity charset,
-        // so the remapped glyph index doubles as the character id.
+        // Both the subsetted CFF's charset and a `glyf` subset's glyph order
+        // are the identity over the remapped indices, so the remapped glyph
+        // index doubles as the character id.
         let cids: BTreeMap<u16, u16> = ordered
             .iter()
             .filter_map(|glyph| remapper.get(*glyph).map(|cid| (*glyph, cid)))
             .collect();
+        let text = text
+            .iter()
+            .filter_map(|(glyph, spelt)| Some((*cids.get(glyph)?, *spelt)))
+            .collect();
 
-        let face = font.face();
-        let scale = PDF_UNITS_PER_EM / font.units_per_em();
+        let face = ttf_parser::Face::parse(data, 0).map_err(|source| PdfError::Face {
+            family: family.clone(),
+            source,
+        })?;
+        let scale = PDF_UNITS_PER_EM / face.units_per_em() as f32;
         let widths = remapper
             .remapped_gids()
             .enumerate()
@@ -97,8 +129,11 @@ impl EmbeddedFont {
             base_font: format!("{}+{}", subset_tag(&ordered), sanitize(&family)),
             family,
             program,
+            cff,
+            purpose,
             cids,
             widths,
+            text,
             metrics,
         })
     }
@@ -118,24 +153,36 @@ impl EmbeddedFont {
     pub(crate) fn write(&self, pdf: &mut Pdf, ids: &FontRefs) {
         let base_font = Name(self.base_font.as_bytes());
 
-        pdf.type0_font(ids.type0)
+        let mut type0 = pdf.type0_font(ids.type0);
+        type0
             .base_font(base_font)
             .encoding_predefined(Name(b"Identity-H"))
             .descendant_font(ids.cid);
+        if let Some(id) = ids.to_unicode {
+            type0.to_unicode(id);
+        }
+        type0.finish();
 
         let mut cid = pdf.cid_font(ids.cid);
-        cid.subtype(CidFontType::Type0)
-            .base_font(base_font)
-            // `/CIDToGIDMap` does not apply to CIDFontType0; the CFF's own
-            // charset carries the mapping, and the subsetter makes it the
-            // identity.
-            .system_info(SystemInfo {
-                registry: Str(b"Adobe"),
-                ordering: Str(b"Identity"),
-                supplement: 0,
-            })
-            .font_descriptor(ids.descriptor)
-            .default_width(0.0);
+        cid.subtype(if self.cff {
+            CidFontType::Type0
+        } else {
+            CidFontType::Type2
+        })
+        .base_font(base_font)
+        .system_info(SystemInfo {
+            registry: Str(b"Adobe"),
+            ordering: Str(b"Identity"),
+            supplement: 0,
+        })
+        .font_descriptor(ids.descriptor)
+        .default_width(0.0);
+        if !self.cff {
+            // `/CIDToGIDMap` does not apply to a CIDFontType0 — the CFF's own
+            // charset carries the mapping — but a CIDFontType2 has to be told
+            // that the subsetter left glyph order and character ids the same.
+            cid.cid_to_gid_map_predefined(Name(b"Identity"));
+        }
         let mut widths = cid.widths();
         for (first, run) in consecutive_runs(&self.widths) {
             widths.consecutive(first, run.iter().copied());
@@ -143,10 +190,13 @@ impl EmbeddedFont {
         widths.finish();
         cid.finish();
 
-        pdf.font_descriptor(ids.descriptor)
+        let mut descriptor = pdf.font_descriptor(ids.descriptor);
+        descriptor
             .name(base_font)
-            // A music font covers none of the Adobe standard Latin set.
-            .flags(FontFlags::SYMBOLIC)
+            .flags(match self.purpose {
+                Purpose::Music => FontFlags::SYMBOLIC,
+                Purpose::Text => FontFlags::NON_SYMBOLIC,
+            })
             .bbox(self.metrics.bbox)
             .italic_angle(0.0)
             .ascent(self.metrics.ascent)
@@ -154,11 +204,37 @@ impl EmbeddedFont {
             .cap_height(self.metrics.cap_height)
             // The face exposes no stem width; this is the value font tools
             // assume for an upright regular weight.
-            .stem_v(80.0)
-            .font_file3(ids.file);
+            .stem_v(80.0);
+        if self.cff {
+            descriptor.font_file3(ids.file);
+        } else {
+            descriptor.font_file2(ids.file);
+        }
+        descriptor.finish();
 
-        pdf.stream(ids.file, &self.program)
-            .pair(Name(b"Subtype"), Name(b"CIDFontType0C"));
+        let mut stream = pdf.stream(ids.file, &self.program);
+        if self.cff {
+            stream.pair(Name(b"Subtype"), Name(b"CIDFontType0C"));
+        }
+        stream.finish();
+
+        // Without this a viewer can show the text but neither search nor copy
+        // it: `/Identity-H` says which glyph to draw and nothing about what it
+        // spells.
+        if let Some(id) = ids.to_unicode {
+            let mut cmap = UnicodeCmap::new(
+                Name(b"Identity-H"),
+                SystemInfo {
+                    registry: Str(b"Adobe"),
+                    ordering: Str(b"Identity"),
+                    supplement: 0,
+                },
+            );
+            for (cid, spelt) in &self.text {
+                cmap.pair(*cid, *spelt);
+            }
+            pdf.cmap(id, &cmap.finish());
+        }
     }
 }
 

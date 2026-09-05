@@ -343,7 +343,7 @@ fn a_text_run_is_shown_in_the_standard_font() {
     let content = content_stream(&pdf);
 
     assert!(
-        content.contains("/T0 1 Tf"),
+        content.contains("/S0 1 Tf"),
         "the run should select the standard font, got: {content}"
     );
     // The size rides in the text matrix, whose negative `d` cancels the page
@@ -362,6 +362,79 @@ fn a_text_run_is_shown_in_the_standard_font() {
     );
 }
 
+/// A library whose text font is Bravura.
+///
+/// Any real OpenType file exercises the embedding path; using the one asset
+/// this repository can be sure of keeps the test from needing a second
+/// download. Its "text" is therefore SMuFL characters, which is unusual but
+/// changes nothing about how a run is set.
+fn text_library(font: SmuflFont) -> Option<FontLibrary> {
+    let dir = otofu_font::assets_dir()?;
+    let text = otofu_font::TextFont::load(&dir.join("Bravura.otf")).ok()?;
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    fonts.insert_text(text);
+    Some(fonts)
+}
+
+#[test]
+fn a_supplied_text_font_is_embedded_and_shown() {
+    let Some(font) = bravura() else { return };
+    let Some(fonts) = text_library(font) else {
+        return;
+    };
+    let list = text_list("\u{E050}\u{E0A4}", TextAlign::Start);
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should work");
+    let text = String::from_utf8_lossy(&pdf);
+
+    assert!(
+        !text.contains("/BaseFont /Helvetica"),
+        "a supplied font should replace the standard one"
+    );
+    assert!(
+        text.contains("/FontFile3"),
+        "a CFF text font is embedded as its bare outline table"
+    );
+    assert!(
+        text.contains("/ToUnicode"),
+        "text has to stay searchable and copyable"
+    );
+    let resources = text
+        .split_once("/Font <<")
+        .map(|(_, rest)| rest.split_once(">>").map_or(rest, |(dict, _)| dict))
+        .expect("the page should carry a font resource dictionary");
+    assert!(
+        resources.contains("/T0 "),
+        "the page should name the embedded text font, got: {resources}"
+    );
+
+    let content = content_stream(&pdf);
+    assert!(
+        content.contains("/T0 1 Tf"),
+        "the run should select the embedded font, got: {content}"
+    );
+}
+
+#[test]
+fn an_aligned_run_is_measured_in_the_font_it_is_set_in() {
+    let Some(font) = bravura() else { return };
+    let Some(fonts) = text_library(font) else {
+        return;
+    };
+    let start = text_matrix_x(&content_stream(
+        &otofu_render_pdf::render(&text_list("\u{E050}", TextAlign::Start), &fonts)
+            .expect("rendering should work"),
+    ));
+    let end = text_matrix_x(&content_stream(
+        &otofu_render_pdf::render(&text_list("\u{E050}", TextAlign::End), &fonts)
+            .expect("rendering should work"),
+    ));
+    assert!(
+        end < start,
+        "an end-aligned run should start further left, got {end} against {start}"
+    );
+}
+
 #[test]
 fn the_standard_font_is_a_page_resource() {
     let list = text_list("Andante", TextAlign::Start);
@@ -376,7 +449,7 @@ fn the_standard_font_is_a_page_resource() {
         .map(|(_, rest)| rest.split_once(">>").map_or(rest, |(dict, _)| dict))
         .expect("the page should carry a font resource dictionary");
     assert!(
-        resources.contains("/T0 "),
+        resources.contains("/S0 "),
         "the page should name the standard font, got: {resources}"
     );
     assert!(

@@ -4,7 +4,9 @@
 //! embedded, subsetted copy of the SMuFL font. Keeping them as glyphs instead
 //! of outlines lets the PDF stay small and print at the rasteriser's full
 //! resolution. Ordinary text runs — titles, composers, instructions — are set
-//! in one of the PDF standard 14 fonts, which no viewer needs to be given.
+//! the same way in whichever text fonts the caller supplies, falling back to
+//! one of the PDF standard 14 fonts, which no viewer needs to be given, when
+//! it supplies none.
 //!
 //! # Coordinate system
 //!
@@ -28,7 +30,7 @@ use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM};
 use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
-use font::EmbeddedFont;
+use font::{EmbeddedFont, Purpose};
 
 /// Everything that can go wrong while rendering a [`DrawList`] to PDF.
 #[derive(Debug, thiserror::Error)]
@@ -42,10 +44,13 @@ pub enum PdfError {
     /// The font is present but does not cover the requested codepoint.
     #[error("{family} has no glyph for U+{codepoint:04X}", codepoint = *.codepoint as u32)]
     MissingGlyph { family: String, codepoint: char },
-    /// The font has TrueType rather than CFF outlines, which this backend does
-    /// not embed.
-    #[error("{0} is not a CFF-flavoured OpenType font, which PDF embedding requires here")]
-    NotCffFlavoured(String),
+    /// The font file could not be read back after subsetting.
+    #[error("failed to parse {family}")]
+    Face {
+        family: String,
+        #[source]
+        source: ttf_parser::FaceParsingError,
+    },
     /// The font could not be reduced to the glyphs the document uses.
     #[error("failed to subset {family}")]
     Subset {
@@ -67,7 +72,30 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
         let font = fonts
             .get(&family)
             .ok_or_else(|| PdfError::MissingFont(family.clone()))?;
-        embedded.push(EmbeddedFont::build(font, &glyphs)?);
+        embedded.push(EmbeddedFont::build(
+            font.data(),
+            font.family(),
+            Purpose::Music,
+            &glyphs,
+            &BTreeMap::new(),
+        )?);
+    }
+
+    // One entry per supplied text font, empty where the document never reaches
+    // that far down the fallback order.
+    let mut text_embedded: Vec<Option<EmbeddedFont>> = Vec::new();
+    for (index, used) in collect_used_text(list, fonts)?.into_iter().enumerate() {
+        let font = &fonts.text()[index];
+        text_embedded.push(match used.is_empty() {
+            true => None,
+            false => Some(EmbeddedFont::build(
+                font.data(),
+                font.family(),
+                Purpose::Text,
+                &used.keys().copied().collect(),
+                &used,
+            )?),
+        });
     }
 
     let mut alloc = RefAlloc::new();
@@ -79,20 +107,26 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
 
     let font_ids: Vec<FontRefs> = embedded
         .iter()
-        .map(|_| FontRefs {
-            type0: alloc.next(),
-            cid: alloc.next(),
-            descriptor: alloc.next(),
-            file: alloc.next(),
-        })
+        .map(|_| FontRefs::alloc(&mut alloc, false))
         .collect();
     for (embedded, ids) in embedded.iter().zip(&font_ids) {
         embedded.write(&mut pdf, ids);
     }
 
+    let text_ids: Vec<Option<FontRefs>> = text_embedded
+        .iter()
+        .map(|font| font.as_ref().map(|_| FontRefs::alloc(&mut alloc, true)))
+        .collect();
+    for (font, ids) in text_embedded.iter().zip(&text_ids) {
+        if let (Some(font), Some(ids)) = (font, ids) {
+            font.write(&mut pdf, ids);
+        }
+    }
+
     // A document without text runs is left exactly as it was, rather than
-    // carrying a font resource nothing shows.
-    let text_font_id = has_text(list).then(|| {
+    // carrying a font resource nothing shows; so is one whose text is set in
+    // fonts of its own.
+    let standard_id = (fonts.text().is_empty() && has_text(list)).then(|| {
         let id = alloc.next();
         standard_font::write(&mut pdf, id);
         id
@@ -109,7 +143,7 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
         .count(page_ids.len() as i32);
 
     for (page, (page_id, content_id)) in list.pages.iter().zip(&page_ids) {
-        let content = render_page(list, page, fonts, &embedded)?;
+        let content = render_page(list, page, fonts, &embedded, &text_embedded)?;
 
         let width_pt = page.size.width_mm / MM_PER_POINT;
         let height_pt = page.size.height_mm / MM_PER_POINT;
@@ -124,8 +158,13 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
         for (index, ids) in font_ids.iter().enumerate() {
             dict.pair(Name(resource_name(index).as_bytes()), ids.type0);
         }
-        if let Some(id) = text_font_id {
-            dict.pair(Name(TEXT_FONT_RESOURCE.as_bytes()), id);
+        for (index, ids) in text_ids.iter().enumerate() {
+            if let Some(ids) = ids {
+                dict.pair(Name(text_resource_name(index).as_bytes()), ids.type0);
+            }
+        }
+        if let Some(id) = standard_id {
+            dict.pair(Name(STANDARD_FONT_RESOURCE.as_bytes()), id);
         }
         dict.finish();
         resources.finish();
@@ -138,11 +177,26 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
 }
 
 /// The indirect objects that make up one embedded font.
-struct FontRefs {
+pub(crate) struct FontRefs {
     type0: Ref,
     cid: Ref,
     descriptor: Ref,
     file: Ref,
+    /// Present only where the font spells something, which a music font does
+    /// not.
+    to_unicode: Option<Ref>,
+}
+
+impl FontRefs {
+    fn alloc(alloc: &mut RefAlloc, to_unicode: bool) -> Self {
+        Self {
+            type0: alloc.next(),
+            cid: alloc.next(),
+            descriptor: alloc.next(),
+            file: alloc.next(),
+            to_unicode: to_unicode.then(|| alloc.next()),
+        }
+    }
 }
 
 /// Hands out consecutive indirect reference ids; `pdf-writer` does not.
@@ -188,12 +242,83 @@ fn collect_used_glyphs(
     Ok(used)
 }
 
+/// Every glyph each supplied text font is asked for, with what it spells.
+///
+/// One entry per font in the fallback order, so that the result indexes the
+/// same way [`FontLibrary::text`] does even where a font goes unused.
+fn collect_used_text(
+    list: &DrawList,
+    fonts: &FontLibrary,
+) -> Result<Vec<BTreeMap<u16, char>>, PdfError> {
+    let mut used = vec![BTreeMap::new(); fonts.text().len()];
+    for page in &list.pages {
+        for item in &page.items {
+            let DrawItem::Text(text) = item else {
+                continue;
+            };
+            // Resolved for its error even though the family it names is not
+            // honoured: the fallback order decides which font sets what.
+            font_spec(list, text.font)?;
+            for run in plan_text(fonts, &text.content) {
+                for (glyph, codepoint) in run.glyphs {
+                    used[run.font].insert(glyph, codepoint);
+                }
+            }
+        }
+    }
+    Ok(used)
+}
+
+/// One stretch of a text run set in a single font.
+struct TextRun {
+    /// Index into the fallback order.
+    font: usize,
+    glyphs: Vec<(u16, char)>,
+    /// Total advance of the run, in ems.
+    advance: f32,
+}
+
+/// Splits a string into runs, each set in the first supplied font that holds
+/// the characters in it.
+///
+/// No shaping: characters are looked up and measured one at a time, without
+/// kerning or ligatures. Titles, part names and instructions read correctly
+/// that way, and lyrics can live with it until there is a shaper.
+fn plan_text(fonts: &FontLibrary, content: &str) -> Vec<TextRun> {
+    let mut runs: Vec<TextRun> = Vec::new();
+    for codepoint in content.chars() {
+        let Some(font) = fonts.text_for(codepoint) else {
+            continue;
+        };
+        let index = fonts
+            .text()
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, font))
+            .unwrap_or(0);
+        let glyph = font.glyph_index(codepoint).map_or(0, |id| id.0);
+        let advance = font.advance(codepoint).unwrap_or(0.0);
+        match runs.last_mut() {
+            Some(run) if run.font == index => {
+                run.glyphs.push((glyph, codepoint));
+                run.advance += advance;
+            }
+            _ => runs.push(TextRun {
+                font: index,
+                glyphs: vec![(glyph, codepoint)],
+                advance,
+            }),
+        }
+    }
+    runs
+}
+
 /// Builds the content stream of a single page.
 fn render_page(
     list: &DrawList,
     page: &Page,
     fonts: &FontLibrary,
     embedded: &[EmbeddedFont],
+    text_embedded: &[Option<EmbeddedFont>],
 ) -> Result<Vec<u8>, PdfError> {
     let width_pt = page.size.width_mm / MM_PER_POINT;
     let height_pt = page.size.height_mm / MM_PER_POINT;
@@ -231,7 +356,7 @@ fn render_page(
                     content.begin_text();
                     in_text = true;
                 }
-                write_text(&mut content, list, text)?;
+                write_text(&mut content, list, text, fonts, text_embedded)?;
             }
             other => {
                 if in_text {
@@ -290,15 +415,35 @@ fn write_glyph(
     Ok(())
 }
 
-/// Shows one text run in the standard font.
-fn write_text(content: &mut Content, list: &DrawList, text: &Text) -> Result<(), PdfError> {
-    // The run's family is not honoured — the standard font is the only one
-    // this backend can set text in — but the id is still resolved so that a
-    // stale reference is reported the same way it is for a glyph.
+/// Shows one text run, in the supplied fonts or in the standard one.
+fn write_text(
+    content: &mut Content,
+    list: &DrawList,
+    text: &Text,
+    fonts: &FontLibrary,
+    text_embedded: &[Option<EmbeddedFont>],
+) -> Result<(), PdfError> {
+    // The run's family is not honoured — which font sets what is the fallback
+    // order's decision — but the id is still resolved so that a stale
+    // reference is reported the same way it is for a glyph.
     font_spec(list, text.font)?;
+    if fonts.text().is_empty() {
+        return write_standard_text(content, text);
+    }
 
-    let encoded = standard_font::encode(&text.content);
-    let advance = text.size * standard_font::width(&encoded);
+    // `Text::size` is a cap-to-baseline height, so the size a font must be set
+    // at to honour it depends on how tall that font draws a capital. The whole
+    // run takes the first font's, or a line mixing scripts would step up and
+    // down mid-word.
+    let cap_height = fonts.text()[0].cap_height();
+    let size = if cap_height > 0.0 {
+        text.size / cap_height
+    } else {
+        text.size
+    };
+
+    let runs = plan_text(fonts, &text.content);
+    let advance: f32 = runs.iter().map(|run| run.advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,
         TextAlign::Center => advance / 2.0,
@@ -307,11 +452,37 @@ fn write_text(content: &mut Content, list: &DrawList, text: &Text) -> Result<(),
 
     // As for glyphs, the size rides in the text matrix, whose negative `d`
     // cancels the page transform's mirrored y axis; without it the run would
-    // come out upside down. `Text::size` is a cap-to-baseline height in staff
-    // spaces, which the SVG backend hands to `font-size` and this one to the
-    // effective font size, so the two backends agree.
+    // come out upside down.
     let Point { x, y } = text.origin;
-    content.set_font(Name(TEXT_FONT_RESOURCE.as_bytes()), 1.0);
+    let mut cursor = x - shift;
+    for run in runs {
+        let Some(font) = text_embedded.get(run.font).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut shown = Vec::with_capacity(run.glyphs.len() * 2);
+        for (glyph, _) in &run.glyphs {
+            shown.extend_from_slice(&font.cid_for(*glyph).to_be_bytes());
+        }
+        content.set_font(Name(text_resource_name(run.font).as_bytes()), 1.0);
+        content.set_text_matrix([size, 0.0, 0.0, -size, cursor, y]);
+        content.show(Str(&shown));
+        cursor += run.advance * size;
+    }
+    Ok(())
+}
+
+/// The same in one of the standard 14 fonts, for a caller that supplied none
+/// of its own. Anything outside WinAnsi comes out as a question mark.
+fn write_standard_text(content: &mut Content, text: &Text) -> Result<(), PdfError> {
+    let encoded = standard_font::encode(&text.content);
+    let advance = text.size * standard_font::width(&encoded);
+    let shift = match text.align {
+        TextAlign::Start => 0.0,
+        TextAlign::Center => advance / 2.0,
+        TextAlign::End => advance,
+    };
+    let Point { x, y } = text.origin;
+    content.set_font(Name(STANDARD_FONT_RESOURCE.as_bytes()), 1.0);
     content.set_text_matrix([text.size, 0.0, 0.0, -text.size, x - shift, y]);
     content.show(Str(&encoded));
     Ok(())
@@ -404,11 +575,16 @@ fn resource_name(index: usize) -> String {
     format!("F{index}")
 }
 
+/// The name an embedded text font goes by there.
+fn text_resource_name(index: usize) -> String {
+    format!("T{index}")
+}
+
 /// The name the standard text font goes by in a page's resource dictionary.
 ///
-/// Embedded fonts take `F0`, `F1`, …, so a different prefix keeps the two
-/// namings from ever colliding.
-const TEXT_FONT_RESOURCE: &str = "T0";
+/// Embedded fonts take `F0`, `F1`, … and `T0`, `T1`, …, so a third prefix
+/// keeps the three namings from ever colliding.
+const STANDARD_FONT_RESOURCE: &str = "S0";
 
 /// Whether any page holds a text run, and therefore needs the standard font.
 fn has_text(list: &DrawList) -> bool {
