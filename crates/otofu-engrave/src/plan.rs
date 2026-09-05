@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Rest, Score, StemDirection,
-    TimeSignature, TimeSymbol, Voice,
+    Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Placement, Rest, Score, SlurEnd,
+    StemDirection, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -117,6 +117,12 @@ const BRACE_GAP: f32 = 0.4;
 const TIE_GAP: f32 = 0.2;
 /// How far a tie stub reaches when its partner is on another system.
 const TIE_STUB: f32 = 1.5;
+
+/// Distance from a notehead to the end of a slur.
+const SLUR_GAP: f32 = 0.5;
+
+/// How far a slur reaches when its partner is on another system.
+const SLUR_STUB: f32 = 2.5;
 /// Clearance between a tuplet's bracket and the notes it covers.
 const TUPLET_GAP: f32 = 1.0;
 /// Length of the hook turned down at each end of a tuplet bracket.
@@ -1113,7 +1119,7 @@ fn emit_system(
             options,
             stretch,
         };
-        let mut ties = Vec::new();
+        let mut spans = Spans::default();
         for (index, plan) in plans.iter().enumerate() {
             staff.measures.push(emit_measure(
                 &context,
@@ -1122,10 +1128,11 @@ fn emit_system(
                 edges[index],
                 edges[index + 1],
                 index == 0,
-                &mut ties,
+                &mut spans,
             ));
         }
-        emit_ties(&mut staff.marks, metrics, &ties, left, right);
+        emit_ties(&mut staff.marks, metrics, &spans.ties, left, right);
+        emit_slurs(&mut staff.marks, metrics, &spans.slurs, left, right);
 
         system.staves.push(staff);
     }
@@ -1217,7 +1224,7 @@ fn emit_measure(
     left: f32,
     right: f32,
     at_system_start: bool,
-    ties: &mut Vec<TieAnchor>,
+    spans: &mut Spans,
 ) -> MeasureLayout {
     let StaffContext {
         score,
@@ -1336,9 +1343,9 @@ fn emit_measure(
                         staff_top,
                         voice_stem(chord.stem, voice_index, voice_count),
                         tips.get(&index).copied(),
-                        &mut TieCollector {
+                        &mut SpanCollector {
                             voice: voice.number,
-                            anchors: ties,
+                            spans,
                         },
                     ),
                     Event::Rest(rest) => emit_rest(
@@ -1474,7 +1481,7 @@ fn emit_chord(
     stem: StemDirection,
     // Set when a beam has already fixed the far end of this chord's stem.
     beam_tip: Option<BeamTip>,
-    ties: &mut TieCollector,
+    curves: &mut SpanCollector,
 ) {
     if chord.notes.is_empty() {
         return;
@@ -1523,8 +1530,8 @@ fn emit_chord(
         }));
         let note = &chord.notes[index];
         if note.tie_start || note.tie_stop {
-            ties.anchors.push(TieAnchor {
-                voice: ties.voice,
+            curves.spans.ties.push(TieAnchor {
+                voice: curves.voice,
                 pitch: note.pitch,
                 left: head_x,
                 right: head_x + head_width,
@@ -1560,6 +1567,27 @@ fn emit_chord(
                 scale: 1.0,
             }));
         }
+    }
+
+    let stem_tip = if stem == StemDirection::None || !chord.duration.value.has_stem() {
+        None
+    } else {
+        stem_end(
+            metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
+        )
+    };
+    for slur in &chord.slurs {
+        curves.spans.slurs.push(SlurAnchor {
+            voice: curves.voice,
+            number: slur.number,
+            starts: slur.end == SlurEnd::Start,
+            x: x + head_width * 0.5,
+            top: staff_top + staffpos::offset(highest) - 0.5,
+            bottom: staff_top + staffpos::offset(lowest) + 0.5,
+            stem_up,
+            stem_tip,
+            placement: slur.placement,
+        });
     }
 
     // A ledger line has to span every notehead sitting on it, including one
@@ -1631,10 +1659,44 @@ struct TieAnchor {
     stops: bool,
 }
 
-/// Gathers tie endpoints from the chords of one voice.
-struct TieCollector<'a> {
+/// One end of a slur, remembered while the measures are laid out.
+///
+/// A slur is matched to its partner by the number the source gave it, within
+/// one voice, so overlapping slurs stay apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SlurAnchor {
     voice: u8,
-    anchors: &'a mut Vec<TieAnchor>,
+    number: u8,
+    starts: bool,
+    /// Centre of the chord's noteheads, which is where a slur attaches.
+    x: f32,
+    /// Outer edges of the chord's noteheads.
+    top: f32,
+    bottom: f32,
+    /// Slurs curve away from the stems, as ties do.
+    stem_up: bool,
+    /// The far end of the stem, when the chord has one. A slur that ends up on
+    /// the stem side hangs from here instead of from the notehead, which is
+    /// what keeps it from cutting across the stem.
+    stem_tip: Option<Point>,
+    placement: Option<Placement>,
+}
+
+/// The curves gathered while one staff of a system is laid out.
+///
+/// Ties and slurs both routinely cross a barline, so neither can be drawn while
+/// the measure that starts it is being emitted; the ends are collected first
+/// and joined once the whole staff is placed.
+#[derive(Debug, Default)]
+struct Spans {
+    ties: Vec<TieAnchor>,
+    slurs: Vec<SlurAnchor>,
+}
+
+/// Gathers curve ends from the chords of one voice.
+struct SpanCollector<'a> {
+    voice: u8,
+    spans: &'a mut Spans,
 }
 
 /// Joins the collected endpoints into curves.
@@ -1691,18 +1753,142 @@ fn emit_ties(
     }
 }
 
-/// Builds one tie as a filled crescent.
+/// Joins the collected slur ends into curves.
 ///
-/// A tie is thickest in the middle and tapers to nothing at the ends, so it is
-/// two curves enclosing an area rather than a stroked line of constant width.
+/// A slur whose partner sits on another system is drawn as a stub reaching
+/// towards the system edge, exactly as a tie is.
+fn emit_slurs(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    anchors: &[SlurAnchor],
+    left: f32,
+    right: f32,
+) {
+    let mut used = vec![false; anchors.len()];
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !anchor.starts {
+            continue;
+        }
+        let partner = anchors
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find(|(other, candidate)| {
+                !used[*other]
+                    && !candidate.starts
+                    && candidate.voice == anchor.voice
+                    && candidate.number == anchor.number
+            });
+        let (below, from, to) = match partner {
+            Some((other, candidate)) => {
+                used[other] = true;
+                let below = slur_below(anchor, Some(candidate));
+                (below, slur_end(anchor, below), slur_end(candidate, below))
+            }
+            None => {
+                let below = slur_below(anchor, None);
+                let from = slur_end(anchor, below);
+                (
+                    below,
+                    from,
+                    Point::new((from.x + SLUR_STUB).min(right), from.y),
+                )
+            }
+        };
+        push_curve(marks, metrics, MarkRole::Slur, from, to, below, SLUR_SHAPE);
+    }
+
+    // Whatever stopped without a start began on the previous system.
+    for (index, anchor) in anchors.iter().enumerate() {
+        if anchor.starts || used[index] {
+            continue;
+        }
+        let below = slur_below(anchor, None);
+        let to = slur_end(anchor, below);
+        let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
+        push_curve(marks, metrics, MarkRole::Slur, from, to, below, SLUR_SHAPE);
+    }
+}
+
+/// Which side of the notes a slur curves towards.
+///
+/// A slur belongs on the side away from the stems, so a stem-up passage is
+/// slurred beneath its noteheads. Ends that disagree put the slur above, which
+/// is the side that clears a stem at whichever end points down.
+fn slur_below(from: &SlurAnchor, to: Option<&SlurAnchor>) -> bool {
+    if let Some(placement) = from.placement.or_else(|| to.and_then(|end| end.placement)) {
+        return placement == Placement::Below;
+    }
+    match to {
+        Some(other) => from.stem_up && other.stem_up,
+        None => from.stem_up,
+    }
+}
+
+fn slur_end(anchor: &SlurAnchor, below: bool) -> Point {
+    // On the stem side the slur leaves from the end of the stem; on the
+    // notehead side it leaves from the head.
+    if let Some(tip) = anchor.stem_tip
+        && anchor.stem_up != below
+    {
+        let gap = if below { SLUR_GAP } else { -SLUR_GAP };
+        return Point::new(tip.x, tip.y + gap);
+    }
+    if below {
+        Point::new(anchor.x, anchor.bottom + SLUR_GAP)
+    } else {
+        Point::new(anchor.x, anchor.top - SLUR_GAP)
+    }
+}
+
+/// How deep a crescent gets for the distance it spans.
+#[derive(Debug, Clone, Copy)]
+struct CurveShape {
+    /// Depth of the shallowest curve.
+    least: f32,
+    /// How much deeper one more staff space of span makes it.
+    rate: f32,
+    most: f32,
+}
+
+/// A tie stays shallow: it only has to say that two noteheads are one note.
+const TIE_SHAPE: CurveShape = CurveShape {
+    least: 0.35,
+    rate: 0.06,
+    most: 1.1,
+};
+
+/// A slur may span a whole phrase, so it is allowed to arch much further.
+const SLUR_SHAPE: CurveShape = CurveShape {
+    least: 0.5,
+    rate: 0.08,
+    most: 2.2,
+};
+
 fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, stem_up: bool) {
+    push_curve(marks, metrics, MarkRole::Tie, from, to, stem_up, TIE_SHAPE);
+}
+
+/// Builds one tie or slur as a filled crescent.
+///
+/// The curve is thickest in the middle and tapers to nothing at the ends, so it
+/// is two curves enclosing an area rather than a stroked line of constant
+/// width.
+fn push_curve(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    role: MarkRole,
+    from: Point,
+    to: Point,
+    below: bool,
+    shape: CurveShape,
+) {
     let span = to.x - from.x;
     if span <= 0.0 {
         return;
     }
-    // Away from the stem, so the tie never runs into it.
-    let side = if stem_up { 1.0 } else { -1.0 };
-    let height = (0.35 + 0.06 * span).clamp(0.35, 1.1);
+    let side = if below { 1.0 } else { -1.0 };
+    let height = (shape.least + shape.rate * span).clamp(shape.least, shape.most);
     // A cubic reaches three quarters of its control offset at the midpoint.
     let outer = side * height / 0.75;
     let inner = side * (height - metrics.tie_thickness).max(0.0) / 0.75;
@@ -1715,7 +1901,7 @@ fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, st
     path.cubic_to(c2, to.y + inner, c1, from.y + inner, from.x, from.y);
     path.close();
     marks.push(Mark::Path(PathMark {
-        role: MarkRole::Tie,
+        role,
         path,
         stroke: None,
     }));
@@ -2067,6 +2253,37 @@ fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
     }
 }
 
+/// The far end of a chord's stem.
+///
+/// Both the stem itself and anything that has to reach past it — a slur on the
+/// stem side, for one — measure from here.
+#[allow(clippy::too_many_arguments)]
+fn stem_end(
+    metrics: &Metrics,
+    notehead: &str,
+    x: f32,
+    staff_top: f32,
+    highest: i32,
+    lowest: i32,
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+) -> Option<Point> {
+    let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
+    let (anchor_x, _) = metrics.anchor(notehead, anchor)?;
+    let middle_y = staff_top + staffpos::offset(MIDDLE_POSITION);
+    let tip_y = if stem_up {
+        // A stem that stops short of the middle line looks clipped, so a note
+        // below the staff keeps growing until it reaches it.
+        (staff_top + staffpos::offset(highest) - STEM_LENGTH).min(middle_y)
+    } else {
+        (staff_top + staffpos::offset(lowest) + STEM_LENGTH).max(middle_y)
+    };
+    Some(Point::new(
+        stem_x(metrics, anchor_x, x, stem_up),
+        beam_tip.map_or(tip_y, |tip| tip.y),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_stem(
     layout: &mut MeasureLayout,
@@ -2081,25 +2298,21 @@ fn emit_stem(
     beam_tip: Option<BeamTip>,
 ) {
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
-    let Some((anchor_x, anchor_y)) = metrics.anchor(notehead, anchor) else {
+    let Some((_, anchor_y)) = metrics.anchor(notehead, anchor) else {
         return;
     };
 
-    let stem_x = stem_x(metrics, anchor_x, x, stem_up);
-    let middle_y = staff_top + staffpos::offset(MIDDLE_POSITION);
-
-    let (root_y, tip_y) = if stem_up {
-        let root = staff_top + staffpos::offset(lowest) + anchor_y;
-        // A stem that stops short of the middle line looks clipped, so a note
-        // below the staff keeps growing until it reaches it.
-        let tip = (staff_top + staffpos::offset(highest) - STEM_LENGTH).min(middle_y);
-        (root, tip)
+    let root_y = if stem_up {
+        staff_top + staffpos::offset(lowest) + anchor_y
     } else {
-        let root = staff_top + staffpos::offset(highest) + anchor_y;
-        let tip = (staff_top + staffpos::offset(lowest) + STEM_LENGTH).max(middle_y);
-        (root, tip)
+        staff_top + staffpos::offset(highest) + anchor_y
     };
-    let tip_y = beam_tip.map_or(tip_y, |tip| tip.y);
+    let Some(tip) = stem_end(
+        metrics, notehead, x, staff_top, highest, lowest, stem_up, beam_tip,
+    ) else {
+        return;
+    };
+    let (stem_x, tip_y) = (tip.x, tip.y);
 
     layout.marks.push(Mark::Line(LineMark {
         role: MarkRole::Stem,

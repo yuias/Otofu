@@ -17,7 +17,7 @@ use otofu_engrave::{EngraveOptions, Layout, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
     Accidental, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue, Part, Pitch,
-    Rest, Score, ScoreInfo, Staff, Step, TimeSignature, TupletRatio, Voice,
+    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -307,6 +307,63 @@ fn two_voice_score() -> Score {
     }
 }
 
+/// A phrase under one slur and a second slur running over the barline, which
+/// is what forces the stub at a system edge to be right.
+fn slur_score() -> Score {
+    let mut first = Measure::new(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let mut voice = Voice::new(1);
+    voice.events.push(slurred(
+        note(Step::C, 5, NoteValue::Quarter),
+        &[(1, SlurEnd::Start)],
+    ));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    voice.events.push(slurred(
+        note(Step::E, 5, NoteValue::Quarter),
+        &[(1, SlurEnd::Stop)],
+    ));
+    voice.events.push(slurred(
+        note(Step::A, 4, NoteValue::Quarter),
+        &[(1, SlurEnd::Start)],
+    ));
+    first.voices.push(voice);
+
+    let mut second = Measure::new(2);
+    second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(slurred(
+        note(Step::G, 4, NoteValue::Half),
+        &[(1, SlurEnd::Stop)],
+    ));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
+    }
+}
+
+fn slurred(event: Event, slurs: &[(u8, SlurEnd)]) -> Event {
+    let Event::Chord(mut chord) = event else {
+        panic!("only a chord can carry a slur");
+    };
+    chord.slurs = slurs
+        .iter()
+        .map(|(number, end)| Slur {
+            number: *number,
+            end: *end,
+            placement: None,
+        })
+        .collect();
+    Event::Chord(chord)
+}
+
 /// Two voices meeting at a second and at a unison, which is what forces the
 /// upper voice off the shared column.
 fn colliding_voice_score() -> Score {
@@ -500,6 +557,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn slurs_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("slurs", &slur_score(), &font);
 }
 
 #[test]

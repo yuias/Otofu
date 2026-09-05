@@ -2,8 +2,8 @@
 
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, Key, Measure,
-    MeasureAttributes, Note, NoteValue, Part, Pitch, Rest, Score, ScoreInfo, Staff, StemDirection,
-    Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    MeasureAttributes, Note, NoteValue, Part, Pitch, Placement, Rest, Score, ScoreInfo, Slur,
+    SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -240,6 +240,7 @@ impl<'a> PartReader<'a> {
                     beams: read_beams(element),
                     tuplet_start,
                     tuplet_stop,
+                    slurs: read_slurs(element),
                 }),
                 None => return Ok(()),
             },
@@ -529,6 +530,36 @@ fn read_tuplet_boundaries(element: &Element) -> (bool, bool) {
         }
     }
     (starts, stops)
+}
+
+/// The slur ends attached to one note.
+///
+/// `continue` carries no geometry of its own — the curve already spans the
+/// notes between its ends — so only starts and stops are kept.
+fn read_slurs(element: &Element) -> Vec<Slur> {
+    let mut slurs = Vec::new();
+    for notations in element.children("notations") {
+        for slur in notations.children("slur") {
+            let end = match slur.attribute("type") {
+                Some("start") => SlurEnd::Start,
+                Some("stop") => SlurEnd::Stop,
+                _ => continue,
+            };
+            slurs.push(Slur {
+                number: slur
+                    .attribute("number")
+                    .and_then(|number| number.parse().ok())
+                    .unwrap_or(1),
+                end,
+                placement: match slur.attribute("placement") {
+                    Some("above") => Some(Placement::Above),
+                    Some("below") => Some(Placement::Below),
+                    _ => None,
+                },
+            });
+        }
+    }
+    slurs
 }
 
 fn read_beams(element: &Element) -> Vec<BeamAction> {

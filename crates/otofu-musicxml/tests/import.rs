@@ -4,7 +4,7 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, NoteValue,
-    Rest, Score, StemDirection, Step, TimeSymbol,
+    Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -174,6 +174,28 @@ fn splits_a_two_staff_part_into_voices() {
     assert_eq!(lower.voices[0].events.len(), 2);
     rest(&lower.voices[0].events[0]);
     assert_eq!(chord(&lower.voices[0].events[1]).notes[0].pitch.alter, -1);
+}
+
+#[test]
+fn reads_slur_ends_with_their_numbers() {
+    let score = parse(include_str!("fixtures/slurs.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let first = &chord(&voice.events[0]).slurs;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].number, 1);
+    assert_eq!(first[0].end, SlurEnd::Start);
+    assert_eq!(first[0].placement, Some(Placement::Above));
+
+    // A note where one slur ends and the next begins carries both.
+    let third = &chord(&voice.events[2]).slurs;
+    assert_eq!(third.len(), 2);
+    assert_eq!((third[0].number, third[0].end), (1, SlurEnd::Stop));
+    assert_eq!((third[1].number, third[1].end), (2, SlurEnd::Start));
+    assert_eq!(third[1].placement, None);
+
+    assert!(chord(&voice.events[1]).slurs.is_empty());
+    assert_eq!(chord(&voice.events[3]).slurs.len(), 1);
 }
 
 #[test]

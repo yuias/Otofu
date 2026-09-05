@@ -143,6 +143,36 @@ pub enum StemDirection {
     None,
 }
 
+/// Which side of the notes a curve or a mark is drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Placement {
+    Above,
+    Below,
+}
+
+/// Which end of a slur a chord carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SlurEnd {
+    Start,
+    Stop,
+}
+
+/// One end of a slur, attached to the chord it begins or ends on.
+///
+/// A slur is a span, but it is stored at its ends rather than as a separate
+/// object: the ends are what an edit moves, and a span held elsewhere would
+/// have to be repaired every time a note is inserted between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Slur {
+    /// The source's own number, which is what tells overlapping or nested
+    /// slurs apart. Sources that never overlap them write 1 throughout.
+    pub number: u8,
+    pub end: SlurEnd,
+    /// Set only when the source asked for a side; otherwise the engraver picks
+    /// the side away from the stems.
+    pub placement: Option<Placement>,
+}
+
 /// A single written note, always part of a [`Chord`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
@@ -182,6 +212,8 @@ pub struct Chord {
     /// bracket and its number belong.
     pub tuplet_start: bool,
     pub tuplet_stop: bool,
+    /// Slur ends beginning or finishing on this chord.
+    pub slurs: Vec<Slur>,
 }
 
 impl Chord {
@@ -193,6 +225,7 @@ impl Chord {
             beams: Vec::new(),
             tuplet_start: false,
             tuplet_stop: false,
+            slurs: Vec::new(),
         }
     }
 }

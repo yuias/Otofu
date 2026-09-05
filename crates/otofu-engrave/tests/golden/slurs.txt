@@ -1,0 +1,29 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=8.571 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      path Slur fill M16.325,11.929 C25.153,8.995 33.981,7.995 42.809,10.929 C33.981,8.289 25.153,9.289 16.325,11.929 Z
+      path Slur fill M56.051,14.929 C61.065,17.200 66.079,17.700 71.093,15.429 C66.079,17.406 61.065,16.906 56.051,14.929 Z
+      measure 1 left=8.571 right=69.903
+        glyph Clef gClef x=9.171 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=12.855 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=15.735 y=12.929 scale=1.000
+        line Stem x1=15.795 y1=13.097 x2=15.795 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=28.977 y=12.429 scale=1.000
+        line Stem x1=29.037 y1=12.597 x2=29.037 y2=15.929 w=0.120
+        glyph Notehead noteheadBlack x=42.219 y=11.929 scale=1.000
+        line Stem x1=42.279 y1=12.097 x2=42.279 y2=15.429 w=0.120
+        glyph Notehead noteheadBlack x=55.461 y=13.929 scale=1.000
+        line Stem x1=56.581 y1=13.761 x2=56.581 y2=10.429 w=0.120
+        line Barline x1=69.823 y1=11.429 x2=69.823 y2=15.429 w=0.160
+      measure 2 left=69.903 right=111.429
+        glyph Notehead noteheadHalf x=70.503 y=14.429 scale=1.000
+        line Stem x1=71.623 y1=14.261 x2=71.623 y2=10.929 w=0.120
+        glyph Rest restHalf x=90.366 y=13.429 scale=1.000
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
