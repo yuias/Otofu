@@ -17,9 +17,9 @@ use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, Event,
-    GroupSymbol, Hairpin, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest,
-    Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
+    Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
+    Event, GroupSymbol, Hairpin, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -485,19 +485,36 @@ fn repeat_score() -> Score {
             measure.attributes.time = Some(TimeSignature::new(4, 4));
             measure.left_barline = Some(Barline::RepeatStart);
         }
-        // Where one section ends and the next begins, drawn as one barline.
+        // Where one section ends and the next begins, drawn as one barline,
+        // with a first-time bar closing into it and a second-time bar leaving
+        // the repeat behind.
+        if number == 3 {
+            measure.ending_start = Some(vec![1]);
+        }
         if number == 4 {
             measure.right_barline = Barline::RepeatEnd;
+            measure.ending_stop = Some(EndingStop::Hooked);
         }
         if number == 5 {
             measure.left_barline = Some(Barline::RepeatStart);
+            measure.ending_start = Some(vec![2, 3]);
         }
-        // The same pairing, but with the system break falling between them.
+        if number == 6 {
+            measure.ending_stop = Some(EndingStop::Open);
+        }
+        // The same pairing, but with the system break falling between them,
+        // under an ending that the break carries over with it.
+        if number == 19 {
+            measure.ending_start = Some(vec![1]);
+        }
         if number == 20 {
             measure.right_barline = Barline::RepeatEnd;
         }
         if number == 21 {
             measure.left_barline = Some(Barline::RepeatStart);
+        }
+        if number == 22 {
+            measure.ending_stop = Some(EndingStop::Hooked);
         }
         if number == 24 {
             measure.right_barline = Barline::Final;

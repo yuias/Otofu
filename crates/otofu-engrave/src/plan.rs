@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Event, GroupSymbol, Hairpin,
-    Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd, StemDirection,
-    TimeSignature, TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
+    GroupSymbol, Hairpin, Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd,
+    StemDirection, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -238,6 +238,15 @@ const MEASURE_START_PADDING: f32 = 0.6;
 const MEASURE_END_PADDING: f32 = 1.2;
 /// Space between two symbols of a measure prefix.
 const PREFIX_GAP: f32 = 1.0;
+
+/// Space kept between an ending's bracket and whatever it clears.
+const ENDING_GAP: f32 = 1.0;
+/// How far an ending's bracket turns down at an end it closes.
+const ENDING_HOOK: f32 = 1.5;
+/// Height of the numbers written inside an ending's bracket.
+const ENDING_SIZE: f32 = 1.6;
+/// Space between the bracket and the numbers it holds.
+const ENDING_TEXT_GAP: f32 = 0.4;
 
 /// SMuFL's dots for a repeat barline, drawn as one glyph for a five-line staff.
 const REPEAT_DOTS: &str = "repeatDots";
@@ -1527,7 +1536,160 @@ fn emit_system(
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
     emit_measure_numbers(&mut system, options, plans, &edges, top);
+    emit_endings(
+        &mut system,
+        metrics,
+        score,
+        staves,
+        options,
+        plans,
+        &edges,
+        top,
+    );
     system
+}
+
+/// Draws the first- and second-time brackets over a system.
+///
+/// An ending belongs to the score rather than to any one staff, so it is
+/// written over the topmost one and clear of everything already there — which
+/// includes the measure numbers, since the two would otherwise be written at
+/// the same place above the same barline.
+#[allow(clippy::too_many_arguments)]
+fn emit_endings(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    score: &Score,
+    staves: &[StaffKey],
+    options: &EngraveOptions,
+    plans: &[MeasurePlan],
+    edges: &[f32],
+    top: f32,
+) {
+    let Some(key) = staves.first().copied() else {
+        return;
+    };
+    let baseline = {
+        let Some(staff) = system.staves.first() else {
+            return;
+        };
+        let mut ceiling = staff_ink(staff, metrics, staff.top).0;
+        if options.measure_numbers.show != MeasureNumbers::None {
+            let style = options.measure_numbers;
+            ceiling = ceiling.min(top - style.gap - style.size);
+        }
+        // The bracket hangs its numbers and its hooks below its own line, so
+        // it is that depth, not the line, that has to clear what is under it.
+        ceiling - ENDING_GAP - (ENDING_TEXT_GAP + ENDING_SIZE).max(ENDING_HOOK)
+    };
+
+    // An ending open where the system begins carries on from the one before,
+    // so it is reopened without its numbers and without the hook that would
+    // say it starts here.
+    let mut open: Option<(f32, Option<Vec<u8>>)> = plans
+        .first()
+        .filter(|plan| reopens_ending(score, key, plan.index))
+        .map(|_| (system.left, None));
+
+    for (index, plan) in plans.iter().enumerate() {
+        let Some(measure) = measure_of(score, key, plan.index) else {
+            continue;
+        };
+        if let Some(numbers) = &measure.ending_start {
+            open = Some((edges[index], Some(numbers.clone())));
+        }
+        if let Some(stop) = measure.ending_stop
+            && let Some((from, numbers)) = open.take()
+        {
+            push_ending(
+                &mut system.marks,
+                metrics,
+                from,
+                edges[index + 1],
+                baseline,
+                numbers,
+                stop,
+            );
+        }
+    }
+    // Still open where the system ends: it carries on onto the next one.
+    if let Some((from, numbers)) = open {
+        let right = system.right;
+        push_ending(
+            &mut system.marks,
+            metrics,
+            from,
+            right,
+            baseline,
+            numbers,
+            EndingStop::Open,
+        );
+    }
+}
+
+/// Whether an ending is already open where the measure at `index` begins.
+fn reopens_ending(score: &Score, key: StaffKey, index: usize) -> bool {
+    (0..index)
+        .rev()
+        .find_map(|earlier| {
+            let measure = measure_of(score, key, earlier)?;
+            if measure.ending_stop.is_some() {
+                return Some(false);
+            }
+            measure.ending_start.is_some().then_some(true)
+        })
+        .unwrap_or(false)
+}
+
+fn push_ending(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    from: f32,
+    to: f32,
+    baseline: f32,
+    numbers: Option<Vec<u8>>,
+    stop: EndingStop,
+) {
+    let push = |marks: &mut Vec<Mark>, a: Point, b: Point| {
+        marks.push(Mark::Line(LineMark {
+            role: MarkRole::Ending,
+            from: a,
+            to: b,
+            thickness: metrics.repeat_ending_line,
+        }));
+    };
+    push(marks, Point::new(from, baseline), Point::new(to, baseline));
+    // The bracket turns down where the ending begins, and where it closes only
+    // if the source says the bar is closed off rather than simply left.
+    if let Some(numbers) = &numbers {
+        push(
+            marks,
+            Point::new(from, baseline),
+            Point::new(from, baseline + ENDING_HOOK),
+        );
+        let content = numbers
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<String>>()
+            .join(", ");
+        marks.push(Mark::Text(TextMark {
+            role: MarkRole::Ending,
+            content: format!("{content}."),
+            position: Point::new(
+                from + ENDING_TEXT_GAP,
+                baseline + ENDING_TEXT_GAP + ENDING_SIZE,
+            ),
+            size: ENDING_SIZE,
+            align: TextAlign::Start,
+        }));
+    }
+    if stop == EndingStop::Hooked {
+        push(
+            marks,
+            Point::new(to, baseline),
+            Point::new(to, baseline + ENDING_HOOK),
+        );
+    }
 }
 
 /// Draws what joins a system's staves together: the brace over each part's

@@ -39,6 +39,7 @@ pub enum MarkRole {
     Tuplet,
     Heading,
     MeasureNumber,
+    Ending,
     Direction,
     Hairpin,
     Pedal,
