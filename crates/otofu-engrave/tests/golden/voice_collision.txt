@@ -10,17 +10,18 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=9.171 y=14.429 scale=1.000
         glyph TimeSignature timeSig3 x=12.953 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=16.795 y=11.929 scale=1.000
-        line Stem x1=17.915 y1=11.761 x2=17.915 y2=8.429 w=0.120
-        glyph Notehead noteheadBlack x=48.293 y=12.929 scale=1.000
-        line Stem x1=49.413 y1=12.761 x2=49.413 y2=9.429 w=0.120
-        glyph Notehead noteheadBlack x=78.731 y=10.929 scale=1.000
-        line Stem x1=79.851 y1=10.761 x2=79.851 y2=7.429 w=0.120
-        glyph Notehead noteheadBlack x=15.735 y=12.429 scale=1.000
-        line Stem x1=15.795 y1=12.597 x2=15.795 y2=15.929 w=0.120
-        glyph Notehead noteheadBlack x=47.233 y=12.929 scale=1.000
-        line Stem x1=47.293 y1=13.097 x2=47.293 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=78.731 y=12.929 scale=1.000
-        line Stem x1=78.791 y1=13.097 x2=78.791 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=17.951 y=11.929 scale=1.000
+        glyph Accidental accidentalSharp x=15.735 y=11.929 scale=1.000
+        line Stem x1=19.071 y1=11.761 x2=19.071 y2=8.429 w=0.120
+        glyph Notehead noteheadBlack x=49.064 y=12.929 scale=1.000
+        line Stem x1=50.184 y1=12.761 x2=50.184 y2=9.429 w=0.120
+        glyph Notehead noteheadBlack x=79.116 y=10.929 scale=1.000
+        line Stem x1=80.236 y1=10.761 x2=80.236 y2=7.429 w=0.120
+        glyph Notehead noteheadBlack x=16.891 y=12.429 scale=1.000
+        line Stem x1=16.951 y1=12.597 x2=16.951 y2=15.929 w=0.120
+        glyph Notehead noteheadBlack x=48.004 y=12.929 scale=1.000
+        line Stem x1=48.064 y1=13.097 x2=48.064 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=79.116 y=12.929 scale=1.000
+        line Stem x1=79.176 y1=13.097 x2=79.176 y2=16.429 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

@@ -1339,10 +1339,17 @@ fn emit_measure(
                         metrics,
                         chord,
                         &attributes.clef,
-                        positions[index],
                         staff_top,
-                        voice_stem(chord.stem, voice_index, voice_count),
-                        tips.get(&index).copied(),
+                        &ChordPlacement {
+                            x: positions[index],
+                            displacement: if displaced[voice_index][index] {
+                                voice_displacement(metrics, chord)
+                            } else {
+                                0.0
+                            },
+                            stem: voice_stem(chord.stem, voice_index, voice_count),
+                            beam_tip: tips.get(&index).copied(),
+                        },
                         &mut SpanCollector {
                             voice: voice.number,
                             spans,
@@ -1470,22 +1477,39 @@ fn voice_stem(stem: StemDirection, voice_index: usize, voice_count: usize) -> St
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where one chord sits, once its voice and its beam have had their say.
+#[derive(Debug, Clone, Copy)]
+struct ChordPlacement {
+    /// x of the chord's notehead column, after any step aside for another
+    /// voice.
+    x: f32,
+    /// How far that step was. Anything that has to stay clear of the voice the
+    /// chord stepped away from measures from the column it left, not from
+    /// where it landed.
+    displacement: f32,
+    stem: StemDirection,
+    /// Set when a beam has already fixed the far end of this chord's stem.
+    beam_tip: Option<BeamTip>,
+}
+
 fn emit_chord(
     layout: &mut MeasureLayout,
     metrics: &Metrics,
     chord: &Chord,
     clef: &Clef,
-    x: f32,
     staff_top: f32,
-    stem: StemDirection,
-    // Set when a beam has already fixed the far end of this chord's stem.
-    beam_tip: Option<BeamTip>,
+    placement: &ChordPlacement,
     curves: &mut SpanCollector,
 ) {
     if chord.notes.is_empty() {
         return;
     }
+    let ChordPlacement {
+        x,
+        displacement,
+        stem,
+        beam_tip,
+    } = *placement;
     let glyph = chord.duration.value.notehead_glyph();
     let head_width = metrics.width(glyph);
 
@@ -1620,8 +1644,14 @@ fn emit_chord(
             glyph,
             position: Point::new(
                 // Accidentals stand clear of the whole chord, so they measure
-                // from its leftmost notehead rather than from the stem.
-                ledger_left - ACCIDENTAL_GAP - metrics.width(glyph) - column as f32 * step,
+                // from its leftmost notehead rather than from the stem — and
+                // from where that notehead would have been had the chord not
+                // stepped aside, which is the side the other voice is on.
+                ledger_left
+                    - displacement
+                    - ACCIDENTAL_GAP
+                    - metrics.width(glyph)
+                    - column as f32 * step,
                 staff_top + staffpos::offset(position),
             ),
             scale: 1.0,

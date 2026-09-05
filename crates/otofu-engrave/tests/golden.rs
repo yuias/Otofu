@@ -374,7 +374,11 @@ fn colliding_voice_score() -> Score {
     measure.right_barline = Barline::Final;
 
     let mut upper = Voice::new(1);
-    upper.events.push(note(Step::E, 5, NoteValue::Quarter));
+    // An accidental on a chord that steps aside has to stay on the side the
+    // other voice is not, or it lands on that voice's notehead.
+    let mut sharpened = Chord::single(Pitch::new(Step::E, 1, 5), Duration::new(NoteValue::Quarter));
+    sharpened.notes[0].accidental = Some(Accidental::Sharp);
+    upper.events.push(Event::Chord(sharpened));
     upper.events.push(note(Step::C, 5, NoteValue::Quarter));
     upper.events.push(note(Step::G, 5, NoteValue::Quarter));
     measure.voices.push(upper);
