@@ -57,6 +57,11 @@ pub struct EngraveOptions {
     pub spacing: Spacing,
     /// Vertical gap between two staves of the same part, such as the two
     /// halves of a piano's grand staff.
+    ///
+    /// All three of these are measured staff line to staff line, and they only
+    /// read correctly as a hierarchy: two staves of one instrument have to sit
+    /// closer together than two instruments do, or a grand staff stops reading
+    /// as one thing.
     pub staff_gap: f32,
     /// Vertical gap between two parts of the same system.
     pub part_gap: f32,
@@ -81,12 +86,15 @@ impl Default for EngraveOptions {
             staff_space_mm: 1.75,
             margins: Margins::default(),
             spacing: Spacing::default(),
-            staff_gap: 6.5,
-            part_gap: 10.0,
-            // Roughly three staff heights of air between systems, which is
-            // what a reader needs to keep from jumping to the wrong one.
-            system_gap: 12.0,
-            max_system_gap: 20.0,
+            // Measured from engraved piano scores, where the two halves of a
+            // grand staff sit a little over two staff heights apart and the
+            // systems roughly twice that. Anything tighter and the two hands
+            // read as one staff; anything looser and they stop reading as one
+            // instrument.
+            staff_gap: 9.5,
+            part_gap: 12.0,
+            system_gap: 13.0,
+            max_system_gap: 22.0,
             title_size: 4.0,
             // A short final system stretched across the page reads as a
             // mistake, so it keeps its natural width.

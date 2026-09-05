@@ -51,11 +51,11 @@ struct LayoutArgs {
     #[arg(long, value_enum, default_value_t = Paper::A4)]
     paper: Paper,
     /// Distance between two staff lines, in millimetres.
-    #[arg(long, default_value_t = 1.75)]
-    staff_size: f32,
+    #[arg(long)]
+    staff_size: Option<f32>,
     /// Page margin, in millimetres.
-    #[arg(long, default_value_t = 15.0)]
-    margin: f32,
+    #[arg(long)]
+    margin: Option<f32>,
     /// Stretch the final system to the full page width like the others.
     #[arg(long)]
     justify_last: bool,
@@ -99,17 +99,21 @@ fn render(args: RenderArgs) -> Result<()> {
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     let font = load_font(args.assets.as_deref())?;
 
+    let defaults = EngraveOptions::default();
     let options = EngraveOptions {
         page: args.layout.paper.size(),
-        staff_space_mm: args.layout.staff_size,
-        margins: otofu_engrave::Margins {
-            top: args.layout.margin,
-            right: args.layout.margin,
-            bottom: args.layout.margin,
-            left: args.layout.margin,
+        staff_space_mm: args.layout.staff_size.unwrap_or(defaults.staff_space_mm),
+        margins: match args.layout.margin {
+            Some(margin) => otofu_engrave::Margins {
+                top: margin,
+                right: margin,
+                bottom: margin,
+                left: margin,
+            },
+            None => defaults.margins,
         },
         justify_last_system: args.layout.justify_last,
-        ..EngraveOptions::default()
+        ..defaults
     };
 
     let layout = engrave(&score, &font, &options);
