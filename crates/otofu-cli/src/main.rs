@@ -207,10 +207,13 @@ fn format_from_extension(path: &Path) -> Result<Format> {
 
 /// The families a score is set in when the caller names none.
 ///
-/// A grotesque for the Latin and a matching sans for the Japanese: a score is
-/// read at a glance rather than at length, which is what the pairing suits.
-/// Both are optional — a document whose text is plain ASCII needs neither.
-const DEFAULT_TEXT_FONTS: [&str; 2] = ["Overused Grotesk", "Source Han Sans JP"];
+/// A serif, as a score conventionally is, and the Japanese face designed
+/// alongside it, so that a line mixing the two scripts holds together. Both
+/// are optional — a document whose text is plain ASCII needs neither.
+const DEFAULT_TEXT_FONTS: [&str; 2] = ["Source Serif 4", "Source Han Serif JP"];
+
+/// The weight a face has to be to stand for its family.
+const REGULAR_WEIGHT: u16 = 400;
 
 fn assets_dir(assets: Option<&Path>) -> Result<PathBuf> {
     match assets {
@@ -239,9 +242,16 @@ fn text_fonts(assets: &Path, wanted: &[String]) -> Vec<TextFont> {
     };
     let mut chosen = Vec::new();
     for family in wanted {
+        // Every weight and style of a family reports the same family name, so
+        // a name alone would land on whichever file happened to sort first.
+        // Until a run can ask for a weight or an italic, that is the upright
+        // face nearest regular.
         match available
             .iter()
-            .position(|font| font.family().eq_ignore_ascii_case(family))
+            .enumerate()
+            .filter(|(_, font)| font.family().eq_ignore_ascii_case(family))
+            .min_by_key(|(_, font)| (font.is_italic(), font.weight().abs_diff(REGULAR_WEIGHT)))
+            .map(|(index, _)| index)
         {
             Some(index) => chosen.push(available.remove(index)),
             // Silence for the defaults, which are only a suggestion; but a

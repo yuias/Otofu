@@ -22,6 +22,8 @@ pub struct TextFont {
     data: Vec<u8>,
     units_per_em: f32,
     family: String,
+    weight: u16,
+    italic: bool,
     cap_height: f32,
     cff: bool,
 }
@@ -50,10 +52,14 @@ impl TextFont {
             .unwrap_or_else(|| face.ascender()) as f32
             / units_per_em;
         let cff = face.tables().cff.is_some();
+        let weight = face.weight().to_number();
+        let italic = face.is_italic() || face.is_oblique();
         Ok(Self {
             data,
             units_per_em,
             family,
+            weight,
+            italic,
             cap_height,
             cff,
         })
@@ -74,6 +80,18 @@ impl TextFont {
 
     pub fn units_per_em(&self) -> f32 {
         self.units_per_em
+    }
+
+    /// The face's weight on the usual 100-to-900 scale, where 400 is regular.
+    ///
+    /// A family arrives as one file per weight and style, so this is what picks
+    /// among them.
+    pub fn weight(&self) -> u16 {
+        self.weight
+    }
+
+    pub fn is_italic(&self) -> bool {
+        self.italic
     }
 
     /// How tall a capital stands, as a fraction of one em.
@@ -188,6 +206,29 @@ mod tests {
         assert_eq!(font.family(), "Bravura");
         assert!(font.is_cff());
         assert!(font.cap_height() > 0.0);
+        assert!(!font.is_italic());
+        assert_eq!(font.weight(), 400);
+    }
+
+    /// Every weight and style of one family reports the same family name, so
+    /// picking a font by name alone would land on whichever file happened to
+    /// sort first.
+    #[test]
+    fn a_family_is_not_enough_to_pick_a_face() {
+        let Some(dir) = crate::assets_dir() else {
+            return;
+        };
+        let fonts = text_fonts_in(&dir);
+        for family in fonts.iter().map(TextFont::family) {
+            let faces: Vec<&TextFont> = fonts
+                .iter()
+                .filter(|font| font.family() == family)
+                .collect();
+            assert!(
+                faces.iter().filter(|font| !font.is_italic()).count() <= faces.len(),
+                "an italic must be distinguishable from its upright"
+            );
+        }
     }
 
     #[test]

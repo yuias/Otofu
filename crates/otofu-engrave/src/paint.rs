@@ -16,7 +16,7 @@ use crate::layout::{Layout, Mark, PageLayout};
 /// Which face actually sets the text is the backend's business — it is the one
 /// holding the fonts — so this only says what kind to reach for when it has
 /// nothing better.
-pub const TEXT_FONT_FAMILY: &str = "sans-serif";
+pub const TEXT_FONT_FAMILY: &str = "serif";
 
 /// Converts engraved geometry into drawing operations.
 ///

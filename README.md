@@ -78,10 +78,12 @@ them somewhere else. Every one is under the SIL Open Font License, and each
 licence text is downloaded alongside its font.
 
 Bravura and the SMuFL glyph registry are what the engraver needs, and nothing
-renders without them. The text fonts are optional: Overused Grotesk sets the
-Latin, Source Han Sans JP the Japanese, and a score whose text is plain ASCII
-renders without either, in one of the PDF standard fonts. `--text-font` names
-the families to try, in order, and matches them against what the asset
+renders without them. The text fonts are optional: a score whose text is plain
+ASCII renders without any of them, in one of the PDF standard fonts. By default
+Source Serif 4 sets the Latin and Source Han Serif JP the Japanese, a serif
+pairing as a score conventionally is; Overused Grotesk and Source Han Sans JP
+are fetched alongside them for a score that wants a sans instead. `--text-font`
+names the families to try, in order, and matches them against what the asset
 directory holds, so any other face can be dropped in beside them and asked for
 by name.
 
