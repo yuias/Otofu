@@ -136,7 +136,11 @@ fn mixed_score() -> Score {
     Score {
         info: ScoreInfo {
             title: Some("Mixed".into()),
-            composer: None,
+            subtitle: Some("a second line".into()),
+            composer: Some("A Composer".into()),
+            arranger: Some("An Arranger".into()),
+            lyricist: Some("A Lyricist".into()),
+            copyright: Some("© nobody".into()),
         },
         parts: vec![part(vec![first, second])],
         ..Score::default()

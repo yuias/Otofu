@@ -128,19 +128,53 @@ fn declared_parts(root: &Element) -> Vec<Part> {
 fn read_info(root: &Element) -> ScoreInfo {
     // Exporters that treat the file as a single movement often fill in
     // `movement-title` and leave the work untitled.
-    let title = root
+    let work_title = root
         .child("work")
-        .and_then(|work| work.child_text("work-title"))
-        .or_else(|| root.child_text("movement-title"))
-        .map(str::to_owned);
-    let composer = root
-        .child("identification")
-        .into_iter()
-        .flat_map(|identification| identification.children("creator"))
-        .find(|creator| creator.attribute("type") == Some("composer"))
-        .and_then(Element::text)
-        .map(str::to_owned);
-    ScoreInfo { title, composer }
+        .and_then(|work| work.child_text("work-title"));
+    let movement = root.child_text("movement-title");
+    let (title, subtitle) = match (work_title, movement) {
+        (Some(work), Some(movement)) => (Some(work), Some(movement)),
+        (work, movement) => (work.or(movement), None),
+    };
+
+    let creator = |what: &str| {
+        root.child("identification")
+            .into_iter()
+            .flat_map(|identification| identification.children("creator"))
+            .find(|creator| creator.attribute("type") == Some(what))
+            .and_then(Element::text)
+            .map(str::to_owned)
+    };
+    let mut info = ScoreInfo {
+        title: title.map(str::to_owned),
+        subtitle: subtitle.map(str::to_owned),
+        composer: creator("composer"),
+        arranger: creator("arranger"),
+        lyricist: creator("lyricist"),
+        copyright: root
+            .child("identification")
+            .and_then(|identification| identification.child_text("rights"))
+            .map(str::to_owned),
+    };
+
+    // A `<credit>` is what the exporter actually laid out on the page, so a
+    // typed one overrides what the semantic fields said. An untyped one says
+    // only where some text sat, which is not enough to know what it was.
+    for credit in root.children("credit") {
+        let Some(text) = credit.child_text("credit-words").map(str::to_owned) else {
+            continue;
+        };
+        match credit.child_text("credit-type") {
+            Some("title") => info.title = Some(text),
+            Some("subtitle") => info.subtitle = Some(text),
+            Some("composer") => info.composer = Some(text),
+            Some("arranger") => info.arranger = Some(text),
+            Some("lyricist") => info.lyricist = Some(text),
+            Some("rights") => info.copyright = Some(text),
+            _ => {}
+        }
+    }
+    info
 }
 
 fn read_part(element: &Element, part: &mut Part) -> Result<(), MusicXmlError> {

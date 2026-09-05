@@ -283,6 +283,8 @@ pub struct HeadingStyle {
     /// Cap height of the composer's name and whatever else is credited beside
     /// it.
     pub credit_size: f32,
+    /// Cap height of the rights line at the foot of the first page.
+    pub copyright_size: f32,
 }
 
 impl Default for HeadingStyle {
@@ -294,6 +296,7 @@ impl Default for HeadingStyle {
             height: 15.0,
             title_size: 4.0,
             credit_size: 2.0,
+            copyright_size: 1.4,
         }
     }
 }
@@ -518,6 +521,7 @@ fn engrave_at(
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
     let heading_height = emit_headings(score, &mut page, options, left, right, top);
+    let footer_height = emit_copyright(score, &mut page, options, left, right, bottom);
 
     // Systems are engraved at the origin first: how much room one needs depends
     // on what it contains — a high ledger line, a tuplet bracket — and not on
@@ -557,7 +561,7 @@ fn engrave_at(
     let pages = assign_pages(
         &extents,
         staff_span,
-        bottom - top - heading_height,
+        bottom - top - heading_height - footer_height,
         bottom - top,
         options,
         ink_budget,
@@ -4252,27 +4256,68 @@ fn emit_headings(
     top: f32,
 ) -> f32 {
     let style = options.heading;
-    let mut used = 0.0;
-    if let Some(title) = &score.info.title {
+    let info = &score.info;
+    let mut heading = |content: &String, x: f32, y: f32, size: f32, align: TextAlign| {
         page.marks.push(Mark::Text(TextMark {
             role: MarkRole::Heading,
-            content: title.clone(),
-            position: Point::new(0.5 * (left + right), top + style.title_size),
-            size: style.title_size,
-            align: TextAlign::Center,
+            content: content.clone(),
+            position: Point::new(x, y),
+            size,
+            align,
             style: FontStyle::REGULAR,
         }));
+    };
+
+    let mut used = 0.0;
+    if let Some(title) = &info.title {
+        heading(
+            title,
+            0.5 * (left + right),
+            top + style.title_size,
+            style.title_size,
+            TextAlign::Center,
+        );
         used += style.title_size * 1.8;
     }
-    if let Some(composer) = &score.info.composer {
-        page.marks.push(Mark::Text(TextMark {
-            role: MarkRole::Heading,
-            content: composer.clone(),
-            position: Point::new(right, top + used + style.credit_size),
-            size: style.credit_size,
-            align: TextAlign::End,
-            style: FontStyle::REGULAR,
-        }));
+    if let Some(subtitle) = &info.subtitle {
+        let size = style.title_size * 0.5;
+        heading(
+            subtitle,
+            0.5 * (left + right),
+            top + used + size,
+            size,
+            TextAlign::Center,
+        );
+        used += size * 1.8;
+    }
+    // The lyricist is credited on the left and the composer on the right, both
+    // on one line, with the arranger under the composer: that is where a reader
+    // looks for each of them.
+    let credits = info.lyricist.is_some() || info.composer.is_some();
+    if credits {
+        let baseline = top + used + style.credit_size;
+        if let Some(lyricist) = &info.lyricist {
+            heading(
+                lyricist,
+                left,
+                baseline,
+                style.credit_size,
+                TextAlign::Start,
+            );
+        }
+        if let Some(composer) = &info.composer {
+            heading(composer, right, baseline, style.credit_size, TextAlign::End);
+        }
+        used += style.credit_size * 2.0;
+    }
+    if let Some(arranger) = &info.arranger {
+        heading(
+            arranger,
+            right,
+            top + used + style.credit_size,
+            style.credit_size,
+            TextAlign::End,
+        );
         used += style.credit_size * 2.0;
     }
     // The block takes its own height rather than the height of what happens to
@@ -4282,6 +4327,34 @@ fn emit_headings(
     } else {
         0.0
     }
+}
+
+/// Writes the rights line at the foot of the first page, returning the room it
+/// takes from the bottom of the text block.
+///
+/// Set below the music rather than with the other credits, which is where a
+/// reader expects it and where it stays out of the way of the title.
+fn emit_copyright(
+    score: &Score,
+    page: &mut PageLayout,
+    options: &EngraveOptions,
+    left: f32,
+    right: f32,
+    bottom: f32,
+) -> f32 {
+    let style = options.heading;
+    let Some(copyright) = &score.info.copyright else {
+        return 0.0;
+    };
+    page.marks.push(Mark::Text(TextMark {
+        role: MarkRole::Heading,
+        content: copyright.clone(),
+        position: Point::new(0.5 * (left + right), bottom),
+        size: style.copyright_size,
+        align: TextAlign::Center,
+        style: FontStyle::REGULAR,
+    }));
+    style.copyright_size * 2.0
 }
 
 #[cfg(test)]

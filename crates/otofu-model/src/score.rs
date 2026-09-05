@@ -566,7 +566,15 @@ impl PartGroup {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScoreInfo {
     pub title: Option<String>,
+    /// A second line under the title: a movement, or what the piece is a
+    /// setting of.
+    pub subtitle: Option<String>,
     pub composer: Option<String>,
+    pub arranger: Option<String>,
+    pub lyricist: Option<String>,
+    /// The rights line, which belongs at the foot of the first page rather
+    /// than with the other credits.
+    pub copyright: Option<String>,
 }
 
 /// A complete score.
