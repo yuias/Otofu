@@ -18,11 +18,11 @@ cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 | --- | --- |
 | `otofu-model` | Score data model: parts, measures, voices, chords, durations, pitches |
 | `otofu-musicxml` | MusicXML import |
-| `otofu-font` | SMuFL font loading: metadata, glyph metrics, anchors, outlines |
+| `otofu-font` | Font loading: SMuFL metadata, glyph metrics, anchors, outlines |
 | `otofu-engrave` | Layout engine: spacing, staff placement, line and page breaking |
 | `otofu-drawlist` | Backend-agnostic drawing primitives |
 | `otofu-render-svg` | SVG output |
-| `otofu-render-pdf` | PDF output with an embedded, subsetted music font |
+| `otofu-render-pdf` | PDF output with embedded, subsetted fonts |
 | `otofu-cli` | The `otofu` command |
 
 The dependency arrow only ever points from the front end towards the model: the
@@ -72,10 +72,18 @@ is why one em of a music font is exactly four staff spaces.
 
 ## Assets
 
-Bravura and the SMuFL glyph registry are not vendored into this repository.
-`scripts/fetch-assets.sh` downloads them into `assets/`, which is ignored by git.
-Set `OTOFU_ASSETS_DIR` to keep them somewhere else. Both are distributed under
-the SIL Open Font License; the licence text is downloaded alongside the font.
+No font is vendored into this repository. `scripts/fetch-assets.sh` downloads
+them into `assets/`, which is ignored by git; set `OTOFU_ASSETS_DIR` to keep
+them somewhere else. Every one is under the SIL Open Font License, and each
+licence text is downloaded alongside its font.
+
+Bravura and the SMuFL glyph registry are what the engraver needs, and nothing
+renders without them. The text fonts are optional: Overused Grotesk sets the
+Latin, Source Han Sans JP the Japanese, and a score whose text is plain ASCII
+renders without either, in one of the PDF standard fonts. `--text-font` names
+the families to try, in order, and matches them against what the asset
+directory holds, so any other face can be dropped in beside them and asked for
+by name.
 
 ## Building
 
@@ -84,7 +92,7 @@ cargo build
 cargo test
 ```
 
-Tests that need the music font skip themselves when `assets/` is missing.
+Tests that need a font skip themselves when `assets/` is missing.
 
 Engraving is pinned by regression tests that compare a textual dump of the
 layout — every glyph, line and position — against expected files under
@@ -126,6 +134,10 @@ asks for those instead.
 
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
+
+Text is set one character at a time out of the fonts the caller supplies, each
+character in the first of them that has it. There is no shaping, so no kerning
+and no ligatures.
 
 Not yet: part names beside the first system, consolidating runs of rests, and
 lyrics. Quantising an unmetred performance capture into written note values is
