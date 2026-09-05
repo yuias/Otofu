@@ -1,0 +1,11 @@
+[package]
+name = "otofu-musicxml"
+description = "MusicXML import for Otofu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-model.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "otofu-model"
+description = "Otofu's edit-oriented score data model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+num-rational.workspace = true

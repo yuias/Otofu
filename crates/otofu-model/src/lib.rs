@@ -1,0 +1,22 @@
+//! Otofu's score data model.
+//!
+//! The model describes music the way it is *written*, not the way an
+//! interchange format serialises it: an interchange document is a stream of
+//! elements with implicit state, which is convenient to exchange and awkward to
+//! edit. Everything here is instead addressed positionally and carries only
+//! what a user could change.
+//!
+//! Layout is deliberately absent. Positions, stem lengths and line breaks are
+//! computed from this model by the engraver and cached separately, so that the
+//! same score can be laid out for different page sizes without being modified.
+
+pub mod duration;
+pub mod pitch;
+pub mod score;
+
+pub use duration::{Beats, Duration, NoteValue, TupletRatio};
+pub use pitch::{Accidental, Pitch, Step};
+pub use score::{
+    Barline, Chord, Clef, ClefShape, Event, Key, Measure, MeasureAttributes, Note, Part, Rest,
+    Score, ScoreInfo, Staff, StemDirection, TimeSignature, TimeSymbol, Voice,
+};

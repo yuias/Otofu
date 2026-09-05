@@ -1,0 +1,370 @@
+//! The score tree: parts, measures, voices and the events inside them.
+
+use crate::duration::{Beats, Duration};
+use crate::pitch::{Accidental, Pitch};
+
+/// A clef shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClefShape {
+    G,
+    F,
+    C,
+    Percussion,
+}
+
+impl ClefShape {
+    /// The diatonic step the clef names, counted from C0 upwards, when the
+    /// clef sits on its own reference line.
+    ///
+    /// A G clef names G4, an F clef F3 and a C clef C4.
+    const fn reference_position(self) -> i32 {
+        match self {
+            // G4
+            Self::G => 4 * 7 + 4,
+            // F3
+            Self::F => 3 * 7 + 3,
+            // C4, also used as a neutral reference for percussion.
+            Self::C | Self::Percussion => 4 * 7,
+        }
+    }
+
+    pub const fn glyph_name(self) -> &'static str {
+        match self {
+            Self::G => "gClef",
+            Self::F => "fClef",
+            Self::C => "cClef",
+            Self::Percussion => "unpitchedPercussionClef1",
+        }
+    }
+}
+
+/// A clef placed on a specific staff line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Clef {
+    pub shape: ClefShape,
+    /// Which staff line the clef sits on, counting the bottom line as 1.
+    pub line: u8,
+    /// Transposition in octaves shown by a small 8 or 15, e.g. -1 for a tenor
+    /// G clef.
+    pub octave_change: i8,
+}
+
+impl Clef {
+    pub const TREBLE: Self = Self {
+        shape: ClefShape::G,
+        line: 2,
+        octave_change: 0,
+    };
+    pub const BASS: Self = Self {
+        shape: ClefShape::F,
+        line: 4,
+        octave_change: 0,
+    };
+    pub const ALTO: Self = Self {
+        shape: ClefShape::C,
+        line: 3,
+        octave_change: 0,
+    };
+
+    /// The diatonic position sitting on the staff's bottom line.
+    ///
+    /// Vertical placement of every notehead is derived from this, so it is the
+    /// single point where clef semantics enter the layout.
+    pub fn bottom_line_position(&self) -> i32 {
+        // The clef's reference pitch sits on `line`; each line is two diatonic
+        // steps, and an octave shift moves everything by seven.
+        self.shape.reference_position() - 2 * (self.line as i32 - 1) + 7 * self.octave_change as i32
+    }
+}
+
+/// A key signature, expressed as a position on the circle of fifths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Key {
+    /// Positive counts sharps, negative counts flats.
+    pub fifths: i8,
+}
+
+impl Key {
+    pub const C_MAJOR: Self = Self { fifths: 0 };
+}
+
+/// How a time signature is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TimeSymbol {
+    #[default]
+    Numeric,
+    /// The C of common time.
+    Common,
+    /// The struck C of cut time.
+    Cut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimeSignature {
+    pub beats: u8,
+    pub beat_type: u8,
+    pub symbol: TimeSymbol,
+}
+
+impl TimeSignature {
+    pub const fn new(beats: u8, beat_type: u8) -> Self {
+        Self {
+            beats,
+            beat_type,
+            symbol: TimeSymbol::Numeric,
+        }
+    }
+
+    /// The length of one full measure in this metre.
+    pub fn measure_length(&self) -> Beats {
+        Beats::new(self.beats as i64, self.beat_type.max(1) as i64)
+    }
+}
+
+/// The barline drawn at the right edge of a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Barline {
+    #[default]
+    Regular,
+    Double,
+    Final,
+    None,
+}
+
+/// Which way a stem points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StemDirection {
+    /// Chosen by the engraver from the notes' staff positions.
+    #[default]
+    Automatic,
+    Up,
+    Down,
+    /// Explicitly stemless, as MusicXML's `<stem>none</stem>`.
+    None,
+}
+
+/// A single written note, always part of a [`Chord`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub pitch: Pitch,
+    /// The accidental to draw, if any. Independent of [`Pitch::alter`], which
+    /// says what the note sounds like rather than what is printed.
+    pub accidental: Option<Accidental>,
+    /// Whether a tie starts or stops here.
+    pub tie_start: bool,
+    pub tie_stop: bool,
+}
+
+impl Note {
+    pub fn new(pitch: Pitch) -> Self {
+        Self {
+            pitch,
+            accidental: None,
+            tie_start: false,
+            tie_stop: false,
+        }
+    }
+}
+
+/// One or more noteheads sharing a stem and a duration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chord {
+    pub duration: Duration,
+    /// At least one note; a single-element chord is an ordinary note.
+    pub notes: Vec<Note>,
+    pub stem: StemDirection,
+}
+
+impl Chord {
+    pub fn single(pitch: Pitch, duration: Duration) -> Self {
+        Self {
+            duration,
+            notes: vec![Note::new(pitch)],
+            stem: StemDirection::Automatic,
+        }
+    }
+}
+
+/// A silence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rest {
+    pub duration: Duration,
+    /// A rest that fills the whole measure regardless of the metre, drawn
+    /// centred as a whole rest.
+    pub full_measure: bool,
+}
+
+impl Rest {
+    pub fn new(duration: Duration) -> Self {
+        Self {
+            duration,
+            full_measure: false,
+        }
+    }
+}
+
+/// Something occupying musical time in a voice.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Chord(Chord),
+    Rest(Rest),
+}
+
+impl Event {
+    pub fn duration(&self) -> Duration {
+        match self {
+            Self::Chord(chord) => chord.duration,
+            Self::Rest(rest) => rest.duration,
+        }
+    }
+
+    pub fn whole_notes(&self) -> Beats {
+        self.duration().whole_notes()
+    }
+}
+
+/// A monophonic stream of events within a measure.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Voice {
+    /// Voice number as written in the source, used to keep stem directions and
+    /// vertical offsets stable across measures.
+    pub number: u8,
+    /// Events in performance order; the model does not store absolute onsets
+    /// because every edit would have to renumber them.
+    pub events: Vec<Event>,
+}
+
+impl Voice {
+    pub fn new(number: u8) -> Self {
+        Self {
+            number,
+            events: Vec::new(),
+        }
+    }
+
+    /// Total written length of the voice.
+    pub fn length(&self) -> Beats {
+        self.events.iter().map(Event::whole_notes).sum()
+    }
+}
+
+/// Attributes that take effect at the start of a measure.
+///
+/// Each is `None` when the measure inherits the previous one's value, which is
+/// also what decides whether the engraver reprints the symbol.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MeasureAttributes {
+    pub clef: Option<Clef>,
+    pub key: Option<Key>,
+    pub time: Option<TimeSignature>,
+}
+
+/// One measure of one staff.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Measure {
+    /// The number printed above the measure; not necessarily its index.
+    pub number: u32,
+    pub attributes: MeasureAttributes,
+    pub voices: Vec<Voice>,
+    pub right_barline: Barline,
+}
+
+impl Measure {
+    pub fn new(number: u32) -> Self {
+        Self {
+            number,
+            ..Self::default()
+        }
+    }
+
+    /// The longest voice, which is what the measure's width must accommodate.
+    pub fn length(&self) -> Beats {
+        self.voices
+            .iter()
+            .map(Voice::length)
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+/// A staff belonging to a part, holding that part's measures.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Staff {
+    pub measures: Vec<Measure>,
+}
+
+/// One instrument or performer's music.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Part {
+    /// Identifier from the source file, kept so that later passes can refer
+    /// back to it.
+    pub id: String,
+    pub name: Option<String>,
+    pub abbreviation: Option<String>,
+    /// One entry per staff; a piano part has two.
+    pub staves: Vec<Staff>,
+}
+
+impl Part {
+    pub fn measure_count(&self) -> usize {
+        self.staves
+            .iter()
+            .map(|staff| staff.measures.len())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// Titling shown above the first system.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScoreInfo {
+    pub title: Option<String>,
+    pub composer: Option<String>,
+}
+
+/// A complete score.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Score {
+    pub info: ScoreInfo,
+    pub parts: Vec<Part>,
+}
+
+impl Score {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The largest measure count across parts, which is how many measures the
+    /// score as a whole has.
+    pub fn measure_count(&self) -> usize {
+        self.parts
+            .iter()
+            .map(Part::measure_count)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pitch::Step;
+
+    #[test]
+    fn treble_clef_puts_e4_on_the_bottom_line() {
+        let bottom = Clef::TREBLE.bottom_line_position();
+        assert_eq!(bottom, Pitch::new(Step::E, 0, 4).diatonic_position());
+    }
+
+    #[test]
+    fn bass_clef_puts_g2_on_the_bottom_line() {
+        let bottom = Clef::BASS.bottom_line_position();
+        assert_eq!(bottom, Pitch::new(Step::G, 0, 2).diatonic_position());
+    }
+
+    #[test]
+    fn alto_clef_puts_f3_on_the_bottom_line() {
+        let bottom = Clef::ALTO.bottom_line_position();
+        assert_eq!(bottom, Pitch::new(Step::F, 0, 3).diatonic_position());
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "otofu-engrave"
+description = "Otofu's engraving engine: turns a score into positioned page geometry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-drawlist.workspace = true
+otofu-font.workspace = true
+otofu-model.workspace = true
+
+[dev-dependencies]
+otofu-drawlist.workspace = true

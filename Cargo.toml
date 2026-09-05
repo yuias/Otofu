@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[workspace.dependencies]
+otofu-model = { path = "crates/otofu-model" }
+otofu-musicxml = { path = "crates/otofu-musicxml" }
+otofu-font = { path = "crates/otofu-font" }
+otofu-engrave = { path = "crates/otofu-engrave" }
+otofu-drawlist = { path = "crates/otofu-drawlist" }
+otofu-render-svg = { path = "crates/otofu-render-svg" }
+otofu-render-pdf = { path = "crates/otofu-render-pdf" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+num-rational = { version = "0.4", default-features = false, features = ["std"] }
+pdf-writer = "0.13"
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subsetter = "0.2"
+thiserror = "2"
+ttf-parser = "0.25"

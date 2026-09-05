@@ -1,0 +1,586 @@
+//! Interpretation of a MusicXML element tree as a score.
+
+use otofu_model::{
+    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, Event, Key, Measure,
+    MeasureAttributes, Note, NoteValue, Part, Pitch, Rest, Score, ScoreInfo, Staff, StemDirection,
+    Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+};
+
+use crate::error::MusicXmlError;
+use crate::tree::Element;
+
+/// Builds a score from the root element of a MusicXML document.
+pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
+    match root.name.as_str() {
+        "score-partwise" => {}
+        "score-timewise" => return Err(MusicXmlError::TimewiseNotSupported),
+        other => return Err(MusicXmlError::UnexpectedRoot(other.to_owned())),
+    }
+
+    let mut parts = declared_parts(root);
+    for element in root.children("part") {
+        let id = element.attribute("id").unwrap_or_default();
+        let index = match parts.iter().position(|part| part.id == id) {
+            Some(index) => index,
+            // A `<part>` without a matching `<score-part>` still carries music,
+            // so it is kept rather than dropped.
+            None => {
+                parts.push(Part {
+                    id: id.to_owned(),
+                    ..Part::default()
+                });
+                parts.len() - 1
+            }
+        };
+        read_part(element, &mut parts[index])?;
+    }
+
+    Ok(Score {
+        info: read_info(root),
+        parts,
+    })
+}
+
+/// The parts named by `part-list`, in the order the score presents them.
+fn declared_parts(root: &Element) -> Vec<Part> {
+    let Some(list) = root.child("part-list") else {
+        return Vec::new();
+    };
+    list.children("score-part")
+        .map(|element| Part {
+            id: element.attribute("id").unwrap_or_default().to_owned(),
+            name: element.child_text("part-name").map(str::to_owned),
+            abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
+            staves: Vec::new(),
+        })
+        .collect()
+}
+
+fn read_info(root: &Element) -> ScoreInfo {
+    // Exporters that treat the file as a single movement often fill in
+    // `movement-title` and leave the work untitled.
+    let title = root
+        .child("work")
+        .and_then(|work| work.child_text("work-title"))
+        .or_else(|| root.child_text("movement-title"))
+        .map(str::to_owned);
+    let composer = root
+        .child("identification")
+        .into_iter()
+        .flat_map(|identification| identification.children("creator"))
+        .find(|creator| creator.attribute("type") == Some("composer"))
+        .and_then(Element::text)
+        .map(str::to_owned);
+    ScoreInfo { title, composer }
+}
+
+fn read_part(element: &Element, part: &mut Part) -> Result<(), MusicXmlError> {
+    let mut reader = PartReader::new(&part.id);
+    for measure in element.children("measure") {
+        reader.read_measure(measure)?;
+    }
+    part.staves = reader.staves;
+    Ok(())
+}
+
+/// The per-part state that MusicXML carries implicitly from measure to measure.
+struct PartReader<'a> {
+    id: &'a str,
+    /// Ticks per quarter note, which a part may redefine at any measure.
+    divisions: Option<i64>,
+    staff_count: usize,
+    staves: Vec<Staff>,
+    /// Numbers of the measures already emitted, used to back-fill a staff that
+    /// only appears part way through the part.
+    numbers: Vec<u32>,
+    counter: u32,
+}
+
+impl<'a> PartReader<'a> {
+    fn new(id: &'a str) -> Self {
+        Self {
+            id,
+            divisions: None,
+            staff_count: 1,
+            staves: Vec::new(),
+            numbers: Vec::new(),
+            counter: 0,
+        }
+    }
+
+    fn read_measure(&mut self, element: &Element) -> Result<(), MusicXmlError> {
+        let number = self.next_number(element.attribute("number"));
+        let mut measures = Vec::new();
+        ensure_staves(&mut measures, self.staff_count);
+
+        for child in &element.children {
+            match child.name.as_str() {
+                "attributes" => self.read_attributes(child, &mut measures)?,
+                "note" => self.read_note(child, &mut measures)?,
+                // The position these move is not reconstructed; reading the
+                // duration still validates it against the current divisions.
+                "backup" | "forward" => {
+                    self.read_ticks(child)?;
+                }
+                "barline" => read_barline(child, &mut measures),
+                _ => {}
+            }
+        }
+
+        self.push_measure(number, measures);
+        Ok(())
+    }
+
+    /// The number to print above the measure.
+    ///
+    /// MusicXML allows non-numeric numbers such as `X1` for inserted measures,
+    /// in which case a running counter continues from the previous measure.
+    fn next_number(&mut self, attribute: Option<&str>) -> u32 {
+        self.counter = attribute
+            .and_then(|text| text.parse::<u32>().ok())
+            .unwrap_or(self.counter + 1);
+        self.counter
+    }
+
+    fn read_attributes(
+        &mut self,
+        element: &Element,
+        measures: &mut Vec<StaffMeasure>,
+    ) -> Result<(), MusicXmlError> {
+        if let Some(text) = element.child_text("divisions") {
+            let divisions = parse_number(text, "divisions")?;
+            if divisions <= 0 {
+                return Err(invalid_value("divisions", text));
+            }
+            self.divisions = Some(divisions);
+        }
+        if let Some(count) = element
+            .child_text("staves")
+            .and_then(|text| text.parse::<usize>().ok())
+        {
+            self.staff_count = self.staff_count.max(count.max(1));
+        }
+        ensure_staves(measures, self.staff_count);
+
+        if let Some(key) = read_key(element) {
+            for measure in measures.iter_mut() {
+                measure.attributes.key = Some(key);
+            }
+        }
+        if let Some(time) = read_time(element) {
+            for measure in measures.iter_mut() {
+                measure.attributes.time = Some(time);
+            }
+        }
+        for declaration in element.children("clef") {
+            let staff = staff_index(declaration.attribute("number"));
+            ensure_staves(measures, staff + 1);
+            if let Some(clef) = read_clef(declaration) {
+                measures[staff].attributes.clef = Some(clef);
+            }
+        }
+        Ok(())
+    }
+
+    fn read_note(
+        &mut self,
+        element: &Element,
+        measures: &mut Vec<StaffMeasure>,
+    ) -> Result<(), MusicXmlError> {
+        // A grace note has no written length, so it cannot take a place in a
+        // voice whose events are addressed by duration alone.
+        if element.child("grace").is_some() {
+            return Ok(());
+        }
+
+        let staff = staff_index(element.child_text("staff"));
+        ensure_staves(measures, staff + 1);
+        let voice = voice_number(element.child_text("voice"));
+        let ticks = self.read_ticks(element)?;
+        let rest = element.child("rest");
+        let pitched = match rest {
+            Some(_) => None,
+            None => read_pitched_note(element),
+        };
+
+        // A chord note continues the event before it instead of starting one.
+        let chord_note = pitched
+            .as_ref()
+            .filter(|_| element.child("chord").is_some());
+        if let Some(note) = chord_note {
+            let target = measures[staff].voice_mut(voice);
+            if let Some(Event::Chord(chord)) = target.events.last_mut() {
+                chord.notes.push(note.clone());
+                return Ok(());
+            }
+            // A `<chord/>` with nothing in front of it starts a new event.
+        }
+
+        let duration = self.read_duration(element, ticks)?;
+        let event = match rest {
+            Some(rest) => Event::Rest(Rest {
+                duration,
+                full_measure: rest.attribute("measure") == Some("yes"),
+            }),
+            // A note that is neither a rest nor pitched is unpitched
+            // percussion, which the model does not describe yet.
+            None => match pitched {
+                Some(note) => Event::Chord(Chord {
+                    duration,
+                    notes: vec![note],
+                    stem: read_stem(element),
+                }),
+                None => return Ok(()),
+            },
+        };
+        measures[staff].voice_mut(voice).events.push(event);
+        Ok(())
+    }
+
+    /// The written duration of a note or rest.
+    ///
+    /// `<type>` is authoritative when present; otherwise the value is recovered
+    /// from the sounding length, with the dots and any tuplet divided back out.
+    fn read_duration(
+        &self,
+        element: &Element,
+        ticks: Option<Beats>,
+    ) -> Result<Duration, MusicXmlError> {
+        let dots = element.children("dot").count().min(usize::from(u8::MAX)) as u8;
+        let tuplet = read_tuplet(element);
+        let value = element
+            .child_text("type")
+            .and_then(NoteValue::parse)
+            .or_else(|| {
+                ticks.and_then(|sounding| {
+                    NoteValue::closest_at_most(undotted(sounding, dots, tuplet))
+                })
+            })
+            .ok_or_else(|| MusicXmlError::NoteWithoutDuration {
+                part: self.id.to_owned(),
+            })?;
+        Ok(Duration {
+            value,
+            dots,
+            tuplet,
+        })
+    }
+
+    /// Reads a `<duration>` child and converts it with the current divisions.
+    fn read_ticks(&self, element: &Element) -> Result<Option<Beats>, MusicXmlError> {
+        let Some(text) = element.child_text("duration") else {
+            return Ok(None);
+        };
+        let ticks = parse_number(text, "duration")?;
+        let divisions = self
+            .divisions
+            .ok_or_else(|| MusicXmlError::MissingDivisions {
+                part: self.id.to_owned(),
+            })?;
+        ticks_to_whole_notes(ticks, divisions)
+            .map(Some)
+            .ok_or_else(|| invalid_value("divisions", &divisions.to_string()))
+    }
+
+    fn push_measure(&mut self, number: u32, mut measures: Vec<StaffMeasure>) {
+        let count = self.staff_count.max(measures.len()).max(1);
+        self.staff_count = count;
+        self.grow_staves(count);
+        measures.resize_with(count, StaffMeasure::default);
+        for (staff, measure) in self.staves.iter_mut().zip(measures) {
+            staff.measures.push(measure.into_measure(number));
+        }
+        self.numbers.push(number);
+    }
+
+    fn grow_staves(&mut self, count: usize) {
+        while self.staves.len() < count {
+            let measures = self
+                .numbers
+                .iter()
+                .map(|&number| Measure::new(number))
+                .collect();
+            self.staves.push(Staff { measures });
+        }
+    }
+}
+
+/// One staff's share of a measure while it is being filled.
+#[derive(Default)]
+struct StaffMeasure {
+    attributes: MeasureAttributes,
+    voices: Vec<Voice>,
+    right_barline: Barline,
+}
+
+impl StaffMeasure {
+    /// The voice with this number, appended in first-appearance order.
+    fn voice_mut(&mut self, number: u8) -> &mut Voice {
+        let index = match self.voices.iter().position(|voice| voice.number == number) {
+            Some(index) => index,
+            None => {
+                self.voices.push(Voice::new(number));
+                self.voices.len() - 1
+            }
+        };
+        &mut self.voices[index]
+    }
+
+    fn into_measure(self, number: u32) -> Measure {
+        Measure {
+            number,
+            attributes: self.attributes,
+            voices: self.voices,
+            right_barline: self.right_barline,
+        }
+    }
+}
+
+fn ensure_staves(measures: &mut Vec<StaffMeasure>, count: usize) {
+    if measures.len() < count {
+        measures.resize_with(count, StaffMeasure::default);
+    }
+}
+
+/// Converts a MusicXML tick count into whole notes.
+///
+/// `divisions` counts ticks per quarter note, so a whole note is four of them.
+fn ticks_to_whole_notes(ticks: i64, divisions: i64) -> Option<Beats> {
+    if divisions <= 0 {
+        return None;
+    }
+    Some(Beats::new(ticks, divisions * 4))
+}
+
+/// Strips the dots and the tuplet factor from a sounding length, leaving the
+/// plain note value that `<type>` would have named.
+fn undotted(sounding: Beats, dots: u8, tuplet: Option<TupletRatio>) -> Beats {
+    let dots = u32::from(dots.min(8));
+    let mut base = sounding / Beats::new((1i64 << (dots + 1)) - 1, 1i64 << dots);
+    if let Some(tuplet) = tuplet {
+        base *= Beats::new(
+            i64::from(tuplet.actual.max(1)),
+            i64::from(tuplet.normal.max(1)),
+        );
+    }
+    base
+}
+
+fn read_key(attributes: &Element) -> Option<Key> {
+    // A non-traditional key has no `<fifths>` and no place on the circle of
+    // fifths, so the previous key signature is left standing.
+    let fifths = attributes
+        .child("key")?
+        .child_text("fifths")?
+        .parse::<i8>()
+        .ok()?;
+    Some(Key { fifths })
+}
+
+fn read_time(attributes: &Element) -> Option<TimeSignature> {
+    let time = attributes.child("time")?;
+    // Additive metres such as `3+2`, and `senza-misura`, have no single pair of
+    // numbers; they are skipped rather than approximated.
+    let beats = time.child_text("beats")?.parse::<u8>().ok()?;
+    let beat_type = time.child_text("beat-type")?.parse::<u8>().ok()?;
+    let symbol = match time.attribute("symbol") {
+        Some("common") => TimeSymbol::Common,
+        Some("cut") => TimeSymbol::Cut,
+        _ => TimeSymbol::Numeric,
+    };
+    Some(TimeSignature {
+        beats,
+        beat_type,
+        symbol,
+    })
+}
+
+fn read_clef(element: &Element) -> Option<Clef> {
+    let shape = match element.child_text("sign")? {
+        "G" => ClefShape::G,
+        "F" => ClefShape::F,
+        "C" => ClefShape::C,
+        "percussion" => ClefShape::Percussion,
+        // TAB, jianpu and `none` describe staves this model cannot draw.
+        _ => return None,
+    };
+    let default_line = match shape {
+        ClefShape::G => 2,
+        ClefShape::F => 4,
+        ClefShape::C | ClefShape::Percussion => 3,
+    };
+    let line = element
+        .child_text("line")
+        .and_then(|text| text.parse::<u8>().ok())
+        .unwrap_or(default_line);
+    let octave_change = element
+        .child_text("clef-octave-change")
+        .and_then(|text| text.parse::<i8>().ok())
+        .unwrap_or(0);
+    Some(Clef {
+        shape,
+        line,
+        octave_change,
+    })
+}
+
+fn read_pitched_note(element: &Element) -> Option<Note> {
+    let pitch = element.child("pitch")?;
+    let step = Step::parse(pitch.child_text("step")?)?;
+    // `<alter>` is a decimal so that microtones can be spelled; the model
+    // counts whole semitones, so anything finer rounds.
+    let alter = pitch
+        .child_text("alter")
+        .and_then(|text| text.parse::<f64>().ok())
+        .map_or(0, |alter| alter.round() as i8);
+    let octave = pitch
+        .child_text("octave")
+        .and_then(|text| text.parse::<i8>().ok())
+        .unwrap_or(4);
+    let (tie_start, tie_stop) = read_ties(element);
+    Some(Note {
+        pitch: Pitch::new(step, alter, octave),
+        accidental: read_accidental(element),
+        tie_start,
+        tie_stop,
+    })
+}
+
+/// A tie is spelled twice in MusicXML: `<tie>` for playback and `<tied>` inside
+/// `<notations>` for what is drawn. Either one is enough to mark the note.
+fn read_ties(element: &Element) -> (bool, bool) {
+    let mut start = false;
+    let mut stop = false;
+    let tied = element
+        .children("notations")
+        .flat_map(|notations| notations.children("tied"));
+    for tie in element.children("tie").chain(tied) {
+        match tie.attribute("type") {
+            Some("start") => start = true,
+            Some("stop") => stop = true,
+            // A note in the middle of a tie chain both ends and starts one.
+            Some("continue") => {
+                start = true;
+                stop = true;
+            }
+            _ => {}
+        }
+    }
+    (start, stop)
+}
+
+fn read_accidental(element: &Element) -> Option<Accidental> {
+    Some(match element.child_text("accidental")? {
+        "flat-flat" | "double-flat" => Accidental::DoubleFlat,
+        "flat" => Accidental::Flat,
+        "natural" => Accidental::Natural,
+        "sharp" => Accidental::Sharp,
+        "sharp-sharp" | "double-sharp" => Accidental::DoubleSharp,
+        // Quarter-tone and editorial accidentals have no glyph in the model.
+        _ => return None,
+    })
+}
+
+fn read_stem(element: &Element) -> StemDirection {
+    match element.child_text("stem") {
+        Some("up") => StemDirection::Up,
+        Some("down") => StemDirection::Down,
+        Some("none") => StemDirection::None,
+        _ => StemDirection::Automatic,
+    }
+}
+
+fn read_tuplet(element: &Element) -> Option<TupletRatio> {
+    let modification = element.child("time-modification")?;
+    let actual = modification
+        .child_text("actual-notes")?
+        .parse::<u16>()
+        .ok()?;
+    let normal = modification
+        .child_text("normal-notes")?
+        .parse::<u16>()
+        .ok()?;
+    if actual == 0 || normal == 0 {
+        return None;
+    }
+    Some(TupletRatio::new(actual, normal))
+}
+
+fn read_barline(element: &Element, measures: &mut [StaffMeasure]) {
+    // A left barline describes the start of a repeat, which the model does not
+    // carry yet.
+    if element
+        .attribute("location")
+        .is_some_and(|location| location != "right")
+    {
+        return;
+    }
+    let style = match element.child_text("bar-style") {
+        Some("light-light") => Barline::Double,
+        Some("light-heavy") => Barline::Final,
+        Some("none") => Barline::None,
+        _ => return,
+    };
+    for measure in measures.iter_mut() {
+        measure.right_barline = style;
+    }
+}
+
+/// Turns a one-based staff number into an index, defaulting to the first staff.
+fn staff_index(text: Option<&str>) -> usize {
+    text.and_then(|text| text.parse::<usize>().ok())
+        .filter(|&number| number > 0)
+        .map_or(0, |number| number - 1)
+}
+
+fn voice_number(text: Option<&str>) -> u8 {
+    text.and_then(|text| text.parse::<u8>().ok())
+        .filter(|&number| number > 0)
+        .unwrap_or(1)
+}
+
+fn parse_number(text: &str, element: &str) -> Result<i64, MusicXmlError> {
+    text.parse::<i64>()
+        .map_err(|_| invalid_value(element, text))
+}
+
+fn invalid_value(element: &str, value: &str) -> MusicXmlError {
+    MusicXmlError::InvalidValue {
+        element: element.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quarter_note_is_one_division() {
+        assert_eq!(ticks_to_whole_notes(1, 1), Some(Beats::new(1, 4)));
+        assert_eq!(ticks_to_whole_notes(4, 1), Some(Beats::new(1, 1)));
+    }
+
+    #[test]
+    fn finer_divisions_describe_the_same_lengths() {
+        assert_eq!(ticks_to_whole_notes(480, 480), Some(Beats::new(1, 4)));
+        assert_eq!(ticks_to_whole_notes(720, 480), Some(Beats::new(3, 8)));
+        assert_eq!(ticks_to_whole_notes(160, 480), Some(Beats::new(1, 12)));
+    }
+
+    #[test]
+    fn non_positive_divisions_have_no_conversion() {
+        assert_eq!(ticks_to_whole_notes(4, 0), None);
+        assert_eq!(ticks_to_whole_notes(4, -2), None);
+    }
+
+    #[test]
+    fn undotting_recovers_the_written_value() {
+        assert_eq!(undotted(Beats::new(3, 4), 1, None), Beats::new(1, 2));
+        let triplet = TupletRatio::new(3, 2);
+        assert_eq!(
+            undotted(Beats::new(1, 12), 0, Some(triplet)),
+            Beats::new(1, 8)
+        );
+    }
+}

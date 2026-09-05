@@ -1,0 +1,13 @@
+[package]
+name = "otofu-font"
+description = "SMuFL font loading: glyph metrics, metadata and outlines in staff-space units"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-drawlist.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ttf-parser.workspace = true

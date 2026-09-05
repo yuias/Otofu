@@ -1,0 +1,243 @@
+//! Import tests over hand-written MusicXML fixtures.
+
+use std::path::Path;
+
+use otofu_model::{
+    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, Event, NoteValue, Rest, Score,
+    StemDirection, Step, TimeSymbol,
+};
+use otofu_musicxml::{MusicXmlError, parse_score};
+
+fn parse(xml: &str) -> Score {
+    parse_score(xml).expect("the fixture should be readable")
+}
+
+fn chord(event: &Event) -> &Chord {
+    match event {
+        Event::Chord(chord) => chord,
+        other => panic!("expected a chord, found {other:?}"),
+    }
+}
+
+fn rest(event: &Event) -> &Rest {
+    match event {
+        Event::Rest(rest) => rest,
+        other => panic!("expected a rest, found {other:?}"),
+    }
+}
+
+#[test]
+fn reads_a_single_staff_single_voice_measure() {
+    let score = parse(include_str!("fixtures/single_voice.musicxml"));
+
+    assert_eq!(score.info.title.as_deref(), Some("Study & Prelude"));
+    assert_eq!(score.info.composer.as_deref(), Some("A Composer"));
+
+    let part = &score.parts[0];
+    assert_eq!(part.id, "P1");
+    assert_eq!(part.name.as_deref(), Some("Flute"));
+    assert_eq!(part.abbreviation.as_deref(), Some("Fl."));
+    assert_eq!(part.staves.len(), 1);
+
+    let measure = &part.staves[0].measures[0];
+    assert_eq!(measure.number, 1);
+    assert_eq!(measure.attributes.clef, Some(Clef::TREBLE));
+    assert_eq!(measure.attributes.key.expect("a key signature").fifths, 2);
+    let time = measure.attributes.time.expect("a time signature");
+    assert_eq!(
+        (time.beats, time.beat_type, time.symbol),
+        (4, 4, TimeSymbol::Common)
+    );
+    assert_eq!(measure.right_barline, Barline::Final);
+    assert_eq!(measure.length(), Beats::new(1, 1));
+
+    assert_eq!(measure.voices.len(), 1);
+    let voice = &measure.voices[0];
+    assert_eq!(voice.number, 1);
+    assert_eq!(voice.events.len(), 3);
+
+    let first = chord(&voice.events[0]);
+    assert_eq!(first.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(first.notes.len(), 1);
+    assert_eq!(first.notes[0].pitch.step, Step::C);
+    assert_eq!(first.notes[0].pitch.octave, 4);
+
+    let second = chord(&voice.events[1]);
+    assert!(second.notes[0].tie_start);
+    assert!(!second.notes[0].tie_stop);
+
+    let third = chord(&voice.events[2]);
+    assert_eq!(third.duration, Duration::new(NoteValue::Half));
+    assert_eq!(third.stem, StemDirection::Up);
+}
+
+#[test]
+fn reads_a_score_from_a_file() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/single_voice.musicxml");
+    let score = otofu_musicxml::read_file(&path).expect("the fixture should be readable");
+    assert_eq!(score.measure_count(), 1);
+    assert_eq!(score.info.composer.as_deref(), Some("A Composer"));
+}
+
+#[test]
+fn reads_dots_rests_and_accidentals() {
+    let score = parse(include_str!("fixtures/dots_rests_accidentals.musicxml"));
+    assert_eq!(
+        score.info.title.as_deref(),
+        Some("Dots, Rests and Accidentals")
+    );
+
+    let measures = &score.parts[0].staves[0].measures;
+    let first = &measures[0];
+    assert_eq!(first.right_barline, Barline::Double);
+    assert_eq!(first.length(), Beats::new(3, 4));
+
+    let events = &first.voices[0].events;
+    // The grace note carries no duration and is dropped.
+    assert_eq!(events.len(), 3);
+
+    let dotted = chord(&events[0]);
+    assert_eq!(dotted.duration, Duration::dotted(NoteValue::Quarter, 1));
+    assert_eq!(dotted.notes[0].accidental, Some(Accidental::Sharp));
+    assert_eq!(dotted.notes[0].pitch.alter, 1);
+    assert_eq!(dotted.notes[0].pitch.step, Step::F);
+
+    let eighth_rest = rest(&events[1]);
+    assert_eq!(eighth_rest.duration, Duration::new(NoteValue::Eighth));
+    assert!(!eighth_rest.full_measure);
+
+    // The last note has no <type>, so its value comes from the tick count.
+    let derived = chord(&events[2]);
+    assert_eq!(derived.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(derived.notes[0].accidental, Some(Accidental::Flat));
+
+    // A non-numeric measure number falls back to the running counter.
+    let second = &measures[1];
+    assert_eq!(second.number, 2);
+    let full_measure = rest(&second.voices[0].events[0]);
+    assert!(full_measure.full_measure);
+    assert_eq!(full_measure.duration.value, NoteValue::Half);
+}
+
+#[test]
+fn merges_chord_notes_into_one_event() {
+    let score = parse(include_str!("fixtures/chord.musicxml"));
+    let measure = &score.parts[0].staves[0].measures[0];
+    assert_eq!(
+        measure.attributes.clef,
+        Some(Clef {
+            shape: ClefShape::G,
+            line: 2,
+            octave_change: -1
+        })
+    );
+
+    let events = &measure.voices[0].events;
+    assert_eq!(events.len(), 2);
+
+    let triad = chord(&events[0]);
+    assert_eq!(triad.stem, StemDirection::Down);
+    let steps: Vec<Step> = triad.notes.iter().map(|note| note.pitch.step).collect();
+    assert_eq!(steps, vec![Step::C, Step::E, Step::G]);
+
+    assert_eq!(chord(&events[1]).notes.len(), 1);
+    assert_eq!(measure.length(), Beats::new(1, 1));
+}
+
+#[test]
+fn splits_a_two_staff_part_into_voices() {
+    let score = parse(include_str!("fixtures/piano_two_staves.musicxml"));
+    let part = &score.parts[0];
+    assert_eq!(part.staves.len(), 2);
+
+    let upper = &part.staves[0].measures[0];
+    let lower = &part.staves[1].measures[0];
+    assert_eq!(upper.attributes.clef, Some(Clef::TREBLE));
+    assert_eq!(lower.attributes.clef, Some(Clef::BASS));
+    // Key and time apply to the whole part, clefs to one staff each.
+    assert_eq!(upper.attributes.key, lower.attributes.key);
+    assert_eq!(upper.attributes.key.expect("a key signature").fifths, -1);
+    assert_eq!(upper.attributes.time, lower.attributes.time);
+
+    let numbers: Vec<u8> = upper.voices.iter().map(|voice| voice.number).collect();
+    assert_eq!(numbers, vec![1, 2]);
+    assert_eq!(upper.voices[0].events.len(), 2);
+    assert_eq!(upper.voices[1].events.len(), 1);
+    assert_eq!(
+        chord(&upper.voices[1].events[0]).duration,
+        Duration::new(NoteValue::Whole)
+    );
+    assert_eq!(upper.length(), Beats::new(1, 1));
+
+    let numbers: Vec<u8> = lower.voices.iter().map(|voice| voice.number).collect();
+    assert_eq!(numbers, vec![5]);
+    assert_eq!(lower.voices[0].events.len(), 2);
+    rest(&lower.voices[0].events[0]);
+    assert_eq!(chord(&lower.voices[0].events[1]).notes[0].pitch.alter, -1);
+}
+
+#[test]
+fn reads_a_triplet_from_a_time_modification() {
+    let score = parse(include_str!("fixtures/triplet.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+
+    let voice = &measures[0].voices[0];
+    assert_eq!(voice.events.len(), 3);
+    for event in &voice.events {
+        let duration = chord(event).duration;
+        assert_eq!(duration.value, NoteValue::Eighth);
+        let tuplet = duration.tuplet.expect("a tuplet ratio");
+        assert_eq!((tuplet.actual, tuplet.normal), (3, 2));
+        assert_eq!(duration.whole_notes(), Beats::new(1, 12));
+    }
+    assert_eq!(voice.length(), Beats::new(1, 4));
+
+    // The first note of the second measure has no <type>, so the tuplet has to
+    // be divided out of its tick count to recover the written value.
+    let voice = &measures[1].voices[0];
+    assert_eq!(chord(&voice.events[0]).duration.value, NoteValue::Eighth);
+    assert_eq!(chord(&voice.events[1]).duration.value, NoteValue::Quarter);
+    assert_eq!(voice.length(), Beats::new(1, 4));
+}
+
+#[test]
+fn rejects_a_timewise_score() {
+    let error = parse_score(include_str!("fixtures/timewise.musicxml"))
+        .expect_err("score-timewise is not supported");
+    assert!(matches!(error, MusicXmlError::TimewiseNotSupported));
+    assert!(error.to_string().contains("score-partwise"));
+}
+
+#[test]
+fn rejects_malformed_xml() {
+    let error = parse_score("<score-partwise><part-list></score-partwise>")
+        .expect_err("mismatched end tags are not recoverable");
+    assert!(matches!(error, MusicXmlError::Xml(_)));
+}
+
+#[test]
+fn rejects_an_unknown_root_element() {
+    let error = parse_score("<opus><opus-link/></opus>").expect_err("an opus is not a score");
+    assert!(matches!(error, MusicXmlError::UnexpectedRoot(name) if name == "opus"));
+}
+
+#[test]
+fn rejects_a_duration_without_divisions() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <note><rest/><duration>4</duration></note></measure></part></score-partwise>";
+    let error = parse_score(xml).expect_err("a tick count without divisions means nothing");
+    assert!(matches!(error, MusicXmlError::MissingDivisions { .. }));
+}
+
+#[test]
+fn rejects_a_truncated_document() {
+    let error = parse_score("<score-partwise><part-list>")
+        .expect_err("the document ends before the part list closes");
+    assert!(matches!(error, MusicXmlError::UnexpectedEof { element } if element == "part-list"));
+}
+
+#[test]
+fn rejects_an_empty_document() {
+    let error = parse_score("<?xml version=\"1.0\"?>").expect_err("there is no score here");
+    assert!(matches!(error, MusicXmlError::EmptyDocument));
+}

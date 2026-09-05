@@ -1,0 +1,331 @@
+//! Loading and querying SMuFL music fonts.
+//!
+//! A [`SmuflFont`] pairs the font binary with its SMuFL metadata file and the
+//! glyph name registry, and exposes everything the engraver needs in staff
+//! spaces: recommended thicknesses, glyph bounding boxes, attachment anchors
+//! and outlines.
+//!
+//! # Units and orientation
+//!
+//! Metrics taken from the metadata file ([`GlyphBBox`], [`SmuflFont::anchor`],
+//! [`EngravingDefaults`]) keep the SMuFL convention: staff spaces with `y`
+//! pointing **up**. Outlines from [`SmuflFont::outline`] are converted to
+//! Otofu's drawing convention instead — staff spaces with `y` pointing
+//! **down** — because their only consumer is a render backend.
+
+pub mod glyphnames;
+pub mod metadata;
+
+use std::path::{Path as FsPath, PathBuf};
+
+use otofu_drawlist::{Path, Point};
+use ttf_parser::{Face, GlyphId, OutlineBuilder};
+
+pub use glyphnames::GlyphNames;
+pub use metadata::{EngravingDefaults, FontMetadata, GlyphBBox};
+
+/// How many staff spaces one em of a SMuFL font spans.
+///
+/// The specification fixes this at the height of a five-line staff, which is
+/// what makes a font size of `4 * staff_space` render glyphs at their design
+/// size.
+pub const STAFF_SPACES_PER_EM: f32 = 4.0;
+
+/// Environment variable that overrides where [`assets_dir`] looks for fonts.
+pub const ASSETS_DIR_ENV: &str = "OTOFU_ASSETS_DIR";
+
+#[derive(Debug, thiserror::Error)]
+pub enum FontError {
+    #[error("failed to read {}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse the font file")]
+    Face(#[from] ttf_parser::FaceParsingError),
+    #[error("failed to parse {what}")]
+    Json {
+        what: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("the glyph name {0} is not in the SMuFL registry")]
+    UnknownGlyphName(String),
+    #[error("the font has no glyph for {name} (U+{:04X})", *codepoint as u32)]
+    MissingGlyph { name: String, codepoint: char },
+}
+
+/// A SMuFL music font together with its metadata.
+pub struct SmuflFont {
+    data: Vec<u8>,
+    units_per_em: f32,
+    metadata: FontMetadata,
+    names: GlyphNames,
+}
+
+impl std::fmt::Debug for SmuflFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmuflFont")
+            .field("family", &self.family())
+            .field("units_per_em", &self.units_per_em)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SmuflFont {
+    /// Builds a font from already-loaded bytes.
+    ///
+    /// `what_metadata` and `what_names` only name the two JSON sources in error
+    /// messages; [`SmuflFont::load`] passes the file paths it read them from.
+    pub fn from_parts(
+        font_data: Vec<u8>,
+        metadata_json: &str,
+        glyphnames_json: &str,
+        what_metadata: &str,
+        what_names: &str,
+    ) -> Result<Self, FontError> {
+        let units_per_em = Face::parse(&font_data, 0)?.units_per_em() as f32;
+        let metadata: FontMetadata =
+            serde_json::from_str(metadata_json).map_err(|source| FontError::Json {
+                what: what_metadata.to_owned(),
+                source,
+            })?;
+        let names = GlyphNames::parse(glyphnames_json).map_err(|source| FontError::Json {
+            what: what_names.to_owned(),
+            source,
+        })?;
+        Ok(Self {
+            data: font_data,
+            units_per_em,
+            metadata,
+            names,
+        })
+    }
+
+    /// Loads a font from separate files.
+    pub fn load(font: &FsPath, metadata: &FsPath, glyphnames: &FsPath) -> Result<Self, FontError> {
+        let data = read(font)?;
+        let metadata_json = read_to_string(metadata)?;
+        let glyphnames_json = read_to_string(glyphnames)?;
+        Self::from_parts(
+            data,
+            &metadata_json,
+            &glyphnames_json,
+            &metadata.display().to_string(),
+            &glyphnames.display().to_string(),
+        )
+    }
+
+    /// Loads Bravura and the SMuFL glyph registry from an asset directory laid
+    /// out as [`assets_dir`] describes.
+    pub fn load_bravura(assets: &FsPath) -> Result<Self, FontError> {
+        Self::load(
+            &assets.join("Bravura.otf"),
+            &assets.join("bravura_metadata.json"),
+            &assets.join("glyphnames.json"),
+        )
+    }
+
+    /// The raw font file, for backends that embed it.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn family(&self) -> &str {
+        &self.metadata.font_name
+    }
+
+    pub fn units_per_em(&self) -> f32 {
+        self.units_per_em
+    }
+
+    pub fn metadata(&self) -> &FontMetadata {
+        &self.metadata
+    }
+
+    pub fn engraving_defaults(&self) -> &EngravingDefaults {
+        &self.metadata.engraving_defaults
+    }
+
+    /// Parses a fresh face. Cheap enough to call per glyph, but callers that
+    /// walk many glyphs should hoist it out of the loop.
+    pub fn face(&self) -> Face<'_> {
+        Face::parse(&self.data, 0).expect("font data was validated on construction")
+    }
+
+    pub fn codepoint(&self, name: &str) -> Option<char> {
+        self.names.codepoint(name)
+    }
+
+    /// Resolves a canonical SMuFL glyph name to the font's glyph index.
+    pub fn glyph_id(&self, name: &str) -> Result<GlyphId, FontError> {
+        let codepoint = self
+            .codepoint(name)
+            .ok_or_else(|| FontError::UnknownGlyphName(name.to_owned()))?;
+        self.face()
+            .glyph_index(codepoint)
+            .ok_or_else(|| FontError::MissingGlyph {
+                name: name.to_owned(),
+                codepoint,
+            })
+    }
+
+    /// The glyph's bounding box in staff spaces, `y` up.
+    pub fn bbox(&self, name: &str) -> Option<GlyphBBox> {
+        self.metadata.glyph_b_boxes.get(name).copied()
+    }
+
+    /// The glyph's advance width in staff spaces.
+    ///
+    /// Falls back to the font's own horizontal metrics when the metadata file
+    /// does not list the glyph.
+    pub fn advance_width(&self, name: &str) -> Option<f32> {
+        if let Some(width) = self.metadata.glyph_advance_widths.get(name) {
+            return Some(*width);
+        }
+        let id = self.glyph_id(name).ok()?;
+        let advance = self.face().glyph_hor_advance(id)? as f32;
+        Some(advance / self.units_per_em * STAFF_SPACES_PER_EM)
+    }
+
+    /// An attachment point such as `stemUpSE`, in staff spaces with `y` up.
+    pub fn anchor(&self, glyph: &str, anchor: &str) -> Option<[f32; 2]> {
+        self.metadata
+            .glyphs_with_anchors
+            .get(glyph)?
+            .get(anchor)
+            .copied()
+    }
+
+    pub fn glyph_id_for_codepoint(&self, codepoint: char) -> Option<GlyphId> {
+        self.face().glyph_index(codepoint)
+    }
+
+    /// The glyph outline in staff spaces relative to its origin, in Otofu's
+    /// drawing convention (`y` down).
+    pub fn outline(&self, name: &str) -> Result<Path, FontError> {
+        Ok(self.outline_of(self.glyph_id(name)?))
+    }
+
+    /// Same as [`SmuflFont::outline`] for an already-resolved glyph index.
+    ///
+    /// An empty path is a valid result for a glyph with no contours.
+    pub fn outline_of(&self, id: GlyphId) -> Path {
+        let mut builder = OutlineToPath {
+            path: Path::new(),
+            scale: STAFF_SPACES_PER_EM / self.units_per_em,
+        };
+        self.face().outline_glyph(id, &mut builder);
+        builder.path
+    }
+}
+
+/// The fonts a render backend may draw with, keyed by family name.
+#[derive(Debug, Default)]
+pub struct FontLibrary {
+    fonts: std::collections::HashMap<String, SmuflFont>,
+}
+
+impl FontLibrary {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `font` under its own family name.
+    pub fn insert(&mut self, font: SmuflFont) {
+        self.fonts.insert(font.family().to_owned(), font);
+    }
+
+    pub fn get(&self, family: &str) -> Option<&SmuflFont> {
+        self.fonts.get(family)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fonts.is_empty()
+    }
+}
+
+/// Collects a `ttf-parser` outline into a [`Path`], scaling font units to staff
+/// spaces and flipping the vertical axis.
+struct OutlineToPath {
+    path: Path,
+    scale: f32,
+}
+
+impl OutlineToPath {
+    fn point(&self, x: f32, y: f32) -> Point {
+        Point::new(x * self.scale, -y * self.scale)
+    }
+}
+
+impl OutlineBuilder for OutlineToPath {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let p = self.point(x, y);
+        self.path.move_to(p.x, p.y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let p = self.point(x, y);
+        self.path.line_to(p.x, p.y);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let c = self.point(x1, y1);
+        let p = self.point(x, y);
+        self.path.quad_to(c.x, c.y, p.x, p.y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let c1 = self.point(x1, y1);
+        let c2 = self.point(x2, y2);
+        let p = self.point(x, y);
+        self.path.cubic_to(c1.x, c1.y, c2.x, c2.y, p.x, p.y);
+    }
+
+    fn close(&mut self) {
+        self.path.close();
+    }
+}
+
+/// Locates the directory holding Otofu's font assets.
+///
+/// Assets are not vendored into the repository; `scripts/fetch-assets.sh`
+/// downloads them into `assets/fonts`. The lookup order is the
+/// [`ASSETS_DIR_ENV`] override, then `assets/fonts` beneath the current
+/// directory, then beside the running executable.
+pub fn assets_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(ASSETS_DIR_ENV) {
+        let dir = PathBuf::from(dir);
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("assets").join("fonts"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        candidates.extend(
+            exe.ancestors()
+                .skip(1)
+                .take(4)
+                .map(|dir| dir.join("assets").join("fonts")),
+        );
+    }
+    candidates.into_iter().find(|dir| dir.is_dir())
+}
+
+fn read(path: &FsPath) -> Result<Vec<u8>, FontError> {
+    std::fs::read(path).map_err(|source| FontError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn read_to_string(path: &FsPath) -> Result<String, FontError> {
+    std::fs::read_to_string(path).map_err(|source| FontError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}

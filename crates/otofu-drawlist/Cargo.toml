@@ -1,0 +1,8 @@
+[package]
+name = "otofu-drawlist"
+description = "Backend-agnostic drawing primitives shared by every Otofu render target"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]

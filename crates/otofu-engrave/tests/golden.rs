@@ -1,0 +1,256 @@
+//! Regression tests over engraved geometry.
+//!
+//! The engraver is a pure function of score, font and options, so its output
+//! can be pinned exactly. Comparing a textual dump of the layout rather than a
+//! rendered image keeps the diff readable and independent of any rasteriser,
+//! while still catching every change in position, size or symbol choice.
+//!
+//! Run with `OTOFU_UPDATE_GOLDEN=1` to rewrite the expected files after a
+//! deliberate change, then read the diff before committing it.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use otofu_drawlist::PageSize;
+use otofu_engrave::layout::Mark;
+use otofu_engrave::{EngraveOptions, Layout, engrave};
+use otofu_font::SmuflFont;
+use otofu_model::{
+    Accidental, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue, Part, Pitch,
+    Rest, Score, ScoreInfo, Staff, Step, TimeSignature, Voice,
+};
+
+/// Options pinned for the tests, independent of whatever the defaults become.
+fn options() -> EngraveOptions {
+    EngraveOptions {
+        page: PageSize::A4,
+        staff_space_mm: 1.75,
+        justify_last_system: true,
+        ..EngraveOptions::default()
+    }
+}
+
+fn load_font() -> Option<SmuflFont> {
+    let assets = otofu_font::assets_dir()?;
+    match SmuflFont::load_bravura(&assets) {
+        Ok(font) => Some(font),
+        Err(error) => panic!(
+            "found assets at {} but could not load them: {error}",
+            assets.display()
+        ),
+    }
+}
+
+macro_rules! font_or_skip {
+    () => {
+        match load_font() {
+            Some(font) => font,
+            None => {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                return;
+            }
+        }
+    };
+}
+
+fn note(step: Step, octave: i8, value: NoteValue) -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(step, 0, octave),
+        Duration::new(value),
+    ))
+}
+
+fn part(measures: Vec<Measure>) -> Part {
+    Part {
+        id: "P1".into(),
+        name: None,
+        abbreviation: None,
+        staves: vec![Staff { measures }],
+    }
+}
+
+/// One measure of plain quarter notes in C major.
+fn scale_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::D, Step::E, Step::F] {
+        voice.events.push(note(step, 4, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
+/// Exercises the parts of the engraver that are easy to get subtly wrong:
+/// key signature placement, accidental stacking, dots, flags and rests.
+fn mixed_score() -> Score {
+    let mut first = Measure::new(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key { fifths: -3 });
+    first.attributes.time = Some(TimeSignature::new(6, 8));
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::A, 0, 5),
+        Duration::dotted(NoteValue::Quarter, 1),
+    )));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+    voice.events.push(note(Step::C, 4, NoteValue::Sixteenth));
+    voice.events.push(note(Step::B, 3, NoteValue::Sixteenth));
+    let mut chord = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Eighth));
+    chord.notes.push(Note::new(Pitch::new(Step::F, 1, 4)));
+    chord.notes.push(Note::new(Pitch::new(Step::B, -1, 4)));
+    chord.notes[1].accidental = Some(Accidental::Sharp);
+    chord.notes[2].accidental = Some(Accidental::Flat);
+    voice.events.push(Event::Chord(chord));
+    first.voices.push(voice);
+
+    let mut second = Measure::new(2);
+    second.attributes.clef = Some(Clef::BASS);
+    second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Rest(Rest {
+        duration: Duration::new(NoteValue::Whole),
+        full_measure: true,
+    }));
+    second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo {
+            title: Some("Mixed".into()),
+            composer: None,
+        },
+        parts: vec![part(vec![first, second])],
+    }
+}
+
+/// Renders the layout as stable text, one mark per line.
+fn dump(layout: &Layout) -> String {
+    let mut out = String::new();
+    for (page_index, page) in layout.pages.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "page {page_index} {:.1}x{:.1}mm staff_space={:.3}mm",
+            page.size.width_mm, page.size.height_mm, page.staff_space_mm
+        );
+        for mark in page.marks.iter() {
+            let _ = writeln!(out, "  {}", format_mark(mark));
+        }
+        for (system_index, system) in page.systems.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  system {system_index} left={:.3} right={:.3}",
+                system.left, system.right
+            );
+            for staff in &system.staves {
+                let _ = writeln!(
+                    out,
+                    "    staff part={} index={} top={:.3}",
+                    staff.part, staff.staff, staff.top
+                );
+                for mark in &staff.marks {
+                    let _ = writeln!(out, "      {}", format_mark(mark));
+                }
+                for measure in &staff.measures {
+                    let _ = writeln!(
+                        out,
+                        "      measure {} left={:.3} right={:.3}",
+                        measure.number, measure.left, measure.right
+                    );
+                    for mark in &measure.marks {
+                        let _ = writeln!(out, "        {}", format_mark(mark));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn format_mark(mark: &Mark) -> String {
+    match mark {
+        Mark::Glyph(glyph) => format!(
+            "glyph {:?} {} x={:.3} y={:.3} scale={:.3}",
+            glyph.role, glyph.glyph, glyph.position.x, glyph.position.y, glyph.scale
+        ),
+        Mark::Line(line) => format!(
+            "line {:?} x1={:.3} y1={:.3} x2={:.3} y2={:.3} w={:.3}",
+            line.role, line.from.x, line.from.y, line.to.x, line.to.y, line.thickness
+        ),
+        Mark::Text(text) => format!(
+            "text {:?} {:?} x={:.3} y={:.3} size={:.3} align={:?}",
+            text.role, text.content, text.position.x, text.position.y, text.size, text.align
+        ),
+    }
+}
+
+fn golden_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.txt"))
+}
+
+fn check(name: &str, score: &Score, font: &SmuflFont) {
+    let actual = dump(&engrave(score, font, &options()));
+    let path = golden_path(name);
+
+    if std::env::var_os("OTOFU_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &actual).expect("failed to write the expected output");
+        return;
+    }
+
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}\nrerun with OTOFU_UPDATE_GOLDEN=1 to create it",
+            path.display()
+        )
+    });
+    // Comparing whole documents keeps the failure message useful; line numbers
+    // alone would not say what moved.
+    assert_eq!(
+        normalise(&expected),
+        normalise(&actual),
+        "engraved layout for {name} changed; rerun with OTOFU_UPDATE_GOLDEN=1 if intended"
+    );
+}
+
+/// Line endings differ between checkouts, and they are not what is under test.
+fn normalise(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[test]
+fn a_scale_engraves_as_expected() {
+    let font = font_or_skip!();
+    check("scale", &scale_score(), &font);
+}
+
+#[test]
+fn accidentals_dots_and_rests_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("mixed", &mixed_score(), &font);
+}
+
+#[test]
+fn engraving_is_deterministic() {
+    let font = font_or_skip!();
+    let score = mixed_score();
+    assert_eq!(
+        engrave(&score, &font, &options()),
+        engrave(&score, &font, &options())
+    );
+}
+
+#[test]
+fn an_empty_score_produces_no_systems() {
+    let font = font_or_skip!();
+    let layout = engrave(&Score::new(), &font, &options());
+    assert!(layout.pages.iter().all(|page| page.systems.is_empty()));
+}

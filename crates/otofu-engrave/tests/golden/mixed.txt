@@ -1,0 +1,42 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  text Heading "Mixed" x=60.000 y=15.429 size=4.000 align=Center
+  system 0 left=8.571 right=111.429
+    staff part=0 index=0 top=18.629
+      line StaffLine x1=8.571 y1=18.629 x2=111.429 y2=18.629 w=0.130
+      line StaffLine x1=8.571 y1=19.629 x2=111.429 y2=19.629 w=0.130
+      line StaffLine x1=8.571 y1=20.629 x2=111.429 y2=20.629 w=0.130
+      line StaffLine x1=8.571 y1=21.629 x2=111.429 y2=21.629 w=0.130
+      line StaffLine x1=8.571 y1=22.629 x2=111.429 y2=22.629 w=0.130
+      measure 1 left=8.571 right=70.908
+        glyph Clef gClef x=9.171 y=21.629 scale=1.000
+        glyph KeySignature accidentalFlat x=12.855 y=20.629 scale=1.000
+        glyph KeySignature accidentalFlat x=13.859 y=19.129 scale=1.000
+        glyph KeySignature accidentalFlat x=14.863 y=21.129 scale=1.000
+        glyph TimeSignature timeSig6 x=16.871 y=19.629 scale=1.000
+        glyph TimeSignature timeSig8 x=16.867 y=21.629 scale=1.000
+        glyph Notehead noteheadBlack x=19.611 y=17.629 scale=1.000
+        glyph AugmentationDot augmentationDot x=21.091 y=17.129 scale=1.000
+        line LedgerLine x1=19.211 y1=17.629 x2=21.191 y2=17.629 w=0.160
+        line Stem x1=19.671 y1=17.797 x2=19.671 y2=21.129 w=0.120
+        glyph Rest rest8th x=42.220 y=20.629 scale=1.000
+        glyph Notehead noteheadBlack x=50.966 y=23.629 scale=1.000
+        line LedgerLine x1=50.566 y1=23.629 x2=52.546 y2=23.629 w=0.160
+        line Stem x1=52.086 y1=23.461 x2=52.086 y2=20.129 w=0.120
+        glyph Flag flag16thUp x=52.026 y=20.041 scale=1.000
+        glyph Notehead noteheadBlack x=55.964 y=24.129 scale=1.000
+        line LedgerLine x1=55.564 y1=23.629 x2=57.544 y2=23.629 w=0.160
+        line Stem x1=57.084 y1=23.961 x2=57.084 y2=20.629 w=0.120
+        glyph Flag flag16thUp x=57.024 y=20.541 scale=1.000
+        glyph Notehead noteheadBlack x=60.962 y=23.129 scale=1.000
+        glyph Notehead noteheadBlack x=60.962 y=22.129 scale=1.000
+        glyph Notehead noteheadBlack x=60.962 y=20.629 scale=1.000
+        glyph Accidental accidentalFlat x=59.898 y=20.629 scale=1.000
+        glyph Accidental accidentalSharp x=58.650 y=22.129 scale=1.000
+        line Stem x1=62.082 y1=22.961 x2=62.082 y2=17.129 w=0.120
+        glyph Flag flag8thUp x=62.022 y=17.089 scale=1.000
+        line Barline x1=70.828 y1=18.629 x2=70.828 y2=22.629 w=0.160
+      measure 2 left=70.908 right=111.429
+        glyph Clef fClef x=71.508 y=19.629 scale=1.000
+        glyph Rest restWhole x=92.770 y=19.629 scale=1.000
+        line Barline x1=110.449 y1=18.629 x2=110.449 y2=22.629 w=0.160
+        line Barline x1=111.179 y1=18.629 x2=111.179 y2=22.629 w=0.500

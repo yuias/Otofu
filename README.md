@@ -1,0 +1,80 @@
+# Otofu
+
+A music engraving engine and, eventually, a notation editor.
+
+The value of the project is in the engraving: the quality of the printed page.
+The engine is therefore built as a library with no user interface dependency at
+all, and interfaces are layered on top of it later. Today the only front end is
+a command line tool that turns MusicXML into PDF or SVG.
+
+```sh
+./scripts/fetch-assets.sh
+cargo run -p otofu-cli -- render score.musicxml -o score.pdf
+```
+
+## Crates
+
+| Crate | Role |
+| --- | --- |
+| `otofu-model` | Score data model: parts, measures, voices, chords, durations, pitches |
+| `otofu-musicxml` | MusicXML import |
+| `otofu-font` | SMuFL font loading: metadata, glyph metrics, anchors, outlines |
+| `otofu-engrave` | Layout engine: spacing, staff placement, line and page breaking |
+| `otofu-drawlist` | Backend-agnostic drawing primitives |
+| `otofu-render-svg` | SVG output |
+| `otofu-render-pdf` | PDF output with an embedded, subsetted music font |
+| `otofu-cli` | The `otofu` command |
+
+The dependency arrow only ever points from the front end towards the model: the
+engraver knows nothing about output formats, and a backend knows nothing about
+music.
+
+## Units
+
+Everything is laid out in **staff spaces** — the distance between two adjacent
+staff lines — with the origin at the top-left of the page and `y` growing
+downwards. Physical size enters in one place only, on a page: how large the page
+is in millimetres and how large one staff space is. A backend converts to points
+or pixels at the very end, so the same layout prints at any resolution.
+
+This also matches SMuFL, whose font metadata is defined in staff spaces, and it
+is why one em of a music font is exactly four staff spaces.
+
+## Assets
+
+Bravura and the SMuFL glyph registry are not vendored into this repository.
+`scripts/fetch-assets.sh` downloads them into `assets/`, which is ignored by git.
+Set `OTOFU_ASSETS_DIR` to keep them somewhere else. Both are distributed under
+the SIL Open Font License; the licence text is downloaded alongside the font.
+
+## Building
+
+```sh
+cargo build
+cargo test
+```
+
+Tests that need the music font skip themselves when `assets/` is missing.
+
+Engraving is pinned by regression tests that compare a textual dump of the
+layout — every glyph, line and position — against expected files under
+`crates/otofu-engrave/tests/golden/`. After a deliberate change to the engraver,
+regenerate them and read the diff before committing:
+
+```sh
+OTOFU_UPDATE_GOLDEN=1 cargo test -p otofu-engrave
+```
+
+The expected files depend on Bravura's own metrics, which is why
+`scripts/fetch-assets.sh` pins the font and the glyph registry to exact
+upstream commits rather than tracking a branch.
+
+## What is engraved today
+
+Staves, clefs, key and time signatures, noteheads, accidentals, augmentation
+dots, ledger lines, stems, flags, rests and barlines — spaced logarithmically by
+note value, justified into systems, broken across pages.
+
+Not yet: beams, ties, slurs, tuplet brackets, chord seconds offset across the
+stem, key signature cancellation, lyrics and text. Playback, notation
+recognition and MIDI input are out of scope for now.

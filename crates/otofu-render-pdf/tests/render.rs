@@ -1,0 +1,470 @@
+//! End-to-end checks against the real Bravura assets.
+//!
+//! The assets are downloaded by `scripts/fetch-assets.sh` rather than vendored,
+//! so every test that needs them skips when they are absent instead of failing.
+
+use otofu_drawlist::{
+    DrawItem, DrawList, FontKind, FontSpec, Glyph, Line, LineCap, Page, PageSize, Paint, Path,
+    Point, Text, TextAlign,
+};
+use otofu_font::{FontLibrary, SmuflFont};
+
+const STAFF_SPACE_MM: f32 = 1.75;
+/// The y coordinate of the top staff line, in staff spaces from the page top.
+const STAFF_TOP: f32 = 20.0;
+const STAFF_LEFT: f32 = 10.0;
+const STAFF_RIGHT: f32 = 60.0;
+
+/// Loads Bravura, or returns `None` after explaining why the test is skipped.
+fn bravura() -> Option<SmuflFont> {
+    let Some(dir) = otofu_font::assets_dir() else {
+        eprintln!("skipping: no font assets found; run scripts/fetch-assets.sh");
+        return None;
+    };
+    Some(SmuflFont::load_bravura(&dir).expect("Bravura should load from the asset directory"))
+}
+
+/// A single system: five staff lines, a G clef, four stemmed noteheads and one
+/// filled and one stroked path, which between them exercise every primitive
+/// this backend paints.
+fn sample_list(font: &SmuflFont) -> DrawList {
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family: font.family().to_owned(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+
+    let thickness = font.engraving_defaults().staff_line();
+    for line in 0..5 {
+        page.push(DrawItem::Line(Line {
+            from: Point::new(STAFF_LEFT, STAFF_TOP + line as f32),
+            to: Point::new(STAFF_RIGHT, STAFF_TOP + line as f32),
+            thickness,
+            cap: LineCap::Butt,
+        }));
+    }
+
+    // The G clef's origin sits on the line it names, the second from the
+    // bottom of the staff.
+    page.push(DrawItem::Glyph(Glyph {
+        font: smufl,
+        codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
+        origin: Point::new(STAFF_LEFT + 1.0, STAFF_TOP + 3.0),
+        scale: 1.0,
+    }));
+
+    let notehead = font
+        .codepoint("noteheadBlack")
+        .expect("noteheadBlack is a SMuFL glyph");
+    let stem_anchor = font
+        .anchor("noteheadBlack", "stemUpSE")
+        .unwrap_or([1.18, 0.168]);
+    let stem_thickness = font.engraving_defaults().stem();
+    for (index, y) in [23.5_f32, 23.0, 22.5, 22.0].into_iter().enumerate() {
+        let x = STAFF_LEFT + 8.0 + index as f32 * 4.0;
+        page.push(DrawItem::Glyph(Glyph {
+            font: smufl,
+            codepoint: notehead,
+            origin: Point::new(x, y),
+            scale: 1.0,
+        }));
+        // Anchors keep SMuFL's `y` up convention, hence the sign flip.
+        page.push(DrawItem::Line(Line {
+            from: Point::new(x + stem_anchor[0], y - stem_anchor[1]),
+            to: Point::new(x + stem_anchor[0], y - 3.5),
+            thickness: stem_thickness,
+            cap: LineCap::Butt,
+        }));
+    }
+
+    let mut wedge = Path::new();
+    wedge.move_to(STAFF_LEFT, STAFF_TOP + 7.0);
+    wedge.line_to(STAFF_LEFT + 6.0, STAFF_TOP + 6.6);
+    wedge.line_to(STAFF_LEFT + 6.0, STAFF_TOP + 7.4);
+    wedge.close();
+    page.push(DrawItem::Path {
+        path: wedge,
+        paint: Paint::Fill,
+    });
+
+    let mut slur = Path::new();
+    slur.move_to(STAFF_LEFT + 8.0, STAFF_TOP + 7.0);
+    slur.quad_to(
+        STAFF_LEFT + 14.0,
+        STAFF_TOP + 9.0,
+        STAFF_LEFT + 20.0,
+        STAFF_TOP + 7.0,
+    );
+    page.push(DrawItem::Path {
+        path: slur,
+        paint: Paint::Stroke {
+            width: 0.16,
+            cap: LineCap::Round,
+        },
+    });
+
+    list.pages.push(page);
+    list
+}
+
+#[test]
+fn renders_a_system_to_a_structurally_valid_pdf() {
+    let Some(font) = bravura() else { return };
+    let mut fonts = FontLibrary::new();
+    let family = font.family().to_owned();
+    let list = sample_list(&font);
+    fonts.insert(font);
+
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
+
+    let path = std::env::temp_dir().join("otofu-render-pdf-sample.pdf");
+    std::fs::write(&path, &pdf).expect("the sample PDF should be writable");
+    eprintln!("wrote {}", path.display());
+
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        pdf.starts_with(b"%PDF-1.7"),
+        "the file should announce itself as a PDF"
+    );
+    assert!(text.contains("%%EOF"), "the file should be terminated");
+    assert!(
+        text.contains("/Subtype /Type0"),
+        "the music font should be a composite font"
+    );
+    assert!(text.contains("/Encoding /Identity-H"));
+    assert!(text.contains("/Subtype /CIDFontType0"));
+    assert!(
+        text.contains("/FontFile3"),
+        "the font program should be embedded"
+    );
+    assert!(
+        text.contains("/Subtype /CIDFontType0C"),
+        "the program should be bare CFF"
+    );
+    assert!(
+        !text.contains("/FontFile2"),
+        "TrueType embedding does not apply to a CFF font"
+    );
+    assert!(
+        !text.contains("/CIDToGIDMap"),
+        "CIDFontType0 has no /CIDToGIDMap"
+    );
+    assert!(
+        text.contains(&family),
+        "the base font should name the family"
+    );
+}
+
+#[test]
+fn glyphs_are_shown_with_absolute_text_matrices() {
+    let Some(font) = bravura() else { return };
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family: font.family().to_owned(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Glyph(Glyph {
+        font: smufl,
+        codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
+        origin: Point::new(20.0, 30.0),
+        scale: 1.0,
+    }));
+    list.pages.push(page);
+
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
+    let content = content_stream(&pdf);
+
+    // One em spans four staff spaces, so a glyph drawn at its design size gets
+    // a text matrix of four logical units; the negative `d` cancels the page
+    // transform's downward y axis.
+    assert!(
+        content.contains("4 0 0 -4 20 30 Tm"),
+        "the glyph should be placed by its own text matrix, got: {content}"
+    );
+    // Two bytes big-endian — written as octal escapes — for the subset's only
+    // glyph besides `.notdef`.
+    assert!(
+        content.contains(r"(\000\001) Tj"),
+        "the glyph should be shown as a two-byte CID, got: {content}"
+    );
+    assert!(
+        content.contains(" cm"),
+        "the page transform should be emitted once"
+    );
+}
+
+/// Extracts the one uncompressed content stream of a single-page document.
+fn content_stream(pdf: &[u8]) -> String {
+    let text = String::from_utf8_lossy(pdf).into_owned();
+    // The leading newline keeps the search from matching inside `endstream`.
+    let start = text
+        .rfind("\nstream\n")
+        .expect("the page should have a content stream")
+        + 8;
+    let end = text[start..]
+        .find("\nendstream")
+        .expect("the stream should be terminated")
+        + start;
+    text[start..end].to_owned()
+}
+
+#[test]
+fn the_music_font_is_cff_flavoured() {
+    let Some(font) = bravura() else { return };
+    assert_eq!(
+        &font.data()[..4],
+        b"OTTO",
+        "Bravura should be a CFF-flavoured OpenType font"
+    );
+}
+
+#[test]
+fn a_missing_glyph_is_reported() {
+    let Some(font) = bravura() else { return };
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family: font.family().to_owned(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Glyph(Glyph {
+        font: smufl,
+        // Deep in a private use area Bravura does not populate.
+        codepoint: '\u{F8FF}',
+        origin: Point::new(1.0, 1.0),
+        scale: 1.0,
+    }));
+    list.pages.push(page);
+
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    assert!(matches!(
+        otofu_render_pdf::render(&list, &fonts),
+        Err(otofu_render_pdf::PdfError::MissingGlyph { .. })
+    ));
+}
+
+#[test]
+fn an_unknown_family_is_reported() {
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family: "Nonexistent".into(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Glyph(Glyph {
+        font: smufl,
+        codepoint: '\u{E050}',
+        origin: Point::new(1.0, 1.0),
+        scale: 1.0,
+    }));
+    list.pages.push(page);
+
+    assert!(matches!(
+        otofu_render_pdf::render(&list, &FontLibrary::new()),
+        Err(otofu_render_pdf::PdfError::MissingFont(_))
+    ));
+}
+
+#[test]
+fn each_draw_list_page_becomes_a_pdf_page() {
+    let Some(font) = bravura() else { return };
+    let mut list = sample_list(&font);
+    let second = list.pages[0].clone();
+    list.pages.push(second);
+
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
+
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        text.contains("/Count 2"),
+        "the page tree should hold both pages"
+    );
+    assert_eq!(
+        text.matches(
+            "/Type /Page
+"
+        )
+        .count(),
+        2,
+        "each draw list page should become one PDF page"
+    );
+    // The font is embedded once for the whole document, not once per page.
+    assert_eq!(text.matches("/FontFile3").count(), 1);
+}
+
+/// The staff-space size the text tests set their runs in.
+const TEXT_SIZE: f32 = 4.0;
+/// A run whose Helvetica advance is exactly 2.224 em, so that the alignment
+/// shift can be checked against a number that is not itself measured.
+const MEASURED_RUN: &str = "0000";
+const MEASURED_RUN_EM: f32 = 2.224;
+
+/// A one-page list holding a single text run at `(30, 20)`.
+fn text_list(content: &str, align: TextAlign) -> DrawList {
+    let mut list = DrawList::new();
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: "serif".into(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Text(Text {
+        font,
+        content: content.to_owned(),
+        origin: Point::new(30.0, 20.0),
+        size: TEXT_SIZE,
+        align,
+    }));
+    list.pages.push(page);
+    list
+}
+
+/// The `e` operand of the one `Tm` in a content stream, i.e. where the run's
+/// baseline starts once alignment has been applied.
+fn text_matrix_x(content: &str) -> f32 {
+    let end = content
+        .find(" Tm")
+        .expect("the run should set a text matrix");
+    let operands: Vec<&str> = content[..end].split_whitespace().rev().take(6).collect();
+    // Reversed, so `f` comes first and `e` second.
+    operands[1].parse().expect("`e` should be a number")
+}
+
+#[test]
+fn a_text_run_is_shown_in_the_standard_font() {
+    let list = text_list("Andante", TextAlign::Start);
+    let pdf = otofu_render_pdf::render(&list, &FontLibrary::new()).expect("rendering should work");
+    let content = content_stream(&pdf);
+
+    assert!(
+        content.contains("/T0 1 Tf"),
+        "the run should select the standard font, got: {content}"
+    );
+    // The size rides in the text matrix, whose negative `d` cancels the page
+    // transform and keeps the run upright.
+    assert!(
+        content.contains("4 0 0 -4 30 20 Tm"),
+        "the run should be placed by its own text matrix, got: {content}"
+    );
+    assert!(
+        content.contains("(Andante) Tj"),
+        "the run should be shown as a literal string, got: {content}"
+    );
+    assert!(
+        content.contains("BT") && content.contains("ET"),
+        "the run should sit in a text object, got: {content}"
+    );
+}
+
+#[test]
+fn the_standard_font_is_a_page_resource() {
+    let list = text_list("Andante", TextAlign::Start);
+    let pdf = otofu_render_pdf::render(&list, &FontLibrary::new()).expect("rendering should work");
+    let text = String::from_utf8_lossy(&pdf);
+
+    assert!(text.contains("/Subtype /Type1"));
+    assert!(text.contains("/BaseFont /Helvetica"));
+    assert!(text.contains("/Encoding /WinAnsiEncoding"));
+    let resources = text
+        .split_once("/Font <<")
+        .map(|(_, rest)| rest.split_once(">>").map_or(rest, |(dict, _)| dict))
+        .expect("the page should carry a font resource dictionary");
+    assert!(
+        resources.contains("/T0 "),
+        "the page should name the standard font, got: {resources}"
+    );
+    assert!(
+        !text.contains("/FontFile"),
+        "a standard font is never embedded"
+    );
+}
+
+#[test]
+fn a_document_without_text_carries_no_standard_font() {
+    let Some(font) = bravura() else { return };
+    let list = sample_list(&font);
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should work");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        !text.contains("/Helvetica"),
+        "the standard font should only appear when something is set in it"
+    );
+}
+
+#[test]
+fn alignment_shifts_the_run_against_its_origin() {
+    let render = |align| {
+        let list = text_list(MEASURED_RUN, align);
+        let pdf =
+            otofu_render_pdf::render(&list, &FontLibrary::new()).expect("rendering should work");
+        text_matrix_x(&content_stream(&pdf))
+    };
+
+    let advance = TEXT_SIZE * MEASURED_RUN_EM;
+    assert!((render(TextAlign::Start) - 30.0).abs() < 1e-3);
+    assert!((render(TextAlign::Center) - (30.0 - advance / 2.0)).abs() < 1e-3);
+    assert!((render(TextAlign::End) - (30.0 - advance)).abs() < 1e-3);
+}
+
+#[test]
+fn a_character_outside_winansi_is_substituted() {
+    let list = text_list("Title \u{266A}", TextAlign::Start);
+    let pdf = otofu_render_pdf::render(&list, &FontLibrary::new())
+        .expect("an exotic character should not fail the render");
+    let content = content_stream(&pdf);
+    assert!(
+        content.contains("(Title ?) Tj"),
+        "the eighth note should have become a question mark, got: {content}"
+    );
+}
+
+#[test]
+fn a_backslash_is_escaped_in_the_shown_string() {
+    let list = text_list(r"a\b", TextAlign::Start);
+    let pdf = otofu_render_pdf::render(&list, &FontLibrary::new()).expect("rendering should work");
+    let content = content_stream(&pdf);
+    assert!(
+        content.contains(r"(a\\b) Tj"),
+        "the backslash should be escaped, got: {content}"
+    );
+}
+
+#[test]
+fn a_centred_title_over_a_staff_can_be_rasterised() {
+    let mut list = DrawList::new();
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: "serif".into(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    for line in 0..5 {
+        page.push(DrawItem::Line(Line {
+            from: Point::new(STAFF_LEFT, STAFF_TOP + line as f32),
+            to: Point::new(STAFF_RIGHT, STAFF_TOP + line as f32),
+            thickness: 0.13,
+            cap: LineCap::Butt,
+        }));
+    }
+    page.push(DrawItem::Text(Text {
+        font,
+        content: "Otofu Sample Title".into(),
+        origin: Point::new((STAFF_LEFT + STAFF_RIGHT) / 2.0, STAFF_TOP - 6.0),
+        size: 5.0,
+        align: TextAlign::Center,
+    }));
+    list.pages.push(page);
+
+    let pdf = otofu_render_pdf::render(&list, &FontLibrary::new()).expect("rendering should work");
+    let path = std::env::temp_dir().join("otofu-render-pdf-title.pdf");
+    std::fs::write(&path, &pdf).expect("the sample PDF should be writable");
+    eprintln!("wrote {}", path.display());
+}

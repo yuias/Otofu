@@ -1,0 +1,79 @@
+//! Vertical placement on a staff.
+//!
+//! A staff position counts diatonic steps upwards from the bottom staff line,
+//! so a five-line staff spans positions 0 to 8 and one step is half a staff
+//! space.
+
+use otofu_model::{Clef, Pitch};
+
+/// Number of lines on an ordinary staff.
+pub const STAFF_LINES: i32 = 5;
+
+/// The topmost position still on the staff.
+pub const TOP_POSITION: i32 = (STAFF_LINES - 1) * 2;
+
+/// The position of the middle staff line, which decides default stem
+/// direction.
+pub const MIDDLE_POSITION: i32 = TOP_POSITION / 2;
+
+/// Where `pitch` sits on a staff carrying `clef`.
+pub fn position(clef: &Clef, pitch: Pitch) -> i32 {
+    pitch.diatonic_position() - clef.bottom_line_position()
+}
+
+/// Converts a staff position to a `y` offset below the top staff line.
+pub fn offset(position: i32) -> f32 {
+    (TOP_POSITION - position) as f32 * 0.5
+}
+
+/// The staff positions of the ledger lines a notehead at `position` needs.
+///
+/// Ledger lines only ever sit on even positions, and the note's own line is
+/// included when the note sits on one.
+pub fn ledger_positions(position: i32) -> Vec<i32> {
+    if position < 0 {
+        // Below the staff: -2, -4, ... down to the note.
+        (1..=(-position) / 2).map(|step| -2 * step).collect()
+    } else if position > TOP_POSITION {
+        (1..=(position - TOP_POSITION) / 2)
+            .map(|step| TOP_POSITION + 2 * step)
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otofu_model::{Step, score::Clef};
+
+    #[test]
+    fn treble_middle_c_sits_one_ledger_line_below() {
+        let position = position(&Clef::TREBLE, Pitch::new(Step::C, 0, 4));
+        assert_eq!(position, -2);
+        assert_eq!(ledger_positions(position), vec![-2]);
+    }
+
+    #[test]
+    fn a_note_in_the_staff_needs_no_ledger_lines() {
+        let position = position(&Clef::TREBLE, Pitch::new(Step::B, 0, 4));
+        assert_eq!(position, MIDDLE_POSITION);
+        assert!(ledger_positions(position).is_empty());
+    }
+
+    #[test]
+    fn a_note_above_the_staff_gets_a_line_per_step_pair() {
+        let position = position(&Clef::TREBLE, Pitch::new(Step::A, 0, 5));
+        assert_eq!(position, 10);
+        assert_eq!(ledger_positions(position), vec![10]);
+        assert_eq!(ledger_positions(13), vec![10, 12]);
+    }
+
+    #[test]
+    fn offsets_grow_downwards() {
+        assert_eq!(offset(TOP_POSITION), 0.0);
+        assert_eq!(offset(0), 4.0);
+        assert_eq!(offset(-2), 5.0);
+    }
+}

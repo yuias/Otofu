@@ -1,0 +1,11 @@
+[package]
+name = "otofu-render-svg"
+description = "Renders an Otofu DrawList to standalone SVG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-drawlist.workspace = true
+otofu-font.workspace = true
+thiserror.workspace = true

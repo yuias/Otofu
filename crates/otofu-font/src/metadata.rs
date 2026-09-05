@@ -1,0 +1,143 @@
+//! Deserialization of a SMuFL font metadata file (`bravura_metadata.json` and friends).
+//!
+//! Every length in this module is expressed in staff spaces, as the SMuFL
+//! specification requires, and the vertical axis points up.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+
+/// A point in staff spaces, `y` pointing up (SMuFL convention).
+pub type Point = [f32; 2];
+
+/// Recommended line thicknesses and distances for a font, in staff spaces.
+///
+/// SMuFL leaves every field optional, so a font may omit any of them; the
+/// accessor methods below supply the specification's recommended value instead
+/// of making every caller handle the absence.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EngravingDefaults {
+    pub staff_line_thickness: Option<f32>,
+    pub stem_thickness: Option<f32>,
+    pub beam_thickness: Option<f32>,
+    pub beam_spacing: Option<f32>,
+    pub leger_line_thickness: Option<f32>,
+    pub leger_line_extension: Option<f32>,
+    pub thin_barline_thickness: Option<f32>,
+    pub thick_barline_thickness: Option<f32>,
+    pub barline_separation: Option<f32>,
+    pub thin_thick_barline_separation: Option<f32>,
+    pub slur_endpoint_thickness: Option<f32>,
+    pub slur_midpoint_thickness: Option<f32>,
+    pub tie_endpoint_thickness: Option<f32>,
+    pub tie_midpoint_thickness: Option<f32>,
+    pub bracket_thickness: Option<f32>,
+    pub sub_bracket_thickness: Option<f32>,
+    pub hairpin_thickness: Option<f32>,
+    pub tuplet_bracket_thickness: Option<f32>,
+    pub text_font_family: Vec<String>,
+}
+
+impl EngravingDefaults {
+    /// Returns `value` if the font specifies it, otherwise the engraving
+    /// convention recommended by the SMuFL specification.
+    fn get(value: Option<f32>, fallback: f32) -> f32 {
+        value
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(fallback)
+    }
+
+    pub fn staff_line(&self) -> f32 {
+        Self::get(self.staff_line_thickness, 0.13)
+    }
+
+    pub fn stem(&self) -> f32 {
+        Self::get(self.stem_thickness, 0.12)
+    }
+
+    pub fn beam(&self) -> f32 {
+        Self::get(self.beam_thickness, 0.5)
+    }
+
+    pub fn leger_line(&self) -> f32 {
+        Self::get(self.leger_line_thickness, 0.16)
+    }
+
+    /// How far a leger line sticks out past the notehead on each side.
+    pub fn leger_line_extension(&self) -> f32 {
+        Self::get(self.leger_line_extension, 0.4)
+    }
+
+    pub fn thin_barline(&self) -> f32 {
+        Self::get(self.thin_barline_thickness, 0.16)
+    }
+
+    pub fn thick_barline(&self) -> f32 {
+        Self::get(self.thick_barline_thickness, 0.5)
+    }
+
+    /// Distance between two barlines of a double or repeat barline.
+    pub fn barline_separation(&self) -> f32 {
+        Self::get(self.barline_separation, 0.4)
+    }
+}
+
+/// The bounding box of a glyph, in staff spaces relative to the glyph origin.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct GlyphBBox {
+    #[serde(rename = "bBoxNE")]
+    pub ne: Point,
+    #[serde(rename = "bBoxSW")]
+    pub sw: Point,
+}
+
+impl GlyphBBox {
+    pub fn width(&self) -> f32 {
+        self.ne[0] - self.sw[0]
+    }
+
+    pub fn height(&self) -> f32 {
+        self.ne[1] - self.sw[1]
+    }
+}
+
+/// A font version, which real metadata files write either as a string or as a
+/// bare JSON number despite the specification asking for a string.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum FontVersion {
+    Text(String),
+    Number(f64),
+}
+
+impl Default for FontVersion {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+impl std::fmt::Display for FontVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) => f.write_str(text),
+            Self::Number(value) => write!(f, "{value}"),
+        }
+    }
+}
+
+/// Raw contents of a SMuFL font metadata file.
+///
+/// Only the parts Otofu consumes are modelled; unknown members are ignored so
+/// that metadata from any SMuFL-compliant font parses.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FontMetadata {
+    pub font_name: String,
+    pub font_version: FontVersion,
+    pub engraving_defaults: EngravingDefaults,
+    pub glyph_advance_widths: HashMap<String, f32>,
+    pub glyph_b_boxes: HashMap<String, GlyphBBox>,
+    /// Attachment points such as `stemUpSE`, keyed by glyph name then anchor name.
+    pub glyphs_with_anchors: HashMap<String, HashMap<String, Point>>,
+}

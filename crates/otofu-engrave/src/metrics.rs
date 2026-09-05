@@ -1,0 +1,103 @@
+//! Font-derived measurements used throughout engraving.
+//!
+//! Everything the engraver needs from a music font goes through here, so that
+//! a missing glyph degrades into a sensible fallback instead of a panic and so
+//! that the rest of the engine never touches font metadata directly.
+
+use otofu_font::SmuflFont;
+use otofu_model::{Accidental, NoteValue};
+
+/// Cached engraving thicknesses plus lookups into a SMuFL font.
+pub struct Metrics<'a> {
+    font: &'a SmuflFont,
+    pub staff_line: f32,
+    pub stem: f32,
+    pub leger_line: f32,
+    pub leger_extension: f32,
+    pub thin_barline: f32,
+    pub thick_barline: f32,
+    pub barline_separation: f32,
+}
+
+impl<'a> Metrics<'a> {
+    pub fn new(font: &'a SmuflFont) -> Self {
+        let defaults = font.engraving_defaults();
+        Self {
+            font,
+            staff_line: defaults.staff_line(),
+            stem: defaults.stem(),
+            leger_line: defaults.leger_line(),
+            leger_extension: defaults.leger_line_extension(),
+            thin_barline: defaults.thin_barline(),
+            thick_barline: defaults.thick_barline(),
+            barline_separation: defaults.barline_separation(),
+        }
+    }
+
+    pub fn font(&self) -> &'a SmuflFont {
+        self.font
+    }
+
+    /// Advance width of a glyph, falling back to a notehead-sized guess so an
+    /// unusual glyph missing from the font cannot collapse the layout.
+    pub fn width(&self, glyph: &str) -> f32 {
+        self.font.advance_width(glyph).unwrap_or(1.18)
+    }
+
+    /// An attachment point converted to the engraver's downward `y` axis.
+    pub fn anchor(&self, glyph: &str, anchor: &str) -> Option<(f32, f32)> {
+        self.font.anchor(glyph, anchor).map(|[x, y]| (x, -y))
+    }
+
+    /// Vertical extent of a glyph above and below its origin, `y` down.
+    pub fn vertical_extent(&self, glyph: &str) -> (f32, f32) {
+        match self.font.bbox(glyph) {
+            Some(bbox) => (-bbox.ne[1], -bbox.sw[1]),
+            None => (-0.5, 0.5),
+        }
+    }
+}
+
+/// The SMuFL flag for `value`, or `None` when the value carries no flag.
+pub fn flag_glyph(value: NoteValue, stem_up: bool) -> Option<&'static str> {
+    const UP: [&str; 6] = [
+        "flag8thUp",
+        "flag16thUp",
+        "flag32ndUp",
+        "flag64thUp",
+        "flag128thUp",
+        "flag256thUp",
+    ];
+    const DOWN: [&str; 6] = [
+        "flag8thDown",
+        "flag16thDown",
+        "flag32ndDown",
+        "flag64thDown",
+        "flag128thDown",
+        "flag256thDown",
+    ];
+    let flags = value.flag_count();
+    if flags == 0 {
+        return None;
+    }
+    let index = usize::from(flags - 1);
+    Some(if stem_up { UP[index] } else { DOWN[index] })
+}
+
+/// The SMuFL glyph for a time signature digit.
+pub fn time_digit_glyph(digit: u8) -> &'static str {
+    const DIGITS: [&str; 10] = [
+        "timeSig0", "timeSig1", "timeSig2", "timeSig3", "timeSig4", "timeSig5", "timeSig6",
+        "timeSig7", "timeSig8", "timeSig9",
+    ];
+    DIGITS[usize::from(digit.min(9))]
+}
+
+/// The accidental a key signature of `fifths` is built from.
+pub fn key_accidental(fifths: i8) -> Accidental {
+    if fifths < 0 {
+        Accidental::Flat
+    } else {
+        Accidental::Sharp
+    }
+}
