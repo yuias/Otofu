@@ -573,20 +573,25 @@ enum StaffBoundary {
 
 /// What separates two adjacent staves.
 ///
-/// Two instruments are only pushed apart when some group actually divides
-/// them, so a score that declares no families reads as one family rather than
-/// as a page of strangers.
+/// Two instruments are of one family when some group holds both of them, which
+/// is the same question the barlines ask. Asking instead whether any group
+/// divides them would part a section from its own sub-group — the cello from
+/// the violins it is bracketed with, because a divisi line covers the violins
+/// alone.
+///
+/// A score that declares no families is one family, not a page of strangers.
 fn staff_boundary(groups: &[PartGroup], above: StaffKey, below: StaffKey) -> StaffBoundary {
     if above.part == below.part {
         return StaffBoundary::SameInstrument;
     }
-    let divided = groups
-        .iter()
-        .any(|group| group.contains(above.part) != group.contains(below.part));
-    if divided {
-        StaffBoundary::DifferentGroup
-    } else {
+    let together = groups.is_empty()
+        || groups
+            .iter()
+            .any(|group| group.contains(above.part) && group.contains(below.part));
+    if together {
         StaffBoundary::SameGroup
+    } else {
+        StaffBoundary::DifferentGroup
     }
 }
 
@@ -1356,41 +1361,68 @@ fn emit_system_furniture(
         index = last + 1;
     }
 
-    // Innermost groups first, so an outer symbol sees the reach of the ones it
-    // holds before it places itself.
-    let mut nested: Vec<&PartGroup> = score
+    // Groups are placed a nesting level at a time, innermost first, and every
+    // group of one level shares a column: a score lines its family brackets up
+    // with one another and puts the sub-groups inside them, rather than letting
+    // each bracket sit wherever the one below it happened to end.
+    let drawn: Vec<(&PartGroup, usize, usize)> = score
         .groups
         .iter()
         .filter(|group| group.symbol != GroupSymbol::None)
+        .filter_map(|group| {
+            let first = staves.iter().position(|key| group.contains(key.part))?;
+            let last = staves.iter().rposition(|key| group.contains(key.part))?;
+            Some((group, first, last))
+        })
         .collect();
-    nested.sort_by_key(|group| group.len());
-    for group in nested {
-        let Some(first) = staves.iter().position(|key| group.contains(key.part)) else {
-            continue;
-        };
-        let Some(last) = staves.iter().rposition(|key| group.contains(key.part)) else {
-            continue;
-        };
-        let group_top = top + offsets[first];
-        let group_bottom = top + offsets[last] + STAFF_SPAN;
-        let depth = reach[first..=last].iter().copied().fold(0.0, f32::max) + GROUP_GAP;
-        let width = match group.symbol {
-            GroupSymbol::Brace => {
-                emit_brace(system, metrics, depth, group_top, group_bottom);
-                BRACE_GAP + brace_width(metrics, group_bottom - group_top)
-            }
-            GroupSymbol::Bracket => {
-                emit_bracket(system, metrics, depth, group_top, group_bottom);
-                metrics.bracket
-            }
-            // A thin line has no tips and stands on its own width alone.
-            GroupSymbol::Line | GroupSymbol::None => {
-                emit_group_line(system, metrics, depth, group_top, group_bottom);
-                metrics.sub_bracket
-            }
-        };
-        reach[first..=last].fill(depth + width);
+
+    for level in (0..=drawn
+        .iter()
+        .map(|item| nesting(&drawn, item.0))
+        .max()
+        .unwrap_or(0))
+        .rev()
+    {
+        let at_level: Vec<&(&PartGroup, usize, usize)> = drawn
+            .iter()
+            .filter(|(group, _, _)| nesting(&drawn, group) == level)
+            .collect();
+        let depth = at_level
+            .iter()
+            .flat_map(|(_, first, last)| reach[*first..=*last].iter().copied())
+            .fold(0.0f32, f32::max)
+            + GROUP_GAP;
+        for (group, first, last) in at_level {
+            let group_top = top + offsets[*first];
+            let group_bottom = top + offsets[*last] + STAFF_SPAN;
+            let width = match group.symbol {
+                GroupSymbol::Brace => {
+                    emit_brace(system, metrics, depth, group_top, group_bottom);
+                    BRACE_GAP + brace_width(metrics, group_bottom - group_top)
+                }
+                GroupSymbol::Bracket => {
+                    emit_bracket(system, metrics, depth, group_top, group_bottom);
+                    metrics.bracket
+                }
+                // A thin line has no tips and stands on its own width alone.
+                GroupSymbol::Line | GroupSymbol::None => {
+                    emit_group_line(system, metrics, depth, group_top, group_bottom);
+                    metrics.sub_bracket
+                }
+            };
+            reach[*first..=*last].fill(depth + width);
+        }
     }
+}
+
+/// How many drawn groups enclose this one.
+fn nesting(drawn: &[(&PartGroup, usize, usize)], group: &PartGroup) -> usize {
+    drawn
+        .iter()
+        .filter(|(other, _, _)| {
+            other.first <= group.first && group.end <= other.end && other.len() > group.len()
+        })
+        .count()
 }
 
 /// How wide a brace scaled to `height` comes out.

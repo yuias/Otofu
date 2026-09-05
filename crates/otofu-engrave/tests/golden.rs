@@ -322,8 +322,9 @@ fn two_voice_score() -> Score {
     }
 }
 
-/// A miniature full score: two bracketed families, one of them with barlines
-/// running through it, above a braced keyboard.
+/// A miniature full score: a bracketed family with barlines running through
+/// it, a second family holding a sub-group inside its bracket, and a braced
+/// keyboard belonging to neither.
 fn grouped_score() -> Score {
     let named = |id: &str, clef: Clef| {
         let mut measure = Measure::new(1);
@@ -344,7 +345,7 @@ fn grouped_score() -> Score {
         }
     };
 
-    let mut piano = named("P5", Clef::TREBLE);
+    let mut piano = named("P6", Clef::TREBLE);
     piano.staves.push(piano.staves[0].clone());
     piano.staves[1].measures[0].attributes.clef = Some(Clef::BASS);
 
@@ -354,7 +355,8 @@ fn grouped_score() -> Score {
             named("P1", Clef::TREBLE),
             named("P2", Clef::TREBLE),
             named("P3", Clef::TREBLE),
-            named("P4", Clef::BASS),
+            named("P4", Clef::TREBLE),
+            named("P5", Clef::BASS),
             piano,
         ],
         groups: vec![
@@ -367,8 +369,16 @@ fn grouped_score() -> Score {
             },
             PartGroup {
                 first: 2,
-                end: 4,
+                end: 5,
                 symbol: GroupSymbol::Bracket,
+                ..PartGroup::default()
+            },
+            // The divided upper part of that family, which must not push the
+            // part below it away from its own section.
+            PartGroup {
+                first: 2,
+                end: 4,
+                symbol: GroupSymbol::Line,
                 ..PartGroup::default()
             },
         ],
