@@ -24,7 +24,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
 pub use metadata::{EngravingDefaults, FontMetadata, GlyphBBox};
-pub use text::{ShapedGlyph, TextFont, text_fonts_in};
+pub use text::{NominalText, ShapedGlyph, TextFont, TextMetrics, text_fonts_in};
 
 /// How many staff spaces one em of a SMuFL font spans.
 ///
@@ -291,6 +291,57 @@ impl FontLibrary {
 
     pub fn is_empty(&self) -> bool {
         self.fonts.is_empty()
+    }
+}
+
+/// Measured against the faces the library actually holds, which is what makes
+/// a layout match the page it will be printed on.
+impl TextMetrics for FontLibrary {
+    fn width(&self, text: &str, italic: bool, bold: bool) -> f32 {
+        let Some(first) = self.text.first() else {
+            return NominalText.width(text, italic, bold);
+        };
+        // Runs are measured the way they are set: split by the face that
+        // covers each character, then shaped, so a kerned pair or a ligature
+        // is as narrow here as it will be on the page.
+        let mut runs: Vec<(&TextFont, String)> = Vec::new();
+        for codepoint in text.chars() {
+            let font = self
+                .text_for_style(codepoint, italic, bold)
+                .unwrap_or(first);
+            match runs.last_mut() {
+                Some((other, source)) if std::ptr::eq(*other, font) => source.push(codepoint),
+                _ => runs.push((font, codepoint.to_string())),
+            }
+        }
+        let ems: f32 = runs
+            .iter()
+            .map(|(font, source)| {
+                font.shape(source)
+                    .iter()
+                    .map(|glyph| glyph.advance)
+                    .sum::<f32>()
+            })
+            .sum();
+        // The caller asks in cap heights, and a run is set at the size the
+        // first face's cap height makes that height.
+        match first.cap_height() {
+            height if height > 0.0 => ems / height,
+            _ => ems,
+        }
+    }
+
+    fn descent(&self) -> f32 {
+        let Some(first) = self.text.first() else {
+            return NominalText.descent();
+        };
+        let face = first.face();
+        let units = first.units_per_em();
+        let descent = -(face.descender() as f32) / units;
+        match first.cap_height() {
+            height if height > 0.0 => descent / height,
+            _ => descent,
+        }
     }
 }
 

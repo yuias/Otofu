@@ -2,9 +2,9 @@
 //!
 //! Engraving turns a score — which says only what the music *is* — into page
 //! geometry that says where every mark goes. It is deliberately a pure
-//! function of the score, the music font and a set of options: the same score
-//! engraved twice at the same settings gives byte-identical output, which is
-//! what makes visual regression testing possible.
+//! function of the score, the fonts it will be set in and a set of options:
+//! the same score engraved twice at the same settings gives byte-identical
+//! output, which is what makes visual regression testing possible.
 //!
 //! ```no_run
 //! use otofu_engrave::{EngraveOptions, engrave, to_drawlist};
@@ -12,7 +12,10 @@
 //! let assets = otofu_font::assets_dir().expect("music font assets");
 //! let font = otofu_font::SmuflFont::load_bravura(&assets)?;
 //! let score = otofu_model::Score::new();
-//! let layout = engrave(&score, &font, &EngraveOptions::default());
+//! // What the text will be set in, so that room can be left for it. A caller
+//! // with no text fonts to hand passes `NominalText` and gets an estimate.
+//! let text = otofu_font::NominalText;
+//! let layout = engrave(&score, &font, &text, &EngraveOptions::default());
 //! let drawing = to_drawlist(&layout, &font);
 //! # let _ = drawing;
 //! # Ok(())

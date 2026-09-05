@@ -4,12 +4,15 @@
 //! a missing glyph degrades into a sensible fallback instead of a panic and so
 //! that the rest of the engine never touches font metadata directly.
 
-use otofu_font::SmuflFont;
+use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{Accidental, NoteValue};
 
 /// Cached engraving thicknesses plus lookups into a SMuFL font.
 pub struct Metrics<'a> {
     font: &'a SmuflFont,
+    /// How wide and how deep written text sets, which layout needs before any
+    /// backend has seen it.
+    pub text: &'a dyn TextMetrics,
     pub staff_line: f32,
     pub stem: f32,
     pub beam: f32,
@@ -30,10 +33,11 @@ pub struct Metrics<'a> {
 }
 
 impl<'a> Metrics<'a> {
-    pub fn new(font: &'a SmuflFont) -> Self {
+    pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
         let defaults = font.engraving_defaults();
         Self {
             font,
+            text,
             staff_line: defaults.staff_line(),
             stem: defaults.stem(),
             beam: defaults.beam(),

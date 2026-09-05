@@ -18,6 +18,8 @@ use otofu_model::{
 
 use crate::beam;
 use crate::key;
+use otofu_font::TextMetrics;
+
 use crate::layout::{
     GlyphMark, Layout, LineMark, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout,
     SystemLayout, TextMark,
@@ -411,22 +413,27 @@ const SHRINK_STEP: f32 = 0.97;
 /// fewer. The answer is not to give up the system but to make the music a
 /// little smaller — and smaller everywhere, because two pages of one score set
 /// at two sizes read as two scores.
-pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOptions) -> Layout {
+pub fn engrave(
+    score: &Score,
+    font: &otofu_font::SmuflFont,
+    text: &dyn TextMetrics,
+    options: &EngraveOptions,
+) -> Layout {
     let nominal = options.staff.space_mm;
     let Overflow::Shrink { least_scale } = options.page.overflow else {
-        return engrave_at(score, font, options, nominal, f32::INFINITY);
+        return engrave_at(score, font, text, options, nominal, f32::INFINITY);
     };
     let least = nominal * least_scale.clamp(0.05, 1.0);
 
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
-    let wanted = engrave_at(score, font, options, nominal, f32::INFINITY)
+    let wanted = engrave_at(score, font, text, options, nominal, f32::INFINITY)
         .pages
         .len();
 
     let mut space = nominal;
     loop {
-        let layout = engrave_at(score, font, options, space, 0.0);
+        let layout = engrave_at(score, font, text, options, space, 0.0);
         if layout.pages.len() <= wanted || space <= least {
             return layout;
         }
@@ -437,11 +444,12 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
 fn engrave_at(
     score: &Score,
     font: &otofu_font::SmuflFont,
+    text: &dyn TextMetrics,
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
 ) -> Layout {
-    let metrics = Metrics::new(font);
+    let metrics = Metrics::new(font, text);
     let staves = staff_keys(score);
     if staves.is_empty() {
         return Layout::default();
@@ -3167,7 +3175,12 @@ fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
             .fold((f32::MAX, f32::MIN), |(low, high), point| {
                 (low.min(point), high.max(point))
             }),
-        Mark::Text(text) => (text.position.y - text.size, text.position.y),
+        // Letters hang below their baseline, and a lyric's descenders are
+        // what would otherwise touch the staff beneath it.
+        Mark::Text(text) => (
+            text.position.y - text.size,
+            text.position.y + text.size * metrics.text.descent(),
+        ),
     }
 }
 

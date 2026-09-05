@@ -32,6 +32,47 @@ pub struct ShapedGlyph {
     pub offset: (f32, f32),
 }
 
+/// What the engraver needs to know about text before a backend sets it.
+///
+/// Room has to be left for a part name beside a system and for a syllable
+/// under a notehead, and how much room depends on the face it will be set in —
+/// which the engraver does not hold. This is the little of it that layout
+/// depends on, so that a caller with no fonts can still supply an estimate and
+/// get a layout that is merely approximate rather than wrong.
+pub trait TextMetrics {
+    /// How wide a run is, in multiples of its cap height.
+    ///
+    /// Not in ems: the engraver asks for text by the height it wants to see,
+    /// so the width it gets back has to be in the same terms.
+    fn width(&self, text: &str, italic: bool, bold: bool) -> f32;
+
+    /// How far letters hang below the baseline, as a multiple of cap height.
+    fn descent(&self) -> f32;
+}
+
+/// A stand-in for callers with no fonts to hand.
+///
+/// Every character is guessed at half its cap height, which is about right for
+/// Latin lower case and narrow for anything else. Layout built on it is a
+/// sketch, but a deterministic one, which is what a test wants.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NominalText;
+
+/// Width of one character under [`NominalText`], in cap heights.
+const NOMINAL_ADVANCE: f32 = 0.5;
+/// Descent under [`NominalText`], in cap heights.
+const NOMINAL_DESCENT: f32 = 0.3;
+
+impl TextMetrics for NominalText {
+    fn width(&self, text: &str, _italic: bool, _bold: bool) -> f32 {
+        text.chars().count() as f32 * NOMINAL_ADVANCE
+    }
+
+    fn descent(&self) -> f32 {
+        NOMINAL_DESCENT
+    }
+}
+
 /// The weight at which a face is taken to be the family's bold.
 pub const BOLD_WEIGHT: u16 = 600;
 

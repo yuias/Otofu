@@ -147,13 +147,16 @@ fn render(args: RenderArgs) -> Result<()> {
         ..defaults
     };
 
-    let layout = engrave(&score, &font, &options);
-    let drawing = to_drawlist(&layout, &font);
+    // The fonts are gathered before the score is engraved: how wide a part
+    // name sets decides how far the first system is indented, so the engraver
+    // has to be able to measure text before it places any.
     let mut fonts = FontLibrary::new();
-    fonts.insert(font);
     for text in text_fonts(&assets, &args.text_font) {
         fonts.insert_text(text);
     }
+    let layout = engrave(&score, &font, &fonts, &options);
+    let drawing = to_drawlist(&layout, &font);
+    fonts.insert(font);
 
     match format {
         Format::Pdf => {

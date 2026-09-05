@@ -15,7 +15,7 @@ use otofu_drawlist::PageSize;
 use otofu_engrave::Overflow;
 use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
-use otofu_font::SmuflFont;
+use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
     Event, GroupSymbol, Hairpin, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement,
@@ -931,7 +931,7 @@ fn golden_path(name: &str) -> PathBuf {
 }
 
 fn check(name: &str, score: &Score, font: &SmuflFont) {
-    let actual = dump(&engrave(score, font, &options()));
+    let actual = dump(&engrave(score, font, &NominalText, &options()));
     let path = golden_path(name);
 
     if std::env::var_os("OTOFU_UPDATE_GOLDEN").is_some() {
@@ -1119,8 +1119,8 @@ fn a_page_measured_by_its_ink_shrinks_rather_than_losing_a_system() {
 
     let mut loose = options.clone();
     loose.page.overflow = Overflow::Allow;
-    let spilling = engrave(&score, &font, &loose);
-    let fitted = engrave(&score, &font, &options);
+    let spilling = engrave(&score, &font, &NominalText, &loose);
+    let fitted = engrave(&score, &font, &NominalText, &options);
 
     // Left to itself the last system's ledger lines run past the foot.
     let loose_foot =
@@ -1143,14 +1143,14 @@ fn engraving_is_deterministic() {
     let font = font_or_skip!();
     let score = mixed_score();
     assert_eq!(
-        engrave(&score, &font, &options()),
-        engrave(&score, &font, &options())
+        engrave(&score, &font, &NominalText, &options()),
+        engrave(&score, &font, &NominalText, &options())
     );
 }
 
 #[test]
 fn an_empty_score_produces_no_systems() {
     let font = font_or_skip!();
-    let layout = engrave(&Score::new(), &font, &options());
+    let layout = engrave(&Score::new(), &font, &NominalText, &options());
     assert!(layout.pages.iter().all(|page| page.systems.is_empty()));
 }
