@@ -47,11 +47,35 @@ impl Default for Margins {
     }
 }
 
+/// What a page does when its music will not fit between its margins.
+///
+/// Music does not stop at the staff: a run of ledger lines, a beam over a high
+/// chord or a dynamic under a low one reaches past it, and how far cannot be
+/// known before the page is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Overflow {
+    /// Let it run into the margin rather than change the size of the music.
+    Allow,
+    /// Shrink every staff until the music fits, but never past this fraction of
+    /// the nominal staff size. Where even that is not enough, a page takes one
+    /// fewer system instead.
+    Shrink { least_scale: f32 },
+}
+
+impl Default for Overflow {
+    fn default() -> Self {
+        // A fifth smaller is about as far as a staff can shrink before it stops
+        // matching the rest of a set of parts.
+        Self::Shrink { least_scale: 0.8 }
+    }
+}
+
 /// The paper a score is printed on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageStyle {
     pub size: PageSize,
     pub margins: Margins,
+    pub overflow: Overflow,
 }
 
 impl Default for PageStyle {
@@ -59,6 +83,7 @@ impl Default for PageStyle {
         Self {
             size: PageSize::A4,
             margins: Margins::default(),
+            overflow: Overflow::default(),
         }
     }
 }
@@ -309,7 +334,52 @@ struct MeasurePlan {
 }
 
 /// Engraves `score` into page geometry.
+/// How many times the engraver will re-draw a score to make it fit.
+///
+/// Each attempt re-breaks the lines, so the height a shrink buys is not exactly
+/// the height it needs; a handful of passes settles it, and the last resort is
+/// exact rather than approximate.
+/// How much smaller each attempt at fitting a score makes it.
+const SHRINK_STEP: f32 = 0.97;
+
+/// Lays out a score, shrinking it where that is what keeps the music off the
+/// margins.
+///
+/// Music does not stop at the staff, so a page whose foot is measured by its
+/// ink rather than by its last staff line sometimes has room for one system
+/// fewer. The answer is not to give up the system but to make the music a
+/// little smaller — and smaller everywhere, because two pages of one score set
+/// at two sizes read as two scores.
 pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOptions) -> Layout {
+    let nominal = options.staff.space_mm;
+    let Overflow::Shrink { least_scale } = options.page.overflow else {
+        return engrave_at(score, font, options, nominal, f32::INFINITY);
+    };
+    let least = nominal * least_scale.clamp(0.05, 1.0);
+
+    // What the score would run to with ink allowed into the margin. Holding to
+    // that page count is what the shrinking is for.
+    let wanted = engrave_at(score, font, options, nominal, f32::INFINITY)
+        .pages
+        .len();
+
+    let mut space = nominal;
+    loop {
+        let layout = engrave_at(score, font, options, space, 0.0);
+        if layout.pages.len() <= wanted || space <= least {
+            return layout;
+        }
+        space = (space * SHRINK_STEP).max(least);
+    }
+}
+
+fn engrave_at(
+    score: &Score,
+    font: &otofu_font::SmuflFont,
+    options: &EngraveOptions,
+    space_mm: f32,
+    ink_budget: f32,
+) -> Layout {
     let metrics = Metrics::new(font);
     let staves = staff_keys(score);
     if staves.is_empty() {
@@ -322,18 +392,18 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
         .map(|index| plan_measure(score, &staves, &attributes, index, &metrics))
         .collect();
 
-    let page_width = options.page.size.width_mm / options.staff.space_mm;
-    let page_height = options.page.size.height_mm / options.staff.space_mm;
-    let left = options.page.margins.left / options.staff.space_mm;
-    let right = page_width - options.page.margins.right / options.staff.space_mm;
-    let top = options.page.margins.top / options.staff.space_mm;
-    let bottom = page_height - options.page.margins.bottom / options.staff.space_mm;
+    let page_width = options.page.size.width_mm / space_mm;
+    let page_height = options.page.size.height_mm / space_mm;
+    let left = options.page.margins.left / space_mm;
+    let right = page_width - options.page.margins.right / space_mm;
+    let top = options.page.margins.top / space_mm;
+    let bottom = page_height - options.page.margins.bottom / space_mm;
     let width = (right - left).max(1.0);
 
     let breaks = break_systems(&plans, options, width);
 
     let mut layout = Layout::default();
-    let mut page = new_page(options);
+    let mut page = new_page(options, space_mm);
     let heading_height = emit_headings(score, &mut page, options, left, right, top);
 
     // Systems are engraved at the origin first: how much room one needs depends
@@ -375,13 +445,14 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
         bottom - top - heading_height,
         bottom - top,
         options,
+        ink_budget,
     );
 
     for (page_index, page_systems) in pages.iter().enumerate() {
         if page_index > 0 {
             layout
                 .pages
-                .push(std::mem::replace(&mut page, new_page(options)));
+                .push(std::mem::replace(&mut page, new_page(options, space_mm)));
         }
         let page_top = if page_index == 0 {
             top + heading_height
@@ -420,12 +491,17 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
 ///
 /// The first page is shorter than the rest because the title block sits above
 /// its first system.
+/// `ink_budget` is how far a system's ink may reach past the bottom of the
+/// text block. Infinite lets a stray high note or a tuplet bracket hang into
+/// the margin rather than cost a whole system; zero refuses.
+#[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
     staff_span: f32,
     first_page_height: f32,
     page_height: f32,
     options: &EngraveOptions,
+    ink_budget: f32,
 ) -> Vec<std::ops::Range<usize>> {
     let mut pages = Vec::new();
     let mut start = 0;
@@ -449,7 +525,9 @@ fn assign_pages(
             };
             // A page always takes at least one system, however tall it is.
             if end > start
-                && (top + staff_span > available || at_system_limit(end - start, options))
+                && (top + staff_span > available
+                    || top + max_y > available + ink_budget
+                    || at_system_limit(end - start, options))
             {
                 break;
             }
@@ -489,9 +567,11 @@ fn system_spacing(
         return options.system.gap;
     }
     // Spare height is what the page has left once the systems are packed at
-    // the minimum gap.
+    // the minimum gap. It is measured to the last system's ink, not to its last
+    // staff line, so that spreading the systems cannot push a low note off the
+    // page the packing had just made room for.
     let mut previous: Option<(f32, f32)> = None;
-    let mut last_staff_bottom = staff_span;
+    let mut last_bottom = staff_span;
     for (min_y, max_y) in extents {
         let top = match previous {
             None => 0.0,
@@ -500,9 +580,9 @@ fn system_spacing(
             }
         };
         previous = Some((top + staff_span, top + max_y));
-        last_staff_bottom = top + staff_span;
+        last_bottom = top + staff_span.max(*max_y);
     }
-    let spare = available - last_staff_bottom;
+    let spare = available - last_bottom;
     let gap = options.system.gap + spare / (extents.len() - 1) as f32;
     gap.clamp(options.system.gap, options.system.max_gap)
 }
@@ -570,10 +650,10 @@ fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<f32> {
     }
 }
 
-fn new_page(options: &EngraveOptions) -> PageLayout {
+fn new_page(options: &EngraveOptions, space_mm: f32) -> PageLayout {
     PageLayout {
         size: options.page.size,
-        staff_space_mm: options.staff.space_mm,
+        staff_space_mm: space_mm,
         marks: Vec::new(),
         systems: Vec::new(),
     }

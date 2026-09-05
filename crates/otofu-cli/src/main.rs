@@ -58,6 +58,10 @@ struct LayoutArgs {
     /// Page margin, in millimetres.
     #[arg(long)]
     margin: Option<f32>,
+    /// Keep the staff at its full size even where the music will not fit
+    /// between the margins.
+    #[arg(long)]
+    no_shrink: bool,
     /// Never put more than this many systems on a page.
     #[arg(long)]
     systems_per_page: Option<usize>,
@@ -108,6 +112,11 @@ fn render(args: RenderArgs) -> Result<()> {
     let options = EngraveOptions {
         page: PageStyle {
             size: args.layout.paper.size(),
+            overflow: if args.layout.no_shrink {
+                otofu_engrave::Overflow::Allow
+            } else {
+                defaults.page.overflow
+            },
             margins: match args.layout.margin {
                 Some(margin) => otofu_engrave::Margins {
                     top: margin,

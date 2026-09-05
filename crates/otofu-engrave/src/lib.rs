@@ -50,7 +50,7 @@ pub use layout::{
 };
 pub use paint::to_drawlist;
 pub use plan::{
-    EngraveOptions, Margins, MeasureNumberStyle, MeasureNumbers, PageStyle, StaffStyle,
+    EngraveOptions, Margins, MeasureNumberStyle, MeasureNumbers, Overflow, PageStyle, StaffStyle,
     SystemStyle, SystemsPerPage, engrave,
 };
 pub use spacing::Spacing;

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use otofu_drawlist::PageSize;
+use otofu_engrave::Overflow;
 use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::SmuflFont;
@@ -935,6 +936,89 @@ fn slurs_engrave_as_expected() {
 fn colliding_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("voice_collision", &colliding_voice_score(), &font);
+}
+
+/// Systems whose notes hang far below the staff, on a page with little room,
+/// so that measuring a page by its ink rather than by its staff lines costs it
+/// a system.
+fn deep_score() -> Score {
+    let mut measures = Vec::new();
+    for number in 1..=24u32 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        let mut voice = Voice::new(1);
+        // Five ledger lines below the staff, on every note.
+        for _ in 0..4 {
+            voice.events.push(note(Step::C, 3, NoteValue::Quarter));
+        }
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// A page with only a narrow band left for music, so that one system more or
+/// less is the whole difference.
+fn narrow_options() -> EngraveOptions {
+    let mut options = options();
+    options.page.margins.bottom = 203.0;
+    options
+}
+
+/// The lowest line any page draws.
+///
+/// Lines only: a stem or a ledger line is exactly as long as it says, where a
+/// glyph would have to be measured against a font this test cannot reach.
+fn lowest_line(layout: &Layout) -> Vec<f32> {
+    layout
+        .pages
+        .iter()
+        .map(|page| {
+            page.systems
+                .iter()
+                .flat_map(|system| system.marks())
+                .filter_map(|mark| match mark {
+                    Mark::Line(line) => Some(line.from.y.max(line.to.y)),
+                    _ => None,
+                })
+                .fold(f32::MIN, f32::max)
+        })
+        .collect()
+}
+
+#[test]
+fn a_page_measured_by_its_ink_shrinks_rather_than_losing_a_system() {
+    let font = font_or_skip!();
+    let score = deep_score();
+    let options = narrow_options();
+
+    let mut loose = options.clone();
+    loose.page.overflow = Overflow::Allow;
+    let spilling = engrave(&score, &font, &loose);
+    let fitted = engrave(&score, &font, &options);
+
+    // Left to itself the last system's ledger lines run past the foot.
+    let loose_foot =
+        (loose.page.size.height_mm - loose.page.margins.bottom) / spilling.pages[0].staff_space_mm;
+    assert!(lowest_line(&spilling).iter().any(|low| *low > loose_foot));
+
+    // Shrinking is what buys the room back, and no page is lost to it.
+    assert!(fitted.pages[0].staff_space_mm < spilling.pages[0].staff_space_mm);
+    assert_eq!(fitted.pages.len(), spilling.pages.len());
+
+    let foot = (options.page.size.height_mm - options.page.margins.bottom)
+        / fitted.pages[0].staff_space_mm;
+    for (index, low) in lowest_line(&fitted).iter().enumerate() {
+        assert!(*low <= foot, "page {index} reaches {low}, past {foot}");
+    }
 }
 
 #[test]
