@@ -308,6 +308,39 @@ fn two_voice_score() -> Score {
     }
 }
 
+/// A voice that enters partway through the measure, its hole held open by
+/// rests that are not printed.
+fn spacer_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut upper = Voice::new(1);
+    upper.events.push(note(Step::G, 5, NoteValue::Whole));
+    measure.voices.push(upper);
+
+    // Three eighths of silence, which no single note value can express, so the
+    // hole is two spacers and lands an onset in the middle of the measure that
+    // nothing is drawn at.
+    let mut lower = Voice::new(2);
+    lower
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))));
+    lower
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))));
+    lower.events.push(note(Step::C, 4, NoteValue::Eighth));
+    lower.events.push(note(Step::E, 4, NoteValue::Half));
+    measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
 /// Marks above a stem-down passage and below a stem-up one, stacked where a
 /// note carries more than one.
 fn articulation_score() -> Score {
@@ -664,6 +697,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn spacers_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("spacers", &spacer_score(), &font);
 }
 
 #[test]

@@ -652,6 +652,15 @@ fn plan_measure(
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
+                // A rest that is not printed needs no column: nothing is drawn
+                // there, and giving it one would push the notes on either side
+                // apart to make room for nothing.
+                if let Event::Rest(rest) = event
+                    && !rest.visible
+                {
+                    onset += event.whole_notes();
+                    continue;
+                }
                 let fills_measure = match event {
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
