@@ -12,22 +12,22 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=15.735 y=12.929 scale=1.000
         line Stem x1=15.795 y1=13.097 x2=15.795 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=24.796 y=12.429 scale=1.000
-        line Stem x1=24.856 y1=12.597 x2=24.856 y2=16.304 w=0.120
-        glyph Notehead noteheadBlack x=33.857 y=11.929 scale=1.000
-        line Stem x1=33.917 y1=12.097 x2=33.917 y2=16.179 w=0.120
-        glyph Notehead noteheadBlack x=42.917 y=14.429 scale=1.000
-        line Stem x1=44.037 y1=14.261 x2=44.037 y2=10.929 w=0.120
-        glyph Notehead noteheadBlack x=65.354 y=14.929 scale=1.000
-        line Stem x1=66.474 y1=14.761 x2=66.474 y2=11.429 w=0.120
-        glyph Notehead noteheadBlack x=87.792 y=15.429 scale=1.000
-        line Stem x1=88.912 y1=15.261 x2=88.912 y2=11.929 w=0.120
-        path Beam fill M15.735,16.429 L33.977,16.178 L33.977,15.678 L15.735,15.929 Z
-        glyph Tuplet tuplet3 x=24.794 y=18.179 scale=1.000
-        glyph Tuplet tuplet3 x=65.352 y=10.679 scale=1.000
-        line Tuplet x1=42.917 y1=10.679 x2=42.917 y2=9.929 w=0.160
-        line Tuplet x1=42.917 y1=9.929 x2=64.952 y2=9.929 w=0.160
-        line Tuplet x1=66.936 y1=9.929 x2=88.972 y2=9.929 w=0.160
-        line Tuplet x1=88.972 y1=9.929 x2=88.972 y2=10.679 w=0.160
+        glyph Notehead noteheadBlack x=27.372 y=12.429 scale=1.000
+        line Stem x1=27.432 y1=12.597 x2=27.432 y2=16.304 w=0.120
+        glyph Notehead noteheadBlack x=39.009 y=11.929 scale=1.000
+        line Stem x1=39.069 y1=12.097 x2=39.069 y2=16.179 w=0.120
+        glyph Notehead noteheadBlack x=50.646 y=14.429 scale=1.000
+        line Stem x1=51.766 y1=14.261 x2=51.766 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=70.507 y=14.929 scale=1.000
+        line Stem x1=71.627 y1=14.761 x2=71.627 y2=11.429 w=0.120
+        glyph Notehead noteheadBlack x=90.368 y=15.429 scale=1.000
+        line Stem x1=91.488 y1=15.261 x2=91.488 y2=11.929 w=0.120
+        path Beam fill M15.735,16.429 L39.129,16.178 L39.129,15.678 L15.735,15.929 Z
+        glyph Tuplet tuplet3 x=27.370 y=18.179 scale=1.000
+        glyph Tuplet tuplet3 x=70.505 y=10.679 scale=1.000
+        line Tuplet x1=50.646 y1=10.679 x2=50.646 y2=9.929 w=0.160
+        line Tuplet x1=50.646 y1=9.929 x2=70.105 y2=9.929 w=0.160
+        line Tuplet x1=72.089 y1=9.929 x2=91.548 y2=9.929 w=0.160
+        line Tuplet x1=91.548 y1=9.929 x2=91.548 y2=10.679 w=0.160
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
