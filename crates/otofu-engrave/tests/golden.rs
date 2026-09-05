@@ -322,6 +322,32 @@ fn two_voice_score() -> Score {
     }
 }
 
+/// Enough measures to break into several systems, which is the only way a
+/// measure number gets printed at all.
+fn many_measure_score() -> Score {
+    let mut measures = Vec::new();
+    for number in 1..=24u32 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == 24 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::B, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// A miniature full score: a bracketed family with barlines running through
 /// it, a second family holding a sub-group inside its bracket, and a braced
 /// keyboard belonging to neither.
@@ -779,6 +805,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn measure_numbers_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("measure_numbers", &many_measure_score(), &font);
 }
 
 #[test]

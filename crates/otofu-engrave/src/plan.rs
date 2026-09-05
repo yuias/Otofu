@@ -140,6 +140,39 @@ impl Default for SystemStyle {
     }
 }
 
+/// Which measures print their number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MeasureNumbers {
+    None,
+    /// The first measure of every system, which is what a printed score does:
+    /// enough to find a bar from a rehearsal note, not enough to clutter.
+    #[default]
+    SystemStart,
+    /// Every measure whose number divides by this, in addition to the first of
+    /// each system.
+    Every(u32),
+}
+
+/// How measure numbers are printed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasureNumberStyle {
+    pub show: MeasureNumbers,
+    /// Height of the digits, in staff spaces.
+    pub size: f32,
+    /// Space between the top staff line and the bottom of the digits.
+    pub gap: f32,
+}
+
+impl Default for MeasureNumberStyle {
+    fn default() -> Self {
+        Self {
+            show: MeasureNumbers::default(),
+            size: 1.6,
+            gap: 1.0,
+        }
+    }
+}
+
 /// Everything that controls how a score is laid out on paper.
 ///
 /// Grouped the way a reader would change them: the paper, how large the music
@@ -153,6 +186,7 @@ pub struct EngraveOptions {
     pub system: SystemStyle,
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
+    pub measure_numbers: MeasureNumberStyle,
     /// Height of the title text, in staff spaces. Titling will grow into a
     /// style of its own once the model carries more than a title and a
     /// composer.
@@ -166,6 +200,7 @@ impl Default for EngraveOptions {
             staff: StaffStyle::default(),
             system: SystemStyle::default(),
             spacing: Spacing::default(),
+            measure_numbers: MeasureNumberStyle::default(),
             title_size: 4.0,
         }
     }
@@ -1314,6 +1349,7 @@ fn emit_system(
     }
 
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
+    emit_measure_numbers(&mut system, options, plans, &edges, top);
     system
 }
 
@@ -1476,6 +1512,42 @@ fn emit_group_line(
 
 /// One staff high, which is the height a brace is drawn at before scaling.
 const BRACE_DESIGN_HEIGHT: f32 = 4.0;
+
+/// Numbers the measures of a system.
+///
+/// The numbers sit above the topmost staff, on the system rather than on a
+/// staff, because they belong to the score as a whole and not to any one part.
+/// The very first measure of a score goes unnumbered: a reader knows where a
+/// piece starts, and the number would only crowd the title.
+fn emit_measure_numbers(
+    system: &mut SystemLayout,
+    options: &EngraveOptions,
+    plans: &[MeasurePlan],
+    edges: &[f32],
+    top: f32,
+) {
+    let style = options.measure_numbers;
+    if style.show == MeasureNumbers::None {
+        return;
+    }
+    for (index, plan) in plans.iter().enumerate() {
+        let wanted = index == 0
+            || match style.show {
+                MeasureNumbers::Every(step) => step > 0 && plan.number.is_multiple_of(step),
+                _ => false,
+            };
+        if !wanted || plan.index == 0 {
+            continue;
+        }
+        system.marks.push(Mark::Text(TextMark {
+            role: MarkRole::MeasureNumber,
+            content: plan.number.to_string(),
+            position: Point::new(edges[index], top - style.gap),
+            size: style.size,
+            align: TextAlign::Start,
+        }));
+    }
+}
 
 /// Places a brace spanning `top` to `bottom`, `depth` staff spaces further out
 /// from the staves than the symbols it encloses.
