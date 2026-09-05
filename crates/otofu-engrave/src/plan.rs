@@ -1278,6 +1278,10 @@ fn emit_system(
     let right = *edges.last().unwrap_or(&left);
 
     let offsets = staff_offsets(score, staves, options);
+    // Directions wait until every staff is drawn: a dynamic under one staff of
+    // a grand staff belongs in the gap above the next one, so where its row
+    // goes depends on a staff that has not been engraved yet.
+    let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
     let mut system = SystemLayout {
         left,
         right,
@@ -1351,11 +1355,12 @@ fn emit_system(
             left,
             right,
         );
-        emit_directions(&mut staff, metrics, &spans.directions, staff_top);
+        directions.push(std::mem::take(&mut spans.directions));
 
         system.staves.push(staff);
     }
 
+    place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
     emit_measure_numbers(&mut system, options, plans, &edges, top);
     system
@@ -2271,54 +2276,128 @@ fn emit_ties(
     }
 }
 
-/// Places the directions of one staff on a common row.
+/// Puts every staff of a system's directions on a row of their own.
 ///
 /// Dynamics and instructions line up across a system rather than following the
-/// notes they mark up and down: a row of them is read as one stream, and a
-/// ragged one is read as several. The row therefore clears the whole staff's
-/// ink, not just the ink beside each mark.
-fn emit_directions(
-    staff: &mut StaffLayout,
+/// notes they mark up and down: a row of them reads as one stream, and a ragged
+/// one reads as several. A row therefore clears its whole staff, and the
+/// neighbouring staff too, since the gap between the hands of a grand staff is
+/// exactly where a dynamic belongs.
+fn place_directions(
+    system: &mut SystemLayout,
     metrics: &Metrics,
-    anchors: &[DirectionAnchor],
-    staff_top: f32,
+    anchors: &[Vec<DirectionAnchor>],
+    offsets: &[f32],
+    top: f32,
 ) {
-    if anchors.is_empty() {
-        return;
-    }
-    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
-    let measure_marks = staff.measures.iter().flat_map(|measure| &measure.marks);
-    for mark in measure_marks.chain(staff.marks.iter()) {
-        let (above, below) = mark_extent(mark, metrics);
-        highest = highest.min(above);
-        lowest = lowest.max(below);
-    }
-    // One baseline per side, far enough out that the tallest mark on that side
-    // clears the music. Everything on a side then shares it, which is what
-    // makes a row of dynamics read as one stream: an `f` reaches above and
-    // below a `p`, and is meant to.
-    let under = lowest + DIRECTION_GAP + side_extent(metrics, anchors, true);
-    let over = highest - DIRECTION_GAP - side_extent(metrics, anchors, false);
-    for anchor in anchors {
-        let baseline = if anchor.below { under } else { over };
-        match &anchor.kind {
-            DirectionKind::Dynamic(text) => emit_dynamic(staff, metrics, text, anchor.x, baseline),
-            DirectionKind::Words(text) => staff.marks.push(Mark::Text(TextMark {
-                role: MarkRole::Direction,
-                content: text.clone(),
-                position: Point::new(anchor.x, baseline),
-                size: WORDS_SIZE,
-                align: TextAlign::Start,
-            })),
+    let ink: Vec<(f32, f32)> = system
+        .staves
+        .iter()
+        .enumerate()
+        .map(|(index, staff)| staff_ink(staff, metrics, top + offsets[index]))
+        .collect();
+
+    for (index, staff_anchors) in anchors.iter().enumerate() {
+        if staff_anchors.is_empty() {
+            continue;
+        }
+        let (highest, lowest) = ink[index];
+        let under = row_below(
+            metrics,
+            staff_anchors,
+            lowest,
+            ink.get(index + 1).map(|(above, _)| *above),
+        );
+        let over = row_above(
+            metrics,
+            staff_anchors,
+            highest,
+            index.checked_sub(1).map(|before| ink[before].1),
+        );
+
+        let marks = &mut system.staves[index].marks;
+        for anchor in staff_anchors {
+            let baseline = if anchor.below { under } else { over };
+            match &anchor.kind {
+                DirectionKind::Dynamic(text) => {
+                    push_dynamic(marks, metrics, text, anchor.x, baseline)
+                }
+                DirectionKind::Words(text) => marks.push(Mark::Text(TextMark {
+                    role: MarkRole::Direction,
+                    content: text.clone(),
+                    position: Point::new(anchor.x, baseline),
+                    size: WORDS_SIZE,
+                    align: TextAlign::Start,
+                })),
+            }
         }
     }
 }
 
-/// How far past its baseline the deepest mark on one side of the staff reaches.
+/// The baseline of the row under a staff.
 ///
-/// Below the staff that is how far the marks rise, since the baseline has to be
-/// pushed down by it; above the staff it is how far they descend.
-fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> f32 {
+/// It sits below that staff's ink and above the next staff's. Where the two
+/// leave less room than the row needs, the row is centred in what there is, so
+/// that whatever it touches it touches equally.
+fn row_below(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    lowest: f32,
+    next_highest: Option<f32>,
+) -> f32 {
+    let rises = side_extent(metrics, anchors, true, true);
+    let drops = side_extent(metrics, anchors, true, false);
+    let first_free = lowest + DIRECTION_GAP;
+    let start = match next_highest {
+        Some(limit) if limit - DIRECTION_GAP - first_free < rises + drops => {
+            (first_free + limit - DIRECTION_GAP - rises - drops) * 0.5
+        }
+        _ => first_free,
+    };
+    start + rises
+}
+
+/// The same above a staff, kept clear of the staff before it.
+fn row_above(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    highest: f32,
+    previous_lowest: Option<f32>,
+) -> f32 {
+    let rises = side_extent(metrics, anchors, false, true);
+    let drops = side_extent(metrics, anchors, false, false);
+    let last_free = highest - DIRECTION_GAP;
+    let end = match previous_lowest {
+        Some(limit) if last_free - (limit + DIRECTION_GAP) < rises + drops => {
+            (last_free + limit + DIRECTION_GAP + rises + drops) * 0.5
+        }
+        _ => last_free,
+    };
+    end - drops
+}
+
+/// How far one staff's music reaches above and below, staff lines included.
+///
+/// Barlines are left out: a barline joining two staves of a part runs the whole
+/// way down to the next one, and nothing written beside the notes has to clear
+/// a line it merely crosses.
+fn staff_ink(staff: &StaffLayout, metrics: &Metrics, staff_top: f32) -> (f32, f32) {
+    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
+    let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+    for mark in measures.chain(staff.marks.iter()) {
+        if mark.role() == MarkRole::Barline {
+            continue;
+        }
+        let (above, below) = mark_extent(mark, metrics);
+        highest = highest.min(above);
+        lowest = lowest.max(below);
+    }
+    (highest, lowest)
+}
+
+/// How far the marks on one side of a staff reach from their shared baseline,
+/// either upwards or downwards.
+fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, rising: bool) -> f32 {
     anchors
         .iter()
         .filter(|anchor| anchor.below == below)
@@ -2328,11 +2407,11 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> f
                 .filter_map(dynamic_glyph)
                 .map(|glyph| {
                     let (above, under) = metrics.vertical_extent(glyph);
-                    if below { -above } else { under }
+                    if rising { -above } else { under }
                 })
                 .collect::<Vec<f32>>(),
             // Text hangs entirely above its baseline.
-            DirectionKind::Words(_) => vec![if below { WORDS_SIZE } else { 0.0 }],
+            DirectionKind::Words(_) => vec![if rising { WORDS_SIZE } else { 0.0 }],
         })
         .fold(0.0f32, f32::max)
 }
@@ -2343,10 +2422,10 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> f
 /// spelling every mark out of its letters is what lets an `sfffz` be set at all,
 /// and the letters are drawn to join up.
 ///
-fn emit_dynamic(staff: &mut StaffLayout, metrics: &Metrics, text: &str, x: f32, baseline: f32) {
+fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, x: f32, baseline: f32) {
     let mut cursor = x;
     for glyph in text.chars().filter_map(dynamic_glyph) {
-        staff.marks.push(Mark::Glyph(GlyphMark {
+        marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::Direction,
             glyph,
             position: Point::new(cursor, baseline),

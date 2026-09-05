@@ -88,6 +88,18 @@ pub enum Mark {
     Text(TextMark),
 }
 
+impl Mark {
+    /// What the mark represents, whichever shape it took.
+    pub fn role(&self) -> MarkRole {
+        match self {
+            Self::Glyph(mark) => mark.role,
+            Self::Line(mark) => mark.role,
+            Self::Path(mark) => mark.role,
+            Self::Text(mark) => mark.role,
+        }
+    }
+}
+
 /// One measure of one staff.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasureLayout {

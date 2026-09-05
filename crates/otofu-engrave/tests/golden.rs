@@ -324,6 +324,9 @@ fn two_voice_score() -> Score {
 
 /// Dynamics under the staff and an instruction above it, which have to line up
 /// on one row clear of the notes rather than follow them up and down.
+///
+/// The second staff is what a dynamic under the first has to stay clear of: on
+/// a grand staff the row belongs in the gap between the hands.
 fn direction_score() -> Score {
     let mut measure = Measure::new(1);
     measure.attributes.clef = Some(Clef::TREBLE);
@@ -369,9 +372,34 @@ fn direction_score() -> Score {
     }
     measure.voices.push(voice);
 
+    // A left hand reaching well above its own staff, into the band the row
+    // under the right hand wants.
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.attributes.key = Some(Key::C_MAJOR);
+    lower.attributes.time = Some(TimeSignature::new(4, 4));
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::E, Step::G, Step::C] {
+        voice.events.push(note(step, 4, NoteValue::Quarter));
+    }
+    lower.voices.push(voice);
+
     Score {
         info: ScoreInfo::default(),
-        parts: vec![part(vec![measure])],
+        parts: vec![Part {
+            id: "P1".into(),
+            name: None,
+            abbreviation: None,
+            staves: vec![
+                Staff {
+                    measures: vec![measure],
+                },
+                Staff {
+                    measures: vec![lower],
+                },
+            ],
+        }],
         ..Score::default()
     }
 }
