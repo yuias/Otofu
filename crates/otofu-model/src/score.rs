@@ -427,6 +427,54 @@ impl Part {
     }
 }
 
+/// The symbol drawn down the left of a run of staves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GroupSymbol {
+    /// Grouped for the barlines and the name, but nothing is drawn.
+    #[default]
+    None,
+    /// The square bracket a full score puts around a family of instruments.
+    Bracket,
+    /// The curly brace of a keyboard or a harp.
+    Brace,
+    /// A plain thin line, used for a group inside a bracket such as divided
+    /// strings.
+    Line,
+}
+
+/// A run of parts a score shows as belonging together.
+///
+/// Groups nest: the strings carry one bracket and the divided violins inside
+/// them another, so a part may be in several at once. They are kept beside the
+/// parts rather than inside them because a group is a fact about the score's
+/// presentation, and the same parts may be grouped differently in a full score
+/// and in a reduction.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PartGroup {
+    /// Index of the first part, and one past the last.
+    pub first: usize,
+    pub end: usize,
+    pub symbol: GroupSymbol,
+    pub name: Option<String>,
+    pub abbreviation: Option<String>,
+    /// Whether barlines run from the group's first staff to its last.
+    pub barline: bool,
+}
+
+impl PartGroup {
+    pub fn contains(&self, part: usize) -> bool {
+        (self.first..self.end).contains(&part)
+    }
+
+    pub fn len(&self) -> usize {
+        self.end.saturating_sub(self.first)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Titling shown above the first system.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScoreInfo {
@@ -439,6 +487,8 @@ pub struct ScoreInfo {
 pub struct Score {
     pub info: ScoreInfo,
     pub parts: Vec<Part>,
+    /// Bracketed families, outermost first where they nest.
+    pub groups: Vec<PartGroup>,
 }
 
 impl Score {

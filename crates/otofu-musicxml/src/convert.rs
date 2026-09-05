@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
-    Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch, Placement, Rest, Score,
-    ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio,
-    Voice,
+    GroupSymbol, Key, Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature,
+    TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -40,8 +40,74 @@ pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
 
     Ok(Score {
         info: read_info(root),
+        groups: declared_groups(root),
         parts,
     })
+}
+
+/// The bracketed families named by `part-list`.
+///
+/// `<part-group>` marks its ends in among the parts rather than enclosing
+/// them, and a `number` tells overlapping groups apart, so the list is walked
+/// in order with one open group per number. A group left open at the end of
+/// the list runs to the last part, which is what an exporter that forgot the
+/// closing tag meant.
+fn declared_groups(root: &Element) -> Vec<PartGroup> {
+    let Some(list) = root.child("part-list") else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    let mut open: Vec<(String, usize, PartGroup)> = Vec::new();
+    let mut part = 0;
+    for child in &list.children {
+        match child.name.as_str() {
+            "score-part" => part += 1,
+            "part-group" => {
+                let number = child.attribute("number").unwrap_or("1").to_owned();
+                match child.attribute("type") {
+                    Some("start") => {
+                        let mut group = read_group(child);
+                        group.first = part;
+                        open.push((number, groups.len(), group));
+                        groups.push(PartGroup::default());
+                    }
+                    Some("stop") => {
+                        if let Some(index) = open.iter().rposition(|(key, _, _)| *key == number) {
+                            let (_, slot, mut group) = open.remove(index);
+                            group.end = part;
+                            groups[slot] = group;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    for (_, slot, mut group) in open {
+        group.end = part;
+        groups[slot] = group;
+    }
+    // A group of one part says nothing a brace or a bracket would not say
+    // better, and one of none says nothing at all.
+    groups.retain(|group| group.len() > 1);
+    groups
+}
+
+fn read_group(element: &Element) -> PartGroup {
+    PartGroup {
+        symbol: match element.child_text("group-symbol") {
+            Some("bracket") => GroupSymbol::Bracket,
+            Some("brace") => GroupSymbol::Brace,
+            Some("line") | Some("square") => GroupSymbol::Line,
+            _ => GroupSymbol::None,
+        },
+        name: element.child_text("group-name").map(str::to_owned),
+        abbreviation: element.child_text("group-abbreviation").map(str::to_owned),
+        // MusicXML's default is that barlines stop at each part.
+        barline: element.child_text("group-barline") == Some("yes"),
+        ..PartGroup::default()
+    }
 }
 
 /// The parts named by `part-list`, in the order the score presents them.

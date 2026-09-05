@@ -16,9 +16,9 @@ use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Articulation, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue,
-    Part, Pitch, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio,
-    Voice,
+    Accidental, Articulation, Barline, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure,
+    Note, NoteValue, Part, PartGroup, Pitch, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step,
+    TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -92,6 +92,7 @@ fn scale_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -137,6 +138,7 @@ fn mixed_score() -> Score {
             composer: None,
         },
         parts: vec![part(vec![first, second])],
+        ..Score::default()
     }
 }
 
@@ -162,6 +164,7 @@ fn beamed_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -215,6 +218,7 @@ fn grand_staff_score() -> Score {
                 },
             ],
         }],
+        ..Score::default()
     }
 }
 
@@ -246,6 +250,7 @@ fn cluster_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -283,6 +288,7 @@ fn tuplet_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -312,6 +318,60 @@ fn two_voice_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// A miniature full score: two bracketed families, one of them with barlines
+/// running through it, above a braced keyboard.
+fn grouped_score() -> Score {
+    let named = |id: &str, clef: Clef| {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(clef);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(2, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::G, 4, NoteValue::Half));
+        measure.voices.push(voice);
+        Part {
+            id: id.into(),
+            name: None,
+            abbreviation: None,
+            staves: vec![Staff {
+                measures: vec![measure],
+            }],
+        }
+    };
+
+    let mut piano = named("P5", Clef::TREBLE);
+    piano.staves.push(piano.staves[0].clone());
+    piano.staves[1].measures[0].attributes.clef = Some(Clef::BASS);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            named("P1", Clef::TREBLE),
+            named("P2", Clef::TREBLE),
+            named("P3", Clef::TREBLE),
+            named("P4", Clef::BASS),
+            piano,
+        ],
+        groups: vec![
+            PartGroup {
+                first: 0,
+                end: 2,
+                symbol: GroupSymbol::Bracket,
+                barline: true,
+                ..PartGroup::default()
+            },
+            PartGroup {
+                first: 2,
+                end: 4,
+                symbol: GroupSymbol::Bracket,
+                ..PartGroup::default()
+            },
+        ],
     }
 }
 
@@ -345,6 +405,7 @@ fn spacer_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -385,6 +446,7 @@ fn articulation_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -410,6 +472,7 @@ fn key_change_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(measures)],
+        ..Score::default()
     }
 }
 
@@ -468,6 +531,7 @@ fn slur_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![first, second, third])],
+        ..Score::default()
     }
 }
 
@@ -535,6 +599,7 @@ fn colliding_voice_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
     }
 }
 
@@ -704,6 +769,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn part_groups_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("part_groups", &grouped_score(), &font);
 }
 
 #[test]

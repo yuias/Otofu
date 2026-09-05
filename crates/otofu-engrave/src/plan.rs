@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Placement, Rest,
-    Score, SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Event, GroupSymbol, Measure, NoteValue, PartGroup,
+    Pitch, Placement, Rest, Score, SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -96,17 +96,18 @@ pub enum SystemsPerPage {
 /// How the staves and systems of a page are stacked.
 ///
 /// The gaps are measured staff line to staff line, and only read correctly as
-/// a hierarchy: two staves of one instrument have to sit closer together than
-/// two instruments do, which in turn sit closer than two systems, or the page
-/// stops showing which staves belong together. A full score adds one more
-/// level between instrument and system — the bracketed family — once the model
-/// carries one.
+/// a hierarchy: two staves of one instrument sit closer together than two
+/// instruments of one family, which sit closer than two families, which sit
+/// closer than two systems. A score that declares no families uses the one gap
+/// between instruments throughout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SystemStyle {
     /// Between two staves of one instrument, such as a piano's grand staff.
     pub staff_gap: f32,
     /// Between two instruments the score brackets together.
     pub part_gap: f32,
+    /// Between two bracketed families, such as the woodwind and the brass.
+    pub group_gap: f32,
     /// Smallest gap between two systems.
     pub gap: f32,
     /// How far that gap may open up when a page's systems are spread to fill
@@ -128,6 +129,7 @@ impl Default for SystemStyle {
             // instrument.
             staff_gap: 9.5,
             part_gap: 12.0,
+            group_gap: 15.0,
             gap: 13.0,
             max_gap: 22.0,
             per_page: SystemsPerPage::Fit,
@@ -190,6 +192,9 @@ const STEM_LENGTH: f32 = 3.5;
 const HOOK_LENGTH: f32 = 1.0;
 /// Space between a brace and the staves it encloses.
 const BRACE_GAP: f32 = 0.4;
+
+/// Space between one group symbol and the next one further out.
+const GROUP_GAP: f32 = 0.4;
 /// Horizontal clearance between a tie and the noteheads it joins.
 const TIE_GAP: f32 = 0.2;
 /// How far a tie stub reaches when its partner is on another system.
@@ -317,7 +322,7 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
 
     // Every system carries the same staves, so the distance from its first
     // staff line to its last is a constant of the score.
-    let staff_span = staff_offsets(&staves, options)
+    let staff_span = staff_offsets(score, &staves, options)
         .last()
         .copied()
         .unwrap_or(0.0)
@@ -560,32 +565,41 @@ const STAFF_SPAN: f32 = (STAFF_LINES - 1) as f32;
 enum StaffBoundary {
     /// Two staves of one instrument, such as a piano's grand staff.
     SameInstrument,
-    /// Two different instruments.
-    DifferentInstrument,
+    /// Two instruments the score shows as one family.
+    SameGroup,
+    /// Two instruments no family holds together.
+    DifferentGroup,
 }
 
 /// What separates two adjacent staves.
 ///
-/// A full score needs one more answer than this — whether two instruments
-/// belong to the same bracketed family — and this is the single place that
-/// will have to give it.
-fn staff_boundary(above: StaffKey, below: StaffKey) -> StaffBoundary {
+/// Two instruments are only pushed apart when some group actually divides
+/// them, so a score that declares no families reads as one family rather than
+/// as a page of strangers.
+fn staff_boundary(groups: &[PartGroup], above: StaffKey, below: StaffKey) -> StaffBoundary {
     if above.part == below.part {
-        StaffBoundary::SameInstrument
+        return StaffBoundary::SameInstrument;
+    }
+    let divided = groups
+        .iter()
+        .any(|group| group.contains(above.part) != group.contains(below.part));
+    if divided {
+        StaffBoundary::DifferentGroup
     } else {
-        StaffBoundary::DifferentInstrument
+        StaffBoundary::SameGroup
     }
 }
 
-fn staff_offsets(staves: &[StaffKey], options: &EngraveOptions) -> Vec<f32> {
+fn staff_offsets(score: &Score, staves: &[StaffKey], options: &EngraveOptions) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(staves.len());
     let mut y = 0.0;
     for (index, key) in staves.iter().enumerate() {
         if index > 0 {
             y += STAFF_SPAN
-                + match staff_boundary(staves[index - 1], *key) {
+                + match staff_boundary(&score.groups, staves[index - 1], *key) {
                     StaffBoundary::SameInstrument => options.system.staff_gap,
-                    StaffBoundary::DifferentInstrument => options.system.part_gap,
+                    StaffBoundary::SameGroup => options.system.part_gap,
+                    StaffBoundary::DifferentGroup => options.system.group_gap,
                 };
         }
         offsets.push(y);
@@ -1216,7 +1230,7 @@ fn emit_system(
     }
     let right = *edges.last().unwrap_or(&left);
 
-    let offsets = staff_offsets(staves, options);
+    let offsets = staff_offsets(score, staves, options);
     let mut system = SystemLayout {
         left,
         right,
@@ -1229,9 +1243,12 @@ fn emit_system(
         // A part's staves are joined into one column of barlines, so a staff
         // that is not the last of its part carries its barlines down to the
         // next one rather than stopping at its own bottom line.
-        let joins_next = staves
-            .get(staff_index + 1)
-            .is_some_and(|next| next.part == key.part);
+        let joins_next = staves.get(staff_index + 1).is_some_and(|next| {
+            next.part == key.part
+                || score.groups.iter().any(|group| {
+                    group.barline && group.contains(key.part) && group.contains(next.part)
+                })
+        });
         let barline_bottom = if joins_next {
             top + offsets[staff_index + 1]
         } else {
@@ -1291,7 +1308,7 @@ fn emit_system(
         system.staves.push(staff);
     }
 
-    emit_system_furniture(&mut system, metrics, staves, &offsets, top);
+    emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
     system
 }
 
@@ -1300,6 +1317,7 @@ fn emit_system(
 fn emit_system_furniture(
     system: &mut SystemLayout,
     metrics: &Metrics,
+    score: &Score,
     staves: &[StaffKey],
     offsets: &[f32],
     top: f32,
@@ -1315,7 +1333,12 @@ fn emit_system_furniture(
         thickness: metrics.thin_barline,
     }));
 
-    // One brace per part that occupies more than a single staff.
+    // Group symbols stack leftwards from the staves: what a part carries sits
+    // closest, and every family clears whatever it encloses. How far the ink
+    // already reaches is tracked per staff, so two families side by side line
+    // up with each other instead of stepping further out one after the next.
+    let mut reach = vec![0.0f32; staves.len()];
+
     let mut index = 0;
     while index < staves.len() {
         let part = staves[index].part;
@@ -1324,29 +1347,116 @@ fn emit_system_furniture(
             last += 1;
         }
         if last > index {
-            emit_brace(
-                system,
-                metrics,
-                top + offsets[index],
-                top + offsets[last] + STAFF_SPAN,
-            );
+            let (brace_top, brace_bottom) =
+                (top + offsets[index], top + offsets[last] + STAFF_SPAN);
+            emit_brace(system, metrics, 0.0, brace_top, brace_bottom);
+            let width = BRACE_GAP + brace_width(metrics, brace_bottom - brace_top);
+            reach[index..=last].fill(width);
         }
         index = last + 1;
     }
+
+    // Innermost groups first, so an outer symbol sees the reach of the ones it
+    // holds before it places itself.
+    let mut nested: Vec<&PartGroup> = score
+        .groups
+        .iter()
+        .filter(|group| group.symbol != GroupSymbol::None)
+        .collect();
+    nested.sort_by_key(|group| group.len());
+    for group in nested {
+        let Some(first) = staves.iter().position(|key| group.contains(key.part)) else {
+            continue;
+        };
+        let Some(last) = staves.iter().rposition(|key| group.contains(key.part)) else {
+            continue;
+        };
+        let group_top = top + offsets[first];
+        let group_bottom = top + offsets[last] + STAFF_SPAN;
+        let depth = reach[first..=last].iter().copied().fold(0.0, f32::max) + GROUP_GAP;
+        let width = match group.symbol {
+            GroupSymbol::Brace => {
+                emit_brace(system, metrics, depth, group_top, group_bottom);
+                BRACE_GAP + brace_width(metrics, group_bottom - group_top)
+            }
+            GroupSymbol::Bracket => {
+                emit_bracket(system, metrics, depth, group_top, group_bottom);
+                metrics.bracket
+            }
+            // A thin line has no tips and stands on its own width alone.
+            GroupSymbol::Line | GroupSymbol::None => {
+                emit_group_line(system, metrics, depth, group_top, group_bottom);
+                metrics.sub_bracket
+            }
+        };
+        reach[first..=last].fill(depth + width);
+    }
 }
 
-/// Places a brace spanning `top` to `bottom`.
+/// How wide a brace scaled to `height` comes out.
+fn brace_width(metrics: &Metrics, height: f32) -> f32 {
+    match metrics.font().bbox("brace") {
+        Some(bbox) => bbox.ne[0] * height / BRACE_DESIGN_HEIGHT,
+        None => 0.0,
+    }
+}
+
+/// The square bracket a full score puts around a family of instruments.
+///
+/// The tips are glyphs and the span between them a thick line, because a
+/// bracket has to reach any height without its tips growing with it — which is
+/// exactly how it differs from a brace.
+fn emit_bracket(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32, bottom: f32) {
+    let x = system.left - depth - metrics.bracket * 0.5;
+    system.marks.push(Mark::Line(LineMark {
+        role: MarkRole::Bracket,
+        from: Point::new(x, top),
+        to: Point::new(x, bottom),
+        thickness: metrics.bracket,
+    }));
+    let left = x - metrics.bracket * 0.5;
+    for (glyph, y) in [("bracketTop", top), ("bracketBottom", bottom)] {
+        system.marks.push(Mark::Glyph(GlyphMark {
+            role: MarkRole::Bracket,
+            glyph,
+            position: Point::new(left, y),
+            scale: 1.0,
+        }));
+    }
+}
+
+/// The plain line a score draws beside a group inside a bracket.
+fn emit_group_line(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    depth: f32,
+    top: f32,
+    bottom: f32,
+) {
+    let x = system.left - depth - metrics.sub_bracket * 0.5;
+    system.marks.push(Mark::Line(LineMark {
+        role: MarkRole::Bracket,
+        from: Point::new(x, top),
+        to: Point::new(x, bottom),
+        thickness: metrics.sub_bracket,
+    }));
+}
+
+/// One staff high, which is the height a brace is drawn at before scaling.
+const BRACE_DESIGN_HEIGHT: f32 = 4.0;
+
+/// Places a brace spanning `top` to `bottom`, `depth` staff spaces further out
+/// from the staves than the symbols it encloses.
 ///
 /// The glyph is drawn one staff high and scaled to the span, which is how SMuFL
 /// intends it to be used: a brace is a shape, not a fixed-size symbol.
-fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, top: f32, bottom: f32) {
-    const BRACE_DESIGN_HEIGHT: f32 = 4.0;
+fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32, bottom: f32) {
     let Some(bbox) = metrics.font().bbox("brace") else {
         return;
     };
     let scale = (bottom - top) / BRACE_DESIGN_HEIGHT;
     let width = bbox.ne[0] * scale;
-    let x = system.left - BRACE_GAP - width;
+    let x = system.left - depth - BRACE_GAP - width;
     system.marks.push(Mark::Glyph(GlyphMark {
         role: MarkRole::Brace,
         glyph: "brace",

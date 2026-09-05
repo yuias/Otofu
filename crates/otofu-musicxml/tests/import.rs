@@ -4,7 +4,7 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
-    NoteValue, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
+    GroupSymbol, NoteValue, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -258,6 +258,30 @@ fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
         Beats::new(1, 2)
     );
     assert_eq!(second.length(), Beats::new(1, 1));
+}
+
+#[test]
+fn reads_the_families_a_part_list_brackets() {
+    let score = parse(include_str!("fixtures/part_groups.musicxml"));
+    assert_eq!(score.parts.len(), 5);
+    assert_eq!(score.groups.len(), 2);
+
+    let woodwind = &score.groups[0];
+    assert_eq!((woodwind.first, woodwind.end), (0, 2));
+    assert_eq!(woodwind.symbol, GroupSymbol::Bracket);
+    assert_eq!(woodwind.name.as_deref(), Some("Woodwind"));
+    assert!(woodwind.barline);
+
+    // The second group reuses number 1, so it can only be read by walking the
+    // list in order rather than by matching the numbers up.
+    let keyboards = &score.groups[1];
+    assert_eq!((keyboards.first, keyboards.end), (2, 4));
+    assert_eq!(keyboards.symbol, GroupSymbol::Brace);
+    // MusicXML's default is that barlines stop at each part.
+    assert!(!keyboards.barline);
+
+    // The ungrouped part is in nothing.
+    assert!(!score.groups.iter().any(|group| group.contains(4)));
 }
 
 #[test]

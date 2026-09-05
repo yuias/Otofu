@@ -93,6 +93,16 @@ impl EngravingDefaults {
     }
 
     /// Distance between two barlines of a double or repeat barline.
+    /// Thickness of the vertical line of a bracket joining a family of parts.
+    pub fn bracket(&self) -> f32 {
+        Self::get(self.bracket_thickness, 0.5)
+    }
+
+    /// The same for the thinner line of a sub-group, such as divided strings.
+    pub fn sub_bracket(&self) -> f32 {
+        Self::get(self.sub_bracket_thickness, 0.16)
+    }
+
     pub fn barline_separation(&self) -> f32 {
         Self::get(self.barline_separation, 0.4)
     }
