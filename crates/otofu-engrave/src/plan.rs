@@ -13,7 +13,7 @@ use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
     GroupSymbol, Hairpin, Measure, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
-    SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
+    SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -225,6 +225,31 @@ pub struct EngraveOptions {
     pub measure_numbers: MeasureNumberStyle,
     pub heading: HeadingStyle,
     pub part_names: PartNameStyle,
+    pub lyrics: LyricStyle,
+}
+
+/// The words sung under a staff.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LyricStyle {
+    /// Cap height of the syllables, in staff spaces.
+    pub size: f32,
+    /// Space between the staff's lowest ink and the first verse's baseline.
+    pub gap: f32,
+    /// Distance from one verse's baseline to the next.
+    pub verse_gap: f32,
+    /// Smallest gap between two syllables of different words.
+    pub separation: f32,
+}
+
+impl Default for LyricStyle {
+    fn default() -> Self {
+        Self {
+            size: 1.7,
+            gap: 2.4,
+            verse_gap: 2.6,
+            separation: 0.6,
+        }
+    }
 }
 
 /// Whether the names of the parts are written beside the systems.
@@ -503,7 +528,7 @@ fn engrave_at(
     let attributes = resolve_attributes(score, &staves);
     let measure_count = score.measure_count();
     let plans: Vec<MeasurePlan> = (0..measure_count)
-        .map(|index| plan_measure(score, &staves, &attributes, index, &metrics))
+        .map(|index| plan_measure(score, &staves, &attributes, index, &metrics, options))
         .collect();
 
     let page_width = options.page.size.width_mm / space_mm;
@@ -1045,6 +1070,7 @@ fn plan_measure(
     attributes: &[Vec<StaffAttributes>],
     index: usize,
     metrics: &Metrics,
+    options: &EngraveOptions,
 ) -> MeasurePlan {
     let mut columns: Vec<Column> = Vec::new();
     let mut number = index as u32 + 1;
@@ -1072,7 +1098,7 @@ fn plan_measure(
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
                 };
-                let (lead, mut body) = event_extent(metrics, event, fills_measure);
+                let (lead, mut body) = event_extent(metrics, options, event, fills_measure);
                 if let Event::Chord(chord) = event
                     && displaced[voice_index][event_index]
                 {
@@ -1141,8 +1167,18 @@ fn merge_column(columns: &mut Vec<Column>, onset: Beats, lead: f32, body: f32) {
     }
 }
 
+/// How wide one syllable sets, hyphen included where the word runs on.
+fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model::Lyric) -> f32 {
+    metrics.text.width(&lyric.text, false, false) * options.lyrics.size
+}
+
 /// How much room an event needs on each side of its column position.
-fn event_extent(metrics: &Metrics, event: &Event, fills_measure: bool) -> (f32, f32) {
+fn event_extent(
+    metrics: &Metrics,
+    options: &EngraveOptions,
+    event: &Event,
+    fills_measure: bool,
+) -> (f32, f32) {
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord.duration.value.notehead_glyph());
@@ -1156,6 +1192,19 @@ fn event_extent(metrics: &Metrics, event: &Event, fills_measure: bool) -> (f32, 
                 let displacement = head - metrics.stem;
                 lead += displacement;
                 body += displacement;
+            }
+            // A syllable is centred on its notehead and is usually wider than
+            // it, so the column has to hold the words as well as the music or
+            // one syllable is written over the next.
+            let widest = chord
+                .lyrics
+                .iter()
+                .map(|lyric| lyric_width(metrics, options, lyric))
+                .fold(0.0f32, f32::max);
+            if widest > 0.0 {
+                let overhang = (widest - head) * 0.5 + options.lyrics.separation * 0.5;
+                lead = lead.max(overhang);
+                body = body.max(head + overhang);
             }
             (lead, body)
         }
@@ -1655,7 +1704,10 @@ fn emit_system(
             options,
             stretch,
         };
-        let mut spans = Spans::default();
+        let mut spans = Spans {
+            sung: staff_is_sung(score, *key),
+            ..Spans::default()
+        };
         for (index, plan) in plans.iter().enumerate() {
             staff.measures.push(emit_measure(
                 &context,
@@ -1667,6 +1719,13 @@ fn emit_system(
                 index + 1 == plans.len(),
                 &mut spans,
             ));
+        }
+        // The words are set before the directions are placed, so that a row
+        // of dynamics measures against them rather than through them.
+        if !spans.lyrics.is_empty() {
+            let lowest = staff_ink(&staff, metrics, staff_top).1;
+            let lyrics = std::mem::take(&mut spans.lyrics);
+            emit_lyrics(&mut staff.marks, metrics, options, &lyrics, lowest, right);
         }
         emit_ties(&mut staff.marks, metrics, &spans.ties, left, right);
         emit_slurs(
@@ -1764,6 +1823,104 @@ fn emit_part_names(
             }));
         }
         index = last + 1;
+    }
+}
+
+/// Whether anything is sung on a staff, which decides where its dynamics go.
+fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
+    let Some(staff) = score
+        .parts
+        .get(key.part)
+        .and_then(|part| part.staves.get(key.staff))
+    else {
+        return false;
+    };
+    staff.measures.iter().any(|measure| {
+        measure.voices.iter().any(|voice| {
+            voice.events.iter().any(|event| match event {
+                Event::Chord(chord) => !chord.lyrics.is_empty(),
+                Event::Rest(_) => false,
+            })
+        })
+    })
+}
+
+/// Writes the words sung under one staff.
+///
+/// Verses stack downwards from the staff, each syllable centred on the notehead
+/// it is sung on. A word broken across notes is joined by a hyphen between its
+/// syllables, and a syllable held over the notes after it by a line running out
+/// from it.
+fn emit_lyrics(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    options: &EngraveOptions,
+    anchors: &[LyricAnchor],
+    lowest: f32,
+    right: f32,
+) {
+    let style = options.lyrics;
+    let verses: Vec<u8> = {
+        let mut seen: Vec<u8> = anchors.iter().map(|anchor| anchor.verse).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    };
+    for (row, verse) in verses.iter().enumerate() {
+        let baseline = lowest + style.gap + row as f32 * style.verse_gap;
+        let sung: Vec<&LyricAnchor> = anchors
+            .iter()
+            .filter(|anchor| anchor.verse == *verse)
+            .collect();
+        for (index, anchor) in sung.iter().enumerate() {
+            let width = metrics.text.width(&anchor.text, false, false) * style.size;
+            marks.push(Mark::Text(TextMark {
+                role: MarkRole::Lyric,
+                content: anchor.text.clone(),
+                position: Point::new(anchor.x - width * 0.5, baseline),
+                size: style.size,
+                align: TextAlign::Start,
+                style: FontStyle::REGULAR,
+            }));
+
+            // A hyphen joins this syllable to the next of the same word; a
+            // line runs from a held one to wherever the next word begins, or
+            // to the edge of the system when there is no next word here.
+            let next = sung.get(index + 1);
+            let runs_on = matches!(anchor.syllabic, Syllabic::Begin | Syllabic::Middle);
+            if runs_on && let Some(next) = next {
+                let width_next = metrics.text.width(&next.text, false, false) * style.size;
+                let (from, to) = (anchor.x + width * 0.5, next.x - width_next * 0.5);
+                if to > from {
+                    marks.push(Mark::Text(TextMark {
+                        role: MarkRole::Lyric,
+                        content: "-".into(),
+                        position: Point::new(0.5 * (from + to), baseline),
+                        size: style.size,
+                        align: TextAlign::Center,
+                        style: FontStyle::REGULAR,
+                    }));
+                }
+            } else if anchor.extend {
+                let from = anchor.x + width * 0.5 + style.separation;
+                let to = match next {
+                    Some(next) => {
+                        next.x
+                            - metrics.text.width(&next.text, false, false) * style.size * 0.5
+                            - style.separation
+                    }
+                    None => right,
+                };
+                if to > from {
+                    marks.push(Mark::Line(LineMark {
+                        role: MarkRole::Lyric,
+                        from: Point::new(from, baseline),
+                        to: Point::new(to, baseline),
+                        thickness: metrics.repeat_ending_line,
+                    }));
+                }
+            }
+        }
     }
 }
 
@@ -2635,6 +2792,16 @@ fn emit_chord(
     }
 
     collect_directions(curves, &chord.directions, x);
+    let head = metrics.width(glyph);
+    for lyric in &chord.lyrics {
+        curves.spans.lyrics.push(LyricAnchor {
+            verse: lyric.number,
+            x: x + head * 0.5,
+            text: lyric.text.clone(),
+            syllabic: lyric.syllabic,
+            extend: lyric.extend,
+        });
+    }
 
     let stem_tip = if stem == StemDirection::None || !chord.duration.value.has_stem() {
         None
@@ -2812,6 +2979,21 @@ struct SlurAnchor {
     placement: Option<Placement>,
 }
 
+/// One syllable, placed but not yet drawn.
+///
+/// Collected as the measures of a staff are engraved, and set afterwards,
+/// because a hyphen or a held syllable's line runs to the next word — which
+/// may be in the next measure, or on the next system.
+#[derive(Debug, Clone, PartialEq)]
+struct LyricAnchor {
+    verse: u8,
+    /// Centre of the notehead the syllable is sung on.
+    x: f32,
+    text: String,
+    syllabic: Syllabic,
+    extend: bool,
+}
+
 /// A direction waiting for the row its staff will put it on.
 #[derive(Debug, Clone, PartialEq)]
 struct DirectionAnchor {
@@ -2828,6 +3010,10 @@ struct DirectionAnchor {
 /// and joined once the whole staff is placed.
 #[derive(Debug, Default)]
 struct Spans {
+    /// Whether this staff is sung on, which decides which side of it the
+    /// dynamics take: the words have the space below.
+    sung: bool,
+    lyrics: Vec<LyricAnchor>,
     ties: Vec<TieAnchor>,
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
@@ -3352,7 +3538,10 @@ fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f
     for direction in directions {
         let below = match direction.placement {
             Some(placement) => placement == Placement::Below,
-            None => !matches!(direction.kind, DirectionKind::Words { .. }),
+            // Dynamics sit below a staff and words above it, unless the staff
+            // is sung on: then the words underneath are the singer's and
+            // everything else goes above them.
+            None => !curves.spans.sung && !matches!(direction.kind, DirectionKind::Words { .. }),
         };
         curves.spans.directions.push(DirectionAnchor {
             kind: direction.kind.clone(),

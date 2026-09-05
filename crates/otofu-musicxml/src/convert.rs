@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Measure,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Lyric, Measure,
     MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
-    Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, TupletRatio,
+    Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -369,6 +370,7 @@ impl<'a> PartReader<'a> {
                     slurs: read_slurs(element),
                     articulations: read_articulations(element),
                     directions,
+                    lyrics: read_lyrics(element),
                 }),
                 None => return Ok(()),
             },
@@ -970,6 +972,59 @@ fn read_ending_numbers(text: Option<&str>) -> Vec<u8> {
         .split(',')
         .filter_map(|number| number.trim().parse().ok())
         .collect()
+}
+
+/// The syllables sung on one note, one per verse.
+///
+/// A syllable spelt out of several parts joined by elisions is read as one
+/// piece of text: they fall on the same note, so nothing separates them on the
+/// page but the character written between them.
+fn read_lyrics(element: &Element) -> Vec<Lyric> {
+    let mut lyrics = Vec::new();
+    for (index, lyric) in element.children("lyric").enumerate() {
+        let number = lyric
+            .attribute("number")
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(index as u8 + 1);
+        let mut text = String::new();
+        let mut syllabic = Syllabic::Single;
+        let mut first = true;
+        for child in lyric.children_all() {
+            match child.name() {
+                "syllabic" => {
+                    let read = match child.text() {
+                        Some("begin") => Syllabic::Begin,
+                        Some("middle") => Syllabic::Middle,
+                        Some("end") => Syllabic::End,
+                        _ => Syllabic::Single,
+                    };
+                    // The first part says where the whole syllable starts and
+                    // the last where it finishes; between them it runs on.
+                    syllabic = match (first, syllabic, read) {
+                        (true, _, read) => read,
+                        (false, Syllabic::Begin, Syllabic::End) => Syllabic::Middle,
+                        (false, Syllabic::Begin | Syllabic::Middle, _) => syllabic,
+                        (false, _, read) => read,
+                    };
+                    first = false;
+                }
+                "text" => text.push_str(child.text().unwrap_or_default()),
+                "elision" => text.push_str(child.text().unwrap_or("\u{2040}")),
+                _ => {}
+            }
+        }
+        if text.is_empty() {
+            continue;
+        }
+        lyrics.push(Lyric {
+            number,
+            text,
+            syllabic,
+            extend: lyric.child("extend").is_some(),
+        });
+    }
+    lyrics.sort_by_key(|lyric| lyric.number);
+    lyrics
 }
 
 /// Whether a `font-weight` asks for a bold face.

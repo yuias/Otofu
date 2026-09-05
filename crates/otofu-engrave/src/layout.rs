@@ -40,6 +40,7 @@ pub enum MarkRole {
     Heading,
     MeasureNumber,
     PartName,
+    Lyric,
     Ending,
     Direction,
     Hairpin,

@@ -54,6 +54,19 @@ impl Element {
         self.children.iter().find(|child| child.name == name)
     }
 
+    /// Every child, in document order, whatever it is named.
+    ///
+    /// Order matters where several kinds of child spell one thing between
+    /// them, as the parts of a lyric do.
+    pub(crate) fn children_all(&self) -> impl Iterator<Item = &Element> {
+        self.children.iter()
+    }
+
+    /// This element's own name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Every child with the given name, in document order.
     pub(crate) fn children(&self, name: &str) -> impl Iterator<Item = &Element> {
         self.children.iter().filter(move |child| child.name == name)

@@ -319,6 +319,31 @@ pub struct Chord {
     pub articulations: Vec<Articulation>,
     /// Directions printed at this chord.
     pub directions: Vec<Direction>,
+    /// Syllables sung on this chord, one per verse.
+    pub lyrics: Vec<Lyric>,
+}
+
+/// Where a syllable falls in the word it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Syllabic {
+    /// A word of one syllable.
+    #[default]
+    Single,
+    Begin,
+    Middle,
+    End,
+}
+
+/// One syllable sung on one note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lyric {
+    /// Which verse it belongs to, counted from one.
+    pub number: u8,
+    pub text: String,
+    pub syllabic: Syllabic,
+    /// Whether the syllable is held on over the notes that follow, which is
+    /// drawn as a line running out from it.
+    pub extend: bool,
 }
 
 impl Chord {
@@ -333,6 +358,7 @@ impl Chord {
             slurs: Vec::new(),
             articulations: Vec::new(),
             directions: Vec::new(),
+            lyrics: Vec::new(),
         }
     }
 }

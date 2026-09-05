@@ -18,8 +18,9 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, 
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
-    Event, GroupSymbol, Hairpin, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
+    Event, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NoteValue, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, Syllabic, TimeSignature,
+    TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -475,6 +476,56 @@ fn many_measure_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// A sung line: two verses, a word broken over two notes, and a syllable held
+/// on to the end.
+fn song_score() -> Score {
+    let sung = |step: Step, text: &str, syllabic: Syllabic, second: &str, extend: bool| {
+        let mut chord = match note(step, 4, NoteValue::Quarter) {
+            Event::Chord(chord) => chord,
+            Event::Rest(_) => unreachable!("a note is a chord"),
+        };
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: text.into(),
+            syllabic,
+            extend,
+        });
+        chord.lyrics.push(Lyric {
+            number: 2,
+            text: second.into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+        });
+        Event::Chord(chord)
+    };
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(sung(Step::C, "Sing", Syllabic::Begin, "One", false));
+    voice
+        .events
+        .push(sung(Step::D, "ing", Syllabic::End, "Two", false));
+    voice
+        .events
+        .push(sung(Step::E, "words", Syllabic::Single, "Three", false));
+    voice
+        .events
+        .push(sung(Step::F, "held", Syllabic::Single, "Four", true));
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
         ..Score::default()
     }
 }
@@ -1015,6 +1066,12 @@ fn directions_engrave_as_expected() {
 fn measure_numbers_engrave_as_expected() {
     let font = font_or_skip!();
     check("measure_numbers", &many_measure_score(), &font);
+}
+
+#[test]
+fn lyrics_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("lyrics", &song_score(), &font);
 }
 
 #[test]
