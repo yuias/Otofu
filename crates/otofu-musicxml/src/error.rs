@@ -53,10 +53,10 @@ pub enum MusicXmlError {
         part: String,
     },
 
-    /// A note carries neither `<duration>` nor `<type>`, so it has no
-    /// recoverable written length.
-    #[error("part {part:?} contains a <note> with neither <duration> nor <type>")]
-    NoteWithoutDuration {
+    /// A note carries no `<duration>` and no `<type>` this crate recognises,
+    /// so nothing is left to recover a written length from.
+    #[error("part {part:?} contains a <note> with no <duration> and no recognised <type>")]
+    NoteWithoutLength {
         /// Identifier of the part being read.
         part: String,
     },

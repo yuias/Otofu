@@ -173,6 +173,10 @@ pub struct Chord {
     /// At least one note; a single-element chord is an ordinary note.
     pub notes: Vec<Note>,
     pub stem: StemDirection,
+    /// Beaming as the source wrote it, one entry per beam level, outermost
+    /// first. Empty means the source said nothing, and the engraver groups the
+    /// notes by the metre instead.
+    pub beams: Vec<BeamAction>,
 }
 
 impl Chord {
@@ -181,8 +185,26 @@ impl Chord {
             duration,
             notes: vec![Note::new(pitch)],
             stem: StemDirection::Automatic,
+            beams: Vec::new(),
         }
     }
+}
+
+/// What one beam level does at one chord.
+///
+/// A note carries one of these per beam level, so a sixteenth inside an eighth
+/// group is `[Continue, ForwardHook]`. The vocabulary is the one interchange
+/// formats use, because it is the only lossless way to record a beaming that a
+/// human chose rather than one a rule produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BeamAction {
+    Begin,
+    Continue,
+    End,
+    /// A stub pointing right, for a short note that starts a subdivision.
+    ForwardHook,
+    /// A stub pointing left.
+    BackwardHook,
 }
 
 /// A silence.

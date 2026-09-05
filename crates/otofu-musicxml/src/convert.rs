@@ -1,7 +1,7 @@
 //! Interpretation of a MusicXML element tree as a score.
 
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, Event, Key, Measure,
+    Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, Key, Measure,
     MeasureAttributes, Note, NoteValue, Part, Pitch, Rest, Score, ScoreInfo, Staff, StemDirection,
     Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
@@ -211,6 +211,11 @@ impl<'a> PartReader<'a> {
             let target = measures[staff].voice_mut(voice);
             if let Some(Event::Chord(chord)) = target.events.last_mut() {
                 chord.notes.push(note.clone());
+                // Beaming belongs to the chord as a whole, and an exporter may
+                // write it on any of its notes.
+                if chord.beams.is_empty() {
+                    chord.beams = read_beams(element);
+                }
                 return Ok(());
             }
             // A `<chord/>` with nothing in front of it starts a new event.
@@ -229,6 +234,7 @@ impl<'a> PartReader<'a> {
                     duration,
                     notes: vec![note],
                     stem: read_stem(element),
+                    beams: read_beams(element),
                 }),
                 None => return Ok(()),
             },
@@ -248,17 +254,19 @@ impl<'a> PartReader<'a> {
     ) -> Result<Duration, MusicXmlError> {
         let dots = element.children("dot").count().min(usize::from(u8::MAX)) as u8;
         let tuplet = read_tuplet(element);
-        let value = element
-            .child_text("type")
-            .and_then(NoteValue::parse)
-            .or_else(|| {
-                ticks.and_then(|sounding| {
-                    NoteValue::closest_at_most(undotted(sounding, dots, tuplet))
-                })
-            })
-            .ok_or_else(|| MusicXmlError::NoteWithoutDuration {
-                part: self.id.to_owned(),
-            })?;
+        let value = match element.child_text("type").and_then(NoteValue::parse) {
+            Some(value) => value,
+            None => {
+                let sounding = ticks.ok_or_else(|| MusicXmlError::NoteWithoutLength {
+                    part: self.id.to_owned(),
+                })?;
+                // A length that fits no value at all comes from an unquantised
+                // export or a zero duration; the shortest value keeps the note
+                // rather than failing the whole import over one event.
+                NoteValue::closest_at_most(undotted(sounding, dots, tuplet))
+                    .unwrap_or(NoteValue::TwoHundredFiftySixth)
+            }
+        };
         Ok(Duration {
             value,
             dots,
@@ -488,6 +496,55 @@ fn read_stem(element: &Element) -> StemDirection {
         Some("none") => StemDirection::None,
         _ => StemDirection::Automatic,
     }
+}
+
+/// The beaming a note spells out, indexed by beam level with the outermost
+/// beam first.
+///
+/// MusicXML numbers the levels rather than listing them, and an exporter may
+/// leave one out; a missing level below the deepest one becomes
+/// [`BeamAction::Continue`] so that position `n` in the vector is still beam
+/// level `n + 1`. A note that spells no beam at all yields an empty vector,
+/// which is the common case and leaves the grouping to the engraver.
+fn read_beams(element: &Element) -> Vec<BeamAction> {
+    // MusicXML limits `number` to the eight beam levels; the bound also keeps a
+    // nonsensical number from sizing the vector.
+    const MAX_LEVEL: usize = 8;
+
+    let mut actions: [Option<BeamAction>; MAX_LEVEL] = [None; MAX_LEVEL];
+    let mut deepest = 0;
+    for beam in element.children("beam") {
+        // The attribute is required, but a file that omits it can only mean the
+        // single outermost beam.
+        let level = beam
+            .attribute("number")
+            .map_or(Some(1), |text| text.parse::<usize>().ok());
+        let Some(level) = level.filter(|&level| (1..=MAX_LEVEL).contains(&level)) else {
+            continue;
+        };
+        let Some(action) = beam.text().and_then(parse_beam_action) else {
+            continue;
+        };
+        actions[level - 1] = Some(action);
+        deepest = deepest.max(level);
+    }
+    actions[..deepest]
+        .iter()
+        .map(|action| action.unwrap_or(BeamAction::Continue))
+        .collect()
+}
+
+fn parse_beam_action(text: &str) -> Option<BeamAction> {
+    Some(match text {
+        "begin" => BeamAction::Begin,
+        "continue" => BeamAction::Continue,
+        "end" => BeamAction::End,
+        "forward hook" => BeamAction::ForwardHook,
+        "backward hook" => BeamAction::BackwardHook,
+        // A future or misspelt value says nothing about how the note is beamed,
+        // and is no reason to reject the document.
+        _ => return None,
+    })
 }
 
 fn read_tuplet(element: &Element) -> Option<TupletRatio> {

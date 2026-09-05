@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, ClefShape, Duration, Event, NoteValue, Rest, Score,
-    StemDirection, Step, TimeSymbol,
+    Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, NoteValue,
+    Rest, Score, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -198,6 +198,88 @@ fn reads_a_triplet_from_a_time_modification() {
     assert_eq!(chord(&voice.events[0]).duration.value, NoteValue::Eighth);
     assert_eq!(chord(&voice.events[1]).duration.value, NoteValue::Quarter);
     assert_eq!(voice.length(), Beats::new(1, 4));
+}
+
+#[test]
+fn derives_a_value_from_an_unquantised_duration() {
+    let score = parse(include_str!("fixtures/unquantised_duration.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 2);
+
+    // Just short of a quarter note, so the longest value that still fits is an
+    // eighth. Recovering the quarter the player meant is quantisation's job.
+    assert_eq!(chord(&events[0]).duration, Duration::new(NoteValue::Eighth));
+    assert_eq!(
+        chord(&events[1]).duration,
+        Duration::new(NoteValue::Quarter)
+    );
+}
+
+#[test]
+fn clamps_a_duration_no_written_value_can_express() {
+    let score = parse(include_str!("fixtures/short_duration.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_eq!(
+            chord(event).duration,
+            Duration::new(NoteValue::TwoHundredFiftySixth)
+        );
+    }
+}
+
+#[test]
+fn rejects_a_note_that_gives_no_length_at_all() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch></note>\
+        </measure></part></score-partwise>";
+    let error = parse_score(xml).expect_err("neither a duration nor a type is recoverable");
+    assert!(matches!(error, MusicXmlError::NoteWithoutLength { .. }));
+    assert!(error.to_string().contains("no <duration>"));
+}
+
+#[test]
+fn reads_explicit_beams() {
+    let score = parse(include_str!("fixtures/beams.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let beams: Vec<&[BeamAction]> = events
+        .iter()
+        .map(|event| chord(event).beams.as_slice())
+        .collect();
+    assert_eq!(
+        beams,
+        vec![
+            &[BeamAction::Begin, BeamAction::Begin][..],
+            &[BeamAction::Continue, BeamAction::Continue][..],
+            // The missing level 1 beam becomes a continuation, so that position
+            // n in the vector is still beam level n + 1.
+            &[BeamAction::Continue, BeamAction::Continue][..],
+            &[BeamAction::End, BeamAction::End][..],
+            &[BeamAction::Begin, BeamAction::ForwardHook][..],
+            // The unreadable level 2 beam leaves no level 2 behind.
+            &[BeamAction::End][..],
+        ]
+    );
+}
+
+#[test]
+fn reads_a_beam_written_on_a_chord_note() {
+    let score = parse(include_str!("fixtures/chord_beam.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 2);
+
+    let triad = chord(&events[0]);
+    assert_eq!(triad.notes.len(), 2);
+    assert_eq!(triad.beams, vec![BeamAction::Begin]);
+    assert_eq!(chord(&events[1]).beams, vec![BeamAction::End]);
+}
+
+#[test]
+fn leaves_beams_empty_when_the_source_spells_none() {
+    let score = parse(include_str!("fixtures/single_voice.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert!(chord(&events[0]).beams.is_empty());
 }
 
 #[test]

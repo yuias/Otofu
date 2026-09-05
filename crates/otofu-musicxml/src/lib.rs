@@ -2,8 +2,9 @@
 //!
 //! Reads MusicXML 4.x `score-partwise` documents into [`otofu_model::Score`].
 //! The reader keeps what a user could edit — pitches, written durations,
-//! voices, clefs, keys, metres and barlines — and drops the engraving hints a
-//! MusicXML file carries, because the engraver recomputes all of those.
+//! voices, clefs, keys, metres, barlines and the beaming as written — and drops
+//! the layout a MusicXML file carries, such as positions, stem lengths and
+//! spacing, because the engraver recomputes all of those.
 //!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {
@@ -38,6 +39,10 @@
 //! * A full-measure rest without a `<type>` takes the longest note value that
 //!   fits its tick count, so a bar of 3/4 yields a half rest carrying
 //!   `full_measure`; the flag, not the value, is what the engraver draws.
+//! * A file whose durations were captured from a performance, not notated,
+//!   imports with visibly wrong note values: a value recovered from an
+//!   unquantised tick count is only as good as that tick count, and
+//!   quantisation does not exist yet.
 //!
 //! Anything else the reader does not understand is skipped rather than
 //! rejected, so unknown or future elements do not fail an import. Malformed XML
@@ -58,8 +63,8 @@ pub use error::MusicXmlError;
 /// # Errors
 ///
 /// Returns an error if the XML is malformed, if the document is not a
-/// `score-partwise` score, or if it contains a duration that cannot be
-/// interpreted.
+/// `score-partwise` score, if it contains a duration that cannot be
+/// interpreted, or if a note gives no length at all.
 pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     // A byte order mark survives a UTF-8 decode and would otherwise be read as
     // character data in front of the root element.
