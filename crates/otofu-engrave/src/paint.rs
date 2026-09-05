@@ -5,7 +5,8 @@
 //! list of drawing operations.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontKind, FontSpec, Glyph, Line, LineCap, Page, Paint, Text,
+    DrawItem, DrawList, FontId, FontKind, FontSpec, FontStyle, Glyph, Line, LineCap, Page, Paint,
+    Text,
 };
 use otofu_font::SmuflFont;
 
@@ -28,19 +29,50 @@ pub fn to_drawlist(layout: &Layout, font: &SmuflFont) -> DrawList {
     let music = list.font(FontSpec {
         kind: FontKind::Smufl,
         family: font.family().to_owned(),
+        style: FontStyle::REGULAR,
     });
-    let text = list.font(FontSpec {
-        kind: FontKind::Text,
-        family: TEXT_FONT_FAMILY.to_owned(),
-    });
+    // A font id per cut asked for anywhere in the score, registered up front so
+    // that a page never has to add one while it is being painted.
+    let styles: Vec<(FontStyle, FontId)> = text_styles(layout)
+        .into_iter()
+        .map(|style| {
+            let id = list.font(FontSpec {
+                kind: FontKind::Text,
+                family: TEXT_FONT_FAMILY.to_owned(),
+                style,
+            });
+            (style, id)
+        })
+        .collect();
 
     for page in &layout.pages {
-        list.pages.push(paint_page(page, font, music, text));
+        list.pages.push(paint_page(page, font, music, &styles));
     }
     list
 }
 
-fn paint_page(page: &PageLayout, font: &SmuflFont, music: FontId, text: FontId) -> Page {
+/// Every cut of the text family the layout asks for, regular always included so
+/// that a document with no text still resolves.
+fn text_styles(layout: &Layout) -> Vec<FontStyle> {
+    let mut styles = vec![FontStyle::REGULAR];
+    for page in &layout.pages {
+        for mark in Layout::page_marks(page) {
+            if let Mark::Text(run) = mark
+                && !styles.contains(&run.style)
+            {
+                styles.push(run.style);
+            }
+        }
+    }
+    styles
+}
+
+fn paint_page(
+    page: &PageLayout,
+    font: &SmuflFont,
+    music: FontId,
+    styles: &[(FontStyle, FontId)],
+) -> Page {
     let mut output = Page::new(page.size, page.staff_space_mm);
     for mark in Layout::page_marks(page) {
         match mark {
@@ -72,7 +104,10 @@ fn paint_page(page: &PageLayout, font: &SmuflFont, music: FontId, text: FontId) 
                 },
             }),
             Mark::Text(run) => output.push(DrawItem::Text(Text {
-                font: text,
+                font: styles
+                    .iter()
+                    .find(|(style, _)| *style == run.style)
+                    .map_or(FontId(0), |(_, id)| *id),
                 content: run.content.clone(),
                 origin: run.position,
                 size: run.size,

@@ -29,12 +29,45 @@ pub enum FontKind {
     Text,
 }
 
+/// How a face is cut, which is what picks one member of a family.
+///
+/// Only the two axes a score asks for: a marking is italic, a heading may be
+/// bold, and a title is sometimes both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct FontStyle {
+    pub italic: bool,
+    pub bold: bool,
+}
+
+impl FontStyle {
+    pub const REGULAR: Self = Self {
+        italic: false,
+        bold: false,
+    };
+
+    pub const fn italic() -> Self {
+        Self {
+            italic: true,
+            bold: false,
+        }
+    }
+
+    pub const fn bold() -> Self {
+        Self {
+            italic: false,
+            bold: true,
+        }
+    }
+}
+
 /// A font a [`DrawList`] refers to, resolved by the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontSpec {
     pub kind: FontKind,
     /// The font's family name, e.g. `Bravura`.
     pub family: String,
+    /// Which cut of that family. Always regular for a music font.
+    pub style: FontStyle,
 }
 
 /// Index into [`DrawList::fonts`].
@@ -197,6 +230,7 @@ mod tests {
         let spec = FontSpec {
             kind: FontKind::Smufl,
             family: "Bravura".into(),
+            style: Default::default(),
         };
         assert_eq!(list.font(spec.clone()), FontId(0));
         assert_eq!(list.font(spec), FontId(0));

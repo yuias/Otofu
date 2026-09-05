@@ -23,8 +23,8 @@ mod standard_font;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontSpec, Glyph, Line, LineCap, MM_PER_POINT, Page, Paint, Path,
-    PathCommand, Point, Text, TextAlign,
+    DrawItem, DrawList, FontId, FontSpec, FontStyle, Glyph, Line, LineCap, MM_PER_POINT, Page,
+    Paint, Path, PathCommand, Point, Text, TextAlign,
 };
 use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, ShapedGlyph};
 use pdf_writer::types::LineCapStyle;
@@ -258,8 +258,8 @@ fn collect_used_text(
             };
             // Resolved for its error even though the family it names is not
             // honoured: the fallback order decides which font sets what.
-            font_spec(list, text.font)?;
-            for run in plan_text(fonts, &text.content) {
+            let style = font_spec(list, text.font)?.style;
+            for run in plan_text(fonts, &text.content, style) {
                 for (index, glyph) in run.glyphs.iter().enumerate() {
                     used[run.font]
                         .entry(glyph.id.0)
@@ -306,10 +306,10 @@ impl TextRun {
 /// The split comes first and the shaping second, one run at a time: a kerning
 /// pair or a ligature only means anything within a single face, so shaping
 /// across a change of font would be shaping against a font that is not there.
-fn plan_text(fonts: &FontLibrary, content: &str) -> Vec<TextRun> {
+fn plan_text(fonts: &FontLibrary, content: &str, style: FontStyle) -> Vec<TextRun> {
     let mut runs: Vec<(usize, String)> = Vec::new();
     for codepoint in content.chars() {
-        let Some(font) = fonts.text_for(codepoint) else {
+        let Some(font) = fonts.text_for_style(codepoint, style.italic, style.bold) else {
             continue;
         };
         let index = fonts
@@ -445,7 +445,7 @@ fn write_text(
     // The run's family is not honoured — which font sets what is the fallback
     // order's decision — but the id is still resolved so that a stale
     // reference is reported the same way it is for a glyph.
-    font_spec(list, text.font)?;
+    let style = font_spec(list, text.font)?.style;
     if fonts.text().is_empty() {
         return write_standard_text(content, text);
     }
@@ -461,7 +461,7 @@ fn write_text(
         text.size
     };
 
-    let runs = plan_text(fonts, &text.content);
+    let runs = plan_text(fonts, &text.content, style);
     let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,

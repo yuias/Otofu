@@ -754,7 +754,11 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                 "words" => {
                     if let Some(text) = item.text() {
                         directions.push(Direction {
-                            kind: DirectionKind::Words(text.to_owned()),
+                            kind: DirectionKind::Words {
+                                text: text.to_owned(),
+                                italic: item.attribute("font-style") == Some("italic"),
+                                bold: is_bold(item.attribute("font-weight")),
+                            },
                             placement,
                         });
                     }
@@ -932,6 +936,18 @@ fn read_ending_numbers(text: Option<&str>) -> Vec<u8> {
         .split(',')
         .filter_map(|number| number.trim().parse().ok())
         .collect()
+}
+
+/// Whether a `font-weight` asks for a bold face.
+///
+/// The attribute is either of the two keywords or a number on the usual scale,
+/// which sources use interchangeably.
+fn is_bold(weight: Option<&str>) -> bool {
+    match weight {
+        Some("bold") => true,
+        Some(text) => text.parse::<u16>().is_ok_and(|weight| weight >= 600),
+        None => false,
+    }
 }
 
 /// Turns a one-based staff number into an index, defaulting to the first staff.

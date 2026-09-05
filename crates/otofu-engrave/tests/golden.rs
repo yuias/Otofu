@@ -342,7 +342,11 @@ fn direction_score() -> Score {
             5,
             vec![
                 Direction {
-                    kind: DirectionKind::Words("Andante".into()),
+                    kind: DirectionKind::Words {
+                        text: "Andante".into(),
+                        italic: true,
+                        bold: false,
+                    },
                     placement: None,
                 },
                 Direction {
@@ -907,8 +911,15 @@ fn format_mark(mark: &Mark) -> String {
                 .join(" ")
         ),
         Mark::Text(text) => format!(
-            "text {:?} {:?} x={:.3} y={:.3} size={:.3} align={:?}",
-            text.role, text.content, text.position.x, text.position.y, text.size, text.align
+            "text {:?} {:?} x={:.3} y={:.3} size={:.3} align={:?}{}{}",
+            text.role,
+            text.content,
+            text.position.x,
+            text.position.y,
+            text.size,
+            text.align,
+            if text.style.italic { " italic" } else { "" },
+            if text.style.bold { " bold" } else { "" },
         ),
     }
 }

@@ -162,7 +162,8 @@ fn write_text(
     // The run names a generic family; the fonts the caller actually supplied
     // go in front of it, so a viewer that has them uses them and one that does
     // not still sets the text.
-    let generic = &font_spec(list, text.font)?.family;
+    let spec = font_spec(list, text.font)?;
+    let generic = &spec.family;
     let mut family = String::new();
     for font in fonts.text() {
         let _ = write!(family, "'{}', ", font.family().replace("'", ""));
@@ -182,9 +183,18 @@ fn write_text(
         TextAlign::Center => "middle",
         TextAlign::End => "end",
     };
+    // Written out only where they differ from the default, so that a plain run
+    // stays as plain in the file as it is on the page.
+    let mut cut = String::new();
+    if spec.style.italic {
+        cut.push_str(" font-style=\"italic\"");
+    }
+    if spec.style.bold {
+        cut.push_str(" font-weight=\"bold\"");
+    }
     let _ = writeln!(
         body,
-        "<text x=\"{:.4}\" y=\"{:.4}\" font-family=\"{}\" font-size=\"{:.4}\" \
+        "<text x=\"{:.4}\" y=\"{:.4}\" font-family=\"{}\" font-size=\"{:.4}\"{cut} \
          text-anchor=\"{anchor}\">{}</text>",
         text.origin.x,
         text.origin.y,

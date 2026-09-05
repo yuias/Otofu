@@ -32,6 +32,9 @@ pub struct ShapedGlyph {
     pub offset: (f32, f32),
 }
 
+/// The weight at which a face is taken to be the family's bold.
+pub const BOLD_WEIGHT: u16 = 600;
+
 /// A typeface used for anything that is written rather than engraved.
 pub struct TextFont {
     data: Vec<u8>,
@@ -107,6 +110,11 @@ impl TextFont {
 
     pub fn is_italic(&self) -> bool {
         self.italic
+    }
+
+    /// Whether the face is heavy enough to stand for a family's bold.
+    pub fn is_bold(&self) -> bool {
+        self.weight >= BOLD_WEIGHT
     }
 
     /// How tall a capital stands, as a fraction of one em.

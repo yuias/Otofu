@@ -242,26 +242,27 @@ fn text_fonts(assets: &Path, wanted: &[String]) -> Vec<TextFont> {
     };
     let mut chosen = Vec::new();
     for family in wanted {
-        // Every weight and style of a family reports the same family name, so
-        // a name alone would land on whichever file happened to sort first.
-        // Until a run can ask for a weight or an italic, that is the upright
-        // face nearest regular.
-        match available
-            .iter()
-            .enumerate()
-            .filter(|(_, font)| font.family().eq_ignore_ascii_case(family))
-            .min_by_key(|(_, font)| (font.is_italic(), font.weight().abs_diff(REGULAR_WEIGHT)))
-            .map(|(index, _)| index)
-        {
-            Some(index) => chosen.push(available.remove(index)),
-            // Silence for the defaults, which are only a suggestion; but a
-            // family the caller named and did not get is worth saying, or the
-            // score comes out in a face they never asked for.
-            None if asked => {
-                eprintln!("no font named {family} in {}", assets.display());
+        // Every face of a family comes along, since which cut a run wants is
+        // decided where it is drawn. They all report the same family name, so
+        // the upright regular is put first: that is what a run gets when the
+        // cut it asked for is not among them.
+        let mut faces: Vec<TextFont> = Vec::new();
+        let mut index = 0;
+        while index < available.len() {
+            if available[index].family().eq_ignore_ascii_case(family) {
+                faces.push(available.remove(index));
+            } else {
+                index += 1;
             }
-            None => {}
         }
+        faces.sort_by_key(|font| (font.is_italic(), font.weight().abs_diff(REGULAR_WEIGHT)));
+        // Silence for the defaults, which are only a suggestion; but a family
+        // the caller named and did not get is worth saying, or the score comes
+        // out in a face they never asked for.
+        if faces.is_empty() && asked {
+            eprintln!("no font named {family} in {}", assets.display());
+        }
+        chosen.extend(faces);
     }
     chosen
 }

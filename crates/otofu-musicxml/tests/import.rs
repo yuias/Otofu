@@ -294,7 +294,11 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
         chord(&voice.events[0]).directions,
         vec![
             Direction {
-                kind: DirectionKind::Words("Andante".into()),
+                kind: DirectionKind::Words {
+                    text: "Andante".into(),
+                    italic: false,
+                    bold: false,
+                },
                 placement: Some(Placement::Above),
             },
             Direction {

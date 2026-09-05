@@ -44,6 +44,8 @@ serif="https://raw.githubusercontent.com/adobe-fonts/source-serif/$serif_rev"
 
 fetch "$serif/OTF/SourceSerif4-Regular.otf" "$fonts/SourceSerif4-Regular.otf"
 fetch "$serif/OTF/SourceSerif4-It.otf"      "$fonts/SourceSerif4-It.otf"
+fetch "$serif/OTF/SourceSerif4-Bold.otf"    "$fonts/SourceSerif4-Bold.otf"
+fetch "$serif/OTF/SourceSerif4-BoldIt.otf"  "$fonts/SourceSerif4-BoldIt.otf"
 fetch "$serif/LICENSE.md"                   "$fonts/SourceSerif-LICENSE.md"
 
 grotesk_rev="73d02b98d4d9c3cb0532fb0c72f5e1597a46f106"

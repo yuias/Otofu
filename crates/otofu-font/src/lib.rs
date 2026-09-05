@@ -263,10 +263,30 @@ impl FontLibrary {
     /// none of them does — something has to be asked to draw the character,
     /// and its own missing-glyph box says more than nothing does.
     pub fn text_for(&self, codepoint: char) -> Option<&TextFont> {
+        self.text_for_style(codepoint, false, false)
+    }
+
+    /// The same, asking for a cut of the family.
+    ///
+    /// A face that does not exist falls back to its family's upright regular
+    /// rather than to another family: a Japanese face has no italic, and
+    /// setting one word of a line in a different typeface would be worse than
+    /// setting it upright.
+    pub fn text_for_style(&self, codepoint: char, italic: bool, bold: bool) -> Option<&TextFont> {
+        let covering: Vec<&TextFont> = self
+            .text
+            .iter()
+            .filter(|font| font.has(codepoint))
+            .collect();
+        let family = match covering.first() {
+            Some(first) => first.family(),
+            None => return self.text.first(),
+        };
         self.text
             .iter()
-            .find(|font| font.has(codepoint))
-            .or_else(|| self.text.first())
+            .filter(|font| font.family() == family && font.has(codepoint))
+            .find(|font| font.is_italic() == italic && font.is_bold() == bold)
+            .or_else(|| covering.first().copied())
     }
 
     pub fn is_empty(&self) -> bool {

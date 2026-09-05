@@ -8,7 +8,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      text Direction "Andante" x=15.735 y=6.121 size=1.700 align=Start
+      text Direction "Andante" x=15.735 y=6.121 size=1.700 align=Start italic
       glyph Direction dynamicPiano x=15.735 y=18.209 scale=1.000
       glyph Direction dynamicPiano x=17.195 y=18.209 scale=1.000
       glyph Direction dynamicSforzando x=86.566 y=6.121 scale=1.000

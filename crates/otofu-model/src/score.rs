@@ -235,7 +235,14 @@ pub enum DirectionKind {
     /// `sfz` and `fp` are not points on a scale.
     Dynamic(String),
     /// Free text: a tempo, a word of instruction, a character marking.
-    Words(String),
+    /// An instruction written out, such as `Andante` or `dolce`. How it is
+    /// set carries meaning here: a tempo is upright and a manner of playing
+    /// italic, so the source's choice is kept rather than guessed at.
+    Words {
+        text: String,
+        italic: bool,
+        bold: bool,
+    },
     /// Where a hairpin opens. The `number` tells overlapping hairpins apart,
     /// as a slur's does; sources that never overlap them write 1 throughout.
     HairpinStart { number: u8, shape: Hairpin },

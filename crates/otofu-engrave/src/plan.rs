@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use otofu_drawlist::{PageSize, Point, TextAlign};
+use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
     GroupSymbol, Hairpin, Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd,
@@ -1710,6 +1710,7 @@ fn push_ending(
             ),
             size: ENDING_SIZE,
             align: TextAlign::Start,
+            style: FontStyle::REGULAR,
         }));
     }
     if stop == EndingStop::Hooked {
@@ -1917,6 +1918,7 @@ fn emit_measure_numbers(
             position: Point::new(x, top - style.gap),
             size: style.size,
             align: TextAlign::Start,
+            style: FontStyle::REGULAR,
         }));
     }
 }
@@ -2705,12 +2707,16 @@ fn place_directions(
                 DirectionKind::Dynamic(text) => {
                     push_dynamic(marks, metrics, text, anchor.x, baseline)
                 }
-                DirectionKind::Words(text) => marks.push(Mark::Text(TextMark {
+                DirectionKind::Words { text, italic, bold } => marks.push(Mark::Text(TextMark {
                     role: MarkRole::Direction,
                     content: text.clone(),
                     position: Point::new(anchor.x, baseline),
                     size: WORDS_SIZE,
                     align: TextAlign::Start,
+                    style: FontStyle {
+                        italic: *italic,
+                        bold: *bold,
+                    },
                 })),
                 // Both are drawn once, from the pairings below.
                 DirectionKind::HairpinStart { .. }
@@ -3063,7 +3069,7 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
                 })
                 .collect::<Vec<f32>>(),
             // Text hangs entirely above its baseline.
-            DirectionKind::Words(_) => vec![if rising { WORDS_SIZE } else { 0.0 }],
+            DirectionKind::Words { .. } => vec![if rising { WORDS_SIZE } else { 0.0 }],
             // A hairpin straddles the letters of the dynamics beside it, so it
             // asks for no more room than they do unless it opens further.
             DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
@@ -3113,7 +3119,7 @@ fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f
     for direction in directions {
         let below = match direction.placement {
             Some(placement) => placement == Placement::Below,
-            None => !matches!(direction.kind, DirectionKind::Words(_)),
+            None => !matches!(direction.kind, DirectionKind::Words { .. }),
         };
         curves.spans.directions.push(DirectionAnchor {
             kind: direction.kind.clone(),
@@ -4020,6 +4026,7 @@ fn emit_headings(
             position: Point::new(0.5 * (left + right), top + style.title_size),
             size: style.title_size,
             align: TextAlign::Center,
+            style: FontStyle::REGULAR,
         }));
         used += style.title_size * 1.8;
     }
@@ -4030,6 +4037,7 @@ fn emit_headings(
             position: Point::new(right, top + used + style.credit_size),
             size: style.credit_size,
             align: TextAlign::End,
+            style: FontStyle::REGULAR,
         }));
         used += style.credit_size * 2.0;
     }

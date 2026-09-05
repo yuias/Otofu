@@ -32,6 +32,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
     let smufl = list.font(FontSpec {
         kind: FontKind::Smufl,
         family: font.family().to_owned(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
 
@@ -163,6 +164,7 @@ fn glyphs_are_shown_with_absolute_text_matrices() {
     let smufl = list.font(FontSpec {
         kind: FontKind::Smufl,
         family: font.family().to_owned(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
@@ -229,6 +231,7 @@ fn a_missing_glyph_is_reported() {
     let smufl = list.font(FontSpec {
         kind: FontKind::Smufl,
         family: font.family().to_owned(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
@@ -254,6 +257,7 @@ fn an_unknown_family_is_reported() {
     let smufl = list.font(FontSpec {
         kind: FontKind::Smufl,
         family: "Nonexistent".into(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
@@ -312,6 +316,7 @@ fn text_list(content: &str, align: TextAlign) -> DrawList {
     let font = list.font(FontSpec {
         kind: FontKind::Text,
         family: "serif".into(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Text(Text {
@@ -578,6 +583,7 @@ fn a_centred_title_over_a_staff_can_be_rasterised() {
     let font = list.font(FontSpec {
         kind: FontKind::Text,
         family: "serif".into(),
+        style: Default::default(),
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     for line in 0..5 {

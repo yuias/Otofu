@@ -9,7 +9,7 @@
 //! All coordinates are in staff spaces measured from the top-left of the page,
 //! `y` growing downwards, matching the drawing layer.
 
-use otofu_drawlist::{PageSize, Path, Point, TextAlign};
+use otofu_drawlist::{FontStyle, PageSize, Path, Point, TextAlign};
 
 pub use otofu_drawlist::PathCommand;
 
@@ -72,6 +72,8 @@ pub struct TextMark {
     pub position: Point,
     pub size: f32,
     pub align: TextAlign,
+    /// Which cut of the text family sets it.
+    pub style: FontStyle,
 }
 
 /// A filled or stroked shape, used where a straight line will not do.
