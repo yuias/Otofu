@@ -32,6 +32,23 @@ pub fn positions(clef: &Clef, fifths: i8) -> Vec<i32> {
         .collect()
 }
 
+/// The staff positions a change from `previous` to `next` has to cancel with
+/// naturals.
+///
+/// An accidental of the old signature that the new one no longer has is
+/// cancelled, in the order the old signature wrote it. Moving between sharps
+/// and flats therefore cancels everything, and adding accidentals of the same
+/// kind cancels nothing.
+pub fn cancellations(clef: &Clef, previous: i8, next: i8) -> Vec<i32> {
+    let old = positions(clef, previous);
+    let kept = if previous.signum() == next.signum() {
+        next.unsigned_abs().min(7) as usize
+    } else {
+        0
+    };
+    old.into_iter().skip(kept).collect()
+}
+
 /// How far the treble-clef layout moves for `clef`.
 ///
 /// Transposing by whole octaves would put the accidentals off the staff, so
@@ -77,6 +94,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dropping_sharps_cancels_only_the_ones_that_went() {
+        assert_eq!(cancellations(&Clef::TREBLE, 4, 2), vec![9, 6]);
+    }
+
+    #[test]
+    fn adding_sharps_cancels_nothing() {
+        assert!(cancellations(&Clef::TREBLE, 2, 4).is_empty());
+    }
+
+    #[test]
+    fn swapping_sharps_for_flats_cancels_every_one() {
+        assert_eq!(cancellations(&Clef::TREBLE, 3, -2), vec![8, 5, 9]);
+    }
+
+    #[test]
+    fn an_open_key_cancels_the_whole_signature() {
+        assert_eq!(cancellations(&Clef::TREBLE, -2, 0), vec![4, 7]);
     }
 
     #[test]

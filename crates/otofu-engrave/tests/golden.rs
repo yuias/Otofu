@@ -307,6 +307,31 @@ fn two_voice_score() -> Score {
     }
 }
 
+/// A run of key changes: fewer sharps, then none, then flats — which is every
+/// shape a cancellation takes.
+fn key_change_score() -> Score {
+    let mut measures = Vec::new();
+    for (number, fifths) in [4, 2, 0, -2].into_iter().enumerate() {
+        let mut measure = Measure::new(number as u32 + 1);
+        measure.attributes.key = Some(Key { fifths });
+        if number == 0 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(2, 4));
+        }
+        if number == 3 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::B, 4, NoteValue::Half));
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+    }
+}
+
 /// A phrase under one slur and a second slur running over the barline, which
 /// is what forces the stub at a system edge to be right.
 fn slur_score() -> Score {
@@ -577,6 +602,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn key_changes_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("key_changes", &key_change_score(), &font);
 }
 
 #[test]

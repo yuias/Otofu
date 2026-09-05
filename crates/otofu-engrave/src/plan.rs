@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Placement, Rest, Score, SlurEnd,
-    StemDirection, TimeSignature, TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Placement, Rest,
+    Score, SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -101,6 +101,9 @@ const MEASURE_START_PADDING: f32 = 0.6;
 const MEASURE_END_PADDING: f32 = 1.2;
 /// Space between two symbols of a measure prefix.
 const PREFIX_GAP: f32 = 1.0;
+
+/// Space between a key change's cancelling naturals and its new signature.
+const KEY_CANCEL_GAP: f32 = 0.4;
 /// Smallest gap between the body of one column and the next column's symbols.
 const COLUMN_GAP: f32 = 0.4;
 /// Gap between a notehead and its first augmentation dot.
@@ -144,6 +147,9 @@ const TUPLET_NUMBER_GAP: f32 = 0.4;
 struct StaffAttributes {
     clef: Clef,
     fifths: i8,
+    /// The key in force before this measure, which is what a key change has to
+    /// cancel.
+    previous_fifths: i8,
     time: TimeSignature,
     clef_changed: bool,
     key_changed: bool,
@@ -505,6 +511,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
             let mut current = StaffAttributes {
                 clef: Clef::TREBLE,
                 fifths: 0,
+                previous_fifths: 0,
                 time: TimeSignature::new(4, 4),
                 clef_changed: true,
                 key_changed: false,
@@ -531,6 +538,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                         if let Some(key) = attributes.key
                             && key.fifths != current.fifths
                         {
+                            next.previous_fifths = current.fifths;
                             next.fifths = key.fifths;
                             next.key_changed = true;
                         }
@@ -559,6 +567,20 @@ fn key_width(metrics: &Metrics, fifths: i8) -> f32 {
         return 0.0;
     }
     count * (metrics.width(key_accidental(fifths).glyph_name()) + 0.1)
+}
+
+/// Room for the naturals a key change prints in front of its new signature.
+fn cancellation_width(metrics: &Metrics, attributes: &StaffAttributes) -> f32 {
+    let count = key::cancellations(
+        &attributes.clef,
+        attributes.previous_fifths,
+        attributes.fifths,
+    )
+    .len();
+    if count == 0 {
+        return 0.0;
+    }
+    count as f32 * (metrics.width(Accidental::Natural.glyph_name()) + 0.1) + KEY_CANCEL_GAP
 }
 
 fn time_width(metrics: &Metrics, time: &TimeSignature) -> f32 {
@@ -596,6 +618,9 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
     let mut width = MEASURE_START_PADDING;
     if at_system_start || attributes.clef_changed {
         width += clef_width(metrics, &attributes.clef) + PREFIX_GAP;
+    }
+    if attributes.key_changed {
+        width += cancellation_width(metrics, attributes);
     }
     if (at_system_start && attributes.fifths != 0) || attributes.key_changed {
         width += key_width(metrics, attributes.fifths) + PREFIX_GAP;
@@ -1272,6 +1297,28 @@ fn emit_measure(
             scale: 1.0,
         }));
         x += metrics.width(glyph) + PREFIX_GAP;
+    }
+    if attributes.key_changed {
+        // Naturals for whatever the old signature had and the new one does not,
+        // written in front of it.
+        let glyph = Accidental::Natural.glyph_name();
+        let cancelled = key::cancellations(
+            &attributes.clef,
+            attributes.previous_fifths,
+            attributes.fifths,
+        );
+        for position in &cancelled {
+            layout.marks.push(Mark::Glyph(GlyphMark {
+                role: MarkRole::KeySignature,
+                glyph,
+                position: Point::new(x, staff_top + staffpos::offset(*position)),
+                scale: 1.0,
+            }));
+            x += metrics.width(glyph) + 0.1;
+        }
+        if !cancelled.is_empty() {
+            x += KEY_CANCEL_GAP;
+        }
     }
     if (at_system_start && attributes.fifths != 0) || attributes.key_changed {
         let accidental = key_accidental(attributes.fifths);
