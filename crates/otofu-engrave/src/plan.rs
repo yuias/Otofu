@@ -1408,6 +1408,7 @@ fn emit_measure(
                                 0.0
                             },
                             stem: voice_stem(chord.stem, voice_index, voice_count),
+                            voices: voice_count,
                             beam_tip: tips.get(&index).copied(),
                         },
                         &mut SpanCollector {
@@ -1548,6 +1549,9 @@ struct ChordPlacement {
     /// where it landed.
     displacement: f32,
     stem: StemDirection,
+    /// How many voices share the staff, which decides which way a tie or a
+    /// slur curves.
+    voices: usize,
     /// Set when a beam has already fixed the far end of this chord's stem.
     beam_tip: Option<BeamTip>,
 }
@@ -1568,6 +1572,7 @@ fn emit_chord(
         x,
         displacement,
         stem,
+        voices,
         beam_tip,
     } = *placement;
     let glyph = chord.duration.value.notehead_glyph();
@@ -1587,6 +1592,12 @@ fn emit_chord(
         Some(tip) => tip.stem_up,
         None => chord_stem_up(stem, highest, lowest),
     };
+
+    // With one voice a curve goes on the side away from the stem. With several
+    // it goes on the outside of the staff instead, so the two voices' curves
+    // do not meet in the middle: the upper voice's stems are forced up, and its
+    // curves belong above them.
+    let curve_below = if voices >= 2 { !stem_up } else { stem_up };
 
     // A displaced notehead crosses the stem, sharing its edge with it.
     let displaced = second_displacements(&positions, stem_up);
@@ -1620,7 +1631,7 @@ fn emit_chord(
                 left: head_x,
                 right: head_x + head_width,
                 y,
-                stem_up,
+                below: curve_below,
                 starts: note.tie_start,
                 stops: note.tie_stop,
             });
@@ -1665,6 +1676,7 @@ fn emit_chord(
             voice: curves.voice,
             number: slur.number,
             starts: slur.end == SlurEnd::Start,
+            below: curve_below,
             x: x + head_width * 0.5,
             top: staff_top + staffpos::offset(highest) - 0.5,
             bottom: staff_top + staffpos::offset(lowest) + 0.5,
@@ -1743,8 +1755,8 @@ struct TieAnchor {
     left: f32,
     right: f32,
     y: f32,
-    /// Ties curve away from the stem, so the stem direction chooses the side.
-    stem_up: bool,
+    /// Which side of the notehead the curve arches towards.
+    below: bool,
     starts: bool,
     stops: bool,
 }
@@ -1763,7 +1775,10 @@ struct SlurAnchor {
     /// Outer edges of the chord's noteheads.
     top: f32,
     bottom: f32,
-    /// Slurs curve away from the stems, as ties do.
+    /// Which side the chord's voice wants its curves on.
+    below: bool,
+    /// Which way the stem points, which is what says whether the slur's end
+    /// falls on the stem side once the side is settled.
     stem_up: bool,
     /// The far end of the stem, when the chord has one. A slur that ends up on
     /// the stem side hangs from here instead of from the notehead, which is
@@ -1829,7 +1844,7 @@ fn emit_ties(
                 Point::new((anchor.right + TIE_STUB).min(right), anchor.y),
             ),
         };
-        push_tie(marks, metrics, from, to, anchor.stem_up);
+        push_tie(marks, metrics, from, to, anchor.below);
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -1839,7 +1854,7 @@ fn emit_ties(
         }
         let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
         let to = Point::new(anchor.left - TIE_GAP, anchor.y);
-        push_tie(marks, metrics, from, to, anchor.stem_up);
+        push_tie(marks, metrics, from, to, anchor.below);
     }
 }
 
@@ -1994,16 +2009,16 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
 
 /// Which side of the notes a slur curves towards.
 ///
-/// A slur belongs on the side away from the stems, so a stem-up passage is
-/// slurred beneath its noteheads. Ends that disagree put the slur above, which
-/// is the side that clears a stem at whichever end points down.
+/// Each end already knows which side its own voice wants. Ends that disagree
+/// put the slur above, which is the side that clears a stem at whichever end
+/// points down.
 fn slur_below(from: &SlurAnchor, to: Option<&SlurAnchor>) -> bool {
     if let Some(placement) = from.placement.or_else(|| to.and_then(|end| end.placement)) {
         return placement == Placement::Below;
     }
     match to {
-        Some(other) => from.stem_up && other.stem_up,
-        None => from.stem_up,
+        Some(other) => from.below && other.below,
+        None => from.below,
     }
 }
 
@@ -2047,8 +2062,8 @@ const SLUR_SHAPE: CurveShape = CurveShape {
     most: 2.2,
 };
 
-fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, stem_up: bool) {
-    push_curve(marks, metrics, MarkRole::Tie, from, to, stem_up, TIE_SHAPE);
+fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, below: bool) {
+    push_curve(marks, metrics, MarkRole::Tie, from, to, below, TIE_SHAPE);
 }
 
 /// Builds one tie or slur as a filled crescent.

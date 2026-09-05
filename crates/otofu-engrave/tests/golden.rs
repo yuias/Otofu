@@ -390,6 +390,15 @@ fn slur_score() -> Score {
     }
 }
 
+fn tied(event: Event, starts: bool, stops: bool) -> Event {
+    let Event::Chord(mut chord) = event else {
+        panic!("only a chord can carry a tie");
+    };
+    chord.notes[0].tie_start = starts;
+    chord.notes[0].tie_stop = stops;
+    Event::Chord(chord)
+}
+
 fn slurred(event: Event, slurs: &[(u8, SlurEnd)]) -> Event {
     let Event::Chord(mut chord) = event else {
         panic!("only a chord can carry a slur");
@@ -411,7 +420,7 @@ fn colliding_voice_score() -> Score {
     let mut measure = Measure::new(1);
     measure.attributes.clef = Some(Clef::TREBLE);
     measure.attributes.key = Some(Key::C_MAJOR);
-    measure.attributes.time = Some(TimeSignature::new(3, 4));
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
     measure.right_barline = Barline::Final;
 
     let mut upper = Voice::new(1);
@@ -421,13 +430,25 @@ fn colliding_voice_score() -> Score {
     sharpened.notes[0].accidental = Some(Accidental::Sharp);
     upper.events.push(Event::Chord(sharpened));
     upper.events.push(note(Step::C, 5, NoteValue::Quarter));
-    upper.events.push(note(Step::G, 5, NoteValue::Quarter));
+    // Both voices tie across the last two beats: each one's curve belongs on
+    // the outside of the staff, not between the voices.
+    upper
+        .events
+        .push(tied(note(Step::G, 5, NoteValue::Quarter), true, false));
+    upper
+        .events
+        .push(tied(note(Step::G, 5, NoteValue::Quarter), false, true));
     measure.voices.push(upper);
 
     let mut lower = Voice::new(2);
     lower.events.push(note(Step::D, 5, NoteValue::Quarter));
     lower.events.push(note(Step::C, 5, NoteValue::Quarter));
-    lower.events.push(note(Step::C, 5, NoteValue::Quarter));
+    lower
+        .events
+        .push(tied(note(Step::C, 5, NoteValue::Quarter), true, false));
+    lower
+        .events
+        .push(tied(note(Step::C, 5, NoteValue::Quarter), false, true));
     measure.voices.push(lower);
 
     Score {
