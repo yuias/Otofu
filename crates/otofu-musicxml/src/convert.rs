@@ -1,9 +1,10 @@
 //! Interpretation of a MusicXML element tree as a score.
 
 use otofu_model::{
-    Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, Key, Measure,
-    MeasureAttributes, Note, NoteValue, Part, Pitch, Placement, Rest, Score, ScoreInfo, Slur,
-    SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
+    Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch, Placement, Rest, Score,
+    ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio,
+    Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -241,6 +242,7 @@ impl<'a> PartReader<'a> {
                     tuplet_start,
                     tuplet_stop,
                     slurs: read_slurs(element),
+                    articulations: read_articulations(element),
                 }),
                 None => return Ok(()),
             },
@@ -530,6 +532,30 @@ fn read_tuplet_boundaries(element: &Element) -> (bool, bool) {
         }
     }
     (starts, stops)
+}
+
+/// The articulation marks attached to one note.
+///
+/// The order the source lists them in is kept: it is what decides which mark
+/// sits closest to the notehead.
+fn read_articulations(element: &Element) -> Vec<Articulation> {
+    let mut marks = Vec::new();
+    for notations in element.children("notations") {
+        for group in notations.children("articulations") {
+            for mark in &group.children {
+                let articulation = match mark.name.as_str() {
+                    "staccato" => Articulation::Staccato,
+                    "staccatissimo" => Articulation::Staccatissimo,
+                    "accent" => Articulation::Accent,
+                    "strong-accent" => Articulation::Marcato,
+                    "tenuto" => Articulation::Tenuto,
+                    _ => continue,
+                };
+                marks.push(articulation);
+            }
+        }
+    }
+    marks
 }
 
 /// The slur ends attached to one note.

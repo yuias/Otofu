@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event, NoteValue,
-    Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
+    NoteValue, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -214,6 +214,22 @@ fn ends_left_behind_by_a_dropped_note_are_removed() {
     // The slur whose ends both survived is untouched.
     assert_eq!(chord(&voice.events[1]).slurs.len(), 1);
     assert_eq!(chord(&voice.events[2]).slurs.len(), 1);
+}
+
+#[test]
+fn reads_articulations_in_the_order_they_were_written() {
+    let score = parse(include_str!("fixtures/articulations.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert_eq!(
+        chord(&voice.events[0]).articulations,
+        vec![Articulation::Staccato, Articulation::Marcato]
+    );
+    // A mark the model does not describe is skipped, and the rest still read.
+    assert_eq!(
+        chord(&voice.events[1]).articulations,
+        vec![Articulation::Tenuto]
+    );
 }
 
 #[test]

@@ -1671,6 +1671,16 @@ fn emit_chord(
             metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
         )
     };
+    emit_articulations(
+        layout,
+        metrics,
+        chord,
+        x + head_width * 0.5,
+        staff_top,
+        if curve_below { lowest } else { highest },
+        !curve_below,
+    );
+
     for slur in &chord.slurs {
         curves.spans.slurs.push(SlurAnchor {
             voice: curves.voice,
@@ -1759,6 +1769,49 @@ struct TieAnchor {
     below: bool,
     starts: bool,
     stops: bool,
+}
+
+/// Gap between a notehead and the first articulation beyond it.
+const ARTICULATION_GAP: f32 = 0.25;
+
+/// Draws the marks written against a chord.
+///
+/// They sit beyond the outermost notehead on the side the stem is not, stacked
+/// outwards in the order the source wrote them, and never on a staff line: a
+/// staccato dot on a line cannot be read, and keeping the whole family in the
+/// spaces is what makes a stack of them line up.
+#[allow(clippy::too_many_arguments)]
+fn emit_articulations(
+    layout: &mut MeasureLayout,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+    outer: i32,
+    above: bool,
+) {
+    if chord.articulations.is_empty() {
+        return;
+    }
+    let step = if above { 1 } else { -1 };
+    let mut position = outer + step;
+    if position.rem_euclid(2) == 0 {
+        position += step;
+    }
+    for articulation in &chord.articulations {
+        let glyph = articulation.glyph_name(above);
+        layout.marks.push(Mark::Glyph(GlyphMark {
+            role: MarkRole::Articulation,
+            glyph,
+            position: Point::new(
+                centre - metrics.width(glyph) * 0.5,
+                // y grows downwards, so stepping away from the notes subtracts.
+                staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP,
+            ),
+            scale: 1.0,
+        }));
+        position += 2 * step;
+    }
 }
 
 /// One end of a slur, remembered while the measures are laid out.
@@ -1982,6 +2035,7 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
                 MarkRole::Notehead
                     | MarkRole::Accidental
                     | MarkRole::AugmentationDot
+                    | MarkRole::Articulation
                     | MarkRole::Flag
             ) {
                 return None;

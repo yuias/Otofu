@@ -143,6 +143,35 @@ pub enum StemDirection {
     None,
 }
 
+/// A mark on a single note saying how it is to be played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Articulation {
+    Staccato,
+    Staccatissimo,
+    Accent,
+    /// The vertical wedge, written `strong-accent` in MusicXML.
+    Marcato,
+    Tenuto,
+}
+
+impl Articulation {
+    /// The SMuFL glyph for this mark on the given side of the note.
+    pub const fn glyph_name(self, above: bool) -> &'static str {
+        match (self, above) {
+            (Self::Staccato, true) => "articStaccatoAbove",
+            (Self::Staccato, false) => "articStaccatoBelow",
+            (Self::Staccatissimo, true) => "articStaccatissimoAbove",
+            (Self::Staccatissimo, false) => "articStaccatissimoBelow",
+            (Self::Accent, true) => "articAccentAbove",
+            (Self::Accent, false) => "articAccentBelow",
+            (Self::Marcato, true) => "articMarcatoAbove",
+            (Self::Marcato, false) => "articMarcatoBelow",
+            (Self::Tenuto, true) => "articTenutoAbove",
+            (Self::Tenuto, false) => "articTenutoBelow",
+        }
+    }
+}
+
 /// Which side of the notes a curve or a mark is drawn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Placement {
@@ -214,6 +243,8 @@ pub struct Chord {
     pub tuplet_stop: bool,
     /// Slur ends beginning or finishing on this chord.
     pub slurs: Vec<Slur>,
+    /// Marks written against the chord, outermost last.
+    pub articulations: Vec<Articulation>,
 }
 
 impl Chord {
@@ -226,6 +257,7 @@ impl Chord {
             tuplet_start: false,
             tuplet_stop: false,
             slurs: Vec::new(),
+            articulations: Vec::new(),
         }
     }
 }

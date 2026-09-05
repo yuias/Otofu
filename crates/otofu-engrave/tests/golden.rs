@@ -16,8 +16,9 @@ use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue, Part, Pitch,
-    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
+    Accidental, Articulation, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue,
+    Part, Pitch, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio,
+    Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -300,6 +301,46 @@ fn two_voice_score() -> Score {
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
     lower.events.push(note(Step::C, 4, NoteValue::Quarter));
     measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
+/// Marks above a stem-down passage and below a stem-up one, stacked where a
+/// note carries more than one.
+fn articulation_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    for (step, octave, marks) in [
+        // On a line and in a space, above and below, singly and stacked.
+        (Step::E, 5, &[Articulation::Staccato][..]),
+        (
+            Step::D,
+            5,
+            &[Articulation::Staccato, Articulation::Accent][..],
+        ),
+        (Step::E, 4, &[Articulation::Tenuto][..]),
+        (
+            Step::F,
+            4,
+            &[Articulation::Marcato, Articulation::Staccatissimo][..],
+        ),
+    ] {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.articulations = marks.to_vec();
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
 
     Score {
         info: ScoreInfo::default(),
@@ -623,6 +664,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn articulations_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("articulations", &articulation_score(), &font);
 }
 
 #[test]

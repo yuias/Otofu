@@ -32,6 +32,7 @@ pub enum MarkRole {
     Rest,
     Barline,
     Brace,
+    Articulation,
     Tie,
     Slur,
     Tuplet,
