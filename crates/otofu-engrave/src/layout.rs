@@ -133,6 +133,59 @@ pub struct Layout {
     pub pages: Vec<PageLayout>,
 }
 
+impl SystemLayout {
+    /// Every mark the system draws, its staves included.
+    pub fn marks(&self) -> impl Iterator<Item = &Mark> {
+        self.marks
+            .iter()
+            .chain(self.staves.iter().flat_map(|staff| {
+                staff.marks.iter().chain(
+                    staff
+                        .measures
+                        .iter()
+                        .flat_map(|measure| measure.marks.iter()),
+                )
+            }))
+    }
+
+    /// Moves the whole system down the page by `dy`.
+    ///
+    /// Systems are laid out at the origin and moved into place once their real
+    /// height is known, because how much room a system needs depends on what it
+    /// happens to contain rather than on the number of staves alone.
+    pub fn translate(&mut self, dy: f32) {
+        for mark in self.marks_mut() {
+            match mark {
+                Mark::Glyph(glyph) => glyph.position.y += dy,
+                Mark::Line(line) => {
+                    line.from.y += dy;
+                    line.to.y += dy;
+                }
+                Mark::Path(shape) => {
+                    shape.path = shape.path.map_points(|point| point.translate(0.0, dy));
+                }
+                Mark::Text(text) => text.position.y += dy,
+            }
+        }
+        for staff in &mut self.staves {
+            staff.top += dy;
+        }
+    }
+
+    fn marks_mut(&mut self) -> impl Iterator<Item = &mut Mark> {
+        self.marks
+            .iter_mut()
+            .chain(self.staves.iter_mut().flat_map(|staff| {
+                staff.marks.iter_mut().chain(
+                    staff
+                        .measures
+                        .iter_mut()
+                        .flat_map(|measure| measure.marks.iter_mut()),
+                )
+            }))
+    }
+}
+
 impl Layout {
     /// Every mark on `page`, in drawing order.
     ///

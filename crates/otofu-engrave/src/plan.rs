@@ -121,6 +121,8 @@ const TIE_STUB: f32 = 1.5;
 const TUPLET_GAP: f32 = 1.0;
 /// Length of the hook turned down at each end of a tuplet bracket.
 const TUPLET_HOOK: f32 = 0.75;
+/// Least space left between the ink of two systems that would otherwise touch.
+const INK_CLEARANCE: f32 = 1.0;
 /// Space left either side of a tuplet's number, where the bracket breaks.
 const TUPLET_NUMBER_GAP: f32 = 0.4;
 
@@ -190,18 +192,47 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
     let width = (right - left).max(1.0);
 
     let breaks = break_systems(&plans, options, width);
-    let system_height = staff_height(&staves, options);
 
     let mut layout = Layout::default();
     let mut page = new_page(options);
     let heading_height = emit_headings(score, &mut page, options, left, right, top);
 
-    // How the systems divide between pages has to be settled before any of them
-    // is drawn, because a page's spare height is shared out between the systems
-    // that ended up on it.
+    // Systems are engraved at the origin first: how much room one needs depends
+    // on what it contains — a high ledger line, a tuplet bracket — and not on
+    // the number of staves, so its height cannot be known before it is drawn.
+    let mut systems: Vec<SystemLayout> = breaks
+        .iter()
+        .enumerate()
+        .map(|(index, range)| {
+            emit_system(
+                score,
+                &staves,
+                &attributes,
+                &plans[range.clone()],
+                &metrics,
+                options,
+                left,
+                width,
+                0.0,
+                index + 1 == breaks.len(),
+            )
+        })
+        .collect();
+    let extents: Vec<(f32, f32)> = systems
+        .iter()
+        .map(|system| system_extent(system, &metrics))
+        .collect();
+
+    // Every system carries the same staves, so the distance from its first
+    // staff line to its last is a constant of the score.
+    let staff_span = staff_offsets(&staves, options)
+        .last()
+        .copied()
+        .unwrap_or(0.0)
+        + STAFF_SPAN;
     let pages = assign_pages(
-        breaks.len(),
-        system_height,
+        &extents,
+        staff_span,
         bottom - top - heading_height,
         bottom - top,
         options,
@@ -218,30 +249,27 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
         } else {
             top
         };
-        let is_last_page = page_index + 1 == pages.len();
         let gap = system_spacing(
-            page_systems.len(),
-            system_height,
+            &extents[page_systems.clone()],
+            staff_span,
             bottom - page_top,
             options,
-            is_last_page,
+            page_index + 1 == pages.len(),
         );
 
-        for (slot, index) in page_systems.clone().enumerate() {
-            let is_last = index + 1 == breaks.len();
-            let system = emit_system(
-                score,
-                &staves,
-                &attributes,
-                &plans[breaks[index].clone()],
-                &metrics,
-                options,
-                left,
-                width,
-                page_top + slot as f32 * (system_height + gap),
-                is_last,
-            );
-            page.systems.push(system);
+        // The margin fixes where the first staff line goes, not where the
+        // topmost ink lands: aligning ink to the margin would make the staff
+        // shift from page to page depending on what happened to stick up.
+        let mut cursor = page_top;
+        let mut previous: Option<(f32, f32)> = None;
+        for index in page_systems.clone() {
+            let (min_y, max_y) = extents[index];
+            if let Some((staff_bottom, ink_bottom)) = previous {
+                cursor = system_top(staff_bottom, ink_bottom, min_y, gap);
+            }
+            systems[index].translate(cursor);
+            page.systems.push(std::mem::take(&mut systems[index]));
+            previous = Some((cursor + staff_span, cursor + max_y));
         }
     }
 
@@ -254,27 +282,39 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
 /// The first page is shorter than the rest because the title block sits above
 /// its first system.
 fn assign_pages(
-    system_count: usize,
-    system_height: f32,
+    extents: &[(f32, f32)],
+    staff_span: f32,
     first_page_height: f32,
     page_height: f32,
     options: &EngraveOptions,
 ) -> Vec<std::ops::Range<usize>> {
-    let fits = |available: f32| {
-        let pitch = system_height + options.system_gap;
-        // The last system on a page needs no gap beneath it.
-        (((available + options.system_gap) / pitch).floor() as usize).max(1)
-    };
-
     let mut pages = Vec::new();
     let mut start = 0;
-    while start < system_count {
+    while start < extents.len() {
         let available = if pages.is_empty() {
             first_page_height
         } else {
             page_height
         };
-        let end = (start + fits(available)).min(system_count);
+        // A page is filled by its staves, not by its ink: a stray high note or
+        // a tuplet bracket may reach past the margin without costing a system.
+        let mut previous: Option<(f32, f32)> = None;
+        let mut end = start;
+        while end < extents.len() {
+            let (min_y, max_y) = extents[end];
+            let top = match previous {
+                None => 0.0,
+                Some((staff_bottom, ink_bottom)) => {
+                    system_top(staff_bottom, ink_bottom, min_y, options.system_gap)
+                }
+            };
+            // A page always takes at least one system, however tall it is.
+            if end > start && top + staff_span > available {
+                break;
+            }
+            previous = Some((top + staff_span, top + max_y));
+            end += 1;
+        }
         pages.push(start..end);
         start = end;
     }
@@ -290,18 +330,95 @@ fn assign_pages(
 /// not use is shared out between them, up to a limit, so the music reaches the
 /// bottom margin instead of stopping short of it.
 fn system_spacing(
-    system_count: usize,
-    system_height: f32,
+    extents: &[(f32, f32)],
+    staff_span: f32,
     available: f32,
     options: &EngraveOptions,
     is_last_page: bool,
 ) -> f32 {
-    if system_count < 2 || is_last_page {
+    if extents.len() < 2 || is_last_page {
         return options.system_gap;
     }
-    let spare = available - system_count as f32 * system_height;
-    let gap = spare / (system_count - 1) as f32;
+    // Spare height is what the page has left once the systems are packed at
+    // the minimum gap.
+    let mut previous: Option<(f32, f32)> = None;
+    let mut last_staff_bottom = staff_span;
+    for (min_y, max_y) in extents {
+        let top = match previous {
+            None => 0.0,
+            Some((staff_bottom, ink_bottom)) => {
+                system_top(staff_bottom, ink_bottom, *min_y, options.system_gap)
+            }
+        };
+        previous = Some((top + staff_span, top + max_y));
+        last_staff_bottom = top + staff_span;
+    }
+    let spare = available - last_staff_bottom;
+    let gap = options.system_gap + spare / (extents.len() - 1) as f32;
     gap.clamp(options.system_gap, options.max_system_gap)
+}
+
+/// Where a system's first staff line goes, given what stands above it.
+///
+/// The nominal gap is measured staff line to staff line, which is what keeps
+/// systems evenly spaced whatever they contain; ink only comes into it when
+/// something would otherwise collide.
+fn system_top(previous_staff_bottom: f32, previous_ink_bottom: f32, min_y: f32, gap: f32) -> f32 {
+    let nominal = previous_staff_bottom + gap;
+    let clear = previous_ink_bottom + INK_CLEARANCE - min_y;
+    nominal.max(clear)
+}
+
+/// The topmost and bottommost ink a system puts on the page, relative to the
+/// top line of its first staff.
+fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
+    let mut min = 0.0f32;
+    let mut max = 0.0f32;
+    let mut cover = |low: f32, high: f32| {
+        min = min.min(low);
+        max = max.max(high);
+    };
+    for mark in system.marks() {
+        match mark {
+            Mark::Glyph(glyph) => {
+                let (above, below) = metrics.vertical_extent(glyph.glyph);
+                cover(
+                    glyph.position.y + above * glyph.scale,
+                    glyph.position.y + below * glyph.scale,
+                );
+            }
+            Mark::Line(line) => {
+                let half = line.thickness * 0.5;
+                cover(
+                    line.from.y.min(line.to.y) - half,
+                    line.from.y.max(line.to.y) + half,
+                );
+            }
+            Mark::Path(shape) => {
+                for command in &shape.path.commands {
+                    for point in path_points(command) {
+                        cover(point, point);
+                    }
+                }
+            }
+            Mark::Text(text) => cover(text.position.y - text.size, text.position.y),
+        }
+    }
+    (min, max)
+}
+
+fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<f32> {
+    use otofu_drawlist::PathCommand as Command;
+    match command {
+        Command::MoveTo(p) | Command::LineTo(p) => vec![p.y],
+        Command::QuadTo { control, to } => vec![control.y, to.y],
+        Command::CubicTo {
+            control1,
+            control2,
+            to,
+        } => vec![control1.y, control2.y, to.y],
+        Command::Close => Vec::new(),
+    }
 }
 
 fn new_page(options: &EngraveOptions) -> PageLayout {
@@ -352,14 +469,6 @@ fn staff_offsets(staves: &[StaffKey], options: &EngraveOptions) -> Vec<f32> {
         offsets.push(y);
     }
     offsets
-}
-
-fn staff_height(staves: &[StaffKey], options: &EngraveOptions) -> f32 {
-    staff_offsets(staves, options)
-        .last()
-        .copied()
-        .unwrap_or(0.0)
-        + STAFF_SPAN
 }
 
 fn measure_of(score: &Score, key: StaffKey, index: usize) -> Option<&Measure> {
