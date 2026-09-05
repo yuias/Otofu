@@ -332,7 +332,6 @@ fn slur_score() -> Score {
     first.voices.push(voice);
 
     let mut second = Measure::new(2);
-    second.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
     voice.events.push(slurred(
         note(Step::G, 4, NoteValue::Half),
@@ -343,9 +342,26 @@ fn slur_score() -> Score {
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
     second.voices.push(voice);
 
+    // A phrase whose middle stands well above both of its ends, which the slur
+    // has to arch over rather than cut through.
+    let mut third = Measure::new(3);
+    third.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(slurred(
+        note(Step::E, 5, NoteValue::Quarter),
+        &[(1, SlurEnd::Start)],
+    ));
+    voice.events.push(note(Step::B, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::A, 5, NoteValue::Quarter));
+    voice.events.push(slurred(
+        note(Step::E, 5, NoteValue::Quarter),
+        &[(1, SlurEnd::Stop)],
+    ));
+    third.voices.push(voice);
+
     Score {
         info: ScoreInfo::default(),
-        parts: vec![part(vec![first, second])],
+        parts: vec![part(vec![first, second, third])],
     }
 }
 

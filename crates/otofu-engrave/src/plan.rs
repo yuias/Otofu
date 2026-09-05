@@ -123,6 +123,12 @@ const SLUR_GAP: f32 = 0.5;
 
 /// How far a slur reaches when its partner is on another system.
 const SLUR_STUB: f32 = 2.5;
+
+/// How far a slur may arch to clear the notes underneath it.
+///
+/// Past this the curve stops being read as one gesture, and the answer a real
+/// engraver reaches for is to break the phrase rather than to arch further.
+const MAX_SLUR_HEIGHT: f32 = 4.0;
 /// Clearance between a tuplet's bracket and the notes it covers.
 const TUPLET_GAP: f32 = 1.0;
 /// Length of the hook turned down at each end of a tuplet bracket.
@@ -1132,7 +1138,14 @@ fn emit_system(
             ));
         }
         emit_ties(&mut staff.marks, metrics, &spans.ties, left, right);
-        emit_slurs(&mut staff.marks, metrics, &spans.slurs, left, right);
+        emit_slurs(
+            &mut staff.marks,
+            metrics,
+            &spans.slurs,
+            &staff.measures,
+            left,
+            right,
+        );
 
         system.staves.push(staff);
     }
@@ -1791,6 +1804,7 @@ fn emit_slurs(
     marks: &mut Vec<Mark>,
     metrics: &Metrics,
     anchors: &[SlurAnchor],
+    measures: &[MeasureLayout],
     left: f32,
     right: f32,
 ) {
@@ -1825,7 +1839,7 @@ fn emit_slurs(
                 )
             }
         };
-        push_curve(marks, metrics, MarkRole::Slur, from, to, below, SLUR_SHAPE);
+        push_slur(marks, metrics, measures, from, to, below);
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -1836,7 +1850,98 @@ fn emit_slurs(
         let below = slur_below(anchor, None);
         let to = slur_end(anchor, below);
         let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
-        push_curve(marks, metrics, MarkRole::Slur, from, to, below, SLUR_SHAPE);
+        push_slur(marks, metrics, measures, from, to, below);
+    }
+}
+
+/// Draws one slur, arched far enough to clear whatever it spans.
+fn push_slur(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    measures: &[MeasureLayout],
+    from: Point,
+    to: Point,
+    below: bool,
+) {
+    let clearance = slur_clearance(measures, metrics, from, to, below);
+    let shape = CurveShape {
+        least: SLUR_SHAPE.least.max(clearance),
+        most: SLUR_SHAPE.most.max(clearance),
+        ..SLUR_SHAPE
+    };
+    push_curve(marks, metrics, MarkRole::Slur, from, to, below, shape);
+}
+
+/// How deep a slur has to be to clear the notes between its ends.
+///
+/// The ends alone do not settle the shape: a note standing higher than both of
+/// them would be cut straight through. The curve is measured here as a parabola
+/// between its ends — close enough to the cubic it is drawn as — and deepened
+/// until nothing on its side pokes through.
+fn slur_clearance(
+    measures: &[MeasureLayout],
+    metrics: &Metrics,
+    from: Point,
+    to: Point,
+    below: bool,
+) -> f32 {
+    let span = to.x - from.x;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    let side = if below { 1.0 } else { -1.0 };
+    let mut needed = 0.0f32;
+    for measure in measures {
+        for mark in &measure.marks {
+            let Some(point) = obstacle(mark, metrics, below) else {
+                continue;
+            };
+            let t = (point.x - from.x) / span;
+            // The ends are already placed clear of their own chords, and a
+            // curve has almost no depth beside them to spend anyway.
+            if !(0.1..=0.9).contains(&t) {
+                continue;
+            }
+            let straight = from.y + (to.y - from.y) * t;
+            let reach = side * (point.y - straight) + SLUR_GAP;
+            needed = needed.max(reach / (4.0 * t * (1.0 - t)));
+        }
+    }
+    needed.clamp(0.0, MAX_SLUR_HEIGHT)
+}
+
+/// The point of one mark that reaches furthest towards a slur on `below`'s
+/// side, or `None` for marks a slur is allowed to touch.
+fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
+    match mark {
+        Mark::Glyph(glyph) => {
+            if !matches!(
+                glyph.role,
+                MarkRole::Notehead
+                    | MarkRole::Accidental
+                    | MarkRole::AugmentationDot
+                    | MarkRole::Flag
+            ) {
+                return None;
+            }
+            let (above, beneath) = metrics.vertical_extent(glyph.glyph);
+            let reach = if below { beneath } else { above };
+            Some(Point::new(
+                glyph.position.x + metrics.width(glyph.glyph) * 0.5,
+                glyph.position.y + reach * glyph.scale,
+            ))
+        }
+        // A beamed stem stops at the outer edge of its beams, so the stems
+        // stand for the beams too.
+        Mark::Line(line) if matches!(line.role, MarkRole::Stem | MarkRole::LedgerLine) => {
+            let y = if below {
+                line.from.y.max(line.to.y)
+            } else {
+                line.from.y.min(line.to.y)
+            };
+            Some(Point::new((line.from.x + line.to.x) * 0.5, y))
+        }
+        _ => None,
     }
 }
 
