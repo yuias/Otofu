@@ -78,13 +78,14 @@ broken across pages that fill their height. A part spanning several staves,
 such as a piano, is braced and its barlines run between the staves. Two
 noteheads a step apart straddle the stem instead of overlapping, two voices
 sharing a staff part their rests, and where they sound a unison or a second the
-upper voice steps aside.
+upper voice steps aside. A key change strikes out whatever the previous
+signature had and the new one does not.
 
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
-Not yet: key signature cancellation, part names beside the first system,
-consolidating runs of rests, lyrics and text. Quantising an unmetred
+Not yet: part names beside the first system, consolidating runs of rests,
+lyrics and text. Quantising an unmetred
 performance capture into written note values is also out of scope, so a file
 exported from a MIDI recording imports but does not notate meaningfully.
 Playback, notation recognition and MIDI input remain out of scope.
