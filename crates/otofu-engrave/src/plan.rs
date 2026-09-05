@@ -552,8 +552,18 @@ fn event_extent(metrics: &Metrics, event: &Event, fills_measure: bool) -> (f32, 
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord.duration.value.notehead_glyph());
-            let lead = accidental_columns(chord) as f32 * accidental_advance(metrics, chord);
-            (lead, head + dots_width(metrics, chord.duration.dots))
+            let mut lead = accidental_columns(chord) as f32 * accidental_advance(metrics, chord);
+            let mut body = head + dots_width(metrics, chord.duration.dots);
+            if has_seconds(chord) {
+                // Which side a displaced notehead lands on depends on the stem,
+                // and the stem is not known here because the column is shared
+                // by every staff. Room is left on both sides rather than
+                // risking a collision on the one that turns out to be used.
+                let displacement = head - metrics.stem;
+                lead += displacement;
+                body += displacement;
+            }
+            (lead, body)
         }
         Event::Rest(rest) => {
             let glyph = rest_glyph(rest, fills_measure);
@@ -611,6 +621,51 @@ fn accidental_columns(chord: &Chord) -> usize {
         .map(|(_, column)| column + 1)
         .max()
         .unwrap_or(0)
+}
+
+/// Decides which notes of a chord sit on the far side of the stem.
+///
+/// Two noteheads a second apart cannot share a side: they would overlap. The
+/// engraving answer is to move one of them across the stem, and which one
+/// depends on the stem — an up-stem displaces the upper note of the pair, a
+/// down-stem the lower — so the chord is walked from the note the stem grows
+/// from. A displaced note never displaces its own neighbour in turn, which is
+/// what makes a cluster alternate from side to side.
+///
+/// `positions` must be in the order the chord lists its notes.
+fn second_displacements(positions: &[i32], stem_up: bool) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..positions.len()).collect();
+    order.sort_by_key(|index| {
+        if stem_up {
+            positions[*index]
+        } else {
+            -positions[*index]
+        }
+    });
+
+    let mut displaced = vec![false; positions.len()];
+    let mut previous: Option<usize> = None;
+    for index in order {
+        if let Some(before) = previous
+            && !displaced[before]
+            && (positions[index] - positions[before]).abs() == 1
+        {
+            displaced[index] = true;
+        }
+        previous = Some(index);
+    }
+    displaced
+}
+
+/// Whether any two notes of a chord stand a second apart.
+fn has_seconds(chord: &Chord) -> bool {
+    let mut positions: Vec<i32> = chord
+        .notes
+        .iter()
+        .map(|note| note.pitch.diatonic_position())
+        .collect();
+    positions.sort_unstable();
+    positions.windows(2).any(|pair| pair[1] - pair[0] == 1)
 }
 
 /// Assigns each accidental-bearing note a stacking column, rightmost first.
@@ -1167,13 +1222,28 @@ fn emit_chord(
         None => chord_stem_up(stem, highest, lowest),
     };
 
+    // A displaced notehead crosses the stem, sharing its edge with it.
+    let displaced = second_displacements(&positions, stem_up);
+    let across = if stem_up {
+        head_width - metrics.stem
+    } else {
+        metrics.stem - head_width
+    };
+    let note_x = |index: usize| if displaced[index] { x + across } else { x };
+    let dot_column = positions
+        .iter()
+        .enumerate()
+        .map(|(index, _)| note_x(index) + head_width)
+        .fold(x + head_width, f32::max);
+
     let mut ledgers: Vec<i32> = Vec::new();
     for (index, position) in positions.iter().copied().enumerate() {
         let y = staff_top + staffpos::offset(position);
+        let head_x = note_x(index);
         layout.marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::Notehead,
             glyph,
-            position: Point::new(x, y),
+            position: Point::new(head_x, y),
             scale: 1.0,
         }));
         let note = &chord.notes[index];
@@ -1181,8 +1251,8 @@ fn emit_chord(
             ties.anchors.push(TieAnchor {
                 voice: ties.voice,
                 pitch: note.pitch,
-                left: x,
-                right: x + head_width,
+                left: head_x,
+                right: head_x + head_width,
                 y,
                 stem_up,
                 starts: note.tie_start,
@@ -1207,7 +1277,9 @@ fn emit_chord(
                 role: MarkRole::AugmentationDot,
                 glyph: "augmentationDot",
                 position: Point::new(
-                    x + head_width + DOT_GAP + f32::from(dot) * advance,
+                    // Every dot of a chord shares one column, clear of the
+                    // widest notehead.
+                    dot_column + DOT_GAP + f32::from(dot) * advance,
                     staff_top + staffpos::offset(dot_position),
                 ),
                 scale: 1.0,
@@ -1215,12 +1287,20 @@ fn emit_chord(
         }
     }
 
+    // A ledger line has to span every notehead sitting on it, including one
+    // that crossed the stem.
+    let ledger_left = positions
+        .iter()
+        .enumerate()
+        .map(|(index, _)| note_x(index))
+        .fold(x, f32::min);
+    let ledger_right = dot_column;
     for ledger in ledgers {
         let y = staff_top + staffpos::offset(ledger);
         layout.marks.push(Mark::Line(LineMark {
             role: MarkRole::LedgerLine,
-            from: Point::new(x - metrics.leger_extension, y),
-            to: Point::new(x + head_width + metrics.leger_extension, y),
+            from: Point::new(ledger_left - metrics.leger_extension, y),
+            to: Point::new(ledger_right + metrics.leger_extension, y),
             thickness: metrics.leger_line,
         }));
     }
@@ -1236,7 +1316,9 @@ fn emit_chord(
             role: MarkRole::Accidental,
             glyph,
             position: Point::new(
-                x - ACCIDENTAL_GAP - metrics.width(glyph) - column as f32 * step,
+                // Accidentals stand clear of the whole chord, so they measure
+                // from its leftmost notehead rather than from the stem.
+                ledger_left - ACCIDENTAL_GAP - metrics.width(glyph) - column as f32 * step,
                 staff_top + staffpos::offset(position),
             ),
             scale: 1.0,
@@ -1738,4 +1820,37 @@ fn emit_headings(
         used += size * 2.0;
     }
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chord_without_seconds_keeps_every_note_on_one_side() {
+        assert_eq!(second_displacements(&[0, 2, 4], true), vec![false; 3]);
+    }
+
+    #[test]
+    fn an_up_stem_displaces_the_upper_note_of_a_second() {
+        assert_eq!(second_displacements(&[0, 1], true), vec![false, true]);
+    }
+
+    #[test]
+    fn a_down_stem_displaces_the_lower_note_of_a_second() {
+        assert_eq!(second_displacements(&[0, 1], false), vec![true, false]);
+    }
+
+    #[test]
+    fn a_cluster_alternates_from_side_to_side() {
+        assert_eq!(
+            second_displacements(&[0, 1, 2, 3], true),
+            vec![false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn the_order_of_the_notes_does_not_change_the_outcome() {
+        assert_eq!(second_displacements(&[1, 0], true), vec![true, false]);
+    }
 }

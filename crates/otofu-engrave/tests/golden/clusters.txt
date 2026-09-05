@@ -1,0 +1,24 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=8.571 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=8.571 right=111.429
+        glyph Clef gClef x=9.171 y=14.429 scale=1.000
+        glyph TimeSignature timeSig2 x=12.903 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=16.795 y=15.929 scale=1.000
+        glyph Notehead noteheadBlack x=17.855 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=16.795 y=14.429 scale=1.000
+        line Stem x1=17.915 y1=15.761 x2=17.915 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=56.492 y=11.929 scale=1.000
+        glyph AugmentationDot augmentationDot x=59.032 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=57.552 y=11.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=59.032 y=10.929 scale=1.000
+        glyph Accidental accidentalSharp x=55.336 y=11.429 scale=1.000
+        line Stem x1=57.612 y1=11.597 x2=57.612 y2=15.429 w=0.120
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

@@ -209,6 +209,37 @@ fn grand_staff_score() -> Score {
     }
 }
 
+/// Chords whose notes stand a second apart, which have to straddle the stem.
+fn cluster_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(2, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+
+    // Low in the staff, so the stem points up and the upper note moves across.
+    let mut low = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+    low.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    low.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    voice.events.push(Event::Chord(low));
+
+    // High in the staff, so the stem points down and the lower note moves.
+    let mut high = Chord::single(
+        Pitch::new(Step::E, 0, 5),
+        Duration::dotted(NoteValue::Quarter, 1),
+    );
+    high.notes.push(Note::new(Pitch::new(Step::F, 1, 5)));
+    high.notes[1].accidental = Some(Accidental::Sharp);
+    voice.events.push(Event::Chord(high));
+
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
 /// Renders the layout as stable text, one mark per line.
 fn dump(layout: &Layout) -> String {
     let mut out = String::new();
@@ -357,6 +388,12 @@ fn beams_engrave_as_expected() {
 fn a_grand_staff_engraves_as_expected() {
     let font = font_or_skip!();
     check("grand_staff", &grand_staff_score(), &font);
+}
+
+#[test]
+fn chords_with_seconds_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("clusters", &cluster_score(), &font);
 }
 
 #[test]
