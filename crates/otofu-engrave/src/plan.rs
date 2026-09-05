@@ -209,7 +209,7 @@ impl Default for MeasureNumberStyle {
 /// is drawn on it, how the staves and systems stack, and how the notes inside a
 /// measure are spread. The grouping is what a saved score setting would mirror,
 /// so that a house style can be described once and applied to any score.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngraveOptions {
     pub page: PageStyle,
     pub staff: StaffStyle,
@@ -217,21 +217,35 @@ pub struct EngraveOptions {
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
     pub measure_numbers: MeasureNumberStyle,
-    /// Height of the title text, in staff spaces. Titling will grow into a
-    /// style of its own once the model carries more than a title and a
-    /// composer.
-    pub title_size: f32,
+    pub heading: HeadingStyle,
 }
 
-impl Default for EngraveOptions {
+/// The block of text standing above the first system of the first page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadingStyle {
+    /// How much room the block takes, in staff spaces, whatever it holds.
+    ///
+    /// Reserved rather than measured: where the music starts is part of a
+    /// page's design, and a score with a long title should not begin lower
+    /// down the page than one with a short title. A page whose block is empty
+    /// keeps none of it.
+    pub height: f32,
+    /// Cap height of the title.
+    pub title_size: f32,
+    /// Cap height of the composer's name and whatever else is credited beside
+    /// it.
+    pub credit_size: f32,
+}
+
+impl Default for HeadingStyle {
     fn default() -> Self {
         Self {
-            page: PageStyle::default(),
-            staff: StaffStyle::default(),
-            system: SystemStyle::default(),
-            spacing: Spacing::default(),
-            measure_numbers: MeasureNumberStyle::default(),
+            // Measured off the reference, which keeps about 26 mm above the
+            // first system of a first page and about half that on every page
+            // after it.
+            height: 15.0,
             title_size: 4.0,
+            credit_size: 2.0,
         }
     }
 }
@@ -4015,29 +4029,35 @@ fn emit_headings(
     right: f32,
     top: f32,
 ) -> f32 {
+    let style = options.heading;
     let mut used = 0.0;
     if let Some(title) = &score.info.title {
         page.marks.push(Mark::Text(TextMark {
             role: MarkRole::Heading,
             content: title.clone(),
-            position: Point::new(0.5 * (left + right), top + options.title_size),
-            size: options.title_size,
+            position: Point::new(0.5 * (left + right), top + style.title_size),
+            size: style.title_size,
             align: TextAlign::Center,
         }));
-        used += options.title_size * 1.8;
+        used += style.title_size * 1.8;
     }
     if let Some(composer) = &score.info.composer {
-        let size = options.title_size * 0.5;
         page.marks.push(Mark::Text(TextMark {
             role: MarkRole::Heading,
             content: composer.clone(),
-            position: Point::new(right, top + used + size),
-            size,
+            position: Point::new(right, top + used + style.credit_size),
+            size: style.credit_size,
             align: TextAlign::End,
         }));
-        used += size * 2.0;
+        used += style.credit_size * 2.0;
     }
-    used
+    // The block takes its own height rather than the height of what happens to
+    // be in it, so that the music starts where the page's design says.
+    if used > 0.0 {
+        style.height.max(used)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
