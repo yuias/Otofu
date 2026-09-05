@@ -44,8 +44,9 @@ pub(crate) struct EmbeddedFont {
     /// Advance widths in PDF glyph space, ordered by CID.
     widths: Vec<(u16, f32)>,
     /// What each CID spells, so that the text stays copyable and searchable.
-    /// Empty for a music font, whose glyphs spell nothing.
-    text: BTreeMap<u16, char>,
+    /// A string rather than a character because a ligature glyph stands for
+    /// several. Empty for a music font, whose glyphs spell nothing.
+    text: BTreeMap<u16, String>,
     metrics: Metrics,
 }
 
@@ -68,7 +69,7 @@ impl EmbeddedFont {
         family: &str,
         purpose: Purpose,
         glyphs: &BTreeSet<u16>,
-        text: &BTreeMap<u16, char>,
+        text: &BTreeMap<u16, String>,
     ) -> Result<Self, PdfError> {
         let family = family.to_owned();
         let ordered: Vec<u16> = glyphs.iter().copied().collect();
@@ -93,7 +94,7 @@ impl EmbeddedFont {
             .collect();
         let text = text
             .iter()
-            .filter_map(|(glyph, spelt)| Some((*cids.get(glyph)?, *spelt)))
+            .filter_map(|(glyph, spelt)| Some((*cids.get(glyph)?, spelt.clone())))
             .collect();
 
         let face = ttf_parser::Face::parse(data, 0).map_err(|source| PdfError::Face {
@@ -147,6 +148,16 @@ impl EmbeddedFont {
     /// Unknown glyphs fall back to `.notdef`, which is never absent.
     pub(crate) fn cid_for(&self, glyph: u16) -> u16 {
         self.cids.get(&glyph).copied().unwrap_or(0)
+    }
+
+    /// The advance the font records for a glyph, in ems, which is what a PDF
+    /// viewer moves the pen by unless it is told otherwise.
+    pub(crate) fn natural_advance(&self, glyph: u16) -> f32 {
+        let cid = self.cid_for(glyph);
+        self.widths
+            .iter()
+            .find(|(other, _)| *other == cid)
+            .map_or(0.0, |(_, width)| width / PDF_UNITS_PER_EM)
     }
 
     /// Writes the four objects this font consists of.
@@ -231,7 +242,7 @@ impl EmbeddedFont {
                 },
             );
             for (cid, spelt) in &self.text {
-                cmap.pair(*cid, *spelt);
+                cmap.pair_with_multiple(*cid, spelt.chars());
             }
             pdf.cmap(id, &cmap.finish());
         }

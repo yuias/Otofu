@@ -26,7 +26,7 @@ use otofu_drawlist::{
     DrawItem, DrawList, FontId, FontSpec, Glyph, Line, LineCap, MM_PER_POINT, Page, Paint, Path,
     PathCommand, Point, Text, TextAlign,
 };
-use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM};
+use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, ShapedGlyph};
 use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
@@ -249,7 +249,7 @@ fn collect_used_glyphs(
 fn collect_used_text(
     list: &DrawList,
     fonts: &FontLibrary,
-) -> Result<Vec<BTreeMap<u16, char>>, PdfError> {
+) -> Result<Vec<BTreeMap<u16, String>>, PdfError> {
     let mut used = vec![BTreeMap::new(); fonts.text().len()];
     for page in &list.pages {
         for item in &page.items {
@@ -260,8 +260,10 @@ fn collect_used_text(
             // honoured: the fallback order decides which font sets what.
             font_spec(list, text.font)?;
             for run in plan_text(fonts, &text.content) {
-                for (glyph, codepoint) in run.glyphs {
-                    used[run.font].insert(glyph, codepoint);
+                for (index, glyph) in run.glyphs.iter().enumerate() {
+                    used[run.font]
+                        .entry(glyph.id.0)
+                        .or_insert_with(|| run.spelling(index));
                 }
             }
         }
@@ -273,19 +275,39 @@ fn collect_used_text(
 struct TextRun {
     /// Index into the fallback order.
     font: usize,
-    glyphs: Vec<(u16, char)>,
+    /// The characters of this stretch, kept so that a glyph can be traced back
+    /// to what it spells.
+    source: String,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+impl TextRun {
     /// Total advance of the run, in ems.
-    advance: f32,
+    fn advance(&self) -> f32 {
+        self.glyphs.iter().map(|glyph| glyph.advance).sum()
+    }
+
+    /// What the glyph at `index` spells, which for a ligature is every
+    /// character between its own cluster and the next one's.
+    fn spelling(&self, index: usize) -> String {
+        let from = self.glyphs[index].cluster as usize;
+        let to = self.glyphs[index + 1..]
+            .iter()
+            .map(|glyph| glyph.cluster as usize)
+            .find(|cluster| *cluster > from)
+            .unwrap_or(self.source.len());
+        self.source.get(from..to).unwrap_or_default().to_owned()
+    }
 }
 
 /// Splits a string into runs, each set in the first supplied font that holds
-/// the characters in it.
+/// the characters in it, and lays each run out by that font's own rules.
 ///
-/// No shaping: characters are looked up and measured one at a time, without
-/// kerning or ligatures. Titles, part names and instructions read correctly
-/// that way, and lyrics can live with it until there is a shaper.
+/// The split comes first and the shaping second, one run at a time: a kerning
+/// pair or a ligature only means anything within a single face, so shaping
+/// across a change of font would be shaping against a font that is not there.
 fn plan_text(fonts: &FontLibrary, content: &str) -> Vec<TextRun> {
-    let mut runs: Vec<TextRun> = Vec::new();
+    let mut runs: Vec<(usize, String)> = Vec::new();
     for codepoint in content.chars() {
         let Some(font) = fonts.text_for(codepoint) else {
             continue;
@@ -295,23 +317,18 @@ fn plan_text(fonts: &FontLibrary, content: &str) -> Vec<TextRun> {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, font))
             .unwrap_or(0);
-        // A character no font covers is drawn as the first font's missing-glyph
-        // box, which is wide enough to be seen and to hold its place.
-        let glyph = font.glyph_index(codepoint).map_or(0, |id| id.0);
-        let advance = font.advance_of(ttf_parser::GlyphId(glyph));
         match runs.last_mut() {
-            Some(run) if run.font == index => {
-                run.glyphs.push((glyph, codepoint));
-                run.advance += advance;
-            }
-            _ => runs.push(TextRun {
-                font: index,
-                glyphs: vec![(glyph, codepoint)],
-                advance,
-            }),
+            Some((other, source)) if *other == index => source.push(codepoint),
+            _ => runs.push((index, codepoint.to_string())),
         }
     }
-    runs
+    runs.into_iter()
+        .map(|(font, source)| TextRun {
+            glyphs: fonts.text()[font].shape(&source),
+            font,
+            source,
+        })
+        .collect()
 }
 
 /// Builds the content stream of a single page.
@@ -445,32 +462,96 @@ fn write_text(
     };
 
     let runs = plan_text(fonts, &text.content);
-    let advance: f32 = runs.iter().map(|run| run.advance).sum::<f32>() * size;
+    let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,
         TextAlign::Center => advance / 2.0,
         TextAlign::End => advance,
     };
 
-    // As for glyphs, the size rides in the text matrix, whose negative `d`
-    // cancels the page transform's mirrored y axis; without it the run would
-    // come out upside down.
     let Point { x, y } = text.origin;
     let mut cursor = x - shift;
     for run in runs {
         let Some(font) = text_embedded.get(run.font).and_then(Option::as_ref) else {
             continue;
         };
-        let mut shown = Vec::with_capacity(run.glyphs.len() * 2);
-        for (glyph, _) in &run.glyphs {
-            shown.extend_from_slice(&font.cid_for(*glyph).to_be_bytes());
-        }
         content.set_font(Name(text_resource_name(run.font).as_bytes()), 1.0);
-        content.set_text_matrix([size, 0.0, 0.0, -size, cursor, y]);
-        content.show(Str(&shown));
-        cursor += run.advance * size;
+        cursor += write_shaped(content, font, &run, cursor, y, size);
     }
     Ok(())
+}
+
+/// Shows one shaped run, returning how far it moved the pen.
+///
+/// A viewer advances the pen by the width the font records, so wherever
+/// shaping moved a glyph somewhere else — a kerned pair, a mark placed against
+/// its letter — the difference has to be written out. Kerning is an adjustment
+/// inside a single show operation, which is what `TJ` is for; a glyph shifted
+/// off the baseline needs a text matrix of its own.
+fn write_shaped(
+    content: &mut Content,
+    font: &EmbeddedFont,
+    run: &TextRun,
+    left: f32,
+    baseline: f32,
+    size: f32,
+) -> f32 {
+    // As for glyphs, the size rides in the text matrix, whose negative `d`
+    // cancels the page transform's mirroring, which would otherwise flip the
+    // glyphs upside down.
+    let matrix = |x: f32, y: f32| [size, 0.0, 0.0, -size, x, y];
+    let mut pen = 0.0f32;
+    let mut pending: Vec<(Vec<u8>, f32)> = Vec::new();
+    let mut start = 0.0f32;
+
+    let flush = |content: &mut Content, pending: &mut Vec<(Vec<u8>, f32)>, start: f32| {
+        if pending.is_empty() {
+            return;
+        }
+        content.set_text_matrix(matrix(left + start * size, baseline));
+        let mut show = content.show_positioned();
+        let mut items = show.items();
+        for (bytes, adjust) in pending.iter() {
+            items.show(Str(bytes));
+            if *adjust != 0.0 {
+                items.adjust(*adjust);
+            }
+        }
+        items.finish();
+        show.finish();
+        pending.clear();
+    };
+
+    for glyph in &run.glyphs {
+        let cid = font.cid_for(glyph.id.0);
+        let natural = font.natural_advance(glyph.id.0);
+        // A glyph the font moved off the pen cannot be shown alongside its
+        // neighbours, so it is placed on its own and the run resumes after it.
+        if glyph.offset != (0.0, 0.0) {
+            flush(content, &mut pending, start);
+            content.set_text_matrix(matrix(
+                left + (pen + glyph.offset.0) * size,
+                baseline - glyph.offset.1 * size,
+            ));
+            content.show(Str(&cid.to_be_bytes()));
+            pen += glyph.advance;
+            start = pen;
+            continue;
+        }
+        if pending.is_empty() {
+            start = pen;
+        }
+        // Positive moves the pen back, so the difference is taken this way
+        // round; it is in thousandths of the text space unit, which the font
+        // size makes one em.
+        pending.push((
+            cid.to_be_bytes().to_vec(),
+            (natural - glyph.advance) * PDF_TEXT_UNITS_PER_EM,
+        ));
+        pen += glyph.advance;
+    }
+    flush(content, &mut pending, start);
+    pen * size
 }
 
 /// The same in one of the standard 14 fonts, for a caller that supplied none
@@ -576,6 +657,10 @@ fn font_spec(list: &DrawList, id: FontId) -> Result<&FontSpec, PdfError> {
 fn resource_name(index: usize) -> String {
     format!("F{index}")
 }
+
+/// What a `TJ` adjustment of one em comes to, since the array is written in
+/// thousandths of the text space unit.
+const PDF_TEXT_UNITS_PER_EM: f32 = 1000.0;
 
 /// The name an embedded text font goes by there.
 fn text_resource_name(index: usize) -> String {

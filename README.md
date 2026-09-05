@@ -137,9 +137,11 @@ asks for those instead.
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
-Text is set one character at a time out of the fonts the caller supplies, each
-character in the first of them that has it. There is no shaping, so no kerning
-and no ligatures.
+Text is set out of the fonts the caller supplies: the run is first split by
+which font holds each character, and each stretch is then laid out by that
+font's own rules, so kerning pairs close up and ligatures are substituted. A
+glyph that stands for several letters still spells all of them when the text is
+copied out.
 
 Not yet: part names beside the first system, consolidating runs of rests, and
 lyrics. Quantising an unmetred performance capture into written note values is

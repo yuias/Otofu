@@ -17,6 +17,21 @@ use ttf_parser::{Face, GlyphId, name_id};
 
 use crate::FontError;
 
+/// One glyph as the font's own layout rules place it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapedGlyph {
+    pub id: GlyphId,
+    /// Byte offset into the shaped string of the character this glyph came
+    /// from. Several glyphs may share one, and one glyph may stand for several
+    /// characters, which is what a ligature is.
+    pub cluster: u32,
+    /// How far the pen moves after drawing it, in ems.
+    pub advance: f32,
+    /// Where it is drawn relative to the pen, in ems, `y` up as the font
+    /// measures it.
+    pub offset: (f32, f32),
+}
+
 /// A typeface used for anything that is written rather than engraved.
 pub struct TextFont {
     data: Vec<u8>,
@@ -119,11 +134,40 @@ impl TextFont {
         self.glyph_index(codepoint).is_some()
     }
 
-    /// The advance width of one character, in ems.
+    /// Lays out a run of text by the font's own rules.
     ///
-    /// No kerning and no ligatures: characters are measured and set one at a
-    /// time, which is what titles and part names need and what lyrics can live
-    /// with until there is a shaper.
+    /// This is what turns characters into glyphs: kerning pairs are closed up,
+    /// ligatures are substituted, and marks are placed against the letters they
+    /// belong to. The whole run is shaped at once, because every one of those
+    /// depends on what a character's neighbours are.
+    pub fn shape(&self, text: &str) -> Vec<ShapedGlyph> {
+        let Some(face) = rustybuzz::Face::from_slice(&self.data, 0) else {
+            return Vec::new();
+        };
+        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        let shaped = rustybuzz::shape(&face, &[], buffer);
+
+        let scale = 1.0 / self.units_per_em;
+        shaped
+            .glyph_infos()
+            .iter()
+            .zip(shaped.glyph_positions())
+            .map(|(info, position)| ShapedGlyph {
+                id: GlyphId(info.glyph_id as u16),
+                cluster: info.cluster,
+                advance: position.x_advance as f32 * scale,
+                offset: (
+                    position.x_offset as f32 * scale,
+                    position.y_offset as f32 * scale,
+                ),
+            })
+            .collect()
+    }
+
+    /// The advance width of one character, in ems, as the font records it
+    /// before any layout rule has been applied.
     pub fn advance(&self, codepoint: char) -> Option<f32> {
         Some(self.advance_of(self.face().glyph_index(codepoint)?))
     }
@@ -229,6 +273,31 @@ mod tests {
                 "an italic must be distinguishable from its upright"
             );
         }
+    }
+
+    /// A face with a `liga` feature substitutes fi for two letters, and its
+    /// kerning closes up a pair the designer chose to close up. Neither
+    /// happens when characters are looked up one at a time.
+    #[test]
+    fn shaping_applies_the_font_s_own_layout_rules() {
+        let Some(dir) = crate::assets_dir() else {
+            return;
+        };
+        let Ok(font) = TextFont::load(&dir.join("SourceSerif4-Regular.otf")) else {
+            eprintln!("skipping: no text font found; run scripts/fetch-assets.sh");
+            return;
+        };
+
+        let shaped = font.shape("fi");
+        assert_eq!(shaped.len(), 1, "fi should become one ligature glyph");
+        assert_eq!(shaped[0].cluster, 0, "which stands for both characters");
+
+        let unkerned: f32 = "AV".chars().filter_map(|c| font.advance(c)).sum();
+        let kerned: f32 = font.shape("AV").iter().map(|glyph| glyph.advance).sum();
+        assert!(
+            kerned < unkerned,
+            "AV should be kerned tighter, got {kerned} against {unkerned}"
+        );
     }
 
     #[test]

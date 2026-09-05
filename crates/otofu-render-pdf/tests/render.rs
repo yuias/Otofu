@@ -415,6 +415,67 @@ fn a_supplied_text_font_is_embedded_and_shown() {
     );
 }
 
+/// A library whose text font is a real one with ligatures and kerning.
+fn serif_library(font: SmuflFont) -> Option<FontLibrary> {
+    let dir = otofu_font::assets_dir()?;
+    let text = otofu_font::TextFont::load(&dir.join("SourceSerif4-Regular.otf")).ok()?;
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    fonts.insert_text(text);
+    Some(fonts)
+}
+
+#[test]
+fn a_kerned_pair_is_written_out_as_an_adjustment() {
+    let Some(font) = bravura() else { return };
+    let Some(fonts) = serif_library(font) else {
+        eprintln!("skipping: no text font found; run scripts/fetch-assets.sh");
+        return;
+    };
+    // A viewer moves the pen by the width the font records, so the only way a
+    // kerned pair comes out kerned is if the difference is written down.
+    let kerned = content_stream(
+        &otofu_render_pdf::render(&text_list("AV", TextAlign::Start), &fonts)
+            .expect("rendering should work"),
+    );
+    assert!(
+        kerned.contains(" TJ"),
+        "a kerned run should be shown with individual positioning, got: {kerned}"
+    );
+    let adjustments: Vec<&str> = kerned
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(items, _)| items.split_whitespace().collect())
+        .expect("the run should carry a positioned items array");
+    assert!(
+        adjustments
+            .iter()
+            .any(|item| item.parse::<f32>().is_ok_and(|n| n > 0.0)),
+        "the pair should be closed up, got: {adjustments:?}"
+    );
+}
+
+#[test]
+fn a_ligature_still_spells_the_letters_it_replaced() {
+    let Some(font) = bravura() else { return };
+    let Some(fonts) = serif_library(font) else {
+        return;
+    };
+    let pdf = otofu_render_pdf::render(&text_list("fi", TextAlign::Start), &fonts)
+        .expect("rendering should work");
+    let text = String::from_utf8_lossy(&pdf);
+    let map = text
+        .split_once("beginbfchar")
+        .and_then(|(_, rest)| rest.split_once("endbfchar"))
+        .map(|(entries, _)| entries.to_owned())
+        .expect("the font should carry a ToUnicode map");
+    // One glyph, spelling both letters: f is U+0066 and i is U+0069.
+    assert!(
+        map.contains("<00660069>"),
+        "the ligature should spell both letters, got: {map}"
+    );
+}
+
 #[test]
 fn an_aligned_run_is_measured_in_the_font_it_is_set_in() {
     let Some(font) = bravura() else { return };
