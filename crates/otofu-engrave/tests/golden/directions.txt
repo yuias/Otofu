@@ -1,70 +1,70 @@
 page 0 210.0x297.0mm staff_space=1.750mm
-  system 0 left=8.571 right=111.429
-    line Barline x1=8.651 y1=11.429 x2=8.651 y2=28.929 w=0.160
-    glyph Brace brace x=6.958 y=28.929 scale=4.375
+  system 0 left=14.271 right=111.429
+    line Barline x1=14.351 y1=11.429 x2=14.351 y2=28.929 w=0.160
+    glyph Brace brace x=12.658 y=28.929 scale=4.375
     staff part=0 index=0 top=11.429
-      line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      text Direction "Andante" x=15.735 y=6.121 size=1.700 align=Start italic
-      glyph Direction dynamicPiano x=15.735 y=18.209 scale=1.000
-      glyph Direction dynamicPiano x=17.195 y=18.209 scale=1.000
-      glyph Direction dynamicSforzando x=86.566 y=6.121 scale=1.000
-      glyph Direction dynamicForte x=87.482 y=6.121 scale=1.000
-      glyph Direction dynamicZ x=88.938 y=6.121 scale=1.000
-      line Hairpin x1=16.335 y1=17.945 x2=62.356 y2=17.195 w=0.160
-      line Hairpin x1=16.335 y1=17.945 x2=62.356 y2=18.695 w=0.160
-      line Hairpin x1=89.966 y1=5.857 x2=87.166 y2=5.107 w=0.160
-      line Hairpin x1=89.966 y1=5.857 x2=87.166 y2=6.607 w=0.160
-      line Pedal x1=15.735 y1=20.577 x2=15.735 y2=21.377 w=0.160
-      line Pedal x1=86.566 y1=20.577 x2=86.566 y2=21.377 w=0.160
-      line Pedal x1=15.735 y1=21.377 x2=62.606 y2=21.377 w=0.160
-      line Pedal x1=62.606 y1=21.377 x2=62.956 y2=20.677 w=0.160
-      line Pedal x1=62.956 y1=20.677 x2=63.306 y2=21.377 w=0.160
-      line Pedal x1=63.306 y1=21.377 x2=86.566 y2=21.377 w=0.160
-      measure 1 left=8.571 right=111.429
-        glyph Clef gClef x=9.171 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=12.855 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=15.735 y=12.929 scale=1.000
-        line Stem x1=15.795 y1=13.097 x2=15.795 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=39.346 y=10.929 scale=1.000
-        line Stem x1=39.406 y1=11.097 x2=39.406 y2=14.429 w=0.120
-        glyph Notehead noteheadBlack x=62.956 y=8.429 scale=1.000
-        line LedgerLine x1=62.556 y1=10.429 x2=64.536 y2=10.429 w=0.160
-        line LedgerLine x1=62.556 y1=9.429 x2=64.536 y2=9.429 w=0.160
-        line LedgerLine x1=62.556 y1=8.429 x2=64.536 y2=8.429 w=0.160
-        line Stem x1=63.016 y1=8.597 x2=63.016 y2=13.429 w=0.120
-        glyph Notehead noteheadBlack x=86.566 y=12.929 scale=1.000
-        line Stem x1=86.626 y1=13.097 x2=86.626 y2=16.429 w=0.120
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      text Direction "Andante" x=21.435 y=6.121 size=1.700 align=Start italic
+      glyph Direction dynamicPiano x=21.435 y=18.209 scale=1.000
+      glyph Direction dynamicPiano x=22.895 y=18.209 scale=1.000
+      glyph Direction dynamicSforzando x=87.991 y=6.121 scale=1.000
+      glyph Direction dynamicForte x=88.907 y=6.121 scale=1.000
+      glyph Direction dynamicZ x=90.363 y=6.121 scale=1.000
+      line Hairpin x1=22.035 y1=17.945 x2=65.206 y2=17.195 w=0.160
+      line Hairpin x1=22.035 y1=17.945 x2=65.206 y2=18.695 w=0.160
+      line Hairpin x1=91.391 y1=5.857 x2=88.591 y2=5.107 w=0.160
+      line Hairpin x1=91.391 y1=5.857 x2=88.591 y2=6.607 w=0.160
+      line Pedal x1=21.435 y1=20.577 x2=21.435 y2=21.377 w=0.160
+      line Pedal x1=87.991 y1=20.577 x2=87.991 y2=21.377 w=0.160
+      line Pedal x1=21.435 y1=21.377 x2=65.456 y2=21.377 w=0.160
+      line Pedal x1=65.456 y1=21.377 x2=65.806 y2=20.677 w=0.160
+      line Pedal x1=65.806 y1=20.677 x2=66.156 y2=21.377 w=0.160
+      line Pedal x1=66.156 y1=21.377 x2=87.991 y2=21.377 w=0.160
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.435 y=12.929 scale=1.000
+        line Stem x1=21.495 y1=13.097 x2=21.495 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=43.621 y=10.929 scale=1.000
+        line Stem x1=43.681 y1=11.097 x2=43.681 y2=14.429 w=0.120
+        glyph Notehead noteheadBlack x=65.806 y=8.429 scale=1.000
+        line LedgerLine x1=65.406 y1=10.429 x2=67.386 y2=10.429 w=0.160
+        line LedgerLine x1=65.406 y1=9.429 x2=67.386 y2=9.429 w=0.160
+        line LedgerLine x1=65.406 y1=8.429 x2=67.386 y2=8.429 w=0.160
+        line Stem x1=65.866 y1=8.597 x2=65.866 y2=13.429 w=0.120
+        glyph Notehead noteheadBlack x=87.991 y=12.929 scale=1.000
+        line Stem x1=88.051 y1=13.097 x2=88.051 y2=16.429 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
     staff part=0 index=1 top=24.929
-      line StaffLine x1=8.571 y1=24.929 x2=111.429 y2=24.929 w=0.130
-      line StaffLine x1=8.571 y1=25.929 x2=111.429 y2=25.929 w=0.130
-      line StaffLine x1=8.571 y1=26.929 x2=111.429 y2=26.929 w=0.130
-      line StaffLine x1=8.571 y1=27.929 x2=111.429 y2=27.929 w=0.130
-      line StaffLine x1=8.571 y1=28.929 x2=111.429 y2=28.929 w=0.130
-      measure 1 left=8.571 right=111.429
-        glyph Clef fClef x=9.171 y=25.929 scale=1.000
-        glyph TimeSignature timeSig4 x=12.907 y=25.929 scale=1.000
-        glyph TimeSignature timeSig4 x=12.907 y=27.929 scale=1.000
-        glyph Notehead noteheadBlack x=15.787 y=23.929 scale=1.000
-        line LedgerLine x1=15.387 y1=23.929 x2=17.367 y2=23.929 w=0.160
-        line Stem x1=15.847 y1=24.097 x2=15.847 y2=27.429 w=0.120
-        glyph Notehead noteheadBlack x=39.398 y=22.929 scale=1.000
-        line LedgerLine x1=38.998 y1=23.929 x2=40.978 y2=23.929 w=0.160
-        line LedgerLine x1=38.998 y1=22.929 x2=40.978 y2=22.929 w=0.160
-        line Stem x1=39.458 y1=23.097 x2=39.458 y2=26.929 w=0.120
-        glyph Notehead noteheadBlack x=63.008 y=21.929 scale=1.000
-        line LedgerLine x1=62.608 y1=23.929 x2=64.588 y2=23.929 w=0.160
-        line LedgerLine x1=62.608 y1=22.929 x2=64.588 y2=22.929 w=0.160
-        line LedgerLine x1=62.608 y1=21.929 x2=64.588 y2=21.929 w=0.160
-        line Stem x1=63.068 y1=22.097 x2=63.068 y2=26.929 w=0.120
-        glyph Notehead noteheadBlack x=86.618 y=23.929 scale=1.000
-        line LedgerLine x1=86.218 y1=23.929 x2=88.198 y2=23.929 w=0.160
-        line Stem x1=86.678 y1=24.097 x2=86.678 y2=27.429 w=0.120
+      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.130
+      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.130
+      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.130
+      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.130
+      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.130
+      measure 1 left=14.271 right=111.429
+        glyph Clef fClef x=14.871 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=18.607 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=18.607 y=27.929 scale=1.000
+        glyph Notehead noteheadBlack x=21.487 y=23.929 scale=1.000
+        line LedgerLine x1=21.087 y1=23.929 x2=23.067 y2=23.929 w=0.160
+        line Stem x1=21.547 y1=24.097 x2=21.547 y2=27.429 w=0.120
+        glyph Notehead noteheadBlack x=43.673 y=22.929 scale=1.000
+        line LedgerLine x1=43.273 y1=23.929 x2=45.253 y2=23.929 w=0.160
+        line LedgerLine x1=43.273 y1=22.929 x2=45.253 y2=22.929 w=0.160
+        line Stem x1=43.733 y1=23.097 x2=43.733 y2=26.929 w=0.120
+        glyph Notehead noteheadBlack x=65.858 y=21.929 scale=1.000
+        line LedgerLine x1=65.458 y1=23.929 x2=67.438 y2=23.929 w=0.160
+        line LedgerLine x1=65.458 y1=22.929 x2=67.438 y2=22.929 w=0.160
+        line LedgerLine x1=65.458 y1=21.929 x2=67.438 y2=21.929 w=0.160
+        line Stem x1=65.918 y1=22.097 x2=65.918 y2=26.929 w=0.120
+        glyph Notehead noteheadBlack x=88.043 y=23.929 scale=1.000
+        line LedgerLine x1=87.643 y1=23.929 x2=89.623 y2=23.929 w=0.160
+        line Stem x1=88.103 y1=24.097 x2=88.103 y2=27.429 w=0.120
         line Barline x1=110.449 y1=24.929 x2=110.449 y2=28.929 w=0.160
         line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

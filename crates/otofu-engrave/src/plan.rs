@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
-    GroupSymbol, Hairpin, Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd,
-    StemDirection, TimeSignature, TimeSymbol, Voice,
+    GroupSymbol, Hairpin, Measure, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
+    SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -224,6 +224,48 @@ pub struct EngraveOptions {
     pub spacing: Spacing,
     pub measure_numbers: MeasureNumberStyle,
     pub heading: HeadingStyle,
+    pub part_names: PartNameStyle,
+}
+
+/// Whether the names of the parts are written beside the systems.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PartNames {
+    /// Where naming them tells the reader something: a score of several parts.
+    /// A piano piece does not need the word Piano over it.
+    #[default]
+    WhenSeveral,
+    Always,
+    Never,
+}
+
+/// The names written beside the systems, and the room they take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartNameStyle {
+    pub show: PartNames,
+    /// Cap height of the names, in staff spaces.
+    pub size: f32,
+    /// Space between a name and whatever the system already reaches on its
+    /// left.
+    pub gap: f32,
+    /// How far the first system is set in even where nothing is written beside
+    /// it, in staff spaces.
+    ///
+    /// A first system starts short of the others whether or not it is labelled;
+    /// it is what tells a reader that the music begins here.
+    pub first_indent: f32,
+}
+
+impl Default for PartNameStyle {
+    fn default() -> Self {
+        Self {
+            show: PartNames::default(),
+            size: 2.0,
+            gap: 1.0,
+            // Measured off the reference, which sets its first system in by
+            // about 8.7 mm.
+            first_indent: 5.7,
+        }
+    }
 }
 
 /// The block of text standing above the first system of the first page.
@@ -469,7 +511,9 @@ fn engrave_at(
     let bottom = page_height - options.page.margins.bottom / space_mm;
     let width = (right - left).max(1.0);
 
-    let breaks = break_systems(&plans, options, width);
+    let offsets = staff_offsets(score, &staves, options);
+    let indents = plan_indents(score, &staves, &offsets, &metrics, options);
+    let breaks = break_systems(&plans, options, width, &indents);
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
@@ -482,6 +526,7 @@ fn engrave_at(
         .iter()
         .enumerate()
         .map(|(index, range)| {
+            let indent = indents.of(index);
             emit_system(
                 score,
                 &staves,
@@ -489,10 +534,11 @@ fn engrave_at(
                 &plans[range.clone()],
                 &metrics,
                 options,
-                left,
-                width,
+                left + indent,
+                width - indent,
                 0.0,
                 index + 1 == breaks.len(),
+                index == 0,
             )
         })
         .collect();
@@ -1398,11 +1444,72 @@ fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -
     measure_width(plan, spacing, 1.0, at_system_start)
 }
 
+/// How far each system is set in from the left margin.
+///
+/// The first is set in whether or not anything is written beside it; the rest
+/// only far enough to hold the abbreviations, which is nothing at all when
+/// there are none.
+struct Indents {
+    first: f32,
+    rest: f32,
+}
+
+impl Indents {
+    fn of(&self, system: usize) -> f32 {
+        if system == 0 { self.first } else { self.rest }
+    }
+}
+
+fn plan_indents(
+    score: &Score,
+    staves: &[StaffKey],
+    offsets: &[f32],
+    metrics: &Metrics,
+    options: &EngraveOptions,
+) -> Indents {
+    let style = options.part_names;
+    let shown = match style.show {
+        PartNames::Always => true,
+        PartNames::Never => false,
+        PartNames::WhenSeveral => score.parts.len() > 1,
+    };
+    if !shown {
+        return Indents {
+            first: style.first_indent,
+            rest: 0.0,
+        };
+    }
+    let reach = plan_furniture(score, staves, offsets, metrics)
+        .1
+        .into_iter()
+        .fold(0.0f32, f32::max);
+    let widest = |pick: fn(&Part) -> Option<&String>| {
+        score
+            .parts
+            .iter()
+            .filter_map(pick)
+            .map(|name| metrics.text.width(name, false, false) * style.size)
+            .fold(0.0f32, f32::max)
+    };
+    let room = |width: f32| {
+        if width > 0.0 {
+            reach + style.gap + width + style.gap
+        } else {
+            0.0
+        }
+    };
+    Indents {
+        first: room(widest(|part| part.name.as_ref())).max(style.first_indent),
+        rest: room(widest(|part| part.abbreviation.as_ref())),
+    }
+}
+
 /// Greedily fills systems with measures.
 fn break_systems(
     plans: &[MeasurePlan],
     options: &EngraveOptions,
     width: f32,
+    indents: &Indents,
 ) -> Vec<std::ops::Range<usize>> {
     let mut systems = Vec::new();
     let mut start = 0;
@@ -1412,7 +1519,7 @@ fn break_systems(
         let at_system_start = index == start;
         let measure_width = natural_width(plan, &options.spacing, at_system_start);
         // A system always takes at least one measure, however wide it is.
-        if !at_system_start && used + measure_width > width {
+        if !at_system_start && used + measure_width > width - indents.of(systems.len()) {
             systems.push(start..index);
             start = index;
             used = natural_width(plan, &options.spacing, true);
@@ -1468,6 +1575,7 @@ fn emit_system(
     width: f32,
     top: f32,
     is_last: bool,
+    is_first: bool,
 ) -> SystemLayout {
     let stretch = if is_last && !options.system.justify_last {
         1.0
@@ -1572,6 +1680,16 @@ fn emit_system(
 
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
+    emit_part_names(
+        &mut system,
+        metrics,
+        score,
+        staves,
+        &offsets,
+        options,
+        top,
+        is_first,
+    );
     emit_measure_numbers(&mut system, options, plans, &edges, top);
     emit_endings(
         &mut system,
@@ -1584,6 +1702,65 @@ fn emit_system(
         top,
     );
     system
+}
+
+/// Writes the parts' names beside a system.
+///
+/// In full on the first system and abbreviated after it, which is what a reader
+/// needs: the names are read once and then only recalled. Each stands outside
+/// whatever the groups already take, centred on the staves of its own part.
+#[allow(clippy::too_many_arguments)]
+fn emit_part_names(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    score: &Score,
+    staves: &[StaffKey],
+    offsets: &[f32],
+    options: &EngraveOptions,
+    top: f32,
+    is_first: bool,
+) {
+    let style = options.part_names;
+    let shown = match style.show {
+        PartNames::Always => true,
+        PartNames::Never => false,
+        PartNames::WhenSeveral => score.parts.len() > 1,
+    };
+    if !shown {
+        return;
+    }
+    let reach = plan_furniture(score, staves, offsets, metrics).1;
+
+    let mut index = 0;
+    while index < staves.len() {
+        let part = staves[index].part;
+        let mut last = index;
+        while last + 1 < staves.len() && staves[last + 1].part == part {
+            last += 1;
+        }
+        let text = score.parts.get(part).and_then(|part| {
+            if is_first {
+                part.name.as_ref()
+            } else {
+                part.abbreviation.as_ref()
+            }
+        });
+        if let Some(text) = text {
+            // Centred on the part's staves, and set on the baseline that puts
+            // the middle of its capitals there.
+            let middle = top + 0.5 * (offsets[index] + offsets[last] + STAFF_SPAN);
+            let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max);
+            system.marks.push(Mark::Text(TextMark {
+                role: MarkRole::PartName,
+                content: text.clone(),
+                position: Point::new(system.left - out - style.gap, middle + style.size * 0.5),
+                size: style.size,
+                align: TextAlign::End,
+                style: FontStyle::REGULAR,
+            }));
+        }
+        index = last + 1;
+    }
 }
 
 /// Draws the first- and second-time brackets over a system.
@@ -1751,6 +1928,49 @@ fn emit_system_furniture(
         thickness: metrics.thin_barline,
     }));
 
+    for piece in plan_furniture(score, staves, offsets, metrics).0 {
+        let (piece_top, piece_bottom) = (top + piece.top, top + piece.bottom);
+        match piece.symbol {
+            GroupSymbol::Brace => emit_brace(system, metrics, piece.depth, piece_top, piece_bottom),
+            GroupSymbol::Bracket => {
+                emit_bracket(system, metrics, piece.depth, piece_top, piece_bottom)
+            }
+            // A thin line has no tips and stands on its own width alone.
+            GroupSymbol::Line | GroupSymbol::None => {
+                emit_group_line(system, metrics, piece.depth, piece_top, piece_bottom)
+            }
+        }
+    }
+}
+
+/// One group symbol standing beside a system.
+struct FurniturePiece {
+    symbol: GroupSymbol,
+    /// Top and bottom of the span it covers, measured from the system's own
+    /// first staff line.
+    top: f32,
+    bottom: f32,
+    /// How far out from the system's left edge it stands.
+    depth: f32,
+}
+
+/// Where every group symbol beside a system goes, and how far the furniture
+/// reaches to the left of each staff.
+///
+/// Worked out before anything is drawn, because the room a system needs on its
+/// left depends on it: a part name is written outside whatever the groups take,
+/// and the first system is indented to make room for both.
+fn plan_furniture(
+    score: &Score,
+    staves: &[StaffKey],
+    offsets: &[f32],
+    metrics: &Metrics,
+) -> (Vec<FurniturePiece>, Vec<f32>) {
+    let mut pieces = Vec::new();
+    if staves.len() < 2 {
+        return (pieces, vec![0.0; staves.len()]);
+    }
+
     // Group symbols stack leftwards from the staves: what a part carries sits
     // closest, and every family clears whatever it encloses. How far the ink
     // already reaches is tracked per staff, so two families side by side line
@@ -1765,9 +1985,13 @@ fn emit_system_furniture(
             last += 1;
         }
         if last > index {
-            let (brace_top, brace_bottom) =
-                (top + offsets[index], top + offsets[last] + STAFF_SPAN);
-            emit_brace(system, metrics, 0.0, brace_top, brace_bottom);
+            let (brace_top, brace_bottom) = (offsets[index], offsets[last] + STAFF_SPAN);
+            pieces.push(FurniturePiece {
+                symbol: GroupSymbol::Brace,
+                top: brace_top,
+                bottom: brace_bottom,
+                depth: 0.0,
+            });
             let width = BRACE_GAP + brace_width(metrics, brace_bottom - brace_top);
             reach[index..=last].fill(width);
         }
@@ -1806,26 +2030,23 @@ fn emit_system_furniture(
             .fold(0.0f32, f32::max)
             + GROUP_GAP;
         for (group, first, last) in at_level {
-            let group_top = top + offsets[*first];
-            let group_bottom = top + offsets[*last] + STAFF_SPAN;
+            let group_top = offsets[*first];
+            let group_bottom = offsets[*last] + STAFF_SPAN;
             let width = match group.symbol {
-                GroupSymbol::Brace => {
-                    emit_brace(system, metrics, depth, group_top, group_bottom);
-                    BRACE_GAP + brace_width(metrics, group_bottom - group_top)
-                }
-                GroupSymbol::Bracket => {
-                    emit_bracket(system, metrics, depth, group_top, group_bottom);
-                    metrics.bracket
-                }
-                // A thin line has no tips and stands on its own width alone.
-                GroupSymbol::Line | GroupSymbol::None => {
-                    emit_group_line(system, metrics, depth, group_top, group_bottom);
-                    metrics.sub_bracket
-                }
+                GroupSymbol::Brace => BRACE_GAP + brace_width(metrics, group_bottom - group_top),
+                GroupSymbol::Bracket => metrics.bracket,
+                GroupSymbol::Line | GroupSymbol::None => metrics.sub_bracket,
             };
+            pieces.push(FurniturePiece {
+                symbol: group.symbol,
+                top: group_top,
+                bottom: group_bottom,
+                depth,
+            });
             reach[*first..=*last].fill(depth + width);
         }
     }
+    (pieces, reach)
 }
 
 /// How many drawn groups enclose this one.

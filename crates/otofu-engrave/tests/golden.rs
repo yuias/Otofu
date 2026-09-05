@@ -539,7 +539,7 @@ fn repeat_score() -> Score {
 /// it, a second family holding a sub-group inside its bracket, and a braced
 /// keyboard belonging to neither.
 fn grouped_score() -> Score {
-    let named = |id: &str, clef: Clef| {
+    let named = |id: &str, name: &str, abbreviation: &str, clef: Clef| {
         let mut measure = Measure::new(1);
         measure.attributes.clef = Some(clef);
         measure.attributes.key = Some(Key::C_MAJOR);
@@ -550,26 +550,26 @@ fn grouped_score() -> Score {
         measure.voices.push(voice);
         Part {
             id: id.into(),
-            name: None,
-            abbreviation: None,
+            name: Some(name.into()),
+            abbreviation: Some(abbreviation.into()),
             staves: vec![Staff {
                 measures: vec![measure],
             }],
         }
     };
 
-    let mut piano = named("P6", Clef::TREBLE);
+    let mut piano = named("P6", "Piano", "Pno.", Clef::TREBLE);
     piano.staves.push(piano.staves[0].clone());
     piano.staves[1].measures[0].attributes.clef = Some(Clef::BASS);
 
     Score {
         info: ScoreInfo::default(),
         parts: vec![
-            named("P1", Clef::TREBLE),
-            named("P2", Clef::TREBLE),
-            named("P3", Clef::TREBLE),
-            named("P4", Clef::TREBLE),
-            named("P5", Clef::BASS),
+            named("P1", "Flute", "Fl.", Clef::TREBLE),
+            named("P2", "Oboe", "Ob.", Clef::TREBLE),
+            named("P3", "Violin I", "Vln. I", Clef::TREBLE),
+            named("P4", "Violin II", "Vln. II", Clef::TREBLE),
+            named("P5", "Violoncello", "Vc.", Clef::BASS),
             piano,
         ],
         groups: vec![
