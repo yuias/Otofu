@@ -232,17 +232,25 @@ fn load_font(assets: &Path) -> Result<SmuflFont> {
 /// perfectly well without them.
 fn text_fonts(assets: &Path, wanted: &[String]) -> Vec<TextFont> {
     let mut available = otofu_font::text_fonts_in(assets);
-    let wanted: Vec<&str> = match wanted.is_empty() {
-        true => DEFAULT_TEXT_FONTS.to_vec(),
-        false => wanted.iter().map(String::as_str).collect(),
+    let asked = !wanted.is_empty();
+    let wanted: Vec<&str> = match asked {
+        true => wanted.iter().map(String::as_str).collect(),
+        false => DEFAULT_TEXT_FONTS.to_vec(),
     };
     let mut chosen = Vec::new();
     for family in wanted {
-        if let Some(index) = available
+        match available
             .iter()
             .position(|font| font.family().eq_ignore_ascii_case(family))
         {
-            chosen.push(available.remove(index));
+            Some(index) => chosen.push(available.remove(index)),
+            // Silence for the defaults, which are only a suggestion; but a
+            // family the caller named and did not get is worth saying, or the
+            // score comes out in a face they never asked for.
+            None if asked => {
+                eprintln!("no font named {family} in {}", assets.display());
+            }
+            None => {}
         }
     }
     chosen

@@ -295,8 +295,10 @@ fn plan_text(fonts: &FontLibrary, content: &str) -> Vec<TextRun> {
             .iter()
             .position(|candidate| std::ptr::eq(candidate, font))
             .unwrap_or(0);
+        // A character no font covers is drawn as the first font's missing-glyph
+        // box, which is wide enough to be seen and to hold its place.
         let glyph = font.glyph_index(codepoint).map_or(0, |id| id.0);
-        let advance = font.advance(codepoint).unwrap_or(0.0);
+        let advance = font.advance_of(ttf_parser::GlyphId(glyph));
         match runs.last_mut() {
             Some(run) if run.font == index => {
                 run.glyphs.push((glyph, codepoint));

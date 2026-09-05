@@ -107,9 +107,16 @@ impl TextFont {
     /// time, which is what titles and part names need and what lyrics can live
     /// with until there is a shaper.
     pub fn advance(&self, codepoint: char) -> Option<f32> {
-        let face = self.face();
-        let id = face.glyph_index(codepoint)?;
-        Some(face.glyph_hor_advance(id)? as f32 / self.units_per_em)
+        Some(self.advance_of(self.face().glyph_index(codepoint)?))
+    }
+
+    /// The same for an already-resolved glyph, `.notdef` included: a character
+    /// no font covers still takes up the width of the box drawn in its place,
+    /// or the text after it would be written over the top of it.
+    pub fn advance_of(&self, id: GlyphId) -> f32 {
+        self.face()
+            .glyph_hor_advance(id)
+            .map_or(0.0, |advance| advance as f32 / self.units_per_em)
     }
 }
 
