@@ -4,8 +4,8 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, Event, GroupSymbol, NoteValue, Placement, Rest, Score, SlurEnd,
-    StemDirection, Step, TimeSymbol,
+    DirectionKind, Duration, Event, GroupSymbol, Hairpin, NoteValue, Placement, Rest, Score,
+    SlurEnd, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -304,14 +304,23 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
         ]
     );
 
-    // A hairpin is not described yet and passes through unread; the dynamic
-    // beside it still arrives, spelled out by `other-dynamics`.
+    // A hairpin and a dynamic can stand against the same note; the dynamic is
+    // spelled out here by `other-dynamics`.
     assert_eq!(
         chord(&voice.events[1]).directions,
-        vec![Direction {
-            kind: DirectionKind::Dynamic("sffz".into()),
-            placement: None,
-        }]
+        vec![
+            Direction {
+                kind: DirectionKind::HairpinStart {
+                    number: 1,
+                    shape: Hairpin::Crescendo,
+                },
+                placement: None,
+            },
+            Direction {
+                kind: DirectionKind::Dynamic("sffz".into()),
+                placement: None,
+            },
+        ]
     );
 
     // The one at the end of the measure had nothing to mark.

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, Event, GroupSymbol, Key, Measure, MeasureAttributes, Note, NoteValue,
-    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection,
-    Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    DirectionKind, Duration, Event, GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, Note,
+    NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff,
+    StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -710,6 +710,27 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                             placement,
                         });
                     }
+                }
+                "wedge" => {
+                    let number = item
+                        .attribute("number")
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(1);
+                    // `continue` marks a hairpin carrying on across a system
+                    // break, which the engraver works out for itself.
+                    let kind = match item.attribute("type") {
+                        Some("crescendo") => DirectionKind::HairpinStart {
+                            number,
+                            shape: Hairpin::Crescendo,
+                        },
+                        Some("diminuendo") => DirectionKind::HairpinStart {
+                            number,
+                            shape: Hairpin::Diminuendo,
+                        },
+                        Some("stop") => DirectionKind::HairpinStop { number },
+                        _ => continue,
+                    };
+                    directions.push(Direction { kind, placement });
                 }
                 "words" => {
                     if let Some(text) = item.text() {

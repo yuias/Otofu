@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Event, GroupSymbol, Measure,
-    NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, TimeSignature,
-    TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Event, GroupSymbol, Hairpin,
+    Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd, StemDirection,
+    TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -272,6 +272,15 @@ const DIRECTION_GAP: f32 = 1.2;
 
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
+
+/// How far a hairpin opens at its wide end.
+const HAIRPIN_SPREAD: f32 = 1.5;
+
+/// How far a hairpin reaches when its partner is on another system.
+const HAIRPIN_STUB: f32 = 4.0;
+
+/// Space kept between a hairpin and a dynamic mark beside it.
+const HAIRPIN_GAP: f32 = 0.6;
 
 /// How far a slur may arch to clear the notes underneath it.
 ///
@@ -2370,6 +2379,7 @@ fn place_directions(
     offsets: &[f32],
     top: f32,
 ) {
+    let (left, right) = (system.left, system.right);
     let ink: Vec<(f32, f32)> = system
         .staves
         .iter()
@@ -2409,8 +2419,105 @@ fn place_directions(
                     size: WORDS_SIZE,
                     align: TextAlign::Start,
                 })),
+                // Drawn once, from the pairing below.
+                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {}
             }
         }
+        emit_hairpins(marks, metrics, staff_anchors, under, over, left, right);
+    }
+}
+
+/// Joins the collected hairpin ends into wedges.
+///
+/// A hairpin shares the row its dynamics are on and is centred on their
+/// letters, so that a `p` opening into an `f` reads as one line of instruction
+/// rather than three. One whose partner is on another system runs to the edge,
+/// as a tie does.
+#[allow(clippy::too_many_arguments)]
+fn emit_hairpins(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    under: f32,
+    over: f32,
+    left: f32,
+    right: f32,
+) {
+    let centre = |below: bool| {
+        let (above, beneath) = metrics.vertical_extent("dynamicPiano");
+        (if below { under } else { over }) + (above + beneath) * 0.5
+    };
+    let mut used = vec![false; anchors.len()];
+
+    for (index, anchor) in anchors.iter().enumerate() {
+        let DirectionKind::HairpinStart { number, shape } = anchor.kind else {
+            continue;
+        };
+        let stop = anchors
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find(|(other, candidate)| {
+                !used[*other]
+                    && candidate.below == anchor.below
+                    && matches!(candidate.kind, DirectionKind::HairpinStop { number: n } if n == number)
+            });
+        let end = match stop {
+            Some((other, candidate)) => {
+                used[other] = true;
+                candidate.x
+            }
+            None => (anchor.x + HAIRPIN_STUB).min(right),
+        };
+        push_hairpin(marks, metrics, shape, anchor.x, end, centre(anchor.below));
+    }
+
+    // Whatever closed without opening began on the previous system.
+    for (index, anchor) in anchors.iter().enumerate() {
+        if used[index] || !matches!(anchor.kind, DirectionKind::HairpinStop { .. }) {
+            continue;
+        }
+        let start = (anchor.x - HAIRPIN_STUB).max(left);
+        // Which way it opened is only known where it opened, and that is on
+        // another system; a hairpin arriving from off the page is read as
+        // still doing whatever it was doing, so it keeps widening.
+        push_hairpin(
+            marks,
+            metrics,
+            Hairpin::Crescendo,
+            start,
+            anchor.x,
+            centre(anchor.below),
+        );
+    }
+}
+
+/// Draws one wedge as its two lines.
+fn push_hairpin(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    shape: Hairpin,
+    from: f32,
+    to: f32,
+    centre: f32,
+) {
+    let (start, end) = (from + HAIRPIN_GAP, to - HAIRPIN_GAP);
+    if end - start <= 0.0 {
+        return;
+    }
+    let half = HAIRPIN_SPREAD * 0.5;
+    // The point is at the quiet end and the opening at the loud one.
+    let (point, open) = match shape {
+        Hairpin::Crescendo => (start, end),
+        Hairpin::Diminuendo => (end, start),
+    };
+    for side in [-1.0, 1.0] {
+        marks.push(Mark::Line(LineMark {
+            role: MarkRole::Hairpin,
+            from: Point::new(point, centre),
+            to: Point::new(open, centre + side * half),
+            thickness: metrics.hairpin,
+        }));
     }
 }
 
@@ -2492,6 +2599,17 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
                 .collect::<Vec<f32>>(),
             // Text hangs entirely above its baseline.
             DirectionKind::Words(_) => vec![if rising { WORDS_SIZE } else { 0.0 }],
+            // A hairpin straddles the letters of the dynamics beside it, so it
+            // asks for no more room than they do unless it opens further.
+            DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
+                let (above, beneath) = metrics.vertical_extent("dynamicPiano");
+                let centre = (above + beneath) * 0.5;
+                vec![if rising {
+                    HAIRPIN_SPREAD * 0.5 - centre
+                } else {
+                    HAIRPIN_SPREAD * 0.5 + centre
+                }]
+            }
         })
         .fold(0.0f32, f32::max)
 }
@@ -2517,13 +2635,14 @@ fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, x: f32, ba
 
 /// Remembers where a direction goes until its staff settles the row.
 ///
-/// Dynamics hang below the staff and words above it unless the source says
-/// otherwise, which is where a reader looks for each.
+/// Dynamics and the hairpins that belong with them hang below the staff, words
+/// above it, unless the source says otherwise — which is where a reader looks
+/// for each.
 fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f32) {
     for direction in directions {
         let below = match direction.placement {
             Some(placement) => placement == Placement::Below,
-            None => matches!(direction.kind, DirectionKind::Dynamic(_)),
+            None => !matches!(direction.kind, DirectionKind::Words(_)),
         };
         curves.spans.directions.push(DirectionAnchor {
             kind: direction.kind.clone(),

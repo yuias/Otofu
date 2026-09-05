@@ -202,6 +202,15 @@ pub struct Slur {
     pub placement: Option<Placement>,
 }
 
+/// Which way a hairpin opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hairpin {
+    /// Opening rightwards: get louder.
+    Crescendo,
+    /// Closing rightwards: get softer.
+    Diminuendo,
+}
+
 /// Something written against the music rather than sounded.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DirectionKind {
@@ -210,6 +219,12 @@ pub enum DirectionKind {
     Dynamic(String),
     /// Free text: a tempo, a word of instruction, a character marking.
     Words(String),
+    /// Where a hairpin opens. The `number` tells overlapping hairpins apart,
+    /// as a slur's does; sources that never overlap them write 1 throughout.
+    HairpinStart { number: u8, shape: Hairpin },
+    /// Where the hairpin of that number closes. Which way it opened is only
+    /// recorded at its start, which is where the source puts it too.
+    HairpinStop { number: u8 },
 }
 
 /// A direction and the side of the staff it belongs on.

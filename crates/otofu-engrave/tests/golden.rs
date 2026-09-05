@@ -18,8 +18,8 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, 
 use otofu_font::SmuflFont;
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, Event,
-    GroupSymbol, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
-    ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
+    GroupSymbol, Hairpin, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest,
+    Score, ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -349,19 +349,43 @@ fn direction_score() -> Score {
                     kind: DirectionKind::Dynamic("pp".into()),
                     placement: None,
                 },
+                Direction {
+                    kind: DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Crescendo,
+                    },
+                    placement: None,
+                },
             ],
         ),
         (Step::G, 5, Vec::new()),
         // Far above the staff, so the row below it must not follow.
-        (Step::E, 6, Vec::new()),
+        (
+            Step::E,
+            6,
+            vec![Direction {
+                kind: DirectionKind::HairpinStop { number: 1 },
+                placement: None,
+            }],
+        ),
         (
             Step::C,
             5,
-            vec![Direction {
-                kind: DirectionKind::Dynamic("sfz".into()),
+            vec![
                 // Asked for the side dynamics do not normally take.
-                placement: Some(Placement::Above),
-            }],
+                Direction {
+                    kind: DirectionKind::Dynamic("sfz".into()),
+                    placement: Some(Placement::Above),
+                },
+                // Opens here and is never closed, so it runs to the edge.
+                Direction {
+                    kind: DirectionKind::HairpinStart {
+                        number: 2,
+                        shape: Hairpin::Diminuendo,
+                    },
+                    placement: Some(Placement::Above),
+                },
+            ],
         ),
     ] {
         let mut chord = Chord::single(

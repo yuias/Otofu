@@ -93,6 +93,11 @@ impl EngravingDefaults {
     }
 
     /// Distance between two barlines of a double or repeat barline.
+    /// Thickness of the lines of a hairpin.
+    pub fn hairpin(&self) -> f32 {
+        Self::get(self.hairpin_thickness, 0.16)
+    }
+
     /// Thickness of the vertical line of a bracket joining a family of parts.
     pub fn bracket(&self) -> f32 {
         Self::get(self.bracket_thickness, 0.5)
