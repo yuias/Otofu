@@ -31,4 +31,32 @@ fetch "$bravura/Bravura.json"     "$fonts/bravura_metadata.json"
 fetch "$bravura/OFL.txt"          "$fonts/Bravura-OFL.txt"
 fetch "$smufl/glyphnames.json"    "$fonts/glyphnames.json"
 
+# Text fonts. Titles, part names and instructions are set in these; a score
+# whose text is plain ASCII renders without them, in one of the PDF standard
+# fonts, so neither download is required to build or to test.
+grotesk_rev="73d02b98d4d9c3cb0532fb0c72f5e1597a46f106"
+grotesk="https://raw.githubusercontent.com/RandomMaerks/Overused-Grotesk/$grotesk_rev"
+
+fetch "$grotesk/fonts/otf/OverusedGrotesk-Roman.otf" "$fonts/OverusedGrotesk-Roman.otf"
+fetch "$grotesk/LICENSE.txt"                         "$fonts/OverusedGrotesk-LICENSE.txt"
+
+# Source Han Sans covers the Japanese that the grotesque does not. Adobe ships
+# it only as an archive, so this step needs unzip and is skipped without it.
+han_rev="2.005R"
+han="https://github.com/adobe-fonts/source-han-sans/releases/download/$han_rev/17_SourceHanSansJP.zip"
+han_otf="$fonts/SourceHanSansJP-Regular.otf"
+
+if [ -f "$han_otf" ]; then
+  echo "skip  $(basename "$han_otf") (already present)"
+elif ! command -v unzip >/dev/null 2>&1; then
+  echo "skip  $(basename "$han_otf") (needs unzip; Japanese text will not set)"
+else
+  echo "fetch $(basename "$han_otf")"
+  archive="$(mktemp)"
+  curl -fsSL "$han" -o "$archive"
+  unzip -j -o "$archive" "SubsetOTF/JP/SourceHanSansJP-Regular.otf" -d "$fonts" >/dev/null
+  unzip -p "$archive" "LICENSE.txt" > "$fonts/SourceHanSans-LICENSE.txt"
+  rm -f "$archive"
+fi
+
 echo "done -> assets/fonts"

@@ -8,7 +8,7 @@ use otofu_drawlist::PageSize;
 use otofu_engrave::{
     EngraveOptions, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
-use otofu_font::{FontLibrary, SmuflFont};
+use otofu_font::{FontLibrary, SmuflFont, TextFont};
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -37,10 +37,15 @@ struct RenderArgs {
     format: Option<Format>,
     #[command(flatten)]
     layout: LayoutArgs,
-    /// Directory holding the music font assets; defaults to the usual
-    /// locations relative to the working directory and the executable.
+    /// Directory holding the font assets; defaults to the usual locations
+    /// relative to the working directory and the executable.
     #[arg(long)]
     assets: Option<PathBuf>,
+    /// Family to set titles, part names and instructions in. Repeat it to give
+    /// a fallback order, which is what a score mixing scripts needs. Each name
+    /// is matched against the families in the asset directory.
+    #[arg(long, value_name = "FAMILY")]
+    text_font: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -106,7 +111,8 @@ fn render(args: RenderArgs) -> Result<()> {
 
     let score = otofu_musicxml::read_file(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
-    let font = load_font(args.assets.as_deref())?;
+    let assets = assets_dir(args.assets.as_deref())?;
+    let font = load_font(&assets)?;
 
     let defaults = EngraveOptions::default();
     let options = EngraveOptions {
@@ -145,6 +151,9 @@ fn render(args: RenderArgs) -> Result<()> {
     let drawing = to_drawlist(&layout, &font);
     let mut fonts = FontLibrary::new();
     fonts.insert(font);
+    for text in text_fonts(&assets, &args.text_font) {
+        fonts.insert_text(text);
+    }
 
     match format {
         Format::Pdf => {
@@ -196,14 +205,47 @@ fn format_from_extension(path: &Path) -> Result<Format> {
     }
 }
 
-fn load_font(assets: Option<&Path>) -> Result<SmuflFont> {
-    let dir = match assets {
-        Some(dir) => dir.to_path_buf(),
+/// The families a score is set in when the caller names none.
+///
+/// A grotesque for the Latin and a matching sans for the Japanese: a score is
+/// read at a glance rather than at length, which is what the pairing suits.
+/// Both are optional — a document whose text is plain ASCII needs neither.
+const DEFAULT_TEXT_FONTS: [&str; 2] = ["Overused Grotesk", "Source Han Sans JP"];
+
+fn assets_dir(assets: Option<&Path>) -> Result<PathBuf> {
+    match assets {
+        Some(dir) => Ok(dir.to_path_buf()),
         None => otofu_font::assets_dir()
-            .context("no music font assets found; run scripts/fetch-assets.sh or pass --assets")?,
+            .context("no font assets found; run scripts/fetch-assets.sh or pass --assets"),
+    }
+}
+
+fn load_font(assets: &Path) -> Result<SmuflFont> {
+    SmuflFont::load_bravura(assets)
+        .with_context(|| format!("failed to load Bravura from {}", assets.display()))
+}
+
+/// Picks the text fonts out of the asset directory, in the order asked for.
+///
+/// A family that is not there is passed over rather than reported: text fonts
+/// are not shipped with Otofu, and a score whose text is plain ASCII sets
+/// perfectly well without them.
+fn text_fonts(assets: &Path, wanted: &[String]) -> Vec<TextFont> {
+    let mut available = otofu_font::text_fonts_in(assets);
+    let wanted: Vec<&str> = match wanted.is_empty() {
+        true => DEFAULT_TEXT_FONTS.to_vec(),
+        false => wanted.iter().map(String::as_str).collect(),
     };
-    SmuflFont::load_bravura(&dir)
-        .with_context(|| format!("failed to load Bravura from {}", dir.display()))
+    let mut chosen = Vec::new();
+    for family in wanted {
+        if let Some(index) = available
+            .iter()
+            .position(|font| font.family().eq_ignore_ascii_case(family))
+        {
+            chosen.push(available.remove(index));
+        }
+    }
+    chosen
 }
 
 /// Numbers the output file when a score needs more than one page.
