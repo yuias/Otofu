@@ -105,8 +105,11 @@ Staves, clefs, key and time signatures, noteheads, accidentals, augmentation
 dots, ledger lines, stems, flags, beams, ties, slurs, tuplets, articulations,
 dynamics, hairpins, pedal marks, rests and barlines — spaced logarithmically by
 note value, justified into systems, and broken across pages that fill their
-height. A part spanning several staves, such as a piano, is braced and its
-barlines run between the staves; a family of instruments is bracketed, sits
+height. A repeated section is dotted at both ends and shares one barline with
+the section that follows it, unless the break between systems separates the
+two; its first- and second-time bars are bracketed and numbered above the
+topmost staff. A part spanning several staves, such as a piano, is braced and
+its barlines run between the staves; a family of instruments is bracketed, sits
 closer together than two families do, and carries its barlines through if the
 score says so. Two noteheads a step apart straddle the stem instead of
 overlapping, two voices sharing a staff part their rests, and where they sound
@@ -124,8 +127,8 @@ asks for those instead.
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
-Not yet: repeat barlines and endings, part names beside the first system,
-consolidating runs of rests, and lyrics. Quantising an unmetred performance
-capture into written note values is also out of scope, so a file exported from
-a MIDI recording imports but does not notate meaningfully. Playback, notation
-recognition and MIDI input remain out of scope.
+Not yet: part names beside the first system, consolidating runs of rests, and
+lyrics. Quantising an unmetred performance capture into written note values is
+also out of scope, so a file exported from a MIDI recording imports but does
+not notate meaningfully. Playback, notation recognition and MIDI input remain
+out of scope.
