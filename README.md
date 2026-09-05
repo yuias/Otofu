@@ -34,9 +34,12 @@ music.
 How a score meets the paper is one value, `EngraveOptions`, grouped the way a
 reader would change it: the paper and its margins, how large one staff space is
 drawn, and how the staves and systems stack. The vertical gaps are a hierarchy
-— two staves of one instrument sit closer than two instruments, which sit
-closer than two systems — and the page is filled by spreading whatever height
-is left over between the systems, up to a ceiling.
+— two staves of one instrument, then two instruments of one family, then two
+families, then two systems — and the page is filled by spreading whatever
+height is left over between the systems, up to a ceiling.
+
+A system taller than the page is not shrunk to fit; it overflows the bottom
+margin, so a score with many staves needs a smaller `--staff-size`.
 
 The command line exposes the few of these a one-off render wants; anything not
 given follows the built-in style.
@@ -91,7 +94,9 @@ Staves, clefs, key and time signatures, noteheads, accidentals, augmentation
 dots, ledger lines, stems, flags, beams, ties, slurs, tuplets, articulations,
 rests and barlines — spaced logarithmically by note value, justified into systems, and
 broken across pages that fill their height. A part spanning several staves,
-such as a piano, is braced and its barlines run between the staves. Two
+such as a piano, is braced and its barlines run between the staves; a family
+of instruments is bracketed, sits closer together than two families do, and
+carries its barlines through if the score says so. Two
 noteheads a step apart straddle the stem instead of overlapping, two voices
 sharing a staff part their rests, and where they sound a unison or a second the
 upper voice steps aside. A key change strikes out whatever the previous
