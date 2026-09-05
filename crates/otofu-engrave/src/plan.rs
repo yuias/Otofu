@@ -1103,6 +1103,7 @@ fn emit_measure(
                         content_start,
                         right,
                         rest_fills_measure(rest, voice, voice_count),
+                        rest_shift(voice_index, voice_count),
                     ),
                 }
             }
@@ -1181,6 +1182,22 @@ fn emit_time_signature(
                 }
             }
         }
+    }
+}
+
+/// How far a voice's rests move off the middle line.
+///
+/// Two voices sharing a staff would otherwise put their rests in the same
+/// place. Each moves towards its own stems, which is also where a reader
+/// expects that voice to live.
+fn rest_shift(voice_index: usize, voice_count: usize) -> f32 {
+    if voice_count < 2 {
+        return 0.0;
+    }
+    if voice_index.is_multiple_of(2) {
+        -1.0
+    } else {
+        1.0
     }
 }
 
@@ -1872,15 +1889,17 @@ fn emit_rest(
     content_start: f32,
     right: f32,
     fills_measure: bool,
+    shift: f32,
 ) {
     let glyph = rest_glyph(rest, fills_measure);
     // A whole rest hangs below the second line from the top; every other rest
     // is centred on the middle line.
-    let y = if glyph == NoteValue::Whole.rest_glyph() {
-        staff_top + 1.0
-    } else {
-        staff_top + staffpos::offset(MIDDLE_POSITION)
-    };
+    let y = shift
+        + if glyph == NoteValue::Whole.rest_glyph() {
+            staff_top + 1.0
+        } else {
+            staff_top + staffpos::offset(MIDDLE_POSITION)
+        };
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.

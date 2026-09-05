@@ -278,6 +278,35 @@ fn tuplet_score() -> Score {
     }
 }
 
+/// Two voices sharing a staff: their stems and their rests have to part
+/// company.
+fn two_voice_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(2, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut upper = Voice::new(1);
+    upper.events.push(note(Step::G, 5, NoteValue::Quarter));
+    upper
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    measure.voices.push(upper);
+
+    let mut lower = Voice::new(2);
+    lower
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    lower.events.push(note(Step::C, 4, NoteValue::Quarter));
+    measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
 /// Renders the layout as stable text, one mark per line.
 fn dump(layout: &Layout) -> String {
     let mut out = String::new();
@@ -438,6 +467,12 @@ fn chords_with_seconds_engrave_as_expected() {
 fn tuplets_engrave_as_expected() {
     let font = font_or_skip!();
     check("tuplets", &tuplet_score(), &font);
+}
+
+#[test]
+fn two_voices_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("two_voices", &two_voice_score(), &font);
 }
 
 #[test]
