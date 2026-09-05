@@ -72,17 +72,18 @@ upstream commits rather than tracking a branch.
 ## What is engraved today
 
 Staves, clefs, key and time signatures, noteheads, accidentals, augmentation
-dots, ledger lines, stems, flags, beams, ties, tuplets, rests and barlines —
-spaced logarithmically by note value, justified into systems, and broken across
-pages that fill their height. A part spanning several staves, such as a piano,
-is braced and its barlines run between the staves. Two noteheads a step apart
-straddle the stem instead of overlapping, and two voices sharing a staff part
-their rests.
+dots, ledger lines, stems, flags, beams, ties, slurs, tuplets, rests and
+barlines — spaced logarithmically by note value, justified into systems, and
+broken across pages that fill their height. A part spanning several staves,
+such as a piano, is braced and its barlines run between the staves. Two
+noteheads a step apart straddle the stem instead of overlapping, two voices
+sharing a staff part their rests, and where they sound a unison or a second the
+upper voice steps aside.
 
 Beams follow the source when it records them and are otherwise reconstructed
 from the time signature, since most files leave the beaming implicit.
 
-Not yet: slurs, key signature cancellation, part names beside the first system,
+Not yet: key signature cancellation, part names beside the first system,
 consolidating runs of rests, lyrics and text. Quantising an unmetred
 performance capture into written note values is also out of scope, so a file
 exported from a MIDI recording imports but does not notate meaningfully.
