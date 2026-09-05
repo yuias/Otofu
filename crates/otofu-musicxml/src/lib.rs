@@ -50,6 +50,7 @@
 
 mod convert;
 mod error;
+mod spanner;
 mod tree;
 
 use std::path::Path;
@@ -70,7 +71,9 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?;
-    convert::score_from_root(&root)
+    let mut score = convert::score_from_root(&root)?;
+    spanner::prune_unmatched(&mut score);
+    Ok(score)
 }
 
 /// Reads a MusicXML document from an uncompressed `.musicxml` or `.xml` file.

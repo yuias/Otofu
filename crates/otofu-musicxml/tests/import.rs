@@ -69,6 +69,7 @@ fn reads_a_single_staff_single_voice_measure() {
     let third = chord(&voice.events[2]);
     assert_eq!(third.duration, Duration::new(NoteValue::Half));
     assert_eq!(third.stem, StemDirection::Up);
+    assert!(third.notes[0].tie_stop);
 }
 
 #[test]
@@ -196,6 +197,23 @@ fn reads_slur_ends_with_their_numbers() {
 
     assert!(chord(&voice.events[1]).slurs.is_empty());
     assert_eq!(chord(&voice.events[3]).slurs.len(), 1);
+}
+
+#[test]
+fn ends_left_behind_by_a_dropped_note_are_removed() {
+    let score = parse(include_str!("fixtures/orphan_spanners.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // The grace note that opened the slur and tied over is not in the score, so
+    // neither end that pointed at it may survive.
+    assert_eq!(voice.events.len(), 3);
+    let first = chord(&voice.events[0]);
+    assert!(first.slurs.is_empty());
+    assert!(!first.notes[0].tie_stop);
+
+    // The slur whose ends both survived is untouched.
+    assert_eq!(chord(&voice.events[1]).slurs.len(), 1);
+    assert_eq!(chord(&voice.events[2]).slurs.len(), 1);
 }
 
 #[test]

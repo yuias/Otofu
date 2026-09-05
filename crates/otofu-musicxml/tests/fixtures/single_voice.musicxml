@@ -54,13 +54,17 @@
       </note>
       <note>
         <pitch>
-          <step>E</step>
+          <step>D</step>
           <octave>4</octave>
         </pitch>
         <duration>4</duration>
         <voice>1</voice>
         <type>half</type>
         <stem>up</stem>
+        <tie type="stop"/>
+        <notations>
+          <tied type="stop"/>
+        </notations>
         <lyric>
           <text>An element the reader does not know</text>
         </lyric>
