@@ -611,14 +611,20 @@ fn plan_measure(
         };
         number = measure.number;
         let voice_count = measure.voices.len();
-        for voice in &measure.voices {
+        let displaced = voice_displacements(measure);
+        for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
-            for event in &voice.events {
+            for (event_index, event) in voice.events.iter().enumerate() {
                 let fills_measure = match event {
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
                 };
-                let (lead, body) = event_extent(metrics, event, fills_measure);
+                let (lead, mut body) = event_extent(metrics, event, fills_measure);
+                if let Event::Chord(chord) = event
+                    && displaced[voice_index][event_index]
+                {
+                    body += voice_displacement(metrics, chord);
+                }
                 merge_column(&mut columns, onset, lead, body);
                 onset += event.whole_notes();
             }
@@ -737,6 +743,117 @@ fn accidental_columns(chord: &Chord) -> usize {
         .map(|(_, column)| column + 1)
         .max()
         .unwrap_or(0)
+}
+
+/// One chord reduced to what deciding a collision between voices needs.
+struct Sounding {
+    /// Index of the event within its voice.
+    event: usize,
+    onset: Beats,
+    stem_up: bool,
+    /// Diatonic positions of the chord's notes. The clef is not applied: it
+    /// shifts every note by the same amount, so the distance between two
+    /// noteheads is the same with or without it.
+    positions: Vec<i32>,
+}
+
+/// The chords of one voice, with their onsets.
+fn sounding(voice: &Voice, voice_index: usize, voice_count: usize) -> Vec<Sounding> {
+    let mut chords = Vec::new();
+    let mut onset = Beats::from_integer(0);
+    for (event, item) in voice.events.iter().enumerate() {
+        if let Event::Chord(chord) = item
+            && !chord.notes.is_empty()
+        {
+            chords.push(Sounding {
+                event,
+                onset,
+                stem_up: voice_stem_up(chord, voice_index, voice_count),
+                positions: chord
+                    .notes
+                    .iter()
+                    .map(|note| note.pitch.diatonic_position())
+                    .collect(),
+            });
+        }
+        onset += item.whole_notes();
+    }
+    chords
+}
+
+/// Which way a chord's stem points once its voice has had its say.
+///
+/// Only meaningful where several voices share a staff, which is the only place
+/// it is asked: there the voice fixes the direction, and the notes never get a
+/// vote.
+fn voice_stem_up(chord: &Chord, voice_index: usize, voice_count: usize) -> bool {
+    match voice_stem(chord.stem, voice_index, voice_count) {
+        StemDirection::Up => true,
+        StemDirection::Down => false,
+        _ => voice_index.is_multiple_of(2),
+    }
+}
+
+/// Which chords have to step aside so that two voices do not print one
+/// notehead over another.
+///
+/// Voices sounding a unison or a second at the same moment collide. The
+/// convention is that the upper — stem-up — voice moves to the right of the
+/// stem, exactly as the two notes of a second inside one chord do, and the
+/// whole chord moves with it, stem included.
+///
+/// Only a stem-up voice meeting a stem-down one is resolved. Two voices whose
+/// stems agree are left alone: moving either of them would be a guess about
+/// which is meant to be read as the upper part.
+///
+/// The result carries one flag per event of each voice, in the order the
+/// measure lists them.
+fn voice_displacements(measure: &Measure) -> Vec<Vec<bool>> {
+    let mut flags: Vec<Vec<bool>> = measure
+        .voices
+        .iter()
+        .map(|voice| vec![false; voice.events.len()])
+        .collect();
+    let count = measure.voices.len();
+    if count < 2 {
+        return flags;
+    }
+
+    let chords: Vec<Vec<Sounding>> = measure
+        .voices
+        .iter()
+        .enumerate()
+        .map(|(index, voice)| sounding(voice, index, count))
+        .collect();
+
+    for (upper, above) in chords.iter().enumerate() {
+        for (lower, below) in chords.iter().enumerate() {
+            if upper == lower {
+                continue;
+            }
+            for one in above.iter().filter(|chord| chord.stem_up) {
+                for other in below.iter().filter(|chord| !chord.stem_up) {
+                    if one.onset == other.onset && collides(&one.positions, &other.positions) {
+                        flags[upper][one.event] = true;
+                    }
+                }
+            }
+        }
+    }
+    flags
+}
+
+/// Whether any notehead of one chord would touch one of another.
+fn collides(one: &[i32], other: &[i32]) -> bool {
+    one.iter().any(|a| other.iter().any(|b| (a - b).abs() <= 1))
+}
+
+/// How far a chord steps aside to clear another voice.
+///
+/// One notehead less a stem, so the two heads share the stem's edge rather
+/// than leaving a gap between them.
+fn voice_displacement(metrics: &Metrics, chord: &Chord) -> f32 {
+    metrics.width(chord.duration.value.notehead_glyph()) - metrics.stem
 }
 
 /// Decides which notes of a chord sit on the far side of the stem.
@@ -1162,24 +1279,45 @@ fn emit_measure(
 
     if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
+        let displaced = voice_displacements(measure);
+
+        // Every voice is placed before any is drawn: a chord that steps aside
+        // for another voice has to do so before its beam is planned, or the
+        // beam would be left behind by the stem it belongs to.
+        let placements: Vec<Vec<f32>> = measure
+            .voices
+            .iter()
+            .enumerate()
+            .map(|(voice_index, voice)| {
+                let mut positions = Vec::with_capacity(voice.events.len());
+                let mut onset = Beats::from_integer(0);
+                for (event_index, event) in voice.events.iter().enumerate() {
+                    let column = plan.columns.iter().position(|column| column.onset == onset);
+                    let mut x = match column {
+                        Some(index) => content_start + offsets[index],
+                        None => content_start,
+                    };
+                    if let Event::Chord(chord) = event
+                        && displaced[voice_index][event_index]
+                    {
+                        x += voice_displacement(metrics, chord);
+                    }
+                    positions.push(x);
+                    onset += event.whole_notes();
+                }
+                positions
+            })
+            .collect();
+
         for (voice_index, voice) in measure.voices.iter().enumerate() {
-            let mut positions = Vec::with_capacity(voice.events.len());
-            let mut onset = Beats::from_integer(0);
-            for event in &voice.events {
-                let column = plan.columns.iter().position(|column| column.onset == onset);
-                positions.push(match column {
-                    Some(index) => content_start + offsets[index],
-                    None => content_start,
-                });
-                onset += event.whole_notes();
-            }
+            let positions = &placements[voice_index];
 
             // Beams have to be resolved before any stem is drawn, because a
             // beamed stem ends at the beam rather than at its own length.
             let groups = beam::groups(voice, &attributes.time);
             let beams = BeamContext {
                 voice,
-                positions: &positions,
+                positions,
                 clef: &attributes.clef,
                 staff_top,
                 voice_index,
@@ -2108,6 +2246,7 @@ fn emit_headings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otofu_model::{Duration, Step};
 
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {
@@ -2135,5 +2274,75 @@ mod tests {
     #[test]
     fn the_order_of_the_notes_does_not_change_the_outcome() {
         assert_eq!(second_displacements(&[1, 0], true), vec![true, false]);
+    }
+
+    fn two_voice_measure(upper: &[(Step, i8)], lower: &[(Step, i8)]) -> Measure {
+        let mut measure = Measure::new(1);
+        for (number, notes) in [upper, lower].iter().enumerate() {
+            let mut voice = Voice::new(number as u8 + 1);
+            for (step, octave) in notes.iter() {
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(*step, 0, *octave),
+                    Duration::new(NoteValue::Quarter),
+                )));
+            }
+            measure.voices.push(voice);
+        }
+        measure
+    }
+
+    #[test]
+    fn a_single_voice_never_steps_aside() {
+        let mut measure = Measure::new(1);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            Duration::new(NoteValue::Quarter),
+        )));
+        measure.voices.push(voice);
+        assert_eq!(voice_displacements(&measure), vec![vec![false]]);
+    }
+
+    #[test]
+    fn the_upper_voice_steps_aside_for_a_second() {
+        let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::D, 5)]);
+        assert_eq!(voice_displacements(&measure), vec![vec![true], vec![false]]);
+    }
+
+    #[test]
+    fn a_unison_between_voices_also_parts() {
+        let measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
+        assert_eq!(voice_displacements(&measure), vec![vec![true], vec![false]]);
+    }
+
+    #[test]
+    fn voices_a_third_apart_stay_where_they_are() {
+        let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::C, 5)]);
+        assert_eq!(
+            voice_displacements(&measure),
+            vec![vec![false], vec![false]]
+        );
+    }
+
+    #[test]
+    fn only_the_colliding_moment_moves() {
+        let measure =
+            two_voice_measure(&[(Step::E, 5), (Step::G, 5)], &[(Step::D, 5), (Step::C, 5)]);
+        assert_eq!(
+            voice_displacements(&measure),
+            vec![vec![true, false], vec![false, false]]
+        );
+    }
+
+    #[test]
+    fn voices_sounding_at_different_moments_do_not_collide() {
+        let mut measure = two_voice_measure(&[(Step::E, 5)], &[(Step::D, 5)]);
+        measure.voices[1]
+            .events
+            .insert(0, Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+        assert_eq!(
+            voice_displacements(&measure),
+            vec![vec![false], vec![false, false]]
+        );
     }
 }
