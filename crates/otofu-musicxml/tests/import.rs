@@ -4,8 +4,8 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, Event, GroupSymbol, Hairpin, NoteValue, Placement, Rest, Score,
-    SlurEnd, StemDirection, Step, TimeSymbol,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, NoteValue, Placement, Rest,
+    Score, SlurEnd, StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -325,6 +325,30 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
 
     // The one at the end of the measure had nothing to mark.
     assert_eq!(voice.events.len(), 2);
+}
+
+#[test]
+fn reads_a_repeated_section_with_two_endings() {
+    let score = parse(include_str!("fixtures/repeats.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+
+    assert_eq!(measures[0].left_barline, Some(Barline::RepeatStart));
+    assert_eq!(measures[1].right_barline, Barline::RepeatEnd);
+    // The last time is not repeated, so its own barline stands.
+    assert_eq!(measures[2].right_barline, Barline::Final);
+
+    let brackets: Vec<(Option<&Vec<u8>>, Option<EndingStop>)> = measures
+        .iter()
+        .map(|measure| (measure.ending_start.as_ref(), measure.ending_stop))
+        .collect();
+    assert_eq!(
+        brackets,
+        vec![
+            (None, None),
+            (Some(&vec![1]), Some(EndingStop::Hooked)),
+            (Some(&vec![2]), Some(EndingStop::Open)),
+        ]
+    );
 }
 
 #[test]

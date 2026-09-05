@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, Event, GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, Note,
-    NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff,
-    StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Measure,
+    MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
+    Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -420,7 +420,10 @@ impl<'a> PartReader<'a> {
 struct StaffMeasure {
     attributes: MeasureAttributes,
     voices: Vec<Voice>,
+    left_barline: Option<Barline>,
     right_barline: Barline,
+    ending_start: Option<Vec<u8>>,
+    ending_stop: Option<EndingStop>,
 }
 
 impl StaffMeasure {
@@ -441,7 +444,10 @@ impl StaffMeasure {
             number,
             attributes: self.attributes,
             voices: self.voices,
+            left_barline: self.left_barline,
             right_barline: self.right_barline,
+            ending_start: self.ending_start,
+            ending_stop: self.ending_stop,
         }
     }
 }
@@ -872,23 +878,60 @@ fn read_tuplet(element: &Element) -> Option<TupletRatio> {
 }
 
 fn read_barline(element: &Element, measures: &mut [StaffMeasure]) {
-    // A left barline describes the start of a repeat, which the model does not
-    // carry yet.
-    if element
-        .attribute("location")
-        .is_some_and(|location| location != "right")
-    {
+    // A repeat says what the barline is regardless of the style beside it:
+    // sources disagree with themselves here, writing a plain style next to a
+    // repeat or leaving the style out altogether.
+    let repeat = element
+        .child("repeat")
+        .and_then(|repeat| repeat.attribute("direction"));
+    let ending = element.child("ending");
+    let numbers = ending.map(|ending| read_ending_numbers(ending.attribute("number")));
+
+    if element.attribute("location") == Some("left") {
+        let barline = (repeat == Some("forward")).then_some(Barline::RepeatStart);
+        // An ending opening without a repeat before it — a second time bar —
+        // asks for a bracket and nothing else.
+        let start = match ending.and_then(|ending| ending.attribute("type")) {
+            Some("start") => numbers,
+            _ => None,
+        };
+        for measure in measures.iter_mut() {
+            measure.left_barline = barline;
+            measure.ending_start.clone_from(&start);
+        }
         return;
     }
-    let style = match element.child_text("bar-style") {
-        Some("light-light") => Barline::Double,
-        Some("light-heavy") => Barline::Final,
-        Some("none") => Barline::None,
-        _ => return,
+
+    let style = match repeat {
+        Some("backward") => Some(Barline::RepeatEnd),
+        _ => match element.child_text("bar-style") {
+            Some("light-light") => Some(Barline::Double),
+            Some("light-heavy") => Some(Barline::Final),
+            Some("none") => Some(Barline::None),
+            _ => None,
+        },
+    };
+    let stop = match ending.and_then(|ending| ending.attribute("type")) {
+        Some("stop") => Some(EndingStop::Hooked),
+        // A last time is simply no longer under the bracket, so the bracket is
+        // left open rather than closed off.
+        Some("discontinue") => Some(EndingStop::Open),
+        _ => None,
     };
     for measure in measures.iter_mut() {
-        measure.right_barline = style;
+        if let Some(style) = style {
+            measure.right_barline = style;
+        }
+        measure.ending_stop = stop;
     }
+}
+
+/// The numbers an ending is taken on, which the source writes as a list.
+fn read_ending_numbers(text: Option<&str>) -> Vec<u8> {
+    text.unwrap_or_default()
+        .split(',')
+        .filter_map(|number| number.trim().parse().ok())
+        .collect()
 }
 
 /// Turns a one-based staff number into an index, defaulting to the first staff.

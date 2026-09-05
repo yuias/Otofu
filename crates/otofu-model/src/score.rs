@@ -121,7 +121,7 @@ impl TimeSignature {
     }
 }
 
-/// The barline drawn at the right edge of a measure.
+/// The barline drawn at one edge of a measure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Barline {
     #[default]
@@ -129,6 +129,23 @@ pub enum Barline {
     Double,
     Final,
     None,
+    /// The dotted barline opening a repeated section. Only ever at a measure's
+    /// left edge.
+    RepeatStart,
+    /// The one closing it, at a measure's right edge.
+    RepeatEnd,
+}
+
+/// How a first- or second-time bracket over a repeated section ends.
+///
+/// The source marks an ending's two ends rather than its span, as it does for a
+/// slur: it opens on one measure and closes on another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EndingStop {
+    /// Turned down at its right end, closing the bar off.
+    Hooked,
+    /// Left open, which is what a last time asks for.
+    Open,
 }
 
 /// Which way a stem points.
@@ -432,7 +449,16 @@ pub struct Measure {
     pub number: u32,
     pub attributes: MeasureAttributes,
     pub voices: Vec<Voice>,
+    /// Drawn at the measure's left edge. Only a repeat opening asks for one;
+    /// every other measure simply abuts the one before it.
+    pub left_barline: Option<Barline>,
     pub right_barline: Barline,
+    /// Numbers of the endings opening above this measure, in the order the
+    /// source gives them: `1, 2` for a bar taken both the first and second
+    /// time.
+    pub ending_start: Option<Vec<u8>>,
+    /// How an ending closing above this measure ends.
+    pub ending_stop: Option<EndingStop>,
 }
 
 impl Measure {

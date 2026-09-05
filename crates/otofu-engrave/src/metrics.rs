@@ -24,6 +24,9 @@ pub struct Metrics<'a> {
     pub thin_barline: f32,
     pub thick_barline: f32,
     pub barline_separation: f32,
+    pub thin_thick_barline_separation: f32,
+    pub repeat_dot_separation: f32,
+    pub repeat_ending_line: f32,
 }
 
 impl<'a> Metrics<'a> {
@@ -45,6 +48,9 @@ impl<'a> Metrics<'a> {
             thin_barline: defaults.thin_barline(),
             thick_barline: defaults.thick_barline(),
             barline_separation: defaults.barline_separation(),
+            thin_thick_barline_separation: defaults.thin_thick_barline_separation(),
+            repeat_dot_separation: defaults.repeat_dot_separation(),
+            repeat_ending_line: defaults.repeat_ending_line(),
         }
     }
 

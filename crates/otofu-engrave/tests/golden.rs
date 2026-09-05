@@ -471,6 +471,49 @@ fn many_measure_score() -> Score {
     }
 }
 
+/// A repeated section, opened and closed, ending where the next one begins.
+///
+/// Long enough to break across systems, so that a repeat split by the break
+/// has to keep a barline on both sides of it.
+fn repeat_score() -> Score {
+    let mut measures = Vec::new();
+    for number in 1..=24u32 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.left_barline = Some(Barline::RepeatStart);
+        }
+        // Where one section ends and the next begins, drawn as one barline.
+        if number == 4 {
+            measure.right_barline = Barline::RepeatEnd;
+        }
+        if number == 5 {
+            measure.left_barline = Some(Barline::RepeatStart);
+        }
+        // The same pairing, but with the system break falling between them.
+        if number == 20 {
+            measure.right_barline = Barline::RepeatEnd;
+        }
+        if number == 21 {
+            measure.left_barline = Some(Barline::RepeatStart);
+        }
+        if number == 24 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::B, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// A miniature full score: a bracketed family with barlines running through
 /// it, a second family holding a sub-group inside its bracket, and a braced
 /// keyboard belonging to neither.
@@ -940,6 +983,12 @@ fn directions_engrave_as_expected() {
 fn measure_numbers_engrave_as_expected() {
     let font = font_or_skip!();
     check("measure_numbers", &many_measure_score(), &font);
+}
+
+#[test]
+fn repeats_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("repeats", &repeat_score(), &font);
 }
 
 #[test]

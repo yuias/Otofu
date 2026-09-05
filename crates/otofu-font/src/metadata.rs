@@ -28,6 +28,8 @@ pub struct EngravingDefaults {
     pub thick_barline_thickness: Option<f32>,
     pub barline_separation: Option<f32>,
     pub thin_thick_barline_separation: Option<f32>,
+    pub repeat_barline_dot_separation: Option<f32>,
+    pub repeat_ending_line_thickness: Option<f32>,
     pub slur_endpoint_thickness: Option<f32>,
     pub slur_midpoint_thickness: Option<f32>,
     pub tie_endpoint_thickness: Option<f32>,
@@ -92,7 +94,6 @@ impl EngravingDefaults {
         Self::get(self.thick_barline_thickness, 0.5)
     }
 
-    /// Distance between two barlines of a double or repeat barline.
     /// Thickness of the lines of a hairpin.
     pub fn hairpin(&self) -> f32 {
         Self::get(self.hairpin_thickness, 0.16)
@@ -108,8 +109,24 @@ impl EngravingDefaults {
         Self::get(self.sub_bracket_thickness, 0.16)
     }
 
+    /// Distance between the two lines of a double barline.
     pub fn barline_separation(&self) -> f32 {
         Self::get(self.barline_separation, 0.4)
+    }
+
+    /// Distance between the thin and thick lines of a final or repeat barline.
+    pub fn thin_thick_barline_separation(&self) -> f32 {
+        Self::get(self.thin_thick_barline_separation, 0.4)
+    }
+
+    /// Distance between a repeat barline's dots and the line beside them.
+    pub fn repeat_dot_separation(&self) -> f32 {
+        Self::get(self.repeat_barline_dot_separation, 0.16)
+    }
+
+    /// Thickness of the bracket over a first- or second-time bar.
+    pub fn repeat_ending_line(&self) -> f32 {
+        Self::get(self.repeat_ending_line_thickness, 0.16)
     }
 }
 

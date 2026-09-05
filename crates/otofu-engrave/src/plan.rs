@@ -239,6 +239,9 @@ const MEASURE_END_PADDING: f32 = 1.2;
 /// Space between two symbols of a measure prefix.
 const PREFIX_GAP: f32 = 1.0;
 
+/// SMuFL's dots for a repeat barline, drawn as one glyph for a five-line staff.
+const REPEAT_DOTS: &str = "repeatDots";
+
 /// Space between a key change's cancelling naturals and its new signature.
 const KEY_CANCEL_GAP: f32 = 0.4;
 /// Smallest gap between the body of one column and the next column's symbols.
@@ -355,6 +358,9 @@ struct MeasurePlan {
     prefix_inline: f32,
     /// Prefix width when the measure opens a system and reprints clef and key.
     prefix_at_system_start: f32,
+    /// Room the right barline needs beyond the padding already kept for it,
+    /// which only a repeat asks for.
+    suffix: f32,
 }
 
 /// Engraves `score` into page geometry.
@@ -900,6 +906,49 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
     width
 }
 
+/// The barline drawn at a measure's right edge.
+///
+/// A repeat closing where the next one opens is drawn once, but only while the
+/// two stay on the same system: broken apart, each end keeps its own barline.
+fn right_barline_form(
+    score: &Score,
+    key: StaffKey,
+    index: usize,
+    at_system_end: bool,
+) -> BarlineForm {
+    let barline = measure_of(score, key, index).map_or(Barline::Regular, |m| m.right_barline);
+    if barline == Barline::RepeatEnd && !at_system_end && opens_repeat(score, key, index + 1) {
+        return BarlineForm::BackToBack;
+    }
+    BarlineForm::Plain(barline)
+}
+
+/// The barline drawn at a measure's left edge, if it draws one at all.
+///
+/// A repeat opening is absorbed into the closing repeat before it, unless the
+/// system break has already separated them.
+fn left_barline_form(
+    score: &Score,
+    key: StaffKey,
+    index: usize,
+    at_system_start: bool,
+) -> Option<BarlineForm> {
+    if !opens_repeat(score, key, index) {
+        return None;
+    }
+    let absorbed = !at_system_start && index > 0 && closes_repeat(score, key, index - 1);
+    (!absorbed).then_some(BarlineForm::Plain(Barline::RepeatStart))
+}
+
+fn opens_repeat(score: &Score, key: StaffKey, index: usize) -> bool {
+    measure_of(score, key, index)
+        .is_some_and(|measure| measure.left_barline == Some(Barline::RepeatStart))
+}
+
+fn closes_repeat(score: &Score, key: StaffKey, index: usize) -> bool {
+    measure_of(score, key, index).is_some_and(|measure| measure.right_barline == Barline::RepeatEnd)
+}
+
 /// Onsets and event extents of one measure, merged across every staff.
 fn plan_measure(
     score: &Score,
@@ -965,12 +1014,24 @@ fn plan_measure(
             (acc.0.max(item.0), acc.1.max(item.1))
         });
 
+    // A barline is measured as if the system did not break here, which is the
+    // widest it can be: a break only ever splits one into two narrower ones,
+    // and the slack that leaves is smaller than a measure's own rounding.
+    let key = staves.first().copied();
+    let left = key.and_then(|key| left_barline_form(score, key, index, true));
+    let right = key.map_or(BarlineForm::Plain(Barline::Regular), |key| {
+        right_barline_form(score, key, index, false)
+    });
+    let opening = left.map_or(0.0, |form| barline_width(metrics, form));
+    let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
+
     MeasurePlan {
         index,
         number,
         columns,
-        prefix_inline,
-        prefix_at_system_start,
+        prefix_inline: prefix_inline + if absorbed { 0.0 } else { opening },
+        prefix_at_system_start: prefix_at_system_start + opening,
+        suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
     }
 }
 
@@ -1272,13 +1333,23 @@ fn column_positions(plan: &MeasurePlan, spacing: &Spacing, stretch: f32) -> (Vec
     (positions, width + MEASURE_END_PADDING)
 }
 
-fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -> f32 {
+/// The width one measure takes at a given stretch, barlines included.
+fn measure_width(
+    plan: &MeasurePlan,
+    spacing: &Spacing,
+    stretch: f32,
+    at_system_start: bool,
+) -> f32 {
     let prefix = if at_system_start {
         plan.prefix_at_system_start
     } else {
         plan.prefix_inline
     };
-    prefix + column_positions(plan, spacing, 1.0).1
+    prefix + column_positions(plan, spacing, stretch).1 + plan.suffix
+}
+
+fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -> f32 {
+    measure_width(plan, spacing, 1.0, at_system_start)
 }
 
 /// Greedily fills systems with measures.
@@ -1319,14 +1390,7 @@ fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) ->
         plans
             .iter()
             .enumerate()
-            .map(|(index, plan)| {
-                let prefix = if index == 0 {
-                    plan.prefix_at_system_start
-                } else {
-                    plan.prefix_inline
-                };
-                prefix + column_positions(plan, &options.spacing, stretch).1
-            })
+            .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
             .sum()
     };
 
@@ -1371,12 +1435,7 @@ fn emit_system(
     let mut x = left;
     edges.push(x);
     for (index, plan) in plans.iter().enumerate() {
-        let prefix = if index == 0 {
-            plan.prefix_at_system_start
-        } else {
-            plan.prefix_inline
-        };
-        x += prefix + column_positions(plan, &options.spacing, stretch).1;
+        x += measure_width(plan, &options.spacing, stretch, index == 0);
         edges.push(x);
     }
     let right = *edges.last().unwrap_or(&left);
@@ -1447,6 +1506,7 @@ fn emit_system(
                 edges[index],
                 edges[index + 1],
                 index == 0,
+                index + 1 == plans.len(),
                 &mut spans,
             ));
         }
@@ -1709,6 +1769,7 @@ fn emit_measure(
     left: f32,
     right: f32,
     at_system_start: bool,
+    at_system_end: bool,
     spans: &mut Spans,
 ) -> MeasureLayout {
     let StaffContext {
@@ -1733,7 +1794,20 @@ fn emit_measure(
         return layout;
     };
 
-    let mut x = left + MEASURE_START_PADDING;
+    let mut x = left;
+    if let Some(form) = left_barline_form(score, key, score_index, at_system_start) {
+        emit_barline(
+            &mut layout,
+            metrics,
+            form,
+            x,
+            TextAlign::Start,
+            staff_top,
+            context.barline_bottom,
+        );
+        x += barline_width(metrics, form);
+    }
+    x += MEASURE_START_PADDING;
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
@@ -1895,24 +1969,17 @@ fn emit_measure(
                 emit_tuplet(&mut layout, metrics, &beams, &group, &tips, &groups);
             }
         }
-        emit_barline(
-            &mut layout,
-            metrics,
-            measure.right_barline,
-            right,
-            staff_top,
-            context.barline_bottom,
-        );
-    } else {
-        emit_barline(
-            &mut layout,
-            metrics,
-            Barline::Regular,
-            right,
-            staff_top,
-            context.barline_bottom,
-        );
     }
+
+    emit_barline(
+        &mut layout,
+        metrics,
+        right_barline_form(score, key, score_index, at_system_end),
+        right,
+        TextAlign::End,
+        staff_top,
+        context.barline_bottom,
+    );
 
     layout
 }
@@ -3617,39 +3684,111 @@ fn emit_rest(
     }
 }
 
+/// The barline actually drawn at one measure boundary.
+///
+/// Not quite what either measure asks for: where a repeated section ends and
+/// the next one begins, the two repeats share a single thick line rather than
+/// standing side by side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarlineForm {
+    Plain(Barline),
+    BackToBack,
+}
+
+/// One of the vertical parts a barline is built from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarlinePiece {
+    Thin,
+    Thick,
+    Dots,
+}
+
+/// A barline's parts, in the order they are drawn from left to right.
+fn barline_pieces(form: BarlineForm) -> &'static [BarlinePiece] {
+    use BarlinePiece::{Dots, Thick, Thin};
+    match form {
+        BarlineForm::BackToBack => &[Dots, Thin, Thick, Thin, Dots],
+        BarlineForm::Plain(barline) => match barline {
+            Barline::None => &[],
+            Barline::Regular => &[Thin],
+            Barline::Double => &[Thin, Thin],
+            Barline::Final => &[Thin, Thick],
+            Barline::RepeatStart => &[Thick, Thin, Dots],
+            Barline::RepeatEnd => &[Dots, Thin, Thick],
+        },
+    }
+}
+
+fn barline_piece_width(metrics: &Metrics, piece: BarlinePiece) -> f32 {
+    match piece {
+        BarlinePiece::Thin => metrics.thin_barline,
+        BarlinePiece::Thick => metrics.thick_barline,
+        BarlinePiece::Dots => metrics.width(REPEAT_DOTS),
+    }
+}
+
+/// The gap between two neighbouring parts, which the font sets separately for
+/// each pairing because the eye reads them at different weights.
+fn barline_piece_gap(metrics: &Metrics, before: BarlinePiece, after: BarlinePiece) -> f32 {
+    if before == BarlinePiece::Dots || after == BarlinePiece::Dots {
+        metrics.repeat_dot_separation
+    } else if before == BarlinePiece::Thick || after == BarlinePiece::Thick {
+        metrics.thin_thick_barline_separation
+    } else {
+        metrics.barline_separation
+    }
+}
+
+fn barline_width(metrics: &Metrics, form: BarlineForm) -> f32 {
+    let pieces = barline_pieces(form);
+    let mut width = 0.0;
+    for (index, piece) in pieces.iter().enumerate() {
+        if index > 0 {
+            width += barline_piece_gap(metrics, pieces[index - 1], *piece);
+        }
+        width += barline_piece_width(metrics, *piece);
+    }
+    width
+}
+
+/// Draws a barline, which grows rightwards from `x` at a measure's left edge
+/// and leftwards from it at the right edge.
 fn emit_barline(
     layout: &mut MeasureLayout,
     metrics: &Metrics,
-    barline: Barline,
+    form: BarlineForm,
     x: f32,
+    align: TextAlign,
     staff_top: f32,
     bottom: f32,
 ) {
-    let mut push = |x: f32, thickness: f32| {
-        layout.marks.push(Mark::Line(LineMark {
-            role: MarkRole::Barline,
-            from: Point::new(x, staff_top),
-            to: Point::new(x, bottom),
-            thickness,
-        }));
+    let pieces = barline_pieces(form);
+    let mut cursor = match align {
+        TextAlign::End => x - barline_width(metrics, form),
+        _ => x,
     };
-    match barline {
-        Barline::None => {}
-        Barline::Regular => push(x - metrics.thin_barline * 0.5, metrics.thin_barline),
-        Barline::Double => {
-            push(
-                x - metrics.thin_barline * 1.5 - metrics.barline_separation,
-                metrics.thin_barline,
-            );
-            push(x - metrics.thin_barline * 0.5, metrics.thin_barline);
+    for (index, piece) in pieces.iter().enumerate() {
+        if index > 0 {
+            cursor += barline_piece_gap(metrics, pieces[index - 1], *piece);
         }
-        Barline::Final => {
-            push(
-                x - metrics.thick_barline - metrics.barline_separation - metrics.thin_barline * 0.5,
-                metrics.thin_barline,
-            );
-            push(x - metrics.thick_barline * 0.5, metrics.thick_barline);
+        let width = barline_piece_width(metrics, *piece);
+        match piece {
+            BarlinePiece::Dots => layout.marks.push(Mark::Glyph(GlyphMark {
+                role: MarkRole::Barline,
+                glyph: REPEAT_DOTS,
+                // The glyph is drawn for a five-line staff from its bottom
+                // line, which is where SMuFL puts a barline's origin.
+                position: Point::new(cursor, staff_top + STAFF_SPAN),
+                scale: 1.0,
+            })),
+            _ => layout.marks.push(Mark::Line(LineMark {
+                role: MarkRole::Barline,
+                from: Point::new(cursor + width * 0.5, staff_top),
+                to: Point::new(cursor + width * 0.5, bottom),
+                thickness: width,
+            })),
         }
+        cursor += width;
     }
 }
 
