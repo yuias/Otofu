@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
-    GroupSymbol, NoteValue, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSymbol,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
+    DirectionKind, Duration, Event, GroupSymbol, NoteValue, Placement, Rest, Score, SlurEnd,
+    StemDirection, Step, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -282,6 +283,39 @@ fn reads_the_families_a_part_list_brackets() {
 
     // The ungrouped part is in nothing.
     assert!(!score.groups.iter().any(|group| group.contains(4)));
+}
+
+#[test]
+fn reads_directions_onto_the_note_they_stand_in_front_of() {
+    let score = parse(include_str!("fixtures/directions.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![
+            Direction {
+                kind: DirectionKind::Words("Andante".into()),
+                placement: Some(Placement::Above),
+            },
+            Direction {
+                kind: DirectionKind::Dynamic("pp".into()),
+                placement: Some(Placement::Below),
+            },
+        ]
+    );
+
+    // A hairpin is not described yet and passes through unread; the dynamic
+    // beside it still arrives, spelled out by `other-dynamics`.
+    assert_eq!(
+        chord(&voice.events[1]).directions,
+        vec![Direction {
+            kind: DirectionKind::Dynamic("sffz".into()),
+            placement: None,
+        }]
+    );
+
+    // The one at the end of the measure had nothing to mark.
+    assert_eq!(voice.events.len(), 2);
 }
 
 #[test]

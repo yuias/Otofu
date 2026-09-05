@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
-    GroupSymbol, Key, Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch,
-    Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, TimeSignature,
-    TimeSymbol, TupletRatio, Voice,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
+    DirectionKind, Duration, Event, GroupSymbol, Key, Measure, MeasureAttributes, Note, NoteValue,
+    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection,
+    Step, TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -183,10 +183,21 @@ impl<'a> PartReader<'a> {
         ensure_staves(&mut measures, self.staff_count);
 
         let mut cursor = Cursor::default();
+        // A direction stands in front of the music it marks, so it waits here
+        // until the staff it names produces an event to hang it on. One left
+        // waiting at the end of the measure had nothing to mark.
+        let mut pending: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => self.read_attributes(child, &mut measures)?,
-                "note" => self.read_note(child, &mut measures, &mut cursor)?,
+                "direction" => {
+                    let staff = staff_index(child.child_text("staff"));
+                    let directions = read_directions(child);
+                    if !directions.is_empty() {
+                        pending.entry(staff).or_default().extend(directions);
+                    }
+                }
+                "note" => self.read_note(child, &mut measures, &mut cursor, &mut pending)?,
                 "backup" | "forward" => {
                     if let Some(ticks) = self.read_ticks(child)? {
                         cursor.moved_by(if child.name == "backup" {
@@ -261,6 +272,7 @@ impl<'a> PartReader<'a> {
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
         cursor: &mut Cursor,
+        pending: &mut BTreeMap<usize, Vec<Direction>>,
     ) -> Result<(), MusicXmlError> {
         // A grace note has no written length, so it cannot take a place in a
         // voice whose events are addressed by duration alone.
@@ -300,6 +312,7 @@ impl<'a> PartReader<'a> {
 
         let duration = self.read_duration(element, ticks)?;
         let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
+        let directions = pending.remove(&staff).unwrap_or_default();
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
                 duration,
@@ -307,6 +320,7 @@ impl<'a> PartReader<'a> {
                 visible: element.attribute("print-object") != Some("no"),
                 tuplet_start,
                 tuplet_stop,
+                directions,
             }),
             // A note that is neither a rest nor pitched is unpitched
             // percussion, which the model does not describe yet.
@@ -320,6 +334,7 @@ impl<'a> PartReader<'a> {
                     tuplet_stop,
                     slurs: read_slurs(element),
                     articulations: read_articulations(element),
+                    directions,
                 }),
                 None => return Ok(()),
             },
@@ -662,6 +677,53 @@ fn pad(voice: &mut Voice, mut gap: Beats) {
             .push(Event::Rest(Rest::spacer(Duration::new(value))));
         gap -= value.whole_notes();
     }
+}
+
+/// The directions one `<direction>` carries.
+///
+/// A single element may hold several `<direction-type>` children, and only the
+/// kinds the model describes are kept; a pedal mark or a hairpin passes through
+/// unread rather than stopping the import.
+fn read_directions(element: &Element) -> Vec<Direction> {
+    let placement = match element.attribute("placement") {
+        Some("above") => Some(Placement::Above),
+        Some("below") => Some(Placement::Below),
+        _ => None,
+    };
+    let mut directions = Vec::new();
+    for group in element.children("direction-type") {
+        for item in &group.children {
+            match item.name.as_str() {
+                "dynamics" => {
+                    // The mark is the name of the child element, except for
+                    // `other-dynamics`, which spells it out as text.
+                    let mut text = String::new();
+                    for mark in &item.children {
+                        match mark.name.as_str() {
+                            "other-dynamics" => text.push_str(mark.text().unwrap_or_default()),
+                            name => text.push_str(name),
+                        }
+                    }
+                    if !text.is_empty() {
+                        directions.push(Direction {
+                            kind: DirectionKind::Dynamic(text),
+                            placement,
+                        });
+                    }
+                }
+                "words" => {
+                    if let Some(text) = item.text() {
+                        directions.push(Direction {
+                            kind: DirectionKind::Words(text.to_owned()),
+                            placement,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    directions
 }
 
 /// The articulation marks attached to one note.

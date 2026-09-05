@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Event, GroupSymbol, Measure, NoteValue, PartGroup,
-    Pitch, Placement, Rest, Score, SlurEnd, StemDirection, TimeSignature, TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Event, GroupSymbol, Measure,
+    NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, TimeSignature,
+    TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -240,6 +241,12 @@ const SLUR_GAP: f32 = 0.5;
 
 /// How far a slur reaches when its partner is on another system.
 const SLUR_STUB: f32 = 2.5;
+
+/// Space between the ink of a staff and the row its directions sit on.
+const DIRECTION_GAP: f32 = 1.2;
+
+/// Height of the letters a word of instruction is set in.
+const WORDS_SIZE: f32 = 1.7;
 
 /// How far a slur may arch to clear the notes underneath it.
 ///
@@ -1344,6 +1351,7 @@ fn emit_system(
             left,
             right,
         );
+        emit_directions(&mut staff, metrics, &spans.directions, staff_top);
 
         system.staves.push(staff);
     }
@@ -1746,17 +1754,27 @@ fn emit_measure(
                             spans,
                         },
                     ),
-                    Event::Rest(rest) => emit_rest(
-                        &mut layout,
-                        metrics,
-                        rest,
-                        positions[index],
-                        staff_top,
-                        content_start,
-                        right,
-                        rest_fills_measure(rest, voice, voice_count),
-                        rest_shift(voice_index, voice_count),
-                    ),
+                    Event::Rest(rest) => {
+                        collect_directions(
+                            &mut SpanCollector {
+                                voice: voice.number,
+                                spans,
+                            },
+                            &rest.directions,
+                            positions[index],
+                        );
+                        emit_rest(
+                            &mut layout,
+                            metrics,
+                            rest,
+                            positions[index],
+                            staff_top,
+                            content_start,
+                            right,
+                            rest_fills_measure(rest, voice, voice_count),
+                            rest_shift(voice_index, voice_count),
+                        );
+                    }
                 }
             }
 
@@ -1994,6 +2012,8 @@ fn emit_chord(
         }
     }
 
+    collect_directions(curves, &chord.directions, x);
+
     let stem_tip = if stem == StemDirection::None || !chord.duration.value.has_stem() {
         None
     } else {
@@ -2170,6 +2190,15 @@ struct SlurAnchor {
     placement: Option<Placement>,
 }
 
+/// A direction waiting for the row its staff will put it on.
+#[derive(Debug, Clone, PartialEq)]
+struct DirectionAnchor {
+    kind: DirectionKind,
+    /// Left edge of the event the direction marks.
+    x: f32,
+    below: bool,
+}
+
 /// The curves gathered while one staff of a system is laid out.
 ///
 /// Ties and slurs both routinely cross a barline, so neither can be drawn while
@@ -2179,6 +2208,7 @@ struct SlurAnchor {
 struct Spans {
     ties: Vec<TieAnchor>,
     slurs: Vec<SlurAnchor>,
+    directions: Vec<DirectionAnchor>,
 }
 
 /// Gathers curve ends from the chords of one voice.
@@ -2238,6 +2268,151 @@ fn emit_ties(
         let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
         let to = Point::new(anchor.left - TIE_GAP, anchor.y);
         push_tie(marks, metrics, from, to, anchor.below);
+    }
+}
+
+/// Places the directions of one staff on a common row.
+///
+/// Dynamics and instructions line up across a system rather than following the
+/// notes they mark up and down: a row of them is read as one stream, and a
+/// ragged one is read as several. The row therefore clears the whole staff's
+/// ink, not just the ink beside each mark.
+fn emit_directions(
+    staff: &mut StaffLayout,
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    staff_top: f32,
+) {
+    if anchors.is_empty() {
+        return;
+    }
+    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
+    let measure_marks = staff.measures.iter().flat_map(|measure| &measure.marks);
+    for mark in measure_marks.chain(staff.marks.iter()) {
+        let (above, below) = mark_extent(mark, metrics);
+        highest = highest.min(above);
+        lowest = lowest.max(below);
+    }
+    // One baseline per side, far enough out that the tallest mark on that side
+    // clears the music. Everything on a side then shares it, which is what
+    // makes a row of dynamics read as one stream: an `f` reaches above and
+    // below a `p`, and is meant to.
+    let under = lowest + DIRECTION_GAP + side_extent(metrics, anchors, true);
+    let over = highest - DIRECTION_GAP - side_extent(metrics, anchors, false);
+    for anchor in anchors {
+        let baseline = if anchor.below { under } else { over };
+        match &anchor.kind {
+            DirectionKind::Dynamic(text) => emit_dynamic(staff, metrics, text, anchor.x, baseline),
+            DirectionKind::Words(text) => staff.marks.push(Mark::Text(TextMark {
+                role: MarkRole::Direction,
+                content: text.clone(),
+                position: Point::new(anchor.x, baseline),
+                size: WORDS_SIZE,
+                align: TextAlign::Start,
+            })),
+        }
+    }
+}
+
+/// How far past its baseline the deepest mark on one side of the staff reaches.
+///
+/// Below the staff that is how far the marks rise, since the baseline has to be
+/// pushed down by it; above the staff it is how far they descend.
+fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> f32 {
+    anchors
+        .iter()
+        .filter(|anchor| anchor.below == below)
+        .flat_map(|anchor| match &anchor.kind {
+            DirectionKind::Dynamic(text) => text
+                .chars()
+                .filter_map(dynamic_glyph)
+                .map(|glyph| {
+                    let (above, under) = metrics.vertical_extent(glyph);
+                    if below { -above } else { under }
+                })
+                .collect::<Vec<f32>>(),
+            // Text hangs entirely above its baseline.
+            DirectionKind::Words(_) => vec![if below { WORDS_SIZE } else { 0.0 }],
+        })
+        .fold(0.0f32, f32::max)
+}
+
+/// Sets a dynamic mark from the music font, one glyph per letter.
+///
+/// The font has ready-made glyphs for the common marks, but only for those;
+/// spelling every mark out of its letters is what lets an `sfffz` be set at all,
+/// and the letters are drawn to join up.
+///
+fn emit_dynamic(staff: &mut StaffLayout, metrics: &Metrics, text: &str, x: f32, baseline: f32) {
+    let mut cursor = x;
+    for glyph in text.chars().filter_map(dynamic_glyph) {
+        staff.marks.push(Mark::Glyph(GlyphMark {
+            role: MarkRole::Direction,
+            glyph,
+            position: Point::new(cursor, baseline),
+            scale: 1.0,
+        }));
+        cursor += metrics.width(glyph);
+    }
+}
+
+/// Remembers where a direction goes until its staff settles the row.
+///
+/// Dynamics hang below the staff and words above it unless the source says
+/// otherwise, which is where a reader looks for each.
+fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f32) {
+    for direction in directions {
+        let below = match direction.placement {
+            Some(placement) => placement == Placement::Below,
+            None => matches!(direction.kind, DirectionKind::Dynamic(_)),
+        };
+        curves.spans.directions.push(DirectionAnchor {
+            kind: direction.kind.clone(),
+            x,
+            below,
+        });
+    }
+}
+
+fn dynamic_glyph(letter: char) -> Option<&'static str> {
+    Some(match letter {
+        'p' => "dynamicPiano",
+        'm' => "dynamicMezzo",
+        'f' => "dynamicForte",
+        'r' => "dynamicRinforzando",
+        's' => "dynamicSforzando",
+        'z' => "dynamicZ",
+        'n' => "dynamicNiente",
+        _ => return None,
+    })
+}
+
+/// How far above and below its own position one mark reaches.
+fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
+    match mark {
+        Mark::Glyph(glyph) => {
+            let (above, below) = metrics.vertical_extent(glyph.glyph);
+            (
+                glyph.position.y + above * glyph.scale,
+                glyph.position.y + below * glyph.scale,
+            )
+        }
+        Mark::Line(line) => {
+            let half = line.thickness * 0.5;
+            (
+                line.from.y.min(line.to.y) - half,
+                line.from.y.max(line.to.y) + half,
+            )
+        }
+        Mark::Path(shape) => shape
+            .path
+            .commands
+            .iter()
+            .flat_map(path_points)
+            .fold((f32::MAX, f32::MIN), |(low, high), point| {
+                (low.min(point), high.max(point))
+            }),
+        Mark::Text(text) => (text.position.y - text.size, text.position.y),
     }
 }
 

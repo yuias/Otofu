@@ -16,9 +16,9 @@ use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
-    Accidental, Articulation, Barline, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure,
-    Note, NoteValue, Part, PartGroup, Pitch, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step,
-    TimeSignature, TupletRatio, Voice,
+    Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, Event,
+    GroupSymbol, Key, Measure, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
+    ScoreInfo, Slur, SlurEnd, Staff, Step, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -314,6 +314,60 @@ fn two_voice_score() -> Score {
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
     lower.events.push(note(Step::C, 4, NoteValue::Quarter));
     measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// Dynamics under the staff and an instruction above it, which have to line up
+/// on one row clear of the notes rather than follow them up and down.
+fn direction_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    for (step, octave, directions) in [
+        (
+            Step::C,
+            5,
+            vec![
+                Direction {
+                    kind: DirectionKind::Words("Andante".into()),
+                    placement: None,
+                },
+                Direction {
+                    kind: DirectionKind::Dynamic("pp".into()),
+                    placement: None,
+                },
+            ],
+        ),
+        (Step::G, 5, Vec::new()),
+        // Far above the staff, so the row below it must not follow.
+        (Step::E, 6, Vec::new()),
+        (
+            Step::C,
+            5,
+            vec![Direction {
+                kind: DirectionKind::Dynamic("sfz".into()),
+                // Asked for the side dynamics do not normally take.
+                placement: Some(Placement::Above),
+            }],
+        ),
+    ] {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.directions = directions;
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
 
     Score {
         info: ScoreInfo::default(),
@@ -805,6 +859,12 @@ fn tuplets_engrave_as_expected() {
 fn two_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("two_voices", &two_voice_score(), &font);
+}
+
+#[test]
+fn directions_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("directions", &direction_score(), &font);
 }
 
 #[test]

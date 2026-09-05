@@ -17,7 +17,7 @@ pub mod score;
 pub use duration::{Beats, Duration, NoteValue, TupletRatio};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
-    Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Event, GroupSymbol, Key, Measure,
-    MeasureAttributes, Note, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd,
-    Staff, StemDirection, TimeSignature, TimeSymbol, Voice,
+    Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Direction, DirectionKind, Event,
+    GroupSymbol, Key, Measure, MeasureAttributes, Note, Part, PartGroup, Placement, Rest, Score,
+    ScoreInfo, Slur, SlurEnd, Staff, StemDirection, TimeSignature, TimeSymbol, Voice,
 };

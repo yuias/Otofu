@@ -202,6 +202,30 @@ pub struct Slur {
     pub placement: Option<Placement>,
 }
 
+/// Something written against the music rather than sounded.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DirectionKind {
+    /// A dynamic mark, held as it is printed rather than as a level, because
+    /// `sfz` and `fp` are not points on a scale.
+    Dynamic(String),
+    /// Free text: a tempo, a word of instruction, a character marking.
+    Words(String),
+}
+
+/// A direction and the side of the staff it belongs on.
+///
+/// Directions hang off the event they precede rather than off a position in
+/// the measure. A dynamic belongs to the note it marks, and stays with it when
+/// the music around it is edited; a time it merely sat at would have to be
+/// renumbered by every insertion.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Direction {
+    pub kind: DirectionKind,
+    /// Set only when the source asked for a side; otherwise dynamics go below
+    /// the staff and words above it.
+    pub placement: Option<Placement>,
+}
+
 /// A single written note, always part of a [`Chord`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
@@ -245,6 +269,8 @@ pub struct Chord {
     pub slurs: Vec<Slur>,
     /// Marks written against the chord, outermost last.
     pub articulations: Vec<Articulation>,
+    /// Directions printed at this chord.
+    pub directions: Vec<Direction>,
 }
 
 impl Chord {
@@ -258,6 +284,7 @@ impl Chord {
             tuplet_stop: false,
             slurs: Vec::new(),
             articulations: Vec::new(),
+            directions: Vec::new(),
         }
     }
 }
@@ -293,6 +320,8 @@ pub struct Rest {
     /// See [`Chord::tuplet_start`].
     pub tuplet_start: bool,
     pub tuplet_stop: bool,
+    /// Directions printed at this rest.
+    pub directions: Vec<Direction>,
 }
 
 impl Rest {
@@ -303,6 +332,7 @@ impl Rest {
             visible: true,
             tuplet_start: false,
             tuplet_stop: false,
+            directions: Vec::new(),
         }
     }
 

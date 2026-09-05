@@ -39,6 +39,7 @@ pub enum MarkRole {
     Tuplet,
     Heading,
     MeasureNumber,
+    Direction,
 }
 
 /// A music glyph placed at its SMuFL origin.
