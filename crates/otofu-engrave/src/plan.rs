@@ -187,6 +187,9 @@ pub struct MeasureNumberStyle {
     pub size: f32,
     /// Space between the top staff line and the bottom of the digits.
     pub gap: f32,
+    /// Space between a system's leftmost ink and a number standing outside it,
+    /// in staff spaces.
+    pub inset: f32,
 }
 
 impl Default for MeasureNumberStyle {
@@ -195,6 +198,7 @@ impl Default for MeasureNumberStyle {
             show: MeasureNumbers::default(),
             size: 1.6,
             gap: 1.0,
+            inset: 1.0,
         }
     }
 }
@@ -1885,14 +1889,40 @@ fn emit_measure_numbers(
         if !wanted || plan.index == 0 {
             continue;
         }
+        // The number opening a system stands outside it, growing leftwards
+        // from whatever the system already reaches: written over the measure
+        // instead, it would land on the clef the system reprints, and a number
+        // of three digits would land further onto it still. Anywhere else in
+        // the system there is only a barline beside it, so it stays over the
+        // measure it counts.
+        let (x, align) = if index == 0 {
+            (outside_left(system) - style.inset, TextAlign::End)
+        } else {
+            (edges[index], TextAlign::Start)
+        };
         system.marks.push(Mark::Text(TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
-            position: Point::new(edges[index], top - style.gap),
+            position: Point::new(x, top - style.gap),
             size: style.size,
-            align: TextAlign::Start,
+            align,
         }));
     }
+}
+
+/// How far the furniture beside a system reaches to its left: the brace over a
+/// keyboard's staves, the brackets over a family's.
+fn outside_left(system: &SystemLayout) -> f32 {
+    system
+        .marks
+        .iter()
+        .map(|mark| match mark {
+            Mark::Line(line) => line.from.x.min(line.to.x) - line.thickness * 0.5,
+            // A group symbol is drawn from its own left edge.
+            Mark::Glyph(glyph) => glyph.position.x,
+            Mark::Path(_) | Mark::Text(_) => f32::INFINITY,
+        })
+        .fold(system.left, f32::min)
 }
 
 /// Places a brace spanning `top` to `bottom`, `depth` staff spaces further out

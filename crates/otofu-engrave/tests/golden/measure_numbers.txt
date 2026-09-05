@@ -40,7 +40,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadWhole x=102.399 y=13.429 scale=1.000
         line Barline x1=111.349 y1=11.429 x2=111.349 y2=15.429 w=0.160
   system 1 left=8.571 right=111.429
-    text MeasureNumber "11" x=8.571 y=27.429 size=1.600 align=Start
+    text MeasureNumber "11" x=7.571 y=27.429 size=1.600 align=End
     staff part=0 index=0 top=28.429
       line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.130
       line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
@@ -79,7 +79,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadWhole x=102.111 y=30.429 scale=1.000
         line Barline x1=111.349 y1=28.429 x2=111.349 y2=32.429 w=0.160
   system 2 left=8.571 right=111.429
-    text MeasureNumber "21" x=8.571 y=44.429 size=1.600 align=Start
+    text MeasureNumber "21" x=7.571 y=44.429 size=1.600 align=End
     staff part=0 index=0 top=45.429
       line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.130
       line StaffLine x1=8.571 y1=46.429 x2=111.429 y2=46.429 w=0.130
