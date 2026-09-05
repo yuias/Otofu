@@ -2561,7 +2561,13 @@ fn push_pedal(
     // The line is broken by a notch wherever the pedal is retaken. A notch is
     // held inside the bracket rather than dropped when it lands on an end or
     // hard against the one before it: a retake the reader cannot see is worse
-    // than one drawn a little out of place.
+    // than one drawn a little out of place. A bracket with no room for even one
+    // is drawn plain.
+    let notches = if to - from < 2.0 * PEDAL_NOTCH_HALF {
+        &[][..]
+    } else {
+        notches
+    };
     let mut cursor = from;
     for notch in notches {
         let notch = notch.clamp(from + PEDAL_NOTCH_HALF, to - PEDAL_NOTCH_HALF);
