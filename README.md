@@ -41,6 +41,12 @@ height is left over between the systems, up to a ceiling.
 A system taller than the page is not shrunk to fit; it overflows the bottom
 margin, so a score with many staves needs a smaller `--staff-size`.
 
+Horizontal spacing grows with the logarithm of a note's duration rather than in
+proportion to it, so that a whole note is not four times the width of a quarter.
+The curve is anchored on the sixteenth: a sixteenth gets one and a half staff
+spaces, an eighth three, a quarter four and a half. How many measures a system
+holds falls out of that rather than being fixed.
+
 The command line exposes the few of these a one-off render wants; anything not
 given follows the built-in style.
 
