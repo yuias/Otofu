@@ -59,8 +59,12 @@ pub struct EngraveOptions {
     pub staff_gap: f32,
     /// Vertical gap between two parts of the same system.
     pub part_gap: f32,
-    /// Vertical gap between two systems.
+    /// Smallest vertical gap between two systems.
     pub system_gap: f32,
+    /// How far that gap may open up when a page's systems are spread to fill
+    /// it. Keeping a ceiling stops a page holding one or two systems from
+    /// pulling them to opposite edges.
+    pub max_system_gap: f32,
     /// Height of the title text, in staff spaces.
     pub title_size: f32,
     /// Whether the final system is stretched to the full width like the others.
@@ -78,7 +82,10 @@ impl Default for EngraveOptions {
             spacing: Spacing::default(),
             staff_gap: 6.5,
             part_gap: 10.0,
-            system_gap: 10.0,
+            // Roughly three staff heights of air between systems, which is
+            // what a reader needs to keep from jumping to the wrong one.
+            system_gap: 12.0,
+            max_system_gap: 20.0,
             title_size: 4.0,
             // A short final system stretched across the page reads as a
             // mistake, so it keeps its natural width.
@@ -180,37 +187,114 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
 
     let mut layout = Layout::default();
     let mut page = new_page(options);
-    let mut cursor = top;
-
     let heading_height = emit_headings(score, &mut page, options, left, right, top);
-    cursor += heading_height;
 
-    for (index, range) in breaks.iter().enumerate() {
-        let is_last = index + 1 == breaks.len();
-        if cursor + system_height > bottom && !page.systems.is_empty() {
+    // How the systems divide between pages has to be settled before any of them
+    // is drawn, because a page's spare height is shared out between the systems
+    // that ended up on it.
+    let pages = assign_pages(
+        breaks.len(),
+        system_height,
+        bottom - top - heading_height,
+        bottom - top,
+        options,
+    );
+
+    for (page_index, page_systems) in pages.iter().enumerate() {
+        if page_index > 0 {
             layout
                 .pages
                 .push(std::mem::replace(&mut page, new_page(options)));
-            cursor = top;
         }
-        let system = emit_system(
-            score,
-            &staves,
-            &attributes,
-            &plans[range.clone()],
-            &metrics,
+        let page_top = if page_index == 0 {
+            top + heading_height
+        } else {
+            top
+        };
+        let is_last_page = page_index + 1 == pages.len();
+        let gap = system_spacing(
+            page_systems.len(),
+            system_height,
+            bottom - page_top,
             options,
-            left,
-            width,
-            cursor,
-            is_last,
+            is_last_page,
         );
-        page.systems.push(system);
-        cursor += system_height + options.system_gap;
+
+        for (slot, index) in page_systems.clone().enumerate() {
+            let is_last = index + 1 == breaks.len();
+            let system = emit_system(
+                score,
+                &staves,
+                &attributes,
+                &plans[breaks[index].clone()],
+                &metrics,
+                options,
+                left,
+                width,
+                page_top + slot as f32 * (system_height + gap),
+                is_last,
+            );
+            page.systems.push(system);
+        }
     }
 
     layout.pages.push(page);
     layout
+}
+
+/// Divides the systems between pages.
+///
+/// The first page is shorter than the rest because the title block sits above
+/// its first system.
+fn assign_pages(
+    system_count: usize,
+    system_height: f32,
+    first_page_height: f32,
+    page_height: f32,
+    options: &EngraveOptions,
+) -> Vec<std::ops::Range<usize>> {
+    let fits = |available: f32| {
+        let pitch = system_height + options.system_gap;
+        // The last system on a page needs no gap beneath it.
+        (((available + options.system_gap) / pitch).floor() as usize).max(1)
+    };
+
+    let mut pages = Vec::new();
+    let mut start = 0;
+    while start < system_count {
+        let available = if pages.is_empty() {
+            first_page_height
+        } else {
+            page_height
+        };
+        let end = (start + fits(available)).min(system_count);
+        pages.push(start..end);
+        start = end;
+    }
+    if pages.is_empty() {
+        pages.push(0..0);
+    }
+    pages
+}
+
+/// The gap to leave between the systems of one page.
+///
+/// A page that is not the last one is filled: whatever height the systems do
+/// not use is shared out between them, up to a limit, so the music reaches the
+/// bottom margin instead of stopping short of it.
+fn system_spacing(
+    system_count: usize,
+    system_height: f32,
+    available: f32,
+    options: &EngraveOptions,
+    is_last_page: bool,
+) -> f32 {
+    if system_count < 2 || is_last_page {
+        return options.system_gap;
+    }
+    let spare = available - system_count as f32 * system_height;
+    let gap = spare / (system_count - 1) as f32;
+    gap.clamp(options.system_gap, options.max_system_gap)
 }
 
 fn new_page(options: &EngraveOptions) -> PageLayout {
