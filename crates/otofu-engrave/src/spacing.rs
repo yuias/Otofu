@@ -23,15 +23,17 @@ impl Default for Spacing {
     fn default() -> Self {
         Self {
             // Anchored on the sixteenth rather than the eighth, which is what
-            // sets the whole curve: it gives a sixteenth 1.5 spaces, an eighth
-            // 3, a quarter 4.5 and a half 6. Measured against engraved piano
-            // scores, where a four-four measure of eighths runs about twenty
-            // four spaces; anchoring on the eighth halved that and left the
-            // short notes crushed together.
+            // sets the whole curve: a sixteenth gets 1.5 spaces, an eighth 3,
+            // a quarter 4.5 and a half 6. That puts a four-four measure of
+            // eighths at about twenty-four spaces before justification, which
+            // is what engraved piano scores use; anchoring on the eighth
+            // halved it and left the short notes crushed together.
             base: 1.5,
             reference: Beats::new(1, 16),
-            // A thirty-second and anything shorter share this, since past the
-            // sixteenth the curve would give away the room a notehead needs.
+            // Where the curve runs out. With the values above it does so just
+            // past the sixteenth, so a thirty-second and anything shorter
+            // share this width. Move `base` or `reference` and that boundary
+            // moves with them.
             minimum: 1.2,
         }
     }
@@ -91,5 +93,13 @@ mod tests {
     fn very_short_notes_stop_at_the_minimum() {
         let spacing = Spacing::default();
         assert_eq!(spacing.ideal_width(Beats::new(1, 256)), spacing.minimum);
+    }
+
+    #[test]
+    fn the_shortest_notes_the_curve_still_separates_are_kept_apart() {
+        // The floor must not swallow a value the curve still distinguishes, or
+        // two different note values would be spaced identically.
+        let spacing = Spacing::default();
+        assert!(spacing.ideal_width(Beats::new(1, 16)) > spacing.minimum);
     }
 }
