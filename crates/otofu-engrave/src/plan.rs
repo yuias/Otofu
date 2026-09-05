@@ -7,15 +7,18 @@
 //! what makes justification possible: the same measure is measured once and
 //! drawn at whatever width the system ends up giving it.
 
+use std::collections::BTreeMap;
+
 use otofu_drawlist::{PageSize, Point, TextAlign};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Rest, Score, StemDirection,
-    TimeSignature, TimeSymbol,
+    Barline, Beats, Chord, Clef, Event, Measure, NoteValue, Pitch, Rest, Score, StemDirection,
+    TimeSignature, TimeSymbol, Voice,
 };
 
+use crate::beam;
 use crate::key;
 use crate::layout::{
-    GlyphMark, Layout, LineMark, Mark, MarkRole, MeasureLayout, PageLayout, StaffLayout,
+    GlyphMark, Layout, LineMark, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout,
     SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, key_accidental, time_digit_glyph};
@@ -51,8 +54,11 @@ pub struct EngraveOptions {
     pub staff_space_mm: f32,
     pub margins: Margins,
     pub spacing: Spacing,
-    /// Vertical gap between two staves of the same system.
+    /// Vertical gap between two staves of the same part, such as the two
+    /// halves of a piano's grand staff.
     pub staff_gap: f32,
+    /// Vertical gap between two parts of the same system.
+    pub part_gap: f32,
     /// Vertical gap between two systems.
     pub system_gap: f32,
     /// Height of the title text, in staff spaces.
@@ -70,7 +76,8 @@ impl Default for EngraveOptions {
             staff_space_mm: 1.75,
             margins: Margins::default(),
             spacing: Spacing::default(),
-            staff_gap: 8.0,
+            staff_gap: 6.5,
+            part_gap: 10.0,
             system_gap: 10.0,
             title_size: 4.0,
             // A short final system stretched across the page reads as a
@@ -94,6 +101,14 @@ const DOT_GAP: f32 = 0.3;
 const ACCIDENTAL_GAP: f32 = 0.16;
 /// Stem length for a note near the staff, measured from the notehead anchor.
 const STEM_LENGTH: f32 = 3.5;
+/// Length of the beam stub a lone short note inside a group receives.
+const HOOK_LENGTH: f32 = 1.0;
+/// Space between a brace and the staves it encloses.
+const BRACE_GAP: f32 = 0.4;
+/// Horizontal clearance between a tie and the noteheads it joins.
+const TIE_GAP: f32 = 0.2;
+/// How far a tie stub reaches when its partner is on another system.
+const TIE_STUB: f32 = 1.5;
 
 /// The attributes in force for one staff at one measure, and whether each of
 /// them has to be printed there.
@@ -161,7 +176,7 @@ pub fn engrave(score: &Score, font: &otofu_font::SmuflFont, options: &EngraveOpt
     let width = (right - left).max(1.0);
 
     let breaks = break_systems(&plans, options, width);
-    let system_height = staff_height(staves.len(), options);
+    let system_height = staff_height(&staves, options);
 
     let mut layout = Layout::default();
     let mut page = new_page(options);
@@ -223,9 +238,37 @@ fn staff_keys(score: &Score) -> Vec<StaffKey> {
     keys
 }
 
-fn staff_height(staff_count: usize, options: &EngraveOptions) -> f32 {
-    let lines = (STAFF_LINES - 1) as f32;
-    staff_count as f32 * lines + (staff_count.saturating_sub(1)) as f32 * options.staff_gap
+/// Height of one staff, from its top line to its bottom line.
+const STAFF_SPAN: f32 = (STAFF_LINES - 1) as f32;
+
+/// Where each staff's top line sits, measured from the top of the system.
+///
+/// Staves of one part sit closer together than staves of different parts, which
+/// is what makes a piano's two halves read as one instrument.
+fn staff_offsets(staves: &[StaffKey], options: &EngraveOptions) -> Vec<f32> {
+    let mut offsets = Vec::with_capacity(staves.len());
+    let mut y = 0.0;
+    for (index, key) in staves.iter().enumerate() {
+        if index > 0 {
+            let same_part = staves[index - 1].part == key.part;
+            y += STAFF_SPAN
+                + if same_part {
+                    options.staff_gap
+                } else {
+                    options.part_gap
+                };
+        }
+        offsets.push(y);
+    }
+    offsets
+}
+
+fn staff_height(staves: &[StaffKey], options: &EngraveOptions) -> f32 {
+    staff_offsets(staves, options)
+        .last()
+        .copied()
+        .unwrap_or(0.0)
+        + STAFF_SPAN
 }
 
 fn measure_of(score: &Score, key: StaffKey, index: usize) -> Option<&Measure> {
@@ -367,10 +410,15 @@ fn plan_measure(
             continue;
         };
         number = measure.number;
+        let voice_count = measure.voices.len();
         for voice in &measure.voices {
             let mut onset = Beats::from_integer(0);
             for event in &voice.events {
-                let (lead, body) = event_extent(metrics, event);
+                let fills_measure = match event {
+                    Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
+                    Event::Chord(_) => false,
+                };
+                let (lead, body) = event_extent(metrics, event, fills_measure);
                 merge_column(&mut columns, onset, lead, body);
                 onset += event.whole_notes();
             }
@@ -416,7 +464,7 @@ fn merge_column(columns: &mut Vec<Column>, onset: Beats, lead: f32, body: f32) {
 }
 
 /// How much room an event needs on each side of its column position.
-fn event_extent(metrics: &Metrics, event: &Event) -> (f32, f32) {
+fn event_extent(metrics: &Metrics, event: &Event, fills_measure: bool) -> (f32, f32) {
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord.duration.value.notehead_glyph());
@@ -424,7 +472,7 @@ fn event_extent(metrics: &Metrics, event: &Event) -> (f32, f32) {
             (lead, head + dots_width(metrics, chord.duration.dots))
         }
         Event::Rest(rest) => {
-            let glyph = rest_glyph(rest);
+            let glyph = rest_glyph(rest, fills_measure);
             (
                 0.0,
                 metrics.width(glyph) + dots_width(metrics, rest.duration.dots),
@@ -433,12 +481,21 @@ fn event_extent(metrics: &Metrics, event: &Event) -> (f32, f32) {
     }
 }
 
-fn rest_glyph(rest: &Rest) -> &'static str {
-    if rest.full_measure {
+/// The glyph a rest is drawn with.
+///
+/// A rest covering its whole measure is written as a whole rest whatever its
+/// nominal value, so measurement and emission both have to ask this.
+fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
+    if fills_measure {
         NoteValue::Whole.rest_glyph()
     } else {
         rest.duration.value.rest_glyph()
     }
+}
+
+/// Whether a rest stands for its entire measure.
+fn rest_fills_measure(rest: &Rest, voice: &Voice, voice_count: usize) -> bool {
+    rest.full_measure || (voice_count == 1 && voice.events.len() == 1)
 }
 
 fn dots_width(metrics: &Metrics, dots: u8) -> f32 {
@@ -634,7 +691,7 @@ fn emit_system(
     }
     let right = *edges.last().unwrap_or(&left);
 
-    let staff_span = (STAFF_LINES - 1) as f32;
+    let offsets = staff_offsets(staves, options);
     let mut system = SystemLayout {
         left,
         right,
@@ -643,7 +700,19 @@ fn emit_system(
     };
 
     for (staff_index, key) in staves.iter().enumerate() {
-        let staff_top = top + staff_index as f32 * (staff_span + options.staff_gap);
+        let staff_top = top + offsets[staff_index];
+        // A part's staves are joined into one column of barlines, so a staff
+        // that is not the last of its part carries its barlines down to the
+        // next one rather than stopping at its own bottom line.
+        let joins_next = staves
+            .get(staff_index + 1)
+            .is_some_and(|next| next.part == key.part);
+        let barline_bottom = if joins_next {
+            top + offsets[staff_index + 1]
+        } else {
+            staff_top + STAFF_SPAN
+        };
+
         let mut staff = StaffLayout {
             part: key.part,
             staff: key.staff,
@@ -662,44 +731,132 @@ fn emit_system(
             }));
         }
 
+        let context = StaffContext {
+            score,
+            key: *key,
+            attributes,
+            staff_index,
+            staff_top,
+            barline_bottom,
+            options,
+            stretch,
+        };
+        let mut ties = Vec::new();
         for (index, plan) in plans.iter().enumerate() {
             staff.measures.push(emit_measure(
-                score,
-                *key,
-                attributes,
-                staff_index,
-                plan,
+                &context,
                 metrics,
-                options,
-                staff_top,
+                plan,
                 edges[index],
                 edges[index + 1],
-                stretch,
                 index == 0,
+                &mut ties,
             ));
         }
+        emit_ties(&mut staff.marks, metrics, &ties, left, right);
 
         system.staves.push(staff);
     }
 
+    emit_system_furniture(&mut system, metrics, staves, &offsets, top);
     system
+}
+
+/// Draws what joins a system's staves together: the brace over each part's
+/// staves and the barline down the system's left edge.
+fn emit_system_furniture(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    staves: &[StaffKey],
+    offsets: &[f32],
+    top: f32,
+) {
+    if staves.len() < 2 {
+        return;
+    }
+    let bottom = top + offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
+    system.marks.push(Mark::Line(LineMark {
+        role: MarkRole::Barline,
+        from: Point::new(system.left + metrics.thin_barline * 0.5, top),
+        to: Point::new(system.left + metrics.thin_barline * 0.5, bottom),
+        thickness: metrics.thin_barline,
+    }));
+
+    // One brace per part that occupies more than a single staff.
+    let mut index = 0;
+    while index < staves.len() {
+        let part = staves[index].part;
+        let mut last = index;
+        while last + 1 < staves.len() && staves[last + 1].part == part {
+            last += 1;
+        }
+        if last > index {
+            emit_brace(
+                system,
+                metrics,
+                top + offsets[index],
+                top + offsets[last] + STAFF_SPAN,
+            );
+        }
+        index = last + 1;
+    }
+}
+
+/// Places a brace spanning `top` to `bottom`.
+///
+/// The glyph is drawn one staff high and scaled to the span, which is how SMuFL
+/// intends it to be used: a brace is a shape, not a fixed-size symbol.
+fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, top: f32, bottom: f32) {
+    const BRACE_DESIGN_HEIGHT: f32 = 4.0;
+    let Some(bbox) = metrics.font().bbox("brace") else {
+        return;
+    };
+    let scale = (bottom - top) / BRACE_DESIGN_HEIGHT;
+    let width = bbox.ne[0] * scale;
+    let x = system.left - BRACE_GAP - width;
+    system.marks.push(Mark::Glyph(GlyphMark {
+        role: MarkRole::Brace,
+        glyph: "brace",
+        // The glyph grows upwards from its origin, so it hangs from the bottom.
+        position: Point::new(x, bottom),
+        scale,
+    }));
+}
+
+/// What every measure of one staff shares.
+struct StaffContext<'a> {
+    score: &'a Score,
+    key: StaffKey,
+    attributes: &'a [Vec<StaffAttributes>],
+    staff_index: usize,
+    staff_top: f32,
+    /// Where this staff's barlines stop, which reaches the next staff when the
+    /// two belong to one part.
+    barline_bottom: f32,
+    options: &'a EngraveOptions,
+    stretch: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_measure(
-    score: &Score,
-    key: StaffKey,
-    attributes: &[Vec<StaffAttributes>],
-    staff_index: usize,
-    plan: &MeasurePlan,
+    context: &StaffContext,
     metrics: &Metrics,
-    options: &EngraveOptions,
-    staff_top: f32,
+    plan: &MeasurePlan,
     left: f32,
     right: f32,
-    stretch: f32,
     at_system_start: bool,
+    ties: &mut Vec<TieAnchor>,
 ) -> MeasureLayout {
+    let StaffContext {
+        score,
+        key,
+        staff_index,
+        staff_top,
+        options,
+        stretch,
+        ..
+    } = *context;
+
     let mut layout = MeasureLayout {
         number: plan.number,
         left,
@@ -708,7 +865,7 @@ fn emit_measure(
     };
 
     let score_index = plan.index;
-    let Some(attributes) = attributes[staff_index].get(score_index).copied() else {
+    let Some(attributes) = context.attributes[staff_index].get(score_index).copied() else {
         return layout;
     };
 
@@ -751,34 +908,61 @@ fn emit_measure(
     if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         for (voice_index, voice) in measure.voices.iter().enumerate() {
+            let mut positions = Vec::with_capacity(voice.events.len());
             let mut onset = Beats::from_integer(0);
             for event in &voice.events {
                 let column = plan.columns.iter().position(|column| column.onset == onset);
-                let event_x = match column {
+                positions.push(match column {
                     Some(index) => content_start + offsets[index],
                     None => content_start,
-                };
+                });
+                onset += event.whole_notes();
+            }
+
+            // Beams have to be resolved before any stem is drawn, because a
+            // beamed stem ends at the beam rather than at its own length.
+            let groups = beam::groups(voice, &attributes.time);
+            let beams = BeamContext {
+                voice,
+                positions: &positions,
+                clef: &attributes.clef,
+                staff_top,
+                voice_index,
+                voice_count,
+            };
+            let tips = plan_beams(metrics, &beams, &groups);
+
+            for (index, event) in voice.events.iter().enumerate() {
                 match event {
                     Event::Chord(chord) => emit_chord(
                         &mut layout,
                         metrics,
                         chord,
                         &attributes.clef,
-                        event_x,
+                        positions[index],
                         staff_top,
                         voice_stem(chord.stem, voice_index, voice_count),
+                        tips.get(&index).copied(),
+                        &mut TieCollector {
+                            voice: voice.number,
+                            anchors: ties,
+                        },
                     ),
                     Event::Rest(rest) => emit_rest(
                         &mut layout,
                         metrics,
                         rest,
-                        event_x,
+                        positions[index],
                         staff_top,
                         content_start,
                         right,
+                        rest_fills_measure(rest, voice, voice_count),
                     ),
                 }
-                onset += event.whole_notes();
+            }
+
+            for group in &groups {
+                emit_beams(&mut layout, metrics, &beams, group);
             }
         }
         emit_barline(
@@ -787,9 +971,17 @@ fn emit_measure(
             measure.right_barline,
             right,
             staff_top,
+            context.barline_bottom,
         );
     } else {
-        emit_barline(&mut layout, metrics, Barline::Regular, right, staff_top);
+        emit_barline(
+            &mut layout,
+            metrics,
+            Barline::Regular,
+            right,
+            staff_top,
+            context.barline_bottom,
+        );
     }
 
     layout
@@ -866,6 +1058,9 @@ fn emit_chord(
     x: f32,
     staff_top: f32,
     stem: StemDirection,
+    // Set when a beam has already fixed the far end of this chord's stem.
+    beam_tip: Option<BeamTip>,
+    ties: &mut TieCollector,
 ) {
     if chord.notes.is_empty() {
         return;
@@ -881,16 +1076,15 @@ fn emit_chord(
     let highest = *positions.iter().max().unwrap_or(&0);
     let lowest = *positions.iter().min().unwrap_or(&0);
 
-    let stem_up = match stem {
-        StemDirection::Up => true,
-        StemDirection::Down | StemDirection::None => false,
-        // Notes below the middle line lean upwards; a chord follows whichever
-        // of its outer notes is further from the middle.
-        StemDirection::Automatic => (MIDDLE_POSITION - lowest) > (highest - MIDDLE_POSITION),
+    let stem_up = match beam_tip {
+        // A beam settles the direction for its whole group, so a chord inside
+        // one cannot choose for itself.
+        Some(tip) => tip.stem_up,
+        None => chord_stem_up(stem, highest, lowest),
     };
 
     let mut ledgers: Vec<i32> = Vec::new();
-    for position in positions.iter().copied() {
+    for (index, position) in positions.iter().copied().enumerate() {
         let y = staff_top + staffpos::offset(position);
         layout.marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::Notehead,
@@ -898,6 +1092,19 @@ fn emit_chord(
             position: Point::new(x, y),
             scale: 1.0,
         }));
+        let note = &chord.notes[index];
+        if note.tie_start || note.tie_stop {
+            ties.anchors.push(TieAnchor {
+                voice: ties.voice,
+                pitch: note.pitch,
+                left: x,
+                right: x + head_width,
+                y,
+                stem_up,
+                starts: note.tie_start,
+                stops: note.tie_stop,
+            });
+        }
         for ledger in staffpos::ledger_positions(position) {
             if !ledgers.contains(&ledger) {
                 ledgers.push(ledger);
@@ -956,8 +1163,323 @@ fn emit_chord(
         return;
     }
     emit_stem(
-        layout, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up,
+        layout, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
     );
+}
+
+/// One end of a tie, remembered while the measures are laid out.
+///
+/// A tie routinely crosses a barline, so it cannot be drawn while the measure
+/// that starts it is being emitted; the endpoints are collected first and
+/// joined once the whole staff of a system is placed.
+///
+/// A start is matched to the next stop of the same pitch in the same voice, in
+/// the order the source lists them — which works because the voices of every
+/// measure are always walked in that same order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TieAnchor {
+    voice: u8,
+    pitch: Pitch,
+    /// Left and right edges of the notehead.
+    left: f32,
+    right: f32,
+    y: f32,
+    /// Ties curve away from the stem, so the stem direction chooses the side.
+    stem_up: bool,
+    starts: bool,
+    stops: bool,
+}
+
+/// Gathers tie endpoints from the chords of one voice.
+struct TieCollector<'a> {
+    voice: u8,
+    anchors: &'a mut Vec<TieAnchor>,
+}
+
+/// Joins the collected endpoints into curves.
+///
+/// A tie whose partner sits on another system is drawn as a stub reaching
+/// towards the system edge, which is what a reader needs to see the connection
+/// continue.
+fn emit_ties(
+    marks: &mut Vec<Mark>,
+    metrics: &Metrics,
+    anchors: &[TieAnchor],
+    left: f32,
+    right: f32,
+) {
+    let mut used = vec![false; anchors.len()];
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !anchor.starts {
+            continue;
+        }
+        let partner = anchors
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find(|(other, candidate)| {
+                !used[*other]
+                    && candidate.stops
+                    && candidate.voice == anchor.voice
+                    && candidate.pitch == anchor.pitch
+            });
+        let (from, to) = match partner {
+            Some((other, candidate)) => {
+                used[other] = true;
+                (
+                    Point::new(anchor.right + TIE_GAP, anchor.y),
+                    Point::new(candidate.left - TIE_GAP, candidate.y),
+                )
+            }
+            None => (
+                Point::new(anchor.right + TIE_GAP, anchor.y),
+                Point::new((anchor.right + TIE_STUB).min(right), anchor.y),
+            ),
+        };
+        push_tie(marks, metrics, from, to, anchor.stem_up);
+    }
+
+    // Whatever stopped without a start began on the previous system.
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !anchor.stops || used[index] {
+            continue;
+        }
+        let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
+        let to = Point::new(anchor.left - TIE_GAP, anchor.y);
+        push_tie(marks, metrics, from, to, anchor.stem_up);
+    }
+}
+
+/// Builds one tie as a filled crescent.
+///
+/// A tie is thickest in the middle and tapers to nothing at the ends, so it is
+/// two curves enclosing an area rather than a stroked line of constant width.
+fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, stem_up: bool) {
+    let span = to.x - from.x;
+    if span <= 0.0 {
+        return;
+    }
+    // Away from the stem, so the tie never runs into it.
+    let side = if stem_up { 1.0 } else { -1.0 };
+    let height = (0.35 + 0.06 * span).clamp(0.35, 1.1);
+    // A cubic reaches three quarters of its control offset at the midpoint.
+    let outer = side * height / 0.75;
+    let inner = side * (height - metrics.tie_thickness).max(0.0) / 0.75;
+
+    let c1 = from.x + span / 3.0;
+    let c2 = from.x + span * 2.0 / 3.0;
+    let mut path = otofu_drawlist::Path::new();
+    path.move_to(from.x, from.y);
+    path.cubic_to(c1, from.y + outer, c2, to.y + outer, to.x, to.y);
+    path.cubic_to(c2, to.y + inner, c1, from.y + inner, from.x, from.y);
+    path.close();
+    marks.push(Mark::Path(PathMark {
+        role: MarkRole::Tie,
+        path,
+        stroke: None,
+    }));
+}
+
+/// Where a beam has fixed the far end of one chord's stem.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BeamTip {
+    stem_up: bool,
+    y: f32,
+}
+
+/// The centre line of the stem attached at `anchor_x`.
+///
+/// The anchor marks the corner of the stem that touches the notehead, so the
+/// centre sits half a stem thickness inside it.
+fn stem_x(metrics: &Metrics, anchor_x: f32, x: f32, stem_up: bool) -> f32 {
+    if stem_up {
+        x + anchor_x - metrics.stem * 0.5
+    } else {
+        x + anchor_x + metrics.stem * 0.5
+    }
+}
+
+/// The parts of a voice's beam geometry that do not change from group to
+/// group.
+#[derive(Clone, Copy)]
+struct BeamContext<'a> {
+    voice: &'a Voice,
+    positions: &'a [f32],
+    clef: &'a Clef,
+    staff_top: f32,
+    voice_index: usize,
+    voice_count: usize,
+}
+
+/// The geometry shared by everything a beam group draws.
+struct BeamGeometry {
+    stem_up: bool,
+    line: beam::BeamLine,
+    stems: Vec<beam::Stem>,
+}
+
+/// Works out where a group's beams sit, and therefore where its stems end.
+fn beam_geometry(
+    metrics: &Metrics,
+    context: &BeamContext,
+    group: &beam::Group,
+) -> Option<BeamGeometry> {
+    let BeamContext {
+        voice,
+        positions,
+        clef,
+        staff_top,
+        voice_index,
+        voice_count,
+    } = *context;
+
+    let mut highest = i32::MIN;
+    let mut lowest = i32::MAX;
+    for index in &group.events {
+        let Some(Event::Chord(chord)) = voice.events.get(*index) else {
+            return None;
+        };
+        for note in &chord.notes {
+            let position = staffpos::position(clef, note.pitch);
+            highest = highest.max(position);
+            lowest = lowest.min(position);
+        }
+    }
+    if highest == i32::MIN {
+        return None;
+    }
+
+    // The whole group commits to one direction; mixing them inside a beam is
+    // not something notation allows.
+    let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
+    let stem_up = chord_stem_up(requested, highest, lowest);
+
+    let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
+    let mut stems = Vec::with_capacity(group.events.len());
+    for index in &group.events {
+        let Some(event @ Event::Chord(chord)) = voice.events.get(*index) else {
+            return None;
+        };
+        let glyph = chord.duration.value.notehead_glyph();
+        let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
+        // The beam has to clear the note furthest along the stem, so that is
+        // the one its distance is measured from.
+        let outer = chord
+            .notes
+            .iter()
+            .map(|note| staffpos::position(clef, note.pitch))
+            .fold(
+                if stem_up { i32::MIN } else { i32::MAX },
+                |acc, position| {
+                    if stem_up {
+                        acc.max(position)
+                    } else {
+                        acc.min(position)
+                    }
+                },
+            );
+        stems.push(beam::Stem {
+            x: stem_x(metrics, anchor_x, positions[*index], stem_up),
+            reference_y: staff_top + staffpos::offset(outer),
+            levels: beam::levels(event).max(1),
+        });
+    }
+
+    let line = beam::place(&stems, stem_up, STEM_LENGTH);
+    Some(BeamGeometry {
+        stem_up,
+        line,
+        stems,
+    })
+}
+
+/// Collects the stem ends every beamed chord in a voice must use.
+fn plan_beams(
+    metrics: &Metrics,
+    context: &BeamContext,
+    groups: &[beam::Group],
+) -> BTreeMap<usize, BeamTip> {
+    let mut tips = BTreeMap::new();
+    for group in groups {
+        let Some(geometry) = beam_geometry(metrics, context, group) else {
+            continue;
+        };
+        for (slot, index) in group.events.iter().enumerate() {
+            tips.insert(
+                *index,
+                BeamTip {
+                    stem_up: geometry.stem_up,
+                    y: geometry.line.y_at(geometry.stems[slot].x),
+                },
+            );
+        }
+    }
+    tips
+}
+
+/// Draws a group's beams as filled quadrilaterals.
+///
+/// Sloped beams are shapes rather than thick lines: a stroked line would put
+/// its ends perpendicular to the slope instead of vertical, and the joins with
+/// the stems would open up.
+fn emit_beams(
+    layout: &mut MeasureLayout,
+    metrics: &Metrics,
+    context: &BeamContext,
+    group: &beam::Group,
+) {
+    let Some(geometry) = beam_geometry(metrics, context, group) else {
+        return;
+    };
+
+    let thickness = metrics.beam;
+    let step = thickness + metrics.beam_gap;
+    // Deeper beams stack towards the noteheads, so the outermost one always
+    // stays flush with the stem ends.
+    let inward = if geometry.stem_up { 1.0 } else { -1.0 };
+    let half_stem = metrics.stem * 0.5;
+
+    for segment in beam::segments(&geometry.stems) {
+        let offset = inward * f32::from(segment.level) * step;
+        let (mut x_start, mut x_end) = (
+            geometry.stems[segment.start].x - half_stem,
+            geometry.stems[segment.end].x + half_stem,
+        );
+        if let Some(hook) = segment.hook {
+            match hook {
+                beam::Hook::Forward => x_end = x_start + HOOK_LENGTH,
+                beam::Hook::Backward => x_start = x_end - HOOK_LENGTH,
+            }
+        }
+
+        let near_start = geometry.line.y_at(x_start) + offset;
+        let near_end = geometry.line.y_at(x_end) + offset;
+        let far = inward * thickness;
+
+        let mut path = otofu_drawlist::Path::new();
+        path.move_to(x_start, near_start);
+        path.line_to(x_end, near_end);
+        path.line_to(x_end, near_end + far);
+        path.line_to(x_start, near_start + far);
+        path.close();
+        layout.marks.push(Mark::Path(PathMark {
+            role: MarkRole::Beam,
+            path,
+            stroke: None,
+        }));
+    }
+}
+
+/// Which way a chord's stem points when nothing else has decided.
+///
+/// A chord follows whichever of its outer notes stands further from the middle
+/// line, so the stem grows away from the crowded side.
+fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
+    match stem {
+        StemDirection::Up => true,
+        StemDirection::Down | StemDirection::None => false,
+        StemDirection::Automatic => (MIDDLE_POSITION - lowest) > (highest - MIDDLE_POSITION),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -971,23 +1493,20 @@ fn emit_stem(
     highest: i32,
     lowest: i32,
     stem_up: bool,
+    beam_tip: Option<BeamTip>,
 ) {
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
     let Some((anchor_x, anchor_y)) = metrics.anchor(notehead, anchor) else {
         return;
     };
 
-    // The anchor marks the corner of the stem that touches the notehead, so the
-    // stem's centre line is half a stem thickness inside it.
-    let stem_x = if stem_up {
-        x + anchor_x - metrics.stem * 0.5
-    } else {
-        x + anchor_x + metrics.stem * 0.5
-    };
+    let stem_x = stem_x(metrics, anchor_x, x, stem_up);
     let middle_y = staff_top + staffpos::offset(MIDDLE_POSITION);
 
     let (root_y, tip_y) = if stem_up {
         let root = staff_top + staffpos::offset(lowest) + anchor_y;
+        // A stem that stops short of the middle line looks clipped, so a note
+        // below the staff keeps growing until it reaches it.
         let tip = (staff_top + staffpos::offset(highest) - STEM_LENGTH).min(middle_y);
         (root, tip)
     } else {
@@ -995,6 +1514,7 @@ fn emit_stem(
         let tip = (staff_top + staffpos::offset(lowest) + STEM_LENGTH).max(middle_y);
         (root, tip)
     };
+    let tip_y = beam_tip.map_or(tip_y, |tip| tip.y);
 
     layout.marks.push(Mark::Line(LineMark {
         role: MarkRole::Stem,
@@ -1003,7 +1523,10 @@ fn emit_stem(
         thickness: metrics.stem,
     }));
 
-    // Flags are only correct while nothing is beamed; beaming replaces them.
+    // A beam replaces the flag it would otherwise have carried.
+    if beam_tip.is_some() {
+        return;
+    }
     let Some(flag) = flag_glyph(chord.duration.value, stem_up) else {
         return;
     };
@@ -1027,8 +1550,9 @@ fn emit_rest(
     staff_top: f32,
     content_start: f32,
     right: f32,
+    fills_measure: bool,
 ) {
-    let glyph = rest_glyph(rest);
+    let glyph = rest_glyph(rest, fills_measure);
     // A whole rest hangs below the second line from the top; every other rest
     // is centred on the middle line.
     let y = if glyph == NoteValue::Whole.rest_glyph() {
@@ -1036,7 +1560,7 @@ fn emit_rest(
     } else {
         staff_top + staffpos::offset(MIDDLE_POSITION)
     };
-    let position_x = if rest.full_measure {
+    let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.
         0.5 * (content_start + right - metrics.width(glyph))
@@ -1069,8 +1593,8 @@ fn emit_barline(
     barline: Barline,
     x: f32,
     staff_top: f32,
+    bottom: f32,
 ) {
-    let bottom = staff_top + (STAFF_LINES - 1) as f32;
     let mut push = |x: f32, thickness: f32| {
         layout.marks.push(Mark::Line(LineMark {
             role: MarkRole::Barline,

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use otofu_drawlist::PageSize;
-use otofu_engrave::layout::Mark;
+use otofu_engrave::layout::{Mark, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
@@ -131,6 +131,84 @@ fn mixed_score() -> Score {
     }
 }
 
+/// Beam grouping and geometry: a compound metre, a run of sixteenths and a
+/// lone sixteenth that can only be given a hook.
+fn beamed_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(6, 8));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::E, Step::G] {
+        voice.events.push(note(step, 4, NoteValue::Eighth));
+    }
+    voice.events.push(note(Step::B, 5, NoteValue::Sixteenth));
+    voice.events.push(note(Step::A, 5, NoteValue::Sixteenth));
+    voice.events.push(note(Step::G, 5, NoteValue::Eighth));
+    voice.events.push(note(Step::F, 5, NoteValue::Sixteenth));
+    voice.events.push(note(Step::E, 5, NoteValue::Eighth));
+    voice.events.push(note(Step::D, 5, NoteValue::Sixteenth));
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
+/// A grand staff: two staves of one part, joined by a brace and by barlines,
+/// with a tie carrying a note across the barline.
+fn grand_staff_score() -> Score {
+    let mut upper_first = Measure::new(1);
+    upper_first.attributes.clef = Some(Clef::TREBLE);
+    upper_first.attributes.key = Some(Key::C_MAJOR);
+    upper_first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::A, 4, NoteValue::Half));
+    let mut tied = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
+    tied.notes[0].tie_start = true;
+    voice.events.push(Event::Chord(tied));
+    upper_first.voices.push(voice);
+
+    let mut upper_second = Measure::new(2);
+    upper_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut resolved = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
+    resolved.notes[0].tie_stop = true;
+    voice.events.push(Event::Chord(resolved));
+    voice.events.push(note(Step::F, 4, NoteValue::Half));
+    upper_second.voices.push(voice);
+
+    let mut lower_first = Measure::new(1);
+    lower_first.attributes.clef = Some(Clef::BASS);
+    let mut voice = Voice::new(5);
+    voice.events.push(note(Step::C, 3, NoteValue::Whole));
+    lower_first.voices.push(voice);
+
+    let mut lower_second = Measure::new(2);
+    lower_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(5);
+    voice.events.push(note(Step::G, 2, NoteValue::Whole));
+    lower_second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            id: "P1".into(),
+            name: Some("Piano".into()),
+            abbreviation: None,
+            staves: vec![
+                Staff {
+                    measures: vec![upper_first, upper_second],
+                },
+                Staff {
+                    measures: vec![lower_first, lower_second],
+                },
+            ],
+        }],
+    }
+}
+
 /// Renders the layout as stable text, one mark per line.
 fn dump(layout: &Layout) -> String {
     let mut out = String::new();
@@ -149,6 +227,9 @@ fn dump(layout: &Layout) -> String {
                 "  system {system_index} left={:.3} right={:.3}",
                 system.left, system.right
             );
+            for mark in &system.marks {
+                let _ = writeln!(out, "    {}", format_mark(mark));
+            }
             for staff in &system.staves {
                 let _ = writeln!(
                     out,
@@ -183,6 +264,34 @@ fn format_mark(mark: &Mark) -> String {
         Mark::Line(line) => format!(
             "line {:?} x1={:.3} y1={:.3} x2={:.3} y2={:.3} w={:.3}",
             line.role, line.from.x, line.from.y, line.to.x, line.to.y, line.thickness
+        ),
+        Mark::Path(shape) => format!(
+            "path {:?} {} {}",
+            shape.role,
+            shape
+                .stroke
+                .map_or_else(|| "fill".to_owned(), |width| format!("stroke={width:.3}")),
+            shape
+                .path
+                .commands
+                .iter()
+                .map(|command| match command {
+                    PathCommand::MoveTo(p) => format!("M{:.3},{:.3}", p.x, p.y),
+                    PathCommand::LineTo(p) => format!("L{:.3},{:.3}", p.x, p.y),
+                    PathCommand::QuadTo { control, to } =>
+                        format!("Q{:.3},{:.3} {:.3},{:.3}", control.x, control.y, to.x, to.y),
+                    PathCommand::CubicTo {
+                        control1,
+                        control2,
+                        to,
+                    } => format!(
+                        "C{:.3},{:.3} {:.3},{:.3} {:.3},{:.3}",
+                        control1.x, control1.y, control2.x, control2.y, to.x, to.y
+                    ),
+                    PathCommand::Close => "Z".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         Mark::Text(text) => format!(
             "text {:?} {:?} x={:.3} y={:.3} size={:.3} align={:?}",
@@ -236,6 +345,18 @@ fn a_scale_engraves_as_expected() {
 fn accidentals_dots_and_rests_engrave_as_expected() {
     let font = font_or_skip!();
     check("mixed", &mixed_score(), &font);
+}
+
+#[test]
+fn beams_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("beams", &beamed_score(), &font);
+}
+
+#[test]
+fn a_grand_staff_engraves_as_expected() {
+    let font = font_or_skip!();
+    check("grand_staff", &grand_staff_score(), &font);
 }
 
 #[test]

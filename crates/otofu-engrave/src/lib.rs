@@ -22,14 +22,19 @@
 //! # What is engraved so far
 //!
 //! Staves, clefs, key and time signatures, noteheads, accidentals,
-//! augmentation dots, ledger lines, stems, flags, rests and barlines, laid out
-//! with logarithmic horizontal spacing, justified systems and automatic line
-//! and page breaks.
+//! augmentation dots, ledger lines, stems, flags, beams, ties, rests and
+//! barlines, laid out with logarithmic horizontal spacing, justified systems
+//! and automatic line and page breaks. A part spanning several staves is
+//! braced, and its barlines run between them.
 //!
-//! Not yet: beams (so consecutive short notes each keep their own flag), ties
-//! and slurs, tuplet brackets, chord seconds offset across the stem, key
-//! signature cancellation, and lyrics.
+//! Beaming follows the source when it states one and is reconstructed from the
+//! metre otherwise, which is what most files need.
+//!
+//! Not yet: slurs, tuplet brackets, chord seconds offset across the stem, key
+//! signature cancellation, part names beside the first system, consolidating
+//! consecutive rests, and lyrics.
 
+pub mod beam;
 pub mod key;
 pub mod layout;
 pub mod metrics;
@@ -38,7 +43,9 @@ pub mod plan;
 pub mod spacing;
 pub mod staffpos;
 
-pub use layout::{Layout, Mark, MarkRole, MeasureLayout, PageLayout, StaffLayout, SystemLayout};
+pub use layout::{
+    Layout, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout, SystemLayout,
+};
 pub use paint::to_drawlist;
 pub use plan::{EngraveOptions, Margins, engrave};
 pub use spacing::Spacing;

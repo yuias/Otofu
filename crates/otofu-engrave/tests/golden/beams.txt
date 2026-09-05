@@ -1,0 +1,40 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=8.571 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=8.571 right=111.429
+        glyph Clef gClef x=9.171 y=14.429 scale=1.000
+        glyph TimeSignature timeSig6 x=12.859 y=12.429 scale=1.000
+        glyph TimeSignature timeSig8 x=12.855 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=15.599 y=16.429 scale=1.000
+        line LedgerLine x1=15.199 y1=16.429 x2=17.179 y2=16.429 w=0.160
+        line Stem x1=16.719 y1=16.261 x2=16.719 y2=11.429 w=0.120
+        glyph Notehead noteheadBlack x=28.588 y=15.429 scale=1.000
+        line Stem x1=29.708 y1=15.261 x2=29.708 y2=11.179 w=0.120
+        glyph Notehead noteheadBlack x=41.576 y=14.429 scale=1.000
+        line Stem x1=42.696 y1=14.261 x2=42.696 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=54.564 y=9.929 scale=1.000
+        line LedgerLine x1=54.164 y1=10.429 x2=56.144 y2=10.429 w=0.160
+        line Stem x1=54.624 y1=10.097 x2=54.624 y2=14.929 w=0.120
+        glyph Notehead noteheadBlack x=61.986 y=10.429 scale=1.000
+        line LedgerLine x1=61.586 y1=10.429 x2=63.566 y2=10.429 w=0.160
+        line Stem x1=62.046 y1=10.597 x2=62.046 y2=15.034 w=0.120
+        glyph Notehead noteheadBlack x=69.408 y=10.929 scale=1.000
+        line Stem x1=69.468 y1=11.097 x2=69.468 y2=15.139 w=0.120
+        glyph Notehead noteheadBlack x=82.396 y=11.429 scale=1.000
+        line Stem x1=82.456 y1=11.597 x2=82.456 y2=15.323 w=0.120
+        glyph Notehead noteheadBlack x=89.818 y=11.929 scale=1.000
+        line Stem x1=89.878 y1=12.097 x2=89.878 y2=15.429 w=0.120
+        glyph Notehead noteheadBlack x=102.807 y=12.429 scale=1.000
+        line Stem x1=102.867 y1=12.597 x2=102.867 y2=15.929 w=0.120
+        glyph Flag flag16thDown x=102.807 y=16.057 scale=1.000
+        path Beam fill M16.659,11.430 L42.756,10.927 L42.756,11.427 L16.659,11.930 Z
+        path Beam fill M54.564,14.928 L89.938,15.429 L89.938,14.929 L54.564,14.428 Z
+        path Beam fill M54.564,14.178 L62.106,14.285 L62.106,13.785 L54.564,13.678 Z
+        path Beam fill M81.516,14.560 L82.516,14.574 L82.516,14.074 L81.516,14.060 Z
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

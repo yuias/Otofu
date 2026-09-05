@@ -9,7 +9,9 @@
 //! All coordinates are in staff spaces measured from the top-left of the page,
 //! `y` growing downwards, matching the drawing layer.
 
-use otofu_drawlist::{PageSize, Point, TextAlign};
+use otofu_drawlist::{PageSize, Path, Point, TextAlign};
+
+pub use otofu_drawlist::PathCommand;
 
 /// What a mark represents, kept so that later passes can reason about the
 /// page without re-deriving it: hit-testing in an editor, selective redraw,
@@ -25,9 +27,12 @@ pub enum MarkRole {
     AugmentationDot,
     Stem,
     Flag,
+    Beam,
     LedgerLine,
     Rest,
     Barline,
+    Brace,
+    Tie,
     Heading,
 }
 
@@ -60,10 +65,20 @@ pub struct TextMark {
     pub align: TextAlign,
 }
 
+/// A filled or stroked shape, used where a straight line will not do.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathMark {
+    pub role: MarkRole,
+    pub path: Path,
+    /// Width to stroke the outline with; filled instead when absent.
+    pub stroke: Option<f32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     Glyph(GlyphMark),
     Line(LineMark),
+    Path(PathMark),
     Text(TextMark),
 }
 

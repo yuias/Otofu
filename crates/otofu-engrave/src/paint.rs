@@ -5,7 +5,7 @@
 //! list of drawing operations.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontKind, FontSpec, Glyph, Line, LineCap, Page, Text,
+    DrawItem, DrawList, FontId, FontKind, FontSpec, Glyph, Line, LineCap, Page, Paint, Text,
 };
 use otofu_font::SmuflFont;
 
@@ -60,6 +60,16 @@ fn paint_page(page: &PageLayout, font: &SmuflFont, music: FontId, text: FontId) 
                 thickness: line.thickness,
                 cap: LineCap::Butt,
             })),
+            Mark::Path(shape) => output.push(DrawItem::Path {
+                path: shape.path.clone(),
+                paint: match shape.stroke {
+                    Some(width) => Paint::Stroke {
+                        width,
+                        cap: LineCap::Butt,
+                    },
+                    None => Paint::Fill,
+                },
+            }),
             Mark::Text(run) => output.push(DrawItem::Text(Text {
                 font: text,
                 content: run.content.clone(),
