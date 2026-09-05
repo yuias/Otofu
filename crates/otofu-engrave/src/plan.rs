@@ -2443,9 +2443,35 @@ fn place_directions(
             }
         }
         emit_hairpins(marks, metrics, staff_anchors, under, over, left, right);
-        let pedal_row = under + side_extent(metrics, staff_anchors, true, false) + PEDAL_ROW;
-        emit_pedals(marks, metrics, staff_anchors, pedal_row, right);
+        for below in [true, false] {
+            let row = if below { under } else { over };
+            let offset = pedal_offset(metrics, staff_anchors, below);
+            let baseline = if below { row + offset } else { row - offset };
+            emit_pedals(marks, metrics, staff_anchors, below, baseline, right);
+        }
     }
+}
+
+/// How far clear of the row the pedal marks sit, away from the staff.
+///
+/// A row of their own once anything else is written on that row, and the row
+/// itself when nothing is: a pedal line hanging two spaces under an empty row
+/// reads as belonging to nothing.
+fn pedal_offset(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> f32 {
+    let occupied = anchors
+        .iter()
+        .any(|anchor| anchor.below == below && !is_pedal(&anchor.kind));
+    if !occupied {
+        return 0.0;
+    }
+    row_extent(metrics, anchors, below, !below) + PEDAL_ROW
+}
+
+fn is_pedal(kind: &DirectionKind) -> bool {
+    matches!(
+        kind,
+        DirectionKind::PedalDown { .. } | DirectionKind::PedalUp | DirectionKind::PedalChange
+    )
 }
 
 /// Draws the pedal marks of one staff along a row of their own.
@@ -2459,6 +2485,7 @@ fn emit_pedals(
     marks: &mut Vec<Mark>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
+    below: bool,
     baseline: f32,
     right: f32,
 ) {
@@ -2471,7 +2498,7 @@ fn emit_pedals(
                 notches.clear();
             }
         };
-    for anchor in anchors {
+    for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
         match anchor.kind {
             DirectionKind::PedalDown { line } => {
                 close(marks, &mut open, anchor.x, &mut notches);
@@ -2531,25 +2558,31 @@ fn push_pedal(
         Point::new(to, baseline),
     );
 
-    // The line is broken by a notch wherever the pedal is retaken.
+    // The line is broken by a notch wherever the pedal is retaken. A notch is
+    // held inside the bracket rather than dropped when it lands on an end or
+    // hard against the one before it: a retake the reader cannot see is worse
+    // than one drawn a little out of place.
     let mut cursor = from;
     for notch in notches {
+        let notch = notch.clamp(from + PEDAL_NOTCH_HALF, to - PEDAL_NOTCH_HALF);
         let (left, right) = (notch - PEDAL_NOTCH_HALF, notch + PEDAL_NOTCH_HALF);
-        if left <= cursor || right >= to {
+        if left < cursor {
             continue;
         }
         push(Point::new(cursor, baseline), Point::new(left, baseline));
         push(
             Point::new(left, baseline),
-            Point::new(*notch, baseline - PEDAL_NOTCH),
+            Point::new(notch, baseline - PEDAL_NOTCH),
         );
         push(
-            Point::new(*notch, baseline - PEDAL_NOTCH),
+            Point::new(notch, baseline - PEDAL_NOTCH),
             Point::new(right, baseline),
         );
         cursor = right;
     }
-    push(Point::new(cursor, baseline), Point::new(to, baseline));
+    if cursor < to {
+        push(Point::new(cursor, baseline), Point::new(to, baseline));
+    }
 }
 
 /// Joins the collected hairpin ends into wedges.
@@ -2707,9 +2740,30 @@ fn staff_ink(staff: &StaffLayout, metrics: &Metrics, staff_top: f32) -> (f32, f3
     (highest, lowest)
 }
 
-/// How far the marks on one side of a staff reach from their shared baseline,
-/// either upwards or downwards.
+/// How far one side of a staff is written on, the pedal row included.
+///
+/// Measured from the baseline the dynamics share, either upwards or downwards.
 fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, rising: bool) -> f32 {
+    let row = row_extent(metrics, anchors, below, rising);
+    let pedals = anchors
+        .iter()
+        .any(|anchor| anchor.below == below && is_pedal(&anchor.kind));
+    if !pedals {
+        return row;
+    }
+    // The room a pedal row of its own takes has to be asked for here, or the
+    // staff beyond would sit on top of it. Its hooks rise from its line, so
+    // below a staff it reaches no further than the line does.
+    let away = pedal_offset(metrics, anchors, below);
+    match (below, rising) {
+        (true, false) => row.max(away),
+        (false, true) => row.max(away + PEDAL_HOOK),
+        _ => row,
+    }
+}
+
+/// The same, counting only what is written on the row itself.
+fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, rising: bool) -> f32 {
     anchors
         .iter()
         .filter(|anchor| anchor.below == below)
@@ -2735,12 +2789,12 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
                     HAIRPIN_SPREAD * 0.5 + centre
                 }]
             }
-            // Pedal marks are not on this row at all, but the room their own
-            // row takes has to be asked for here, or the staff below would sit
-            // on top of them.
+            // Where a pedal shares this row its line is the baseline itself,
+            // with the hooks rising from it. Where it has a row of its own,
+            // that room is counted by the caller instead.
             DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
-            | DirectionKind::PedalChange => vec![if rising { 0.0 } else { PEDAL_ROW }],
+            | DirectionKind::PedalChange => vec![if rising { PEDAL_HOOK } else { 0.0 }],
         })
         .fold(0.0f32, f32::max)
 }
