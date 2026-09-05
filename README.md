@@ -29,6 +29,22 @@ The dependency arrow only ever points from the front end towards the model: the
 engraver knows nothing about output formats, and a backend knows nothing about
 music.
 
+## Page layout
+
+How a score meets the paper is one value, `EngraveOptions`, grouped the way a
+reader would change it: the paper and its margins, how large one staff space is
+drawn, and how the staves and systems stack. The vertical gaps are a hierarchy
+— two staves of one instrument sit closer than two instruments, which sit
+closer than two systems — and the page is filled by spreading whatever height
+is left over between the systems, up to a ceiling.
+
+The command line exposes the few of these a one-off render wants; anything not
+given follows the built-in style.
+
+```sh
+cargo run -p otofu-cli -- render score.musicxml -o score.pdf     --paper a4 --staff-size 1.75 --margin 20 --systems-per-page 5
+```
+
 ## Units
 
 Everything is laid out in **staff spaces** — the distance between two adjacent
