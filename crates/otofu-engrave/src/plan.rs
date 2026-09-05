@@ -21,9 +21,10 @@ use crate::layout::{
     GlyphMark, Layout, LineMark, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout,
     SystemLayout, TextMark,
 };
-use crate::metrics::{Metrics, flag_glyph, key_accidental, time_digit_glyph};
+use crate::metrics::{Metrics, flag_glyph, key_accidental, time_digit_glyph, tuplet_digit_glyph};
 use crate::spacing::Spacing;
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
+use crate::tuplet;
 
 /// Page margins, in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,6 +117,12 @@ const BRACE_GAP: f32 = 0.4;
 const TIE_GAP: f32 = 0.2;
 /// How far a tie stub reaches when its partner is on another system.
 const TIE_STUB: f32 = 1.5;
+/// Clearance between a tuplet's bracket and the notes it covers.
+const TUPLET_GAP: f32 = 1.0;
+/// Length of the hook turned down at each end of a tuplet bracket.
+const TUPLET_HOOK: f32 = 0.75;
+/// Space left either side of a tuplet's number, where the bracket breaks.
+const TUPLET_NUMBER_GAP: f32 = 0.4;
 
 /// The attributes in force for one staff at one measure, and whether each of
 /// them has to be printed there.
@@ -1103,6 +1110,10 @@ fn emit_measure(
             for group in &groups {
                 emit_beams(&mut layout, metrics, &beams, group);
             }
+
+            for group in tuplet::groups(voice) {
+                emit_tuplet(&mut layout, metrics, &beams, &group, &tips, &groups);
+            }
         }
         emit_barline(
             &mut layout,
@@ -1634,6 +1645,150 @@ fn emit_beams(
             stroke: None,
         }));
     }
+}
+
+/// Draws a tuplet's number, and the bracket enclosing it when one is needed.
+///
+/// A tuplet whose notes are all under one beam needs no bracket: the beam
+/// already shows how far the group reaches, and a bracket over it is clutter.
+fn emit_tuplet(
+    layout: &mut MeasureLayout,
+    metrics: &Metrics,
+    context: &BeamContext,
+    group: &tuplet::Group,
+    tips: &BTreeMap<usize, BeamTip>,
+    beams: &[beam::Group],
+) {
+    let Some((stem_up, extreme)) = tuplet_side(context, group, tips) else {
+        return;
+    };
+    let Some(&first) = group.events.first() else {
+        return;
+    };
+    let Some(&last) = group.events.last() else {
+        return;
+    };
+
+    let outward = if stem_up { -1.0 } else { 1.0 };
+    let y = extreme + outward * TUPLET_GAP;
+    let left = context.positions[first];
+    let right = context.positions[last] + metrics.width("noteheadBlack");
+
+    let digits = digits(group.ratio.actual.min(99) as u8);
+    let number_width: f32 = digits
+        .iter()
+        .map(|digit| metrics.width(tuplet_digit_glyph(*digit)))
+        .sum();
+    let centre = 0.5 * (left + right);
+    let mut digit_x = centre - number_width * 0.5;
+    for digit in &digits {
+        let glyph = tuplet_digit_glyph(*digit);
+        layout.marks.push(Mark::Glyph(GlyphMark {
+            role: MarkRole::Tuplet,
+            glyph,
+            // The digits are drawn upwards from their origin, so centring them
+            // on the bracket means dropping the origin by half their height.
+            position: Point::new(digit_x, y + TUPLET_DIGIT_HEIGHT * 0.5),
+            scale: 1.0,
+        }));
+        digit_x += metrics.width(glyph);
+    }
+
+    let fully_beamed = beams
+        .iter()
+        .any(|beam| group.events.iter().all(|event| beam.events.contains(event)));
+    if fully_beamed {
+        return;
+    }
+
+    let hook = -outward * TUPLET_HOOK;
+    let mut line = |from: Point, to: Point| {
+        layout.marks.push(Mark::Line(LineMark {
+            role: MarkRole::Tuplet,
+            from,
+            to,
+            thickness: metrics.tuplet_bracket,
+        }));
+    };
+    line(Point::new(left, y + hook), Point::new(left, y));
+    line(
+        Point::new(left, y),
+        Point::new(centre - number_width * 0.5 - TUPLET_NUMBER_GAP, y),
+    );
+    line(
+        Point::new(centre + number_width * 0.5 + TUPLET_NUMBER_GAP, y),
+        Point::new(right, y),
+    );
+    line(Point::new(right, y), Point::new(right, y + hook));
+}
+
+/// Height of a SMuFL tuplet digit above its origin.
+const TUPLET_DIGIT_HEIGHT: f32 = 1.5;
+
+/// Which side of the notes a tuplet's bracket goes, and how far out the notes
+/// already reach on that side.
+fn tuplet_side(
+    context: &BeamContext,
+    group: &tuplet::Group,
+    tips: &BTreeMap<usize, BeamTip>,
+) -> Option<(bool, f32)> {
+    let mut up_votes = 0i32;
+    for index in &group.events {
+        if let Some(Event::Chord(chord)) = context.voice.events.get(*index) {
+            let up = match tips.get(index) {
+                Some(tip) => tip.stem_up,
+                None => {
+                    let (highest, lowest) = chord_range(chord, context.clef);
+                    chord_stem_up(
+                        voice_stem(chord.stem, context.voice_index, context.voice_count),
+                        highest,
+                        lowest,
+                    )
+                }
+            };
+            up_votes += if up { 1 } else { -1 };
+        }
+    }
+    // The bracket sits on the stem side, and a group whose stems disagree
+    // follows the majority.
+    let stem_up = up_votes >= 0;
+
+    let mut extreme: Option<f32> = None;
+    for index in &group.events {
+        let reach = match context.voice.events.get(*index)? {
+            Event::Chord(chord) => {
+                let (highest, lowest) = chord_range(chord, context.clef);
+                let head =
+                    context.staff_top + staffpos::offset(if stem_up { highest } else { lowest });
+                match tips.get(index) {
+                    Some(tip) => tip.y,
+                    None if chord.duration.value.has_stem() => {
+                        head + if stem_up { -STEM_LENGTH } else { STEM_LENGTH }
+                    }
+                    None => head,
+                }
+            }
+            Event::Rest(_) => context.staff_top + staffpos::offset(MIDDLE_POSITION),
+        };
+        extreme = Some(match extreme {
+            None => reach,
+            Some(current) if stem_up => current.min(reach),
+            Some(current) => current.max(reach),
+        });
+    }
+    Some((stem_up, extreme?))
+}
+
+/// The outer staff positions of a chord.
+fn chord_range(chord: &Chord, clef: &Clef) -> (i32, i32) {
+    let mut highest = i32::MIN;
+    let mut lowest = i32::MAX;
+    for note in &chord.notes {
+        let position = staffpos::position(clef, note.pitch);
+        highest = highest.max(position);
+        lowest = lowest.min(position);
+    }
+    (highest, lowest)
 }
 
 /// Which way a chord's stem points when nothing else has decided.

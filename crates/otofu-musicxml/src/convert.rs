@@ -222,10 +222,13 @@ impl<'a> PartReader<'a> {
         }
 
         let duration = self.read_duration(element, ticks)?;
+        let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
                 duration,
                 full_measure: rest.attribute("measure") == Some("yes"),
+                tuplet_start,
+                tuplet_stop,
             }),
             // A note that is neither a rest nor pitched is unpitched
             // percussion, which the model does not describe yet.
@@ -235,6 +238,8 @@ impl<'a> PartReader<'a> {
                     notes: vec![note],
                     stem: read_stem(element),
                     beams: read_beams(element),
+                    tuplet_start,
+                    tuplet_stop,
                 }),
                 None => return Ok(()),
             },
@@ -506,6 +511,26 @@ fn read_stem(element: &Element) -> StemDirection {
 /// [`BeamAction::Continue`] so that position `n` in the vector is still beam
 /// level `n + 1`. A note that spells no beam at all yields an empty vector,
 /// which is the common case and leaves the grouping to the engraver.
+/// Where a tuplet opens and closes, from the `<notations>` of one note.
+///
+/// The ratio itself comes from `<time-modification>`; these marks say which
+/// notes the bracket spans, which cannot be recovered from the ratio alone
+/// because two tuplets of the same ratio may stand next to each other.
+fn read_tuplet_boundaries(element: &Element) -> (bool, bool) {
+    let mut starts = false;
+    let mut stops = false;
+    for notations in element.children("notations") {
+        for tuplet in notations.children("tuplet") {
+            match tuplet.attribute("type") {
+                Some("start") => starts = true,
+                Some("stop") => stops = true,
+                _ => {}
+            }
+        }
+    }
+    (starts, stops)
+}
+
 fn read_beams(element: &Element) -> Vec<BeamAction> {
     // MusicXML limits `number` to the eight beam levels; the bound also keeps a
     // nonsensical number from sizing the vector.

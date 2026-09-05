@@ -177,6 +177,11 @@ pub struct Chord {
     /// first. Empty means the source said nothing, and the engraver groups the
     /// notes by the metre instead.
     pub beams: Vec<BeamAction>,
+    /// Whether a tuplet opens or closes here. The ratio itself lives on
+    /// [`Duration`], which is what the timing needs; these only say where the
+    /// bracket and its number belong.
+    pub tuplet_start: bool,
+    pub tuplet_stop: bool,
 }
 
 impl Chord {
@@ -186,6 +191,8 @@ impl Chord {
             notes: vec![Note::new(pitch)],
             stem: StemDirection::Automatic,
             beams: Vec::new(),
+            tuplet_start: false,
+            tuplet_stop: false,
         }
     }
 }
@@ -214,6 +221,9 @@ pub struct Rest {
     /// A rest that fills the whole measure regardless of the metre, drawn
     /// centred as a whole rest.
     pub full_measure: bool,
+    /// See [`Chord::tuplet_start`].
+    pub tuplet_start: bool,
+    pub tuplet_stop: bool,
 }
 
 impl Rest {
@@ -221,6 +231,8 @@ impl Rest {
         Self {
             duration,
             full_measure: false,
+            tuplet_start: false,
+            tuplet_stop: false,
         }
     }
 }

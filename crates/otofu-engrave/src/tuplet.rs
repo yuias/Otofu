@@ -1,0 +1,137 @@
+//! Finding the notes one tuplet covers.
+//!
+//! The ratio a note was written under is not enough to recover a tuplet: two
+//! triplets in a row share a ratio but are two brackets, not one. The
+//! boundaries the source recorded are therefore what delimits a group, and the
+//! ratio only says what number to print.
+
+use otofu_model::{Event, TupletRatio, Voice};
+
+/// A run of consecutive events written under one tuplet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// Indices into the voice's events, in order; always at least two.
+    pub events: Vec<usize>,
+    pub ratio: TupletRatio,
+}
+
+/// Whether a tuplet opens at this event.
+fn starts(event: &Event) -> bool {
+    match event {
+        Event::Chord(chord) => chord.tuplet_start,
+        Event::Rest(rest) => rest.tuplet_start,
+    }
+}
+
+/// Whether a tuplet closes at this event.
+fn stops(event: &Event) -> bool {
+    match event {
+        Event::Chord(chord) => chord.tuplet_stop,
+        Event::Rest(rest) => rest.tuplet_stop,
+    }
+}
+
+fn ratio(event: &Event) -> Option<TupletRatio> {
+    event.duration().tuplet
+}
+
+/// Collects the tuplets of one voice.
+///
+/// Nesting is not supported: an inner tuplet's marks would close the outer one
+/// early. Nested tuplets are rare enough that reading them wrongly is better
+/// than not reading the common case at all, and the group still spans real
+/// notes.
+pub fn groups(voice: &Voice) -> Vec<Group> {
+    let mut groups = Vec::new();
+    let mut open: Option<(Vec<usize>, TupletRatio)> = None;
+
+    for (index, event) in voice.events.iter().enumerate() {
+        if open.is_none() && starts(event) {
+            let Some(ratio) = ratio(event) else { continue };
+            open = Some((Vec::new(), ratio));
+        }
+        let Some((events, _)) = open.as_mut() else {
+            continue;
+        };
+        events.push(index);
+        if stops(event) {
+            let (events, ratio) = open.take().expect("a group was open");
+            if events.len() >= 2 {
+                groups.push(Group { events, ratio });
+            }
+        }
+    }
+    // A tuplet left open at the end of the measure is still worth drawing.
+    if let Some((events, ratio)) = open
+        && events.len() >= 2
+    {
+        groups.push(Group { events, ratio });
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otofu_model::{Chord, Duration, NoteValue, Pitch, Step};
+
+    fn triplet_note(start: bool, stop: bool) -> Event {
+        let mut chord = Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2)),
+        );
+        chord.tuplet_start = start;
+        chord.tuplet_stop = stop;
+        Event::Chord(chord)
+    }
+
+    fn plain() -> Event {
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Quarter),
+        ))
+    }
+
+    #[test]
+    fn a_marked_run_becomes_one_group() {
+        let voice = Voice {
+            number: 1,
+            events: vec![
+                triplet_note(true, false),
+                triplet_note(false, false),
+                triplet_note(false, true),
+            ],
+        };
+        let groups = groups(&voice);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].events, vec![0, 1, 2]);
+        assert_eq!(groups[0].ratio, TupletRatio::new(3, 2));
+    }
+
+    #[test]
+    fn two_triplets_in_a_row_stay_apart() {
+        let voice = Voice {
+            number: 1,
+            events: vec![
+                triplet_note(true, false),
+                triplet_note(false, false),
+                triplet_note(false, true),
+                triplet_note(true, false),
+                triplet_note(false, false),
+                triplet_note(false, true),
+            ],
+        };
+        let groups = groups(&voice);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].events, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn a_voice_with_no_marks_yields_nothing() {
+        let voice = Voice {
+            number: 1,
+            events: vec![plain(), plain()],
+        };
+        assert!(groups(&voice).is_empty());
+    }
+}

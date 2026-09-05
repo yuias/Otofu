@@ -1,0 +1,33 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=8.571 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=8.571 right=111.429
+        glyph Clef gClef x=9.171 y=14.429 scale=1.000
+        glyph TimeSignature timeSig2 x=12.903 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=12.855 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=15.735 y=12.929 scale=1.000
+        line Stem x1=15.795 y1=13.097 x2=15.795 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=24.796 y=12.429 scale=1.000
+        line Stem x1=24.856 y1=12.597 x2=24.856 y2=16.304 w=0.120
+        glyph Notehead noteheadBlack x=33.857 y=11.929 scale=1.000
+        line Stem x1=33.917 y1=12.097 x2=33.917 y2=16.179 w=0.120
+        glyph Notehead noteheadBlack x=42.917 y=14.429 scale=1.000
+        line Stem x1=44.037 y1=14.261 x2=44.037 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=65.354 y=14.929 scale=1.000
+        line Stem x1=66.474 y1=14.761 x2=66.474 y2=11.429 w=0.120
+        glyph Notehead noteheadBlack x=87.792 y=15.429 scale=1.000
+        line Stem x1=88.912 y1=15.261 x2=88.912 y2=11.929 w=0.120
+        path Beam fill M15.735,16.429 L33.977,16.178 L33.977,15.678 L15.735,15.929 Z
+        glyph Tuplet tuplet3 x=24.794 y=18.179 scale=1.000
+        glyph Tuplet tuplet3 x=65.352 y=10.679 scale=1.000
+        line Tuplet x1=42.917 y1=10.679 x2=42.917 y2=9.929 w=0.160
+        line Tuplet x1=42.917 y1=9.929 x2=64.952 y2=9.929 w=0.160
+        line Tuplet x1=66.936 y1=9.929 x2=88.972 y2=9.929 w=0.160
+        line Tuplet x1=88.972 y1=9.929 x2=88.972 y2=10.679 w=0.160
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

@@ -33,6 +33,7 @@ pub enum MarkRole {
     Barline,
     Brace,
     Tie,
+    Tuplet,
     Heading,
 }
 

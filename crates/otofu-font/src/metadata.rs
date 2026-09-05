@@ -60,6 +60,11 @@ impl EngravingDefaults {
         Self::get(self.beam_thickness, 0.5)
     }
 
+    /// Thickness of the bracket enclosing a tuplet.
+    pub fn tuplet_bracket(&self) -> f32 {
+        Self::get(self.tuplet_bracket_thickness, 0.16)
+    }
+
     /// Thickness of a tie or slur at its widest point.
     pub fn tie_midpoint(&self) -> f32 {
         Self::get(self.tie_midpoint_thickness, 0.22)

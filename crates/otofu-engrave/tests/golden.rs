@@ -17,7 +17,7 @@ use otofu_engrave::{EngraveOptions, Layout, engrave};
 use otofu_font::SmuflFont;
 use otofu_model::{
     Accidental, Barline, Chord, Clef, Duration, Event, Key, Measure, Note, NoteValue, Part, Pitch,
-    Rest, Score, ScoreInfo, Staff, Step, TimeSignature, Voice,
+    Rest, Score, ScoreInfo, Staff, Step, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -119,6 +119,7 @@ fn mixed_score() -> Score {
     voice.events.push(Event::Rest(Rest {
         duration: Duration::new(NoteValue::Whole),
         full_measure: true,
+        ..Rest::new(Duration::new(NoteValue::Whole))
     }));
     second.voices.push(voice);
 
@@ -232,6 +233,43 @@ fn cluster_score() -> Score {
     high.notes.push(Note::new(Pitch::new(Step::F, 1, 5)));
     high.notes[1].accidental = Some(Accidental::Sharp);
     voice.events.push(Event::Chord(high));
+
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+    }
+}
+
+/// Triplets: one beamed, which needs only a number, and one of quarters,
+/// which needs a bracket too.
+fn tuplet_score() -> Score {
+    let ratio = TupletRatio::new(3, 2);
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(2, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+
+    for (index, step) in [Step::C, Step::D, Step::E].into_iter().enumerate() {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, 5),
+            Duration::new(NoteValue::Eighth).with_tuplet(ratio),
+        );
+        chord.tuplet_start = index == 0;
+        chord.tuplet_stop = index == 2;
+        voice.events.push(Event::Chord(chord));
+    }
+    for (index, step) in [Step::G, Step::F, Step::E].into_iter().enumerate() {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, 4),
+            Duration::new(NoteValue::Quarter).with_tuplet(ratio),
+        );
+        chord.tuplet_start = index == 0;
+        chord.tuplet_stop = index == 2;
+        voice.events.push(Event::Chord(chord));
+    }
 
     measure.voices.push(voice);
     Score {
@@ -394,6 +432,12 @@ fn a_grand_staff_engraves_as_expected() {
 fn chords_with_seconds_engrave_as_expected() {
     let font = font_or_skip!();
     check("clusters", &cluster_score(), &font);
+}
+
+#[test]
+fn tuplets_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("tuplets", &tuplet_score(), &font);
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub struct Metrics<'a> {
     pub beam: f32,
     pub beam_gap: f32,
     pub tie_thickness: f32,
+    pub tuplet_bracket: f32,
     pub leger_line: f32,
     pub leger_extension: f32,
     pub thin_barline: f32,
@@ -32,6 +33,7 @@ impl<'a> Metrics<'a> {
             beam: defaults.beam(),
             beam_gap: defaults.beam_gap(),
             tie_thickness: defaults.tie_midpoint(),
+            tuplet_bracket: defaults.tuplet_bracket(),
             leger_line: defaults.leger_line(),
             leger_extension: defaults.leger_line_extension(),
             thin_barline: defaults.thin_barline(),
@@ -100,6 +102,15 @@ pub fn time_digit_glyph(digit: u8) -> &'static str {
 }
 
 /// The accidental a key signature of `fifths` is built from.
+pub fn tuplet_digit_glyph(digit: u8) -> &'static str {
+    const DIGITS: [&str; 10] = [
+        "tuplet0", "tuplet1", "tuplet2", "tuplet3", "tuplet4", "tuplet5", "tuplet6", "tuplet7",
+        "tuplet8", "tuplet9",
+    ];
+    DIGITS[usize::from(digit.min(9))]
+}
+
+/// The accidental a key signature is built from.
 pub fn key_accidental(fifths: i8) -> Accidental {
     if fifths < 0 {
         Accidental::Flat
