@@ -1,12 +1,12 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=8.571 right=111.429
-    line Ending x1=37.918 y1=5.829 x2=60.021 y2=5.829 w=0.160
-    line Ending x1=37.918 y1=5.829 x2=37.918 y2=7.329 w=0.160
-    text Ending "1." x=38.318 y=7.829 size=1.600 align=Start
-    line Ending x1=60.021 y1=5.829 x2=60.021 y2=7.329 w=0.160
-    line Ending x1=60.021 y1=5.829 x2=80.584 y2=5.829 w=0.160
-    line Ending x1=60.021 y1=5.829 x2=60.021 y2=7.329 w=0.160
-    text Ending "2, 3." x=60.421 y=7.829 size=1.600 align=Start
+    line Ending x1=37.918 y1=4.829 x2=60.021 y2=4.829 w=0.160
+    line Ending x1=37.918 y1=4.829 x2=37.918 y2=6.329 w=0.160
+    text Ending "1." x=38.318 y=6.829 size=1.600 align=Start
+    line Ending x1=60.021 y1=4.829 x2=60.021 y2=6.329 w=0.160
+    line Ending x1=60.021 y1=4.829 x2=80.584 y2=4.829 w=0.160
+    line Ending x1=60.021 y1=4.829 x2=60.021 y2=6.329 w=0.160
+    text Ending "2, 3." x=60.421 y=6.829 size=1.600 align=Start
     staff part=0 index=0 top=11.429
       line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
       line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
@@ -51,10 +51,10 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadWhole x=101.747 y=13.429 scale=1.000
         line Barline x1=111.349 y1=11.429 x2=111.349 y2=15.429 w=0.160
   system 1 left=8.571 right=111.429
-    text MeasureNumber "10" x=7.571 y=27.429 size=1.600 align=End
-    line Ending x1=100.125 y1=22.829 x2=111.429 y2=22.829 w=0.160
-    line Ending x1=100.125 y1=22.829 x2=100.125 y2=24.329 w=0.160
-    text Ending "1." x=100.525 y=24.829 size=1.600 align=Start
+    text MeasureNumber "10" x=10.671 y=26.529 size=1.700 align=Start
+    line Ending x1=100.125 y1=21.829 x2=111.429 y2=21.829 w=0.160
+    line Ending x1=100.125 y1=21.829 x2=100.125 y2=23.329 w=0.160
+    text Ending "1." x=100.525 y=23.829 size=1.600 align=Start
     staff part=0 index=0 top=28.429
       line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.130
       line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
@@ -95,9 +95,9 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Barline x1=110.449 y1=28.429 x2=110.449 y2=32.429 w=0.160
         line Barline x1=111.179 y1=28.429 x2=111.179 y2=32.429 w=0.500
   system 2 left=8.571 right=111.429
-    text MeasureNumber "20" x=7.571 y=44.429 size=1.600 align=End
-    line Ending x1=8.571 y1=39.829 x2=72.647 y2=39.829 w=0.160
-    line Ending x1=72.647 y1=39.829 x2=72.647 y2=41.329 w=0.160
+    text MeasureNumber "20" x=10.671 y=43.529 size=1.700 align=Start
+    line Ending x1=8.571 y1=38.829 x2=72.647 y2=38.829 w=0.160
+    line Ending x1=72.647 y1=38.829 x2=72.647 y2=40.329 w=0.160
     staff part=0 index=0 top=45.429
       line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.130
       line StaffLine x1=8.571 y1=46.429 x2=111.429 y2=46.429 w=0.130

@@ -186,19 +186,23 @@ pub struct MeasureNumberStyle {
     /// Height of the digits, in staff spaces.
     pub size: f32,
     /// Space between the top staff line and the bottom of the digits.
+    ///
+    /// Enough to clear the clef a system reprints, which is what a number
+    /// opening a system stands over.
     pub gap: f32,
-    /// Space between a system's leftmost ink and a number standing outside it,
-    /// in staff spaces.
-    pub inset: f32,
+    /// How far into a system the number opening it is set, in staff spaces.
+    pub indent: f32,
 }
 
 impl Default for MeasureNumberStyle {
     fn default() -> Self {
         Self {
             show: MeasureNumbers::default(),
-            size: 1.6,
-            gap: 1.0,
-            inset: 1.0,
+            // Measured off the reference, whose numbers stand about two staff
+            // spaces into the system and about two above its top line.
+            size: 1.7,
+            gap: 1.9,
+            indent: 2.1,
         }
     }
 }
@@ -1903,40 +1907,18 @@ fn emit_measure_numbers(
         if !wanted || plan.index == 0 {
             continue;
         }
-        // The number opening a system stands outside it, growing leftwards
-        // from whatever the system already reaches: written over the measure
-        // instead, it would land on the clef the system reprints, and a number
-        // of three digits would land further onto it still. Anywhere else in
-        // the system there is only a barline beside it, so it stays over the
-        // measure it counts.
-        let (x, align) = if index == 0 {
-            (outside_left(system) - style.inset, TextAlign::End)
-        } else {
-            (edges[index], TextAlign::Start)
-        };
+        // The number opening a system is set over the clef that system
+        // reprints, and high enough to clear it — which is what keeps a number
+        // of any width off the music, since it never grows downwards.
+        let x = edges[index] + if index == 0 { style.indent } else { 0.0 };
         system.marks.push(Mark::Text(TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
             position: Point::new(x, top - style.gap),
             size: style.size,
-            align,
+            align: TextAlign::Start,
         }));
     }
-}
-
-/// How far the furniture beside a system reaches to its left: the brace over a
-/// keyboard's staves, the brackets over a family's.
-fn outside_left(system: &SystemLayout) -> f32 {
-    system
-        .marks
-        .iter()
-        .map(|mark| match mark {
-            Mark::Line(line) => line.from.x.min(line.to.x) - line.thickness * 0.5,
-            // A group symbol is drawn from its own left edge.
-            Mark::Glyph(glyph) => glyph.position.x,
-            Mark::Path(_) | Mark::Text(_) => f32::INFINITY,
-        })
-        .fold(system.left, f32::min)
 }
 
 /// Places a brace spanning `top` to `bottom`, `depth` staff spaces further out
