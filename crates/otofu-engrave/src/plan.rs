@@ -2615,9 +2615,11 @@ fn emit_hairpins(
             .iter()
             .enumerate()
             .skip(index + 1)
+            // Paired by number alone: a source may put a placement on the
+            // closing mark that it did not put on the opening one, and which
+            // side the hairpin belongs on is settled where it opens.
             .find(|(other, candidate)| {
                 !used[*other]
-                    && candidate.below == anchor.below
                     && matches!(candidate.kind, DirectionKind::HairpinStop { number: n } if n == number)
             });
         let end = match stop {
