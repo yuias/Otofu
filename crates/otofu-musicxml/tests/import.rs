@@ -233,6 +233,34 @@ fn reads_articulations_in_the_order_they_were_written() {
 }
 
 #[test]
+fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
+    let score = parse(include_str!("fixtures/cursor_moves.musicxml"));
+    let measure = &score.parts[0].staves[0].measures[0];
+
+    // Voice 1 skips beats two and three with a <forward>, so the notes on
+    // either side of the hole have to stay two beats apart.
+    let first = &measure.voices[0];
+    assert_eq!(first.events.len(), 3);
+    assert!(!rest(&first.events[1]).visible);
+    assert_eq!(
+        rest(&first.events[1]).duration.whole_notes(),
+        Beats::new(1, 2)
+    );
+    assert_eq!(first.length(), Beats::new(1, 1));
+
+    // Voice 2 enters on the third beat, after a backup that stops short of the
+    // measure start.
+    let second = &measure.voices[1];
+    assert_eq!(second.events.len(), 2);
+    assert!(!rest(&second.events[0]).visible);
+    assert_eq!(
+        rest(&second.events[0]).duration.whole_notes(),
+        Beats::new(1, 2)
+    );
+    assert_eq!(second.length(), Beats::new(1, 1));
+}
+
+#[test]
 fn reads_a_triplet_from_a_time_modification() {
     let score = parse(include_str!("fixtures/triplet.musicxml"));
     let measures = &score.parts[0].staves[0].measures;

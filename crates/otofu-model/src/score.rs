@@ -286,6 +286,10 @@ pub struct Rest {
     /// A rest that fills the whole measure regardless of the metre, drawn
     /// centred as a whole rest.
     pub full_measure: bool,
+    /// Whether the rest is printed. An unprinted rest still occupies its time,
+    /// which is how a voice that starts partway through a measure — or one
+    /// whose source hid a rest outright — keeps its later notes in place.
+    pub visible: bool,
     /// See [`Chord::tuplet_start`].
     pub tuplet_start: bool,
     pub tuplet_stop: bool,
@@ -296,8 +300,17 @@ impl Rest {
         Self {
             duration,
             full_measure: false,
+            visible: true,
             tuplet_start: false,
             tuplet_stop: false,
+        }
+    }
+
+    /// A rest that holds its place without being printed.
+    pub fn spacer(duration: Duration) -> Self {
+        Self {
+            visible: false,
+            ..Self::new(duration)
         }
     }
 }

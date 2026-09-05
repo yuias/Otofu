@@ -1,5 +1,7 @@
 //! Interpretation of a MusicXML element tree as a score.
 
+use std::collections::BTreeMap;
+
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Duration, Event,
     Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch, Placement, Rest, Score,
@@ -114,14 +116,19 @@ impl<'a> PartReader<'a> {
         let mut measures = Vec::new();
         ensure_staves(&mut measures, self.staff_count);
 
+        let mut cursor = Cursor::default();
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => self.read_attributes(child, &mut measures)?,
-                "note" => self.read_note(child, &mut measures)?,
-                // The position these move is not reconstructed; reading the
-                // duration still validates it against the current divisions.
+                "note" => self.read_note(child, &mut measures, &mut cursor)?,
                 "backup" | "forward" => {
-                    self.read_ticks(child)?;
+                    if let Some(ticks) = self.read_ticks(child)? {
+                        cursor.moved_by(if child.name == "backup" {
+                            -ticks
+                        } else {
+                            ticks
+                        });
+                    }
                 }
                 "barline" => read_barline(child, &mut measures),
                 _ => {}
@@ -187,6 +194,7 @@ impl<'a> PartReader<'a> {
         &mut self,
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
+        cursor: &mut Cursor,
     ) -> Result<(), MusicXmlError> {
         // A grace note has no written length, so it cannot take a place in a
         // voice whose events are addressed by duration alone.
@@ -222,12 +230,15 @@ impl<'a> PartReader<'a> {
             // A `<chord/>` with nothing in front of it starts a new event.
         }
 
+        let gap = cursor.take(staff, voice, ticks);
+
         let duration = self.read_duration(element, ticks)?;
         let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
                 duration,
                 full_measure: rest.attribute("measure") == Some("yes"),
+                visible: element.attribute("print-object") != Some("no"),
                 tuplet_start,
                 tuplet_stop,
             }),
@@ -247,7 +258,9 @@ impl<'a> PartReader<'a> {
                 None => return Ok(()),
             },
         };
-        measures[staff].voice_mut(voice).events.push(event);
+        let target = measures[staff].voice_mut(voice);
+        pad(target, gap);
+        target.events.push(event);
         Ok(())
     }
 
@@ -532,6 +545,57 @@ fn read_tuplet_boundaries(element: &Element) -> (bool, bool) {
         }
     }
     (starts, stops)
+}
+
+/// MusicXML's measure cursor.
+///
+/// A measure is written as one moving position rather than as parallel voices:
+/// notes push it forward, `<backup>` and `<forward>` move it by hand, and a
+/// voice picks up wherever it stands. Where each voice last left the cursor is
+/// kept alongside it, because that — not the voice's own written length — is
+/// what says whether a hole opened up in front of the next note.
+#[derive(Default)]
+struct Cursor {
+    at: Beats,
+    ends: BTreeMap<(usize, u8), Beats>,
+}
+
+impl Cursor {
+    fn moved_by(&mut self, ticks: Beats) {
+        self.at = (self.at + ticks).max(Beats::from_integer(0));
+    }
+
+    /// Places a note of `ticks` at the cursor, returning the hole left in front
+    /// of it in that voice.
+    fn take(&mut self, staff: usize, voice: u8, ticks: Option<Beats>) -> Beats {
+        let end = self.ends.entry((staff, voice)).or_default();
+        let gap = (self.at - *end).max(Beats::from_integer(0));
+        let ticks = ticks.unwrap_or_default();
+        *end = self.at + ticks;
+        self.at += ticks;
+        gap
+    }
+}
+
+/// Holds a hole in a voice open with rests that are not printed.
+///
+/// A voice only exists where its notes are, so anything that moved the cursor
+/// past it — another voice's notes before a `<backup>`, a `<forward>`, or a
+/// note this reader could not represent — leaves a gap that has to be held
+/// open, or every later note in the voice slides forward.
+fn pad(voice: &mut Voice, mut gap: Beats) {
+    // Anything shorter than the shortest note the model has is rounding left
+    // over from an unquantised source, not a hole a reader would see.
+    let least = NoteValue::TwoHundredFiftySixth.whole_notes();
+    while gap >= least {
+        let Some(value) = NoteValue::closest_at_most(gap) else {
+            break;
+        };
+        voice
+            .events
+            .push(Event::Rest(Rest::spacer(Duration::new(value))));
+        gap -= value.whole_notes();
+    }
 }
 
 /// The articulation marks attached to one note.

@@ -724,13 +724,16 @@ fn event_extent(metrics: &Metrics, event: &Event, fills_measure: bool) -> (f32, 
             }
             (lead, body)
         }
-        Event::Rest(rest) => {
+        Event::Rest(rest) if rest.visible => {
             let glyph = rest_glyph(rest, fills_measure);
             (
                 0.0,
                 metrics.width(glyph) + dots_width(metrics, rest.duration.dots),
             )
         }
+        // A rest that is not printed still holds its column open for the other
+        // voices, but asks for no room of its own.
+        Event::Rest(_) => (0.0, 0.0),
     }
 }
 
@@ -748,7 +751,7 @@ fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
 
 /// Whether a rest stands for its entire measure.
 fn rest_fills_measure(rest: &Rest, voice: &Voice, voice_count: usize) -> bool {
-    rest.full_measure || (voice_count == 1 && voice.events.len() == 1)
+    rest.visible && (rest.full_measure || (voice_count == 1 && voice.events.len() == 1))
 }
 
 fn dots_width(metrics: &Metrics, dots: u8) -> f32 {
@@ -2602,6 +2605,9 @@ fn emit_rest(
     fills_measure: bool,
     shift: f32,
 ) {
+    if !rest.visible {
+        return;
+    }
     let glyph = rest_glyph(rest, fills_measure);
     // A whole rest hangs below the second line from the top; every other rest
     // is centred on the middle line.
