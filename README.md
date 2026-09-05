@@ -38,8 +38,13 @@ drawn, and how the staves and systems stack. The vertical gaps are a hierarchy
 families, then two systems — and the page is filled by spreading whatever
 height is left over between the systems, up to a ceiling.
 
-A system taller than the page is not shrunk to fit; it overflows the bottom
-margin, so a score with many staves needs a smaller `--staff-size`.
+Music does not stop at the staff — a run of ledger lines or a dynamic reaches
+past it — so a page is filled and divided by its ink rather than by its last
+staff line. Where that costs a page a system, the whole score is re-drawn a
+little smaller until the page count is the one it started with, down to a floor
+the style sets. The top margin is the exception: it fixes where the first staff
+line goes, not where the topmost ink lands, so that the staff sits at the same
+height on every page.
 
 Horizontal spacing grows with the logarithm of a note's duration rather than in
 proportion to it, so that a whole note is not four times the width of a quarter.
