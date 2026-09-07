@@ -26,16 +26,16 @@
 //! * `score-timewise` documents are rejected with
 //!   [`MusicXmlError::TimewiseNotSupported`]; converting between the two
 //!   layouts is planned separately.
-//! * Onsets are not reconstructed. `<backup>` and `<forward>` are read for
-//!   validation only, and events are appended to their voice in source order.
-//!   That is right for the usual shape, where `<backup>` returns to the start
-//!   of the measure before the next voice begins, but a voice that starts in
-//!   the middle of a measure loses its offset because the model has no way to
-//!   express a gap.
-//! * Grace notes are ignored: they have no written length, and every event in
-//!   the model occupies musical time.
+//! * Onsets are not reconstructed. `<backup>` and `<forward>` move a cursor,
+//!   and whatever they skip is held open with rests that are not printed, so a
+//!   voice entering mid-measure keeps its offset. What the model does not have
+//!   is an onset a voice could simply state, so an edit that lengthens one
+//!   event has to mend the padding around it.
 //! * Unpitched percussion notes are ignored, since the model spells pitch only.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
+//! * A `<rest measure="yes"/>` is taken to last the metre, which is wrong in a
+//!   pickup or any other short bar: a measure does not yet know its own length
+//!   independently of the metre it is written in.
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and
