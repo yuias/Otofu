@@ -530,6 +530,69 @@ fn song_score() -> Score {
     }
 }
 
+/// Stretches of silence between snatches of music, and the two things that
+/// stop a stretch being gathered into one rest.
+///
+/// Measures 2-5 rest on the only staff there is and are written as one bar.
+/// Measure 9 carries a direction over its rest, so it has to stand on its own
+/// and it splits the silence around it; measure 13 changes key, which opens a
+/// new bar rather than breaking one, since a run may begin with anything a
+/// reader has to be shown. The last four are a first-time bar with a gathered
+/// rest inside it, which its bracket has to run over.
+fn tacet_score() -> Score {
+    let silent = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest {
+            full_measure: true,
+            ..Rest::new(Duration::new(NoteValue::Whole))
+        }));
+        measure.voices.push(voice);
+        measure
+    };
+    let sounding = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::G, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut measures: Vec<Measure> = (1..=18)
+        .map(|number| match number {
+            1 | 6 | 15 | 18 => sounding(number),
+            _ => silent(number),
+        })
+        .collect();
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[8].voices[0].events[0] = Event::Rest(Rest {
+        full_measure: true,
+        directions: vec![Direction {
+            kind: DirectionKind::Words {
+                text: "waiting".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: Some(Placement::Above),
+        }],
+        ..Rest::new(Duration::new(NoteValue::Whole))
+    });
+    measures[12].attributes.key = Some(Key { fifths: 2 });
+    // A bracket opening before a gathered rest and closing after it, so that
+    // the ending has to run unbroken over the bar.
+    measures[14].ending_start = Some(vec![1]);
+    measures[17].ending_stop = Some(EndingStop::Hooked);
+    measures[17].right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// A song long enough to break across systems, with a word and a held syllable
 /// running over the breaks.
 ///
@@ -1204,6 +1267,48 @@ fn lyric_spanners_carry_over_a_system_break() {
         systems[2].left
     );
     assert_eq!(carried[0].1, systems[2].right);
+}
+
+#[test]
+fn multi_measure_rests_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("multi_measure_rests", &tacet_score(), &font);
+}
+
+/// The golden pins the geometry; this pins which measures were gathered, which
+/// is what a change to the rule would break first.
+#[test]
+fn silence_is_gathered_only_where_nothing_has_to_be_shown() {
+    let font = font_or_skip!();
+    let score = tacet_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let numbers: Vec<u32> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.staves.iter())
+        .flat_map(|staff| staff.measures.iter())
+        .map(|measure| measure.number)
+        .collect();
+
+    // 2-5 and 10-12 are gathered; 9 stands alone under its direction, 13
+    // opens a bar of its own rather than joining the one before it, and 16-17
+    // are gathered inside the ending that opens on 15.
+    assert_eq!(numbers, vec![1, 2, 6, 7, 9, 10, 13, 15, 16, 18]);
+    assert_eq!(score.measure_count(), 18);
+
+    // Turning it off leaves every measure standing on its own.
+    let mut plain = options();
+    plain.rests.consolidate = false;
+    let separate = engrave(&score, &font, &NominalText, &plain);
+    let count: usize = separate
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.staves.iter())
+        .map(|staff| staff.measures.len())
+        .sum();
+    assert_eq!(count, 18);
 }
 
 #[test]

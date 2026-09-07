@@ -38,6 +38,7 @@ pub struct EngravingDefaults {
     pub sub_bracket_thickness: Option<f32>,
     pub hairpin_thickness: Option<f32>,
     pub tuplet_bracket_thickness: Option<f32>,
+    pub h_bar_thickness: Option<f32>,
     pub text_font_family: Vec<String>,
 }
 
@@ -65,6 +66,11 @@ impl EngravingDefaults {
     /// Thickness of the bracket enclosing a tuplet.
     pub fn tuplet_bracket(&self) -> f32 {
         Self::get(self.tuplet_bracket_thickness, 0.16)
+    }
+
+    /// Thickness of the bar drawn between the serifs of a multi-measure rest.
+    pub fn h_bar(&self) -> f32 {
+        Self::get(self.h_bar_thickness, 1.0)
     }
 
     /// Thickness of a tie or slur at its widest point.

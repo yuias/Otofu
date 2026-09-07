@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
-    GroupSymbol, Hairpin, Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd,
-    StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    GroupSymbol, Hairpin, Measure, MeasureAttributes, NoteValue, PartGroup, Pitch, Placement, Rest,
+    Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -226,6 +226,35 @@ pub struct EngraveOptions {
     pub heading: HeadingStyle,
     pub part_names: PartNameStyle,
     pub lyrics: LyricStyle,
+    pub rests: RestStyle,
+}
+
+/// How the rests of a silent stretch are written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestStyle {
+    /// Whether consecutive measures silent on every staff are gathered into one
+    /// multi-measure rest.
+    ///
+    /// Safe to leave on: nothing is gathered unless the whole score rests, so a
+    /// full score is untouched and only an extracted part or a solo piece ever
+    /// sees it. A house that never consolidates at all turns it off.
+    pub consolidate: bool,
+    /// Cap height of the count written over the bar, in staff spaces.
+    pub count_size: f32,
+    /// Width of the bar itself, in staff spaces, before the system stretches
+    /// it. Fixed rather than grown with the count: a rest of thirty measures is
+    /// not thirty times the width of one, and the number says how long it is.
+    pub h_bar_width: f32,
+}
+
+impl Default for RestStyle {
+    fn default() -> Self {
+        Self {
+            consolidate: true,
+            count_size: 2.0,
+            h_bar_width: 8.0,
+        }
+    }
 }
 
 /// The words sung under a staff.
@@ -417,6 +446,12 @@ const INK_CLEARANCE: f32 = 1.0;
 /// Space left either side of a tuplet's number, where the bracket breaks.
 const TUPLET_NUMBER_GAP: f32 = 0.4;
 
+/// How far above and below the middle line a multi-measure rest's serifs reach.
+const H_BAR_SERIF: f32 = 1.0;
+
+/// Gap between the top staff line and the bottom of a rest's count.
+const REST_COUNT_GAP: f32 = 1.0;
+
 /// The attributes in force for one staff at one measure, and whether each of
 /// them has to be printed there.
 #[derive(Debug, Clone, Copy)]
@@ -452,9 +487,12 @@ struct Column {
 
 /// The measured shape of one measure across all staves.
 struct MeasurePlan {
-    /// Index of the measure within the score, which is not the same as the
-    /// number printed above it.
+    /// Index of the first measure within the score, which is not the same as
+    /// the number printed above it.
     index: usize,
+    /// How many measures the plan stands for. One, unless a run of measures
+    /// silent on every staff was gathered into a single multi-measure rest.
+    span: usize,
     number: u32,
     columns: Vec<Column>,
     /// Prefix width when the measure only prints attribute changes.
@@ -526,10 +564,7 @@ fn engrave_at(
     }
 
     let attributes = resolve_attributes(score, &staves);
-    let measure_count = score.measure_count();
-    let plans: Vec<MeasurePlan> = (0..measure_count)
-        .map(|index| plan_measure(score, &staves, &attributes, index, &metrics, options))
-        .collect();
+    let plans = plan_measures(score, &staves, &attributes, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
     let page_height = options.page.size.height_mm / space_mm;
@@ -1064,11 +1099,100 @@ fn closes_repeat(score: &Score, key: StaffKey, index: usize) -> bool {
 }
 
 /// Onsets and event extents of one measure, merged across every staff.
+/// Plans every measure of a score, gathering the silent stretches.
+///
+/// A run of measures that rests on every staff is written as one multi-measure
+/// rest, so the plans are not one to a measure. Nothing downstream needs to
+/// know: a plan already stands for a column between two barlines, and `index`
+/// is still a real measure index, which is what the attributes, the barlines
+/// and the words carried over a break are all read by.
+fn plan_measures(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+    metrics: &Metrics,
+    options: &EngraveOptions,
+) -> Vec<MeasurePlan> {
+    let count = score.measure_count();
+    let mut plans = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        let span = if options.rests.consolidate {
+            silent_run(score, staves, index)
+        } else {
+            1
+        };
+        plans.push(plan_measure(
+            score, staves, attributes, index, span, metrics, options,
+        ));
+        index += span;
+    }
+    plans
+}
+
+/// How many measures from `index` rest on every staff and may be gathered.
+///
+/// One unless the run is worth gathering: a single silent measure is already
+/// written as a whole rest, and drawing a bar over one measure says less than
+/// the rest it would replace.
+///
+/// The run stops at anything a reader has to be shown — a change of clef, key
+/// or metre, a barline that is not a plain one, an ending, a direction — since
+/// a gathered rest has nowhere to put it.
+///
+/// Both `index` and `index + span - 1` are real measure indices, which is what
+/// every barline lookup relies on: the run's opening is read from the first
+/// measure and its close from the last, and the repeat that a neighbouring
+/// measure absorbs is still found one measure to either side.
+fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
+    let count = score.measure_count();
+    let mut span = 0;
+    while index + span < count {
+        let at = index + span;
+        let joins = span == 0
+            || staves.iter().all(|key| {
+                measure_of(score, *key, at).is_some_and(|measure| {
+                    measure.attributes == MeasureAttributes::default()
+                        && measure.left_barline.is_none()
+                })
+            }) && staves.iter().all(|key| {
+                measure_of(score, *key, at - 1)
+                    .is_some_and(|measure| measure.right_barline == Barline::Regular)
+            });
+        if !joins || !measure_is_silent(score, staves, at) {
+            break;
+        }
+        span += 1;
+    }
+    span.max(1)
+}
+
+/// Whether every staff of a measure rests through the whole of it.
+fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize) -> bool {
+    staves.iter().all(|key| {
+        measure_of(score, *key, index).is_some_and(|measure| {
+            !measure.voices.is_empty()
+                && measure.ending_start.is_none()
+                && measure.ending_stop.is_none()
+                && measure.voices.iter().all(|voice| {
+                    matches!(
+                        voice.events.as_slice(),
+                        [Event::Rest(rest)]
+                            if rest.directions.is_empty()
+                                && rest_fills_measure(rest, voice, measure.voices.len())
+                    )
+                })
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_measure(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
     index: usize,
+    span: usize,
     metrics: &Metrics,
     options: &EngraveOptions,
 ) -> MeasurePlan {
@@ -1114,6 +1238,31 @@ fn plan_measure(
     }
 
     columns.sort_by_key(|a| a.onset);
+    if span > 1 {
+        // The bar is one shape, not a row of events: a column for its own width
+        // and one for the measure's end, so that the rest still stretches with
+        // the system the way a measure of music does.
+        let length = measure_of(score, staves[0], index).map_or(Beats::from_integer(1), |m| {
+            let length = m.length();
+            if length > Beats::from_integer(0) {
+                length
+            } else {
+                Beats::from_integer(1)
+            }
+        });
+        columns = vec![
+            Column {
+                onset: Beats::from_integer(0),
+                lead: 0.0,
+                body: options.rests.h_bar_width,
+            },
+            Column {
+                onset: length,
+                lead: 0.0,
+                body: 0.0,
+            },
+        ];
+    }
 
     let (prefix_inline, prefix_at_system_start) = staves
         .iter()
@@ -1135,13 +1284,14 @@ fn plan_measure(
     let key = staves.first().copied();
     let left = key.and_then(|key| left_barline_form(score, key, index, true));
     let right = key.map_or(BarlineForm::Plain(Barline::Regular), |key| {
-        right_barline_form(score, key, index, false)
+        right_barline_form(score, key, index + span - 1, false)
     });
     let opening = left.map_or(0.0, |form| barline_width(metrics, form));
     let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
 
     MeasurePlan {
         index,
+        span,
         number,
         columns,
         prefix_inline: prefix_inline + if absorbed { 0.0 } else { opening },
@@ -2643,7 +2793,17 @@ fn emit_measure(
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);
     let content_start = x;
 
-    if let Some(measure) = measure_of(score, key, score_index) {
+    if plan.span > 1 {
+        emit_multi_measure_rest(
+            &mut layout,
+            metrics,
+            &options.rests,
+            plan.span,
+            content_start,
+            right - MEASURE_END_PADDING,
+            staff_top,
+        );
+    } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure);
 
@@ -2752,7 +2912,7 @@ fn emit_measure(
     emit_barline(
         &mut layout,
         metrics,
-        right_barline_form(score, key, score_index, at_system_end),
+        right_barline_form(score, key, score_index + plan.span - 1, at_system_end),
         right,
         TextAlign::End,
         staff_top,
@@ -2760,6 +2920,58 @@ fn emit_measure(
     );
 
     layout
+}
+
+/// Draws the bar standing for a run of silent measures, and its count.
+///
+/// The bar is centred on the middle line and a staff space thick, closed at
+/// each end by a serif reaching a space above and below it, which is the shape
+/// a reader knows; the count stands over the staff, set in the same digits a
+/// time signature uses.
+fn emit_multi_measure_rest(
+    layout: &mut MeasureLayout,
+    metrics: &Metrics,
+    style: &RestStyle,
+    span: usize,
+    left: f32,
+    right: f32,
+    staff_top: f32,
+) {
+    let middle = staff_top + staffpos::offset(MIDDLE_POSITION);
+    let (from, to) = (left, right.max(left + style.h_bar_width));
+    layout.marks.push(Mark::Line(LineMark {
+        role: MarkRole::Rest,
+        from: Point::new(from, middle),
+        to: Point::new(to, middle),
+        thickness: metrics.h_bar,
+    }));
+    for x in [from, to] {
+        layout.marks.push(Mark::Line(LineMark {
+            role: MarkRole::Rest,
+            from: Point::new(x, middle - H_BAR_SERIF),
+            to: Point::new(x, middle + H_BAR_SERIF),
+            thickness: metrics.thick_barline,
+        }));
+    }
+
+    // Digits are drawn from their own centre, so the count is laid out from the
+    // middle of the bar outwards rather than from a left edge.
+    let digits: Vec<&'static str> = span
+        .to_string()
+        .bytes()
+        .map(|digit| time_digit_glyph(digit - b'0'))
+        .collect();
+    let width: f32 = digits.iter().map(|glyph| metrics.width(glyph)).sum();
+    let mut x = 0.5 * (from + to) - width * 0.5;
+    for glyph in digits {
+        layout.marks.push(Mark::Glyph(GlyphMark {
+            role: MarkRole::Rest,
+            glyph,
+            position: Point::new(x, staff_top - style.count_size * 0.5 - REST_COUNT_GAP),
+            scale: 1.0,
+        }));
+        x += metrics.width(glyph);
+    }
 }
 
 fn emit_time_signature(
