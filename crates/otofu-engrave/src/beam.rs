@@ -108,11 +108,12 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
 /// The unit notes are beamed within.
 ///
 /// Compound metres beat in dotted values, so 6/8 groups in threes rather than
-/// showing six separate eighths.
+/// showing six separate eighths. 3/8 counts among them: its bar is one beat,
+/// and its three eighths are beamed together rather than left standing apart.
 fn beat_length(time: &TimeSignature) -> Beats {
     let beat_type = time.beat_type.max(1) as i64;
     let beats = time.beats.max(1) as i64;
-    let compound = beat_type >= 8 && beats > 3 && beats % 3 == 0;
+    let compound = beat_type >= 8 && beats >= 3 && beats % 3 == 0;
     if compound {
         Beats::new(3, beat_type)
     } else {
@@ -349,6 +350,22 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].events, vec![0, 1, 2]);
         assert_eq!(groups[1].events, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn a_bar_of_three_eighths_is_one_group() {
+        let voice = voice(vec![chord(NoteValue::Eighth); 3]);
+        let groups = groups(&voice, &TimeSignature::new(3, 8));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].events, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn three_quarters_to_a_bar_still_beam_by_the_beat() {
+        let voice = voice(vec![chord(NoteValue::Eighth); 6]);
+        let groups = groups(&voice, &TimeSignature::new(3, 4));
+        assert_eq!(groups.len(), 3);
+        assert!(groups.iter().all(|group| group.events.len() == 2));
     }
 
     #[test]
