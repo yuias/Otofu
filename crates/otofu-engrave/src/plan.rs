@@ -1206,6 +1206,7 @@ fn plan_measure(
         number = measure.number;
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure);
+        let accidentals = accidental_stacks(measure, metrics);
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -1222,7 +1223,13 @@ fn plan_measure(
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
                 };
-                let (lead, mut body) = event_extent(metrics, options, event, fills_measure);
+                let (lead, mut body) = event_extent(
+                    metrics,
+                    options,
+                    event,
+                    fills_measure,
+                    accidentals.lead(voice_index, event_index),
+                );
                 if let Event::Chord(chord) = event
                     && displaced[voice_index][event_index]
                 {
@@ -1328,11 +1335,12 @@ fn event_extent(
     options: &EngraveOptions,
     event: &Event,
     fills_measure: bool,
+    accidental_lead: f32,
 ) -> (f32, f32) {
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord.duration.value.notehead_glyph());
-            let mut lead = accidental_columns(chord) as f32 * accidental_advance(metrics, chord);
+            let mut lead = accidental_lead;
             let mut body = head + dots_width(metrics, chord.duration.dots);
             if has_seconds(chord) {
                 // Which side a displaced notehead lands on depends on the stem,
@@ -1394,29 +1402,6 @@ fn dots_width(metrics: &Metrics, dots: u8) -> f32 {
     }
     let advance = metrics.width("augmentationDot") + DOT_GAP;
     DOT_GAP + f32::from(dots) * advance
-}
-
-fn accidental_advance(metrics: &Metrics, chord: &Chord) -> f32 {
-    chord
-        .notes
-        .iter()
-        .filter_map(|note| note.accidental)
-        .map(|accidental| metrics.width(accidental.glyph_name()) + ACCIDENTAL_GAP)
-        .fold(0.0f32, f32::max)
-}
-
-/// How many stacked columns the chord's accidentals need.
-///
-/// Accidentals closer than a sixth apart would collide, so each one that
-/// overlaps the previous is pushed one column further left. This is a
-/// deliberately simple rule; refining it is part of the collision work still
-/// to come.
-fn accidental_columns(chord: &Chord) -> usize {
-    accidental_placement(chord)
-        .iter()
-        .map(|(_, column)| column + 1)
-        .max()
-        .unwrap_or(0)
 }
 
 /// One chord reduced to what deciding a collision between voices needs.
@@ -1575,30 +1560,201 @@ fn has_seconds(chord: &Chord) -> bool {
     positions.windows(2).any(|pair| pair[1] - pair[0] == 1)
 }
 
-/// Assigns each accidental-bearing note a stacking column, rightmost first.
-fn accidental_placement(chord: &Chord) -> Vec<(usize, usize)> {
-    let mut notes: Vec<usize> = (0..chord.notes.len())
-        .filter(|index| chord.notes[*index].accidental.is_some())
-        .collect();
-    // Highest note first: that is the order engravers place accidentals in.
-    notes.sort_by_key(|index| std::cmp::Reverse(chord.notes[*index].pitch.diatonic_position()));
+/// Where every accidental of a measure stands, worked out across the voices at
+/// once.
+///
+/// Both halves are keyed by voice and then by event rather than by the moment
+/// the chord sounds at, so that measurement and emission reach them the way
+/// they reach everything else about a chord.
+#[derive(Debug, Default, PartialEq)]
+struct AccidentalStacks {
+    /// Which column each accidental-bearing note of a chord takes, by note
+    /// index.
+    columns: Vec<Vec<Vec<(usize, usize)>>>,
+    /// How many columns the moment a chord sounds at needs, and how far apart
+    /// they stand — shared by every voice sounding then, so that two of them
+    /// measure and draw against one grid instead of two.
+    grid: Vec<Vec<(usize, f32)>>,
+    /// How much further left a chord's accidentals start than its own
+    /// noteheads ask for, so that every voice at one moment measures from the
+    /// same origin. A grid of shared columns is no use over two origins: the
+    /// second voice's columns would land between the first's.
+    insets: Vec<Vec<f32>>,
+}
 
-    let mut occupied: Vec<i32> = Vec::new();
-    let mut placement = Vec::new();
-    for index in notes {
-        let position = chord.notes[index].pitch.diatonic_position();
-        let column = occupied
-            .iter()
-            .position(|last| (last - position).abs() >= 6)
-            .unwrap_or(occupied.len());
-        if column == occupied.len() {
-            occupied.push(position);
-        } else {
-            occupied[column] = position;
-        }
-        placement.push((index, column));
+impl AccidentalStacks {
+    fn of(&self, voice: usize, event: usize) -> &[(usize, usize)] {
+        self.columns
+            .get(voice)
+            .and_then(|voice| voice.get(event))
+            .map_or(&[][..], Vec::as_slice)
     }
-    placement
+
+    /// Column count and spacing at the moment one event sounds.
+    fn grid(&self, voice: usize, event: usize) -> (usize, f32) {
+        self.grid
+            .get(voice)
+            .and_then(|voice| voice.get(event))
+            .copied()
+            .unwrap_or((0, 0.0))
+    }
+
+    /// Room the accidentals of one event need to the left of its column.
+    fn lead(&self, voice: usize, event: usize) -> f32 {
+        let (columns, step) = self.grid(voice, event);
+        columns as f32 * step
+    }
+
+    fn inset(&self, voice: usize, event: usize) -> f32 {
+        self.insets
+            .get(voice)
+            .and_then(|voice| voice.get(event))
+            .copied()
+            .unwrap_or(0.0)
+    }
+}
+
+/// How far left of its column one chord's accidentals stand before the stack
+/// is taken into account.
+///
+/// A chord holding a second puts one of its noteheads across the stem, and a
+/// down stem puts it on the left, so the accidentals clear that head rather
+/// than the column. Only where voices share the staff, which is the only place
+/// two origins can disagree — and it is there that the direction is settled by
+/// the voice rather than by the notes, so no beam has to be planned first.
+///
+/// A chord that asks for a stem of its own inside a beamed group is the one
+/// case this reads wrongly: the beam overrides it and this does not, which
+/// leaves that chord's accidentals a notehead further out than they need to be.
+fn accidental_extent(
+    metrics: &Metrics,
+    measure: &Measure,
+    voice_index: usize,
+    event_index: usize,
+) -> f32 {
+    let count = measure.voices.len();
+    if count < 2 {
+        return 0.0;
+    }
+    let Some(Event::Chord(chord)) = measure
+        .voices
+        .get(voice_index)
+        .and_then(|voice| voice.events.get(event_index))
+    else {
+        return 0.0;
+    };
+    let down = matches!(
+        voice_stem(chord.stem, voice_index, count),
+        StemDirection::Down | StemDirection::None
+    );
+    if down && has_seconds(chord) {
+        metrics.width(chord.duration.value.notehead_glyph()) - metrics.stem
+    } else {
+        0.0
+    }
+}
+
+/// Assigns every accidental of a measure a stacking column, rightmost first.
+///
+/// Accidentals closer than a sixth apart would collide, so each one that
+/// overlaps the previous is pushed one column further left. Two voices sounding
+/// together share that stack rather than each starting again at the rightmost
+/// column, which is what had them writing over each other. This is a
+/// deliberately simple rule; refining it is part of the collision work still
+/// to come.
+fn accidental_stacks(measure: &Measure, metrics: &Metrics) -> AccidentalStacks {
+    let mut stacks = AccidentalStacks {
+        columns: measure
+            .voices
+            .iter()
+            .map(|voice| vec![Vec::new(); voice.events.len()])
+            .collect(),
+        grid: measure
+            .voices
+            .iter()
+            .map(|voice| vec![(0, 0.0); voice.events.len()])
+            .collect(),
+        insets: measure
+            .voices
+            .iter()
+            .map(|voice| vec![0.0; voice.events.len()])
+            .collect(),
+    };
+
+    // Every accidental of the measure, with the moment it sounds at and where
+    // on the staff it stands.
+    let mut sounding: Vec<(Beats, usize, usize, usize, i32)> = Vec::new();
+    for (voice_index, voice) in measure.voices.iter().enumerate() {
+        let mut onset = Beats::from_integer(0);
+        for (event_index, event) in voice.events.iter().enumerate() {
+            if let Event::Chord(chord) = event {
+                for (note_index, note) in chord.notes.iter().enumerate() {
+                    if note.accidental.is_some() {
+                        sounding.push((
+                            onset,
+                            voice_index,
+                            event_index,
+                            note_index,
+                            note.pitch.diatonic_position(),
+                        ));
+                    }
+                }
+            }
+            onset += event.whole_notes();
+        }
+    }
+    // Highest note first, which is the order engravers place accidentals in;
+    // the rest of the key only keeps the outcome from depending on the order
+    // the voices happen to be listed in.
+    sounding.sort_by_key(|(onset, voice, event, note, position)| {
+        (*onset, std::cmp::Reverse(*position), *voice, *event, *note)
+    });
+
+    let mut start = 0;
+    while start < sounding.len() {
+        let onset = sounding[start].0;
+        let end = sounding[start..]
+            .iter()
+            .position(|item| item.0 != onset)
+            .map_or(sounding.len(), |offset| start + offset);
+        let group = &sounding[start..end];
+
+        // How far left of its own column each chord's accidentals would
+        // otherwise start, and the furthest any of them reaches: the whole
+        // moment measures from there.
+        let extent =
+            |voice: &usize, event: &usize| accidental_extent(metrics, measure, *voice, *event);
+        let origin = group
+            .iter()
+            .map(|(_, voice, event, _, _)| extent(voice, event))
+            .fold(0.0f32, f32::max);
+
+        let mut occupied: Vec<i32> = Vec::new();
+        let mut step = 0.0f32;
+        for (_, voice, event, note, position) in group {
+            let column = occupied
+                .iter()
+                .position(|last| (last - position).abs() >= 6)
+                .unwrap_or(occupied.len());
+            if column == occupied.len() {
+                occupied.push(*position);
+            } else {
+                occupied[column] = *position;
+            }
+            stacks.columns[*voice][*event].push((*note, column));
+            if let Event::Chord(chord) = &measure.voices[*voice].events[*event]
+                && let Some(accidental) = chord.notes[*note].accidental
+            {
+                step = step.max(metrics.width(accidental.glyph_name()) + ACCIDENTAL_GAP);
+            }
+        }
+        for (_, voice, event, _, _) in group {
+            stacks.grid[*voice][*event] = (occupied.len(), step);
+            stacks.insets[*voice][*event] = origin - extent(voice, event);
+        }
+        start = end;
+    }
+    stacks
 }
 
 /// Column positions within a measure, given a horizontal stretch factor.
@@ -2806,6 +2962,7 @@ fn emit_measure(
     } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure);
+        let accidentals = accidental_stacks(measure, metrics);
 
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
@@ -2869,6 +3026,9 @@ fn emit_measure(
                             stem: voice_stem(chord.stem, voice_index, voice_count),
                             voices: voice_count,
                             beam_tip: tips.get(&index).copied(),
+                            accidentals: accidentals.of(voice_index, index),
+                            accidental_step: accidentals.grid(voice_index, index).1,
+                            accidental_inset: accidentals.inset(voice_index, index),
                         },
                         &mut SpanCollector {
                             voice: voice.number,
@@ -3054,7 +3214,7 @@ fn voice_stem(stem: StemDirection, voice_index: usize, voice_count: usize) -> St
 
 /// Where one chord sits, once its voice and its beam have had their say.
 #[derive(Debug, Clone, Copy)]
-struct ChordPlacement {
+struct ChordPlacement<'a> {
     /// x of the chord's notehead column, after any step aside for another
     /// voice.
     x: f32,
@@ -3068,6 +3228,14 @@ struct ChordPlacement {
     voices: usize,
     /// Set when a beam has already fixed the far end of this chord's stem.
     beam_tip: Option<BeamTip>,
+    /// Column of each accidental-bearing note, worked out across every voice
+    /// sounding at this moment rather than within the chord alone.
+    accidentals: &'a [(usize, usize)],
+    /// How far apart those columns stand.
+    accidental_step: f32,
+    /// How far left of this chord's own noteheads its accidentals start, so
+    /// that every voice sounding with it measures from one origin.
+    accidental_inset: f32,
 }
 
 fn emit_chord(
@@ -3088,6 +3256,7 @@ fn emit_chord(
         stem,
         voices,
         beam_tip,
+        ..
     } = *placement;
     let glyph = chord.duration.value.notehead_glyph();
     let head_width = metrics.width(glyph);
@@ -3240,12 +3409,12 @@ fn emit_chord(
         }));
     }
 
-    for (index, column) in accidental_placement(chord) {
+    for &(index, column) in placement.accidentals {
         let Some(accidental) = chord.notes[index].accidental else {
             continue;
         };
         let glyph = accidental.glyph_name();
-        let step = accidental_advance(metrics, chord);
+        let step = placement.accidental_step;
         let position = positions[index];
         layout.marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::Accidental,
@@ -3257,6 +3426,7 @@ fn emit_chord(
                 // stepped aside, which is the side the other voice is on.
                 ledger_left
                     - displacement
+                    - placement.accidental_inset
                     - ACCIDENTAL_GAP
                     - metrics.width(glyph)
                     - column as f32 * step,

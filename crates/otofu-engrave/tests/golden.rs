@@ -530,6 +530,62 @@ fn song_score() -> Score {
     }
 }
 
+/// Two voices writing accidentals at the same moment.
+///
+/// Beat by beat: two within a sixth of each other, which have to take separate
+/// columns; two far enough apart to share one; two more in separate columns
+/// where the lower voice's chord holds a second, so its accidentals measure
+/// from a notehead further left than the other voice's; and the same again with
+/// the displaced voice taking the rightmost column, which is the arrangement
+/// where a shared grid over two origins would have left the two on top of each
+/// other.
+fn cross_voice_accidental_score() -> Score {
+    let sharp = |step: Step, octave: i8| {
+        let mut chord = Chord::single(
+            Pitch::new(step, 1, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.notes[0].accidental = Some(Accidental::Sharp);
+        Event::Chord(chord)
+    };
+    // A second, the lower note of which carries the accidental.
+    let second = |step: Step, octave: i8, upper: Step| {
+        let mut chord = Chord::single(
+            Pitch::new(step, 1, octave),
+            Duration::new(NoteValue::Quarter),
+        );
+        chord.notes[0].accidental = Some(Accidental::Sharp);
+        chord.notes.push(Note::new(Pitch::new(upper, 0, octave)));
+        Event::Chord(chord)
+    };
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut upper = Voice::new(1);
+    upper.events.push(sharp(Step::F, 5));
+    upper.events.push(sharp(Step::E, 5));
+    upper.events.push(sharp(Step::A, 5));
+    upper.events.push(sharp(Step::D, 5));
+    measure.voices.push(upper);
+
+    let mut lower = Voice::new(2);
+    lower.events.push(sharp(Step::A, 4));
+    lower.events.push(sharp(Step::B, 3));
+    lower.events.push(second(Step::C, 5, Step::D));
+    lower.events.push(second(Step::G, 5, Step::A));
+    measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// Stretches of silence between snatches of music, and the two things that
 /// stop a stretch being gathered into one rest.
 ///
@@ -1309,6 +1365,88 @@ fn silence_is_gathered_only_where_nothing_has_to_be_shown() {
         .map(|staff| staff.measures.len())
         .sum();
     assert_eq!(count, 18);
+}
+
+#[test]
+fn cross_voice_accidentals_engrave_as_expected() {
+    let font = font_or_skip!();
+    check(
+        "cross_voice_accidentals",
+        &cross_voice_accidental_score(),
+        &font,
+    );
+}
+
+/// The golden pins the geometry; this pins the rule, which is what a change to
+/// the stacking would break first.
+#[test]
+fn two_voices_share_one_stack_of_accidentals() {
+    let font = font_or_skip!();
+    let layout = engrave(
+        &cross_voice_accidental_score(),
+        &font,
+        &NominalText,
+        &options(),
+    );
+    let mut accidentals: Vec<(f32, f32)> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.role == MarkRole::Accidental => {
+                Some((glyph.position.y, glyph.position.x))
+            }
+            _ => None,
+        })
+        .collect();
+    // Every accidental of the fixture is on a line of its own, so ordering them
+    // down the staff names them.
+    accidentals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let x: Vec<f32> = accidentals.iter().map(|(_, x)| *x).collect();
+    assert_eq!(
+        x.len(),
+        8,
+        "expected one accidental per note that carries one"
+    );
+    let (a_sharp_5, g_sharp_5, f_sharp_5) = (x[0], x[1], x[2]);
+    let (e_sharp_5, d_sharp_5) = (x[3], x[4]);
+    let (c_sharp_5, a_sharp_4, b_sharp_3) = (x[5], x[6], x[7]);
+
+    // A sixth apart or more, so one column holds both.
+    assert_eq!(e_sharp_5, b_sharp_3);
+
+    // Closer than that, so the lower one is pushed a column further out — far
+    // enough that the two do not touch, a sharp being just under a space wide.
+    assert!(
+        f_sharp_5 - a_sharp_4 >= 1.0,
+        "the first beat's accidentals are {} apart",
+        f_sharp_5 - a_sharp_4
+    );
+    assert!(
+        a_sharp_5 - c_sharp_5 >= 1.0,
+        "the third beat's accidentals are {} apart",
+        a_sharp_5 - c_sharp_5
+    );
+    assert!(
+        g_sharp_5 - d_sharp_5 >= 1.0,
+        "the fourth beat's accidentals are {} apart",
+        g_sharp_5 - d_sharp_5
+    );
+
+    // The two beats whose lower voice holds a second measure from an origin a
+    // notehead further out, which the voice beside it has to share or the
+    // columns of the two would interleave.
+    let step = f_sharp_5 - a_sharp_4;
+    for (name, gap) in [
+        ("third", a_sharp_5 - c_sharp_5),
+        ("fourth", g_sharp_5 - d_sharp_5),
+    ] {
+        assert!(
+            (gap - step).abs() < 1e-3,
+            "the {name} beat steps {gap}, where the first steps {step}"
+        );
+    }
 }
 
 #[test]
