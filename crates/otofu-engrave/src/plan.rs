@@ -228,6 +228,30 @@ pub struct EngraveOptions {
     pub part_names: PartNameStyle,
     pub lyrics: LyricStyle,
     pub rests: RestStyle,
+    /// Which of the score's parts to engrave.
+    pub parts: Parts,
+}
+
+/// Which parts an engraving covers.
+///
+/// Extracting a part is a view of the score rather than a copy of it: the same
+/// measures, engraved with fewer of them shown. Nothing is duplicated, so
+/// nothing can drift out of step with the score it came from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Parts {
+    #[default]
+    All,
+    /// Just these, by index into the score, taken in the score's own order.
+    Only(Vec<usize>),
+}
+
+impl Parts {
+    fn covers(&self, part: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(parts) => parts.contains(&part),
+        }
+    }
 }
 
 /// How the rests of a silent stretch are written.
@@ -583,7 +607,7 @@ fn engrave_at(
     ink_budget: f32,
 ) -> Layout {
     let metrics = Metrics::new(font, text);
-    let staves = staff_keys(score);
+    let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
         return Layout::default();
     }
@@ -863,9 +887,12 @@ fn new_page(options: &EngraveOptions, space_mm: f32) -> PageLayout {
     }
 }
 
-fn staff_keys(score: &Score) -> Vec<StaffKey> {
+fn staff_keys(score: &Score, parts: &Parts) -> Vec<StaffKey> {
     let mut keys = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
+        if !parts.covers(part_index) {
+            continue;
+        }
         // A part with no staves still needs one, otherwise its measures would
         // have nowhere to go.
         let count = part.staves.len().max(1);
@@ -2326,7 +2353,11 @@ fn plan_labels(
     let shown = match style.show {
         PartNames::Always => true,
         PartNames::Never => false,
-        PartNames::WhenSeveral => score.parts.len() > 1,
+        PartNames::WhenSeveral => {
+            let mut parts: Vec<usize> = staves.iter().map(|key| key.part).collect();
+            parts.dedup();
+            parts.len() > 1
+        }
     };
     if !shown {
         return (Vec::new(), reach);

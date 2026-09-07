@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use otofu_drawlist::PageSize;
 use otofu_engrave::Overflow;
 use otofu_engrave::layout::{Mark, MarkRole, PathCommand, SystemLayout};
-use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
@@ -1363,7 +1363,11 @@ fn golden_path(name: &str) -> PathBuf {
 }
 
 fn check(name: &str, score: &Score, font: &SmuflFont) {
-    let actual = dump(&engrave(score, font, &NominalText, &options()));
+    check_with(name, score, font, &options());
+}
+
+fn check_with(name: &str, score: &Score, font: &SmuflFont, options: &EngraveOptions) {
+    let actual = dump(&engrave(score, font, &NominalText, options));
     let path = golden_path(name);
 
     if std::env::var_os("OTOFU_UPDATE_GOLDEN").is_some() {
@@ -2002,6 +2006,91 @@ fn a_drum_sits_where_a_treble_reading_puts_it() {
 fn metres_engrave_as_expected() {
     let font = font_or_skip!();
     check("metres", &metre_score(), &font);
+}
+
+/// One part of an orchestral score, engraved on its own.
+///
+/// The score is not copied: the same measures are engraved with fewer of them
+/// shown, so the brackets over parts that are not there draw nothing and the
+/// cello is alone on the page.
+#[test]
+fn an_extracted_part_engraves_as_expected() {
+    let font = font_or_skip!();
+    check_with(
+        "extracted_part",
+        &grouped_score(),
+        &font,
+        &EngraveOptions {
+            parts: Parts::Only(vec![4]),
+            ..options()
+        },
+    );
+}
+
+/// A part that rests while the rest of the score plays gathers those bars once
+/// it is on its own.
+///
+/// This is what extraction is for, and the multi-measure rest was written
+/// against it: nothing is gathered unless every staff being engraved rests, so
+/// the full score shows the cello's bars one by one and the extracted part
+/// shows one rest with a count over it.
+#[test]
+fn an_extracted_part_gathers_the_bars_it_rests_through() {
+    let font = font_or_skip!();
+    let text = NominalText;
+
+    let playing = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::G, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let resting = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut flute: Vec<Measure> = (1..=4).map(playing).collect();
+    flute[0].attributes.clef = Some(Clef::TREBLE);
+    flute[0].attributes.key = Some(Key::C_MAJOR);
+    flute[0].attributes.time = Some(TimeSignature::new(4, 4));
+    let mut cello: Vec<Measure> = (1..=4).map(resting).collect();
+    cello[0].attributes.clef = Some(Clef::BASS);
+    cello[0].attributes.key = Some(Key::C_MAJOR);
+    cello[0].attributes.time = Some(TimeSignature::new(4, 4));
+
+    let score = Score {
+        parts: vec![
+            Part {
+                name: Some("Flute".into()),
+                staves: vec![Staff { measures: flute }],
+                ..Part::default()
+            },
+            Part {
+                name: Some("Violoncello".into()),
+                staves: vec![Staff { measures: cello }],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+
+    let bars = |parts: Parts| {
+        let options = EngraveOptions { parts, ..options() };
+        let layout = engrave(&score, &font, &text, &options);
+        layout.pages[0].systems[0].staves[0].measures.len()
+    };
+
+    assert_eq!(bars(Parts::All), 4, "the flute is playing through all four");
+    assert_eq!(
+        bars(Parts::Only(vec![1])),
+        1,
+        "the cello's four silent bars are one rest on its own part"
+    );
 }
 
 #[test]

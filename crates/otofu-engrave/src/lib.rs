@@ -54,6 +54,6 @@ pub use layout::{
 pub use paint::to_drawlist;
 pub use plan::{
     EngraveOptions, HeadingStyle, Margins, MeasureNumberStyle, MeasureNumbers, Overflow, PageStyle,
-    PartNameStyle, PartNames, RestStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,
+    PartNameStyle, PartNames, Parts, RestStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,
 };
 pub use spacing::Spacing;
