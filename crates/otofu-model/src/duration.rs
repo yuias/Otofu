@@ -143,6 +143,112 @@ impl NoteValue {
     }
 }
 
+/// The shape a notehead is drawn in.
+///
+/// A shape is a notational choice standing beside the note value, not a
+/// consequence of it: an X head marks a cymbal or a ghost note, a diamond a
+/// harmonic, a slash a bar of rhythm. The value still decides whether the head
+/// is filled, open or a breve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NoteheadShape {
+    #[default]
+    Normal,
+    X,
+    CircleX,
+    Diamond,
+    /// Pointing up, which is the one MusicXML means by `triangle`.
+    Triangle,
+    /// A plus sign, which MusicXML calls `cross`.
+    Cross,
+    Slash,
+    Square,
+}
+
+impl NoteheadShape {
+    /// The SMuFL notehead for this shape at this value.
+    ///
+    /// The families are not laid out alike — the black circled X drops the
+    /// suffix, and slash and square do not cover every value — so this is a
+    /// table rather than a rule, checked against the font's own glyph names.
+    pub const fn glyph(self, value: NoteValue) -> &'static str {
+        use NoteValue::{Breve, Half, Longa, Maxima, Whole};
+        match self {
+            Self::Normal => value.notehead_glyph(),
+            Self::X => match value {
+                Maxima | Longa | Breve => "noteheadXDoubleWhole",
+                Whole => "noteheadXWhole",
+                Half => "noteheadXHalf",
+                _ => "noteheadXBlack",
+            },
+            Self::CircleX => match value {
+                Maxima | Longa | Breve => "noteheadCircleXDoubleWhole",
+                Whole => "noteheadCircleXWhole",
+                Half => "noteheadCircleXHalf",
+                _ => "noteheadCircleX",
+            },
+            Self::Diamond => match value {
+                Maxima | Longa | Breve => "noteheadDiamondDoubleWhole",
+                Whole => "noteheadDiamondWhole",
+                Half => "noteheadDiamondHalf",
+                _ => "noteheadDiamondBlack",
+            },
+            Self::Triangle => match value {
+                Maxima | Longa | Breve => "noteheadTriangleUpDoubleWhole",
+                Whole => "noteheadTriangleUpWhole",
+                Half => "noteheadTriangleUpHalf",
+                _ => "noteheadTriangleUpBlack",
+            },
+            Self::Cross => match value {
+                Maxima | Longa | Breve => "noteheadPlusDoubleWhole",
+                Whole => "noteheadPlusWhole",
+                Half => "noteheadPlusHalf",
+                _ => "noteheadPlusBlack",
+            },
+            Self::Slash => match value {
+                Maxima | Longa | Breve => "noteheadSlashWhiteDoubleWhole",
+                Whole => "noteheadSlashWhiteWhole",
+                Half => "noteheadSlashWhiteHalf",
+                _ => "noteheadSlashHorizontalEnds",
+            },
+            // Bravura carries only the two; an open square stands for every
+            // value a half note or longer.
+            Self::Square => match value {
+                Maxima | Longa | Breve | Whole | Half => "noteheadSquareWhite",
+                _ => "noteheadSquareBlack",
+            },
+        }
+    }
+
+    /// The name MusicXML uses for this shape in a `<notehead>` element.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::X => "x",
+            Self::CircleX => "circle-x",
+            Self::Diamond => "diamond",
+            Self::Triangle => "triangle",
+            Self::Cross => "cross",
+            Self::Slash => "slash",
+            Self::Square => "square",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [
+            Self::Normal,
+            Self::X,
+            Self::CircleX,
+            Self::Diamond,
+            Self::Triangle,
+            Self::Cross,
+            Self::Slash,
+            Self::Square,
+        ]
+        .into_iter()
+        .find(|shape| shape.as_str() == text)
+    }
+}
+
 /// A ratio that shortens the notes inside a tuplet.
 ///
 /// `actual` notes are played in the time of `normal` notes, so a triplet is

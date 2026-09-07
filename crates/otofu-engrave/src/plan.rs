@@ -1492,8 +1492,8 @@ pub(crate) fn drawn_value(duration: &Duration) -> NoteValue {
 }
 
 /// The glyph one notehead is drawn with.
-pub(crate) fn note_head(duration: &Duration, _note: &Note) -> &'static str {
-    drawn_value(duration).notehead_glyph()
+pub(crate) fn note_head(duration: &Duration, note: &Note) -> &'static str {
+    note.head.glyph(drawn_value(duration))
 }
 
 /// The glyph a chord is measured and stemmed by.
@@ -1516,8 +1516,15 @@ pub(crate) fn chord_head(metrics: &Metrics, chord: &Chord) -> &'static str {
 }
 
 /// The glyph a grace note is drawn with.
+///
+/// A grace is one small chord and is drawn with a single head, so the first of
+/// its notes speaks for the rest; a grace whose notes disagree about their
+/// shape is not something a source writes.
 pub(crate) fn grace_head(grace: &Grace) -> &'static str {
-    grace.value.notehead_glyph()
+    match grace.notes.first() {
+        Some(note) => note.head.glyph(grace.value),
+        None => grace.value.notehead_glyph(),
+    }
 }
 
 /// The glyph a rest is drawn with.

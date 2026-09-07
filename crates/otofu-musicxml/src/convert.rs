@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
-    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature,
-    TimeSymbol, TupletRatio, Voice,
+    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
+    Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic,
+    TimeSignature, TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -702,6 +702,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
     Some(Note {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Unpitched { display },
+        head: read_head(element),
         accidental: read_accidental(element),
         tie_start,
         tie_stop,
@@ -726,6 +727,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
     Some(Note {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
+        head: read_head(element),
         accidental: read_accidental(element),
         tie_start,
         tie_stop,
@@ -753,6 +755,15 @@ fn read_ties(element: &Element) -> (bool, bool) {
         }
     }
     (start, stop)
+}
+
+/// A shape this engraver cannot draw is written as an ordinary head rather
+/// than dropping the note.
+fn read_head(element: &Element) -> NoteheadShape {
+    element
+        .child_text("notehead")
+        .and_then(NoteheadShape::parse)
+        .unwrap_or_default()
 }
 
 fn read_accidental(element: &Element) -> Option<Accidental> {

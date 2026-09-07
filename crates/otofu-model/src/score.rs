@@ -1,6 +1,6 @@
 //! The score tree: parts, measures, voices and the events inside them.
 
-use crate::duration::{Beats, Duration, NoteValue};
+use crate::duration::{Beats, Duration, NoteValue, NoteheadShape};
 use crate::pitch::{Accidental, Pitch, Step};
 
 /// Names one thing in a score, and goes on naming it across every edit.
@@ -451,6 +451,10 @@ impl NotePlacement {
 pub struct Note {
     pub id: Id,
     pub placement: NotePlacement,
+    /// The shape the head is drawn in. Beside the placement rather than inside
+    /// it, because MusicXML writes `<notehead>` for pitched notes too — a ghost
+    /// note and a harmonic both want one.
+    pub head: NoteheadShape,
     /// The accidental to draw, if any. Independent of the pitch's own
     /// alteration, which says what the note sounds like rather than what is
     /// printed.
@@ -474,6 +478,7 @@ impl Note {
         Self {
             id: Id::UNASSIGNED,
             placement,
+            head: NoteheadShape::Normal,
             accidental: None,
             tie_start: false,
             tie_stop: false,
@@ -861,6 +866,7 @@ macro_rules! eq_ignoring_id {
 }
 
 eq_ignoring_id!(Note, |a, b| a.placement == b.placement
+    && a.head == b.head
     && a.accidental == b.accidental
     && a.tie_start == b.tie_start
     && a.tie_stop == b.tie_stop);

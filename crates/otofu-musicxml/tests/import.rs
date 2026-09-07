@@ -5,8 +5,8 @@ use std::path::Path;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Note, NotePlacement,
-    NoteValue, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSignature,
-    TimeSymbol,
+    NoteValue, NoteheadShape, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, Step,
+    TimeSignature, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -663,6 +663,10 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
         }
     );
     assert_eq!(placed.pitch(), None, "a drum does not sound at a pitch");
+    // A cymbal is written with an X, which the note carries and the value does
+    // not.
+    assert_eq!(chord(&voice.events[0]).notes[0].head, NoteheadShape::X);
+    assert_eq!(chord(&voice.events[1]).notes[0].head, NoteheadShape::Normal);
 
     // A note that says nothing about where it goes takes the middle line.
     assert_eq!(

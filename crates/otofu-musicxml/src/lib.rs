@@ -31,8 +31,9 @@
 //!   voice entering mid-measure keeps its offset. What the model does not have
 //!   is an onset a voice could simply state, so an edit that lengthens one
 //!   event has to mend the padding around it.
-//! * A note's `<notehead>` is not read, so every drum is drawn with an
-//!   ordinary black head where an X or a diamond is often what is written.
+//! * A `<notehead>` naming a shape outside the eight the engraver draws — a
+//!   back-slashed head, an arrowhead, a cluster — is written as an ordinary
+//!   head rather than dropping the note.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
 //! * A metre given as several `<beats>`/`<beat-type>` pairs — `3/4 + 2/8` —
 //!   states two metres at once and cannot be spelled; the first pair is read

@@ -19,8 +19,8 @@ use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
     EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
-    NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff,
-    Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur,
+    SlurEnd, Staff, Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -1061,11 +1061,13 @@ fn custom_key_score() -> Score {
 /// read as if it were a treble clef, so C5 is the third space whatever the
 /// clef says. A note that states nothing goes on the middle line.
 fn percussion_score() -> Score {
-    let drum = |display| {
+    let drum = |display, head| {
+        let mut note = Note::placed(NotePlacement::Unpitched { display });
+        note.head = head;
         Event::Chord(Chord {
             id: Default::default(),
             duration: Duration::new(NoteValue::Quarter),
-            notes: vec![Note::placed(NotePlacement::Unpitched { display })],
+            notes: vec![note],
             ..Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter))
         })
     };
@@ -1079,10 +1081,16 @@ fn percussion_score() -> Score {
     measure.attributes.time = Some(TimeSignature::new(4, 4));
     measure.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
-    voice.events.push(drum(Some((Step::C, 5))));
-    voice.events.push(drum(None));
-    voice.events.push(drum(Some((Step::G, 4))));
-    voice.events.push(drum(Some((Step::E, 4))));
+    voice
+        .events
+        .push(drum(Some((Step::C, 5)), NoteheadShape::X));
+    voice.events.push(drum(None, NoteheadShape::Normal));
+    voice
+        .events
+        .push(drum(Some((Step::G, 4)), NoteheadShape::Diamond));
+    voice
+        .events
+        .push(drum(Some((Step::E, 4)), NoteheadShape::Cross));
     measure.voices.push(voice);
 
     Score {
@@ -1934,6 +1942,32 @@ fn a_key_naming_its_own_accidentals_engraves_as_expected() {
 fn unpitched_notes_engrave_as_expected() {
     let font = font_or_skip!();
     check("percussion", &percussion_score(), &font);
+}
+
+/// A shaped head is drawn as itself, and the chord is measured by it.
+#[test]
+fn a_shaped_head_is_drawn_and_measured_as_itself() {
+    let font = font_or_skip!();
+    let text = NominalText;
+
+    let layout = engrave(&percussion_score(), &font, &text, &options());
+    let heads: Vec<&str> = layout.pages[0].systems[0].staves[0].measures[0]
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        heads,
+        vec![
+            "noteheadXBlack",
+            "noteheadBlack",
+            "noteheadDiamondBlack",
+            "noteheadPlusBlack",
+        ]
+    );
 }
 
 /// The percussion clef does not move a drum: its line comes from a treble

@@ -28,6 +28,7 @@
         </unpitched>
         <duration>1</duration>
         <type>quarter</type>
+        <notehead>x</notehead>
         <instrument id="P1-I1"/>
       </note>
       <note>
