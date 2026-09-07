@@ -3038,6 +3038,7 @@ fn emit_measure(
                         },
                     ),
                     Event::Rest(rest) => {
+                        let fills = rest_fills_measure(rest, voice, voice_count);
                         collect_directions(
                             &mut SpanCollector {
                                 voice: voice.number,
@@ -3045,6 +3046,7 @@ fn emit_measure(
                             },
                             &rest.directions,
                             positions[index],
+                            positions[index] + metrics.width(rest_glyph(rest, fills)) * 0.5,
                         );
                         emit_rest(
                             &mut layout,
@@ -3054,7 +3056,7 @@ fn emit_measure(
                             staff_top,
                             content_start,
                             right,
-                            rest_fills_measure(rest, voice, voice_count),
+                            fills,
                             rest_shift(voice_index, voice_count),
                         );
                     }
@@ -3349,8 +3351,8 @@ fn emit_chord(
         }
     }
 
-    collect_directions(curves, &chord.directions, x);
     let head = metrics.width(glyph);
+    collect_directions(curves, &chord.directions, x, x + head * 0.5);
     for lyric in &chord.lyrics {
         curves.spans.lyrics.push(LyricAnchor {
             verse: lyric.number,
@@ -3557,8 +3559,13 @@ struct LyricAnchor {
 #[derive(Debug, Clone, PartialEq)]
 struct DirectionAnchor {
     kind: DirectionKind,
-    /// Left edge of the event the direction marks.
+    /// Left edge of the event the direction marks, which is where a hairpin or
+    /// a pedal line starts from.
     x: f32,
+    /// Middle of that event's head, which is what a dynamic is centred on: a
+    /// mark that reads as belonging to a note belongs over the note, not over
+    /// the column the note happens to start at.
+    middle: f32,
     below: bool,
 }
 
@@ -3683,7 +3690,7 @@ fn place_directions(
             let baseline = if anchor.below { under } else { over };
             match &anchor.kind {
                 DirectionKind::Dynamic(text) => {
-                    push_dynamic(marks, metrics, text, anchor.x, baseline)
+                    push_dynamic(marks, metrics, text, anchor.middle, baseline)
                 }
                 DirectionKind::Words { text, italic, bold } => marks.push(Mark::Text(TextMark {
                     role: MarkRole::Direction,
@@ -4075,8 +4082,17 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
 /// spelling every mark out of its letters is what lets an `sfffz` be set at all,
 /// and the letters are drawn to join up.
 ///
-fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, x: f32, baseline: f32) {
-    let mut cursor = x;
+/// Sets a dynamic centred on `middle`, letter by letter from the music font.
+///
+/// Set rather than drawn as one glyph because a mark like `sfz` has no glyph of
+/// its own, and a source may write anything at all.
+fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, middle: f32, baseline: f32) {
+    let width: f32 = text
+        .chars()
+        .filter_map(dynamic_glyph)
+        .map(|glyph| metrics.width(glyph))
+        .sum();
+    let mut cursor = middle - width * 0.5;
     for glyph in text.chars().filter_map(dynamic_glyph) {
         marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::Direction,
@@ -4093,7 +4109,7 @@ fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, x: f32, ba
 /// Dynamics and the hairpins that belong with them hang below the staff, words
 /// above it, unless the source says otherwise — which is where a reader looks
 /// for each.
-fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f32) {
+fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f32, middle: f32) {
     for direction in directions {
         let below = match direction.placement {
             Some(placement) => placement == Placement::Below,
@@ -4105,6 +4121,7 @@ fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f
         curves.spans.directions.push(DirectionAnchor {
             kind: direction.kind.clone(),
             x,
+            middle,
             below,
         });
     }

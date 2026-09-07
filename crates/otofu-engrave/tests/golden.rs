@@ -1449,6 +1449,45 @@ fn two_voices_share_one_stack_of_accidentals() {
     }
 }
 
+/// The golden pins where the mark lands; this pins that it lands on the note.
+#[test]
+fn a_dynamic_is_centred_on_the_note_it_marks() {
+    let font = font_or_skip!();
+    let layout = engrave(&direction_score(), &font, &NominalText, &options());
+    let marks: Vec<&_> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .collect();
+    let glyphs = |role: MarkRole| -> Vec<(f32, &'static str)> {
+        marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Glyph(glyph) if glyph.role == role => Some((glyph.position.x, glyph.glyph)),
+                _ => None,
+            })
+            .collect()
+    };
+    let advance = |glyph: &str| font.advance_width(glyph).expect("a glyph the font has");
+
+    let (head_x, head) = glyphs(MarkRole::Notehead)[0];
+    let dynamic = glyphs(MarkRole::Direction);
+    // The first dynamic of the fixture is the `pp` on that note.
+    let run: f32 = dynamic
+        .iter()
+        .take_while(|(_, glyph)| *glyph == "dynamicPiano")
+        .map(|(_, glyph)| advance(glyph))
+        .sum();
+    assert!(run > 0.0, "no dynamic was set");
+    let middle = dynamic[0].0 + run * 0.5;
+    assert!(
+        (middle - (head_x + advance(head) * 0.5)).abs() < 1e-3,
+        "the dynamic is centred on {middle}, the notehead on {}",
+        head_x + advance(head) * 0.5
+    );
+}
+
 /// An ending carried onto a new system reopens past what that system reprints.
 #[test]
 fn a_reopened_ending_clears_the_clef() {
