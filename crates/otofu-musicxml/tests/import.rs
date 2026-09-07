@@ -10,8 +10,13 @@ use otofu_model::{
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
-const COMMON: TimeSignature = TimeSignature::new(4, 4);
-const WALTZ: TimeSignature = TimeSignature::new(3, 4);
+fn common() -> TimeSignature {
+    TimeSignature::new(4, 4)
+}
+
+fn waltz() -> TimeSignature {
+    TimeSignature::new(3, 4)
+}
 
 fn parse(xml: &str) -> Score {
     parse_score(xml).expect("the fixture should be readable")
@@ -53,13 +58,13 @@ fn reads_a_single_staff_single_voice_measure() {
     assert_eq!(measure.number, 1);
     assert_eq!(measure.attributes.clef, Some(Clef::TREBLE));
     assert_eq!(measure.attributes.key, Some(Key::Fifths(2)));
-    let time = measure.attributes.time.expect("a time signature");
+    let time = measure.attributes.time.as_ref().expect("a time signature");
     assert_eq!(
-        (time.beats, time.beat_type, time.symbol),
+        (time.beats(), time.beat_type(), time.symbol()),
         (4, 4, TimeSymbol::Common)
     );
     assert_eq!(measure.right_barline, Barline::Final);
-    assert_eq!(measure.length(&COMMON), Beats::new(1, 1));
+    assert_eq!(measure.length(&common()), Beats::new(1, 1));
 
     assert_eq!(measure.voices.len(), 1);
     let voice = &measure.voices[0];
@@ -101,7 +106,7 @@ fn reads_dots_rests_and_accidentals() {
     let measures = &score.parts[0].staves[0].measures;
     let first = &measures[0];
     assert_eq!(first.right_barline, Barline::Double);
-    assert_eq!(first.length(&WALTZ), Beats::new(3, 4));
+    assert_eq!(first.length(&waltz()), Beats::new(3, 4));
 
     let events = &first.voices[0].events;
     // The grace note carries no duration and is dropped.
@@ -129,7 +134,7 @@ fn reads_dots_rests_and_accidentals() {
     // three quarters is; `measure="yes"` is what it means and what is kept.
     let full_measure = rest(&second.voices[0].events[0]);
     assert_eq!(full_measure.duration, Duration::Measure);
-    assert_eq!(second.length(&WALTZ), Beats::new(3, 4));
+    assert_eq!(second.length(&waltz()), Beats::new(3, 4));
 }
 
 #[test]
@@ -154,7 +159,7 @@ fn merges_chord_notes_into_one_event() {
     assert_eq!(steps, vec![Step::C, Step::E, Step::G]);
 
     assert_eq!(chord(&events[1]).notes.len(), 1);
-    assert_eq!(measure.length(&COMMON), Beats::new(1, 1));
+    assert_eq!(measure.length(&common()), Beats::new(1, 1));
 }
 
 #[test]
@@ -180,7 +185,7 @@ fn splits_a_two_staff_part_into_voices() {
         chord(&upper.voices[1].events[0]).duration,
         Duration::new(NoteValue::Whole)
     );
-    assert_eq!(upper.length(&COMMON), Beats::new(1, 1));
+    assert_eq!(upper.length(&common()), Beats::new(1, 1));
 
     let numbers: Vec<u8> = lower.voices.iter().map(|voice| voice.number).collect();
     assert_eq!(numbers, vec![5]);
@@ -258,10 +263,10 @@ fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
     assert_eq!(first.events.len(), 3);
     assert!(!rest(&first.events[1]).visible);
     assert_eq!(
-        rest(&first.events[1]).duration.whole_notes(&COMMON),
+        rest(&first.events[1]).duration.whole_notes(&common()),
         Beats::new(1, 2)
     );
-    assert_eq!(first.length(&COMMON), Beats::new(1, 1));
+    assert_eq!(first.length(&common()), Beats::new(1, 1));
 
     // Voice 2 enters on the third beat, after a backup that stops short of the
     // measure start.
@@ -269,10 +274,10 @@ fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
     assert_eq!(second.events.len(), 2);
     assert!(!rest(&second.events[0]).visible);
     assert_eq!(
-        rest(&second.events[0]).duration.whole_notes(&COMMON),
+        rest(&second.events[0]).duration.whole_notes(&common()),
         Beats::new(1, 2)
     );
-    assert_eq!(second.length(&COMMON), Beats::new(1, 1));
+    assert_eq!(second.length(&common()), Beats::new(1, 1));
 }
 
 #[test]
@@ -487,9 +492,9 @@ fn reads_a_triplet_from_a_time_modification() {
         assert_eq!(duration.value(), Some(NoteValue::Eighth));
         let tuplet = duration.tuplet().expect("a tuplet ratio");
         assert_eq!((tuplet.actual, tuplet.normal), (3, 2));
-        assert_eq!(duration.whole_notes(&COMMON), Beats::new(1, 12));
+        assert_eq!(duration.whole_notes(&common()), Beats::new(1, 12));
     }
-    assert_eq!(voice.length(&COMMON), Beats::new(1, 4));
+    assert_eq!(voice.length(&common()), Beats::new(1, 4));
 
     // The first note of the second measure has no <type>, so the tuplet has to
     // be divided out of its tick count to recover the written value.
@@ -502,7 +507,7 @@ fn reads_a_triplet_from_a_time_modification() {
         chord(&voice.events[1]).duration.value(),
         Some(NoteValue::Quarter)
     );
-    assert_eq!(voice.length(&COMMON), Beats::new(1, 4));
+    assert_eq!(voice.length(&common()), Beats::new(1, 4));
 }
 
 #[test]
@@ -616,7 +621,7 @@ fn a_hole_no_note_value_expresses_is_held_open_exactly() {
     let score = parse(xml);
     let voice = &score.parts[0].staves[0].measures[0].voices[0];
 
-    assert_eq!(voice.length(&COMMON), Beats::new(7, 12));
+    assert_eq!(voice.length(&common()), Beats::new(7, 12));
     let residual = voice
         .events
         .iter()
@@ -664,6 +669,31 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
         chord(&voice.events[1]).notes[0].placement,
         NotePlacement::Unpitched { display: None }
     );
+}
+
+#[test]
+fn reads_an_additive_metre_and_no_metre_at_all() {
+    let score = parse(include_str!("fixtures/metres.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+
+    let additive = measures[0]
+        .attributes
+        .time
+        .as_ref()
+        .expect("a time signature");
+    // Written as 3+2, so it stays two groups rather than being flattened to a
+    // five that says nothing about where the beats fall.
+    assert_eq!(additive.groups(), &[3, 2]);
+    assert_eq!(additive.beats(), 5);
+    assert_eq!(additive.measure_length(), Beats::new(5, 8));
+
+    let free = measures[1]
+        .attributes
+        .time
+        .as_ref()
+        .expect("senza misura is a metre, not the absence of one");
+    assert_eq!(*free, TimeSignature::Free);
+    assert!(!free.is_printed());
 }
 
 #[test]

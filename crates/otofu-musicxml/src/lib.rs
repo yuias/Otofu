@@ -34,6 +34,9 @@
 //! * A note's `<notehead>` is not read, so every drum is drawn with an
 //!   ordinary black head where an X or a diamond is often what is written.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
+//! * A metre given as several `<beats>`/`<beat-type>` pairs — `3/4 + 2/8` —
+//!   states two metres at once and cannot be spelled; the first pair is read
+//!   and the rest ignored. An additive numerator, `3+2/8`, is read in full.
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and

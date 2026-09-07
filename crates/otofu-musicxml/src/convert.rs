@@ -298,7 +298,7 @@ impl<'a> PartReader<'a> {
         }
         if let Some(time) = read_time(element) {
             for measure in measures.iter_mut() {
-                measure.attributes.time = Some(time);
+                measure.attributes.time = Some(time.clone());
             }
         }
         // A measure style is written per staff where the source says which, and
@@ -632,20 +632,26 @@ fn read_key(attributes: &Element) -> Option<Key> {
 
 fn read_time(attributes: &Element) -> Option<TimeSignature> {
     let time = attributes.child("time")?;
-    // Additive metres such as `3+2`, and `senza-misura`, have no single pair of
-    // numbers; they are skipped rather than approximated.
-    let beats = time.child_text("beats")?.parse::<u8>().ok()?;
+    if time.child("senza-misura").is_some() {
+        return Some(TimeSignature::Free);
+    }
+    // An additive metre writes its numerator as `3+2`. A file that instead
+    // gives several `<beats>`/`<beat-type>` pairs is stating two metres at
+    // once, which this model cannot say; the first pair is read and the rest
+    // ignored rather than the whole metre being dropped.
+    let groups: Vec<u8> = time
+        .child_text("beats")?
+        .split('+')
+        .map(|part| part.trim().parse::<u8>())
+        .collect::<Result<_, _>>()
+        .ok()?;
     let beat_type = time.child_text("beat-type")?.parse::<u8>().ok()?;
     let symbol = match time.attribute("symbol") {
         Some("common") => TimeSymbol::Common,
         Some("cut") => TimeSymbol::Cut,
         _ => TimeSymbol::Numeric,
     };
-    Some(TimeSignature {
-        beats,
-        beat_type,
-        symbol,
-    })
+    Some(TimeSignature::grouped(groups, beat_type).with_symbol(symbol))
 }
 
 fn read_clef(element: &Element) -> Option<Clef> {

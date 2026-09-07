@@ -273,20 +273,22 @@ impl Duration {
 mod tests {
     use super::*;
 
-    const COMMON: TimeSignature = TimeSignature::new(4, 4);
+    fn common() -> TimeSignature {
+        TimeSignature::new(4, 4)
+    }
 
     #[test]
     fn dots_add_halves() {
         assert_eq!(
-            Duration::new(NoteValue::Half).whole_notes(&COMMON),
+            Duration::new(NoteValue::Half).whole_notes(&common()),
             Ratio::new(1, 2)
         );
         assert_eq!(
-            Duration::dotted(NoteValue::Half, 1).whole_notes(&COMMON),
+            Duration::dotted(NoteValue::Half, 1).whole_notes(&common()),
             Ratio::new(3, 4)
         );
         assert_eq!(
-            Duration::dotted(NoteValue::Half, 2).whole_notes(&COMMON),
+            Duration::dotted(NoteValue::Half, 2).whole_notes(&common()),
             Ratio::new(7, 8)
         );
     }
@@ -294,12 +296,12 @@ mod tests {
     #[test]
     fn a_triplet_eighth_is_a_third_of_a_quarter() {
         let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
-        assert_eq!(triplet.whole_notes(&COMMON) * 3, Ratio::new(1, 4));
+        assert_eq!(triplet.whole_notes(&common()) * 3, Ratio::new(1, 4));
     }
 
     #[test]
     fn a_measure_long_rest_answers_the_metre_it_stands_in() {
-        assert_eq!(Duration::Measure.whole_notes(&COMMON), Ratio::new(1, 1));
+        assert_eq!(Duration::Measure.whole_notes(&common()), Ratio::new(1, 1));
         assert_eq!(
             Duration::Measure.whole_notes(&TimeSignature::new(3, 4)),
             Ratio::new(3, 4)
@@ -309,7 +311,7 @@ mod tests {
     #[test]
     fn a_length_with_no_written_value_keeps_it_exactly() {
         let captured = Duration::Exact(Ratio::new(7, 30));
-        assert_eq!(captured.whole_notes(&COMMON), Ratio::new(7, 30));
+        assert_eq!(captured.whole_notes(&common()), Ratio::new(7, 30));
         assert_eq!(captured.value(), None);
         assert_eq!(captured.dots(), 0);
         // A tuplet needs a written value to shorten; there is none to shorten.

@@ -164,34 +164,76 @@ pub enum TimeSymbol {
     Cut,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TimeSignature {
-    pub beats: u8,
-    pub beat_type: u8,
-    pub symbol: TimeSymbol,
+/// A metre.
+///
+/// The numerator is kept as the groups it is written in, so `3+2/8` says what
+/// it means rather than being flattened to a five. A metre written `6/8` stays
+/// one group of six: normalising it to two threes would be the model deciding
+/// what the writer meant, and someone who writes `6/8` rather than `3/8` twice
+/// over meant something by it. Inferring the beat from a compound metre is the
+/// engraver's business, where a written beaming can overrule it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TimeSignature {
+    Measured {
+        /// One entry for an ordinary metre, one per addend for an additive one.
+        groups: Vec<u8>,
+        beat_type: u8,
+        symbol: TimeSymbol,
+    },
+    /// No metre at all — *senza misura*. Barlines fall where the source puts
+    /// them and nothing beams by the beat, because there is no beat to show.
+    Free,
 }
 
 impl TimeSignature {
-    pub const fn new(beats: u8, beat_type: u8) -> Self {
-        Self {
-            beats,
+    pub fn new(beats: u8, beat_type: u8) -> Self {
+        Self::grouped(vec![beats], beat_type)
+    }
+
+    /// A metre that states its own grouping, such as `3+2/8`.
+    pub fn grouped(groups: Vec<u8>, beat_type: u8) -> Self {
+        Self::Measured {
+            groups,
             beat_type,
             symbol: TimeSymbol::Numeric,
         }
     }
 
-    /// The length of one full measure in this metre.
-    pub fn measure_length(&self) -> Beats {
-        Beats::new(self.beats() as i64, self.beat_type().max(1) as i64)
+    pub fn with_symbol(self, symbol: TimeSymbol) -> Self {
+        match self {
+            Self::Measured {
+                groups, beat_type, ..
+            } => Self::Measured {
+                groups,
+                beat_type,
+                symbol,
+            },
+            Self::Free => Self::Free,
+        }
     }
 
-    /// The numerator, in the groups it is written as.
+    /// The length of one full measure in this metre.
     ///
-    /// One group for an ordinary metre; a metre that states its own grouping —
-    /// `3+2/8` — has one per addend. Asked instead of reading the numerator so
-    /// that a metre can grow a grouping without every caller learning about it.
-    pub fn groups(&self) -> Vec<u8> {
-        vec![self.beats]
+    /// Under *senza misura* a measure has no defined length, and one whole note
+    /// is answered as the fallback it is: the only thing that asks is a bar
+    /// with nothing in it, where a centred whole rest is what would be drawn
+    /// either way.
+    pub fn measure_length(&self) -> Beats {
+        match self {
+            Self::Measured { .. } => {
+                Beats::new(self.beats() as i64, self.beat_type().max(1) as i64)
+            }
+            Self::Free => Beats::from_integer(1),
+        }
+    }
+
+    /// The numerator, in the groups it is written as; empty where there is no
+    /// metre to write.
+    pub fn groups(&self) -> &[u8] {
+        match self {
+            Self::Measured { groups, .. } => groups,
+            Self::Free => &[],
+        }
     }
 
     /// The whole numerator, however it is grouped.
@@ -200,11 +242,22 @@ impl TimeSignature {
     }
 
     pub fn beat_type(&self) -> u8 {
-        self.beat_type
+        match self {
+            Self::Measured { beat_type, .. } => *beat_type,
+            Self::Free => 4,
+        }
     }
 
     pub fn symbol(&self) -> TimeSymbol {
-        self.symbol
+        match self {
+            Self::Measured { symbol, .. } => *symbol,
+            Self::Free => TimeSymbol::Numeric,
+        }
+    }
+
+    /// Whether the metre draws a signature at all.
+    pub fn is_printed(&self) -> bool {
+        matches!(self, Self::Measured { .. })
     }
 }
 

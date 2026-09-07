@@ -36,9 +36,15 @@ pub fn levels(event: &Event) -> u8 {
 /// voice would lose the grouping on the rest of it.
 pub fn groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
     if voice.events.iter().any(has_written_beams) {
-        written_groups(voice)
-    } else {
-        metrical_groups(voice, time)
+        return written_groups(voice);
+    }
+    // Beaming shows a reader where the beats are, and under *senza misura*
+    // there are none to show; grouping anyway would assert a metre the writer
+    // refused to state. Every short note keeps its own flag unless the source
+    // beamed it, which the branch above honours.
+    match time {
+        TimeSignature::Free => Vec::new(),
+        TimeSignature::Measured { .. } => metrical_groups(voice, time),
     }
 }
 
@@ -78,7 +84,7 @@ fn written_groups(voice: &Voice) -> Vec<Group> {
 /// Groups notes by the beat, which is what a reader expects when the source
 /// expressed no preference.
 fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
-    let beat = beat_length(time);
+    let beats = beat_starts(time);
     let mut groups = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_beat: Option<i64> = None;
@@ -94,7 +100,7 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
             continue;
         }
 
-        let bucket = (onset / beat).floor().to_integer();
+        let bucket = beat_index(&beats, onset);
         if current_beat != Some(bucket) {
             finish(&mut groups, &mut current);
             current_beat = Some(bucket);
@@ -106,7 +112,56 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
     groups
 }
 
-/// The unit notes are beamed within.
+/// Where each beat of a measure starts, from its beginning.
+///
+/// A metre that states its own grouping — `3+2/8` — is beamed the way it is
+/// written, which is the only reason to write it that way. Everything else is
+/// divided evenly by [`beat_length`], and the list runs a measure's length so
+/// that a bar which overflows still finds a bucket.
+fn beat_starts(time: &TimeSignature) -> Vec<Beats> {
+    let mut starts = vec![Beats::from_integer(0)];
+    let groups = time.groups();
+    if groups.len() > 1 {
+        let beat_type = time.beat_type().max(1) as i64;
+        let mut at = Beats::from_integer(0);
+        for group in groups {
+            at += Beats::new(*group as i64, beat_type);
+            starts.push(at);
+        }
+        return starts;
+    }
+    let beat = beat_length(time);
+    let length = time.measure_length();
+    let mut at = beat;
+    while at < length {
+        starts.push(at);
+        at += beat;
+    }
+    starts.push(at);
+    starts
+}
+
+/// Which beat an onset falls in.
+///
+/// Past the last boundary the measure has overflowed its metre, and every
+/// remaining beat is counted at the divided length so that a run of notes after
+/// the bar should have ended still breaks somewhere sensible.
+fn beat_index(starts: &[Beats], onset: Beats) -> i64 {
+    match starts.iter().rposition(|start| *start <= onset) {
+        Some(index) if index + 1 < starts.len() => index as i64,
+        _ => {
+            let last = starts.last().copied().unwrap_or_default();
+            let beat = starts
+                .windows(2)
+                .last()
+                .map(|pair| pair[1] - pair[0])
+                .unwrap_or_else(|| Beats::new(1, 4));
+            starts.len() as i64 - 1 + ((onset - last) / beat).floor().to_integer()
+        }
+    }
+}
+
+/// The unit notes are beamed within, where the metre does not group itself.
 ///
 /// Compound metres beat in dotted values, so 6/8 groups in threes rather than
 /// showing six separate eighths. 3/8 counts among them: its bar is one beat,
@@ -288,6 +343,50 @@ pub fn segments(stems: &[Stem]) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn eighths(count: usize) -> Voice {
+        let mut voice = Voice::new(1);
+        for _ in 0..count {
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(NoteValue::Eighth),
+            )));
+        }
+        voice
+    }
+
+    fn shapes(groups: &[Group]) -> Vec<usize> {
+        groups.iter().map(|group| group.events.len()).collect()
+    }
+
+    #[test]
+    fn an_additive_metre_beams_the_groups_it_writes() {
+        let five = TimeSignature::grouped(vec![3, 2], 8);
+        assert_eq!(shapes(&groups(&eighths(5), &five)), vec![3, 2]);
+
+        // The same five eighths under an ungrouped 5/8 have no stated
+        // grouping to follow, and 5 is not compound, so each is its own beat.
+        let flat = TimeSignature::new(5, 8);
+        assert!(groups(&eighths(5), &flat).is_empty());
+    }
+
+    #[test]
+    fn senza_misura_beams_nothing_by_the_beat() {
+        assert!(groups(&eighths(4), &TimeSignature::Free).is_empty());
+    }
+
+    #[test]
+    fn an_even_metre_still_groups_by_its_beat() {
+        // Six eighths in 6/8 are two dotted beats; in 3/4 they are three.
+        assert_eq!(
+            shapes(&groups(&eighths(6), &TimeSignature::new(6, 8))),
+            vec![3, 3]
+        );
+        assert_eq!(
+            shapes(&groups(&eighths(6), &TimeSignature::new(3, 4))),
+            vec![2, 2, 2]
+        );
+    }
     use otofu_model::{Chord, Duration, NoteValue, Pitch, Rest, Step};
 
     fn chord(value: NoteValue) -> Event {

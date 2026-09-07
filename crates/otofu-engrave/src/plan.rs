@@ -990,10 +990,10 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             next.key = key.clone();
                             next.key_changed = true;
                         }
-                        if let Some(time) = attributes.time
-                            && time != current.time
+                        if let Some(time) = &attributes.time
+                            && *time != current.time
                         {
-                            next.time = time;
+                            next.time = time.clone();
                             next.time_changed = true;
                         }
                     }
@@ -1079,7 +1079,7 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
     if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
         width += key_width(metrics, &attributes.clef, &attributes.key) + PREFIX_GAP;
     }
-    if attributes.time_changed {
+    if attributes.time_changed && attributes.time.is_printed() {
         width += time_width(metrics, &attributes.time) + PREFIX_GAP;
     }
     width
@@ -1310,7 +1310,7 @@ fn plan_measure(
     if let Some(time) = columns
         .iter()
         .all(|column| column.onset == Beats::from_integer(0))
-        .then(|| attributes.first().map(|staff| staff[index].time))
+        .then(|| attributes.first().map(|staff| staff[index].time.clone()))
         .flatten()
     {
         merge_column(&mut columns, time.measure_length(), 0.0, 0.0);
@@ -3112,7 +3112,9 @@ fn emit_measure(
             x += PREFIX_GAP;
         }
     }
-    if attributes.time_changed {
+    // Nothing is drawn for *senza misura*: the absence of a signature is how
+    // it is written.
+    if attributes.time_changed && attributes.time.is_printed() {
         emit_time_signature(&mut layout, metrics, &attributes.time, x, staff_top);
         x += time_width(metrics, &attributes.time) + PREFIX_GAP;
     }

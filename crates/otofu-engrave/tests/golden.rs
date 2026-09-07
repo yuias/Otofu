@@ -1092,6 +1092,37 @@ fn percussion_score() -> Score {
     }
 }
 
+/// An additive metre, then no metre at all.
+///
+/// The first bar writes 3+2/8 and has to draw the plus; the second is *senza
+/// misura*, which draws nothing and beams nothing by the beat.
+fn metre_score() -> Score {
+    let eighths = |count: usize| {
+        let mut voice = Voice::new(1);
+        for _ in 0..count {
+            voice.events.push(note(Step::B, 4, NoteValue::Eighth));
+        }
+        voice
+    };
+
+    let mut first = Measure::new(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::grouped(vec![3, 2], 8));
+    first.voices.push(eighths(5));
+
+    let mut second = Measure::new(2);
+    second.attributes.time = Some(TimeSignature::Free);
+    second.right_barline = Barline::Final;
+    second.voices.push(eighths(4));
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
+        ..Score::default()
+    }
+}
+
 /// A phrase under one slur and a second slur running over the barline, which
 /// is what forces the stub at a system edge to be right.
 fn slur_score() -> Score {
@@ -1931,6 +1962,12 @@ fn a_drum_sits_where_a_treble_reading_puts_it() {
         heads(&treble),
         "the clef moved the drums"
     );
+}
+
+#[test]
+fn metres_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("metres", &metre_score(), &font);
 }
 
 #[test]
