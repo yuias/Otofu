@@ -765,8 +765,6 @@ impl Cursor {
 /// note this reader could not represent — leaves a gap that has to be held
 /// open, or every later note in the voice slides forward.
 fn pad(voice: &mut Voice, mut gap: Beats) {
-    // Anything shorter than the shortest note the model has is rounding left
-    // over from an unquantised source, not a hole a reader would see.
     let least = NoteValue::TwoHundredFiftySixth.whole_notes();
     while gap >= least {
         let Some(value) = NoteValue::closest_at_most(gap) else {
@@ -776,6 +774,14 @@ fn pad(voice: &mut Voice, mut gap: Beats) {
             .events
             .push(Event::Rest(Rest::spacer(Duration::new(value))));
         gap -= value.whole_notes();
+    }
+    // What is left is shorter than any note value, so no run of them expresses
+    // it. Dropping it slides every later note in the voice forward by that
+    // much; an exact length holds the hole open at the size it really is.
+    if gap > Beats::from_integer(0) {
+        voice
+            .events
+            .push(Event::Rest(Rest::spacer(Duration::Exact(gap))));
     }
 }
 

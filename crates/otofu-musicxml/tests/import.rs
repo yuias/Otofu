@@ -605,6 +605,28 @@ fn rejects_an_unknown_root_element() {
 }
 
 #[test]
+fn a_hole_no_note_value_expresses_is_held_open_exactly() {
+    // A third of a quarter is not any run of note values: padding it with the
+    // longest that fits, over and over, always leaves something behind.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">        <attributes><divisions>3</divisions></attributes>        <note><pitch><step>C</step><octave>4</octave></pitch><duration>3</duration></note>        <forward><duration>1</duration></forward>        <note><pitch><step>D</step><octave>4</octave></pitch><duration>3</duration></note>        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert_eq!(voice.length(&COMMON), Beats::new(7, 12));
+    let residual = voice
+        .events
+        .iter()
+        .filter_map(|event| match event.duration() {
+            Duration::Exact(beats) => Some(beats),
+            _ => None,
+        })
+        .next()
+        .expect("the remainder no value covers");
+    assert!(residual > Beats::from_integer(0));
+    assert!(residual < NoteValue::TwoHundredFiftySixth.whole_notes());
+}
+
+#[test]
 fn rejects_a_duration_without_divisions() {
     let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
         <note><rest/><duration>4</duration></note></measure></part></score-partwise>";
