@@ -293,7 +293,7 @@ impl<'a> PartReader<'a> {
 
         if let Some(key) = read_key(element) {
             for measure in measures.iter_mut() {
-                measure.attributes.key = Some(key);
+                measure.attributes.key = Some(key.clone());
             }
         }
         if let Some(time) = read_time(element) {
@@ -575,14 +575,55 @@ fn undotted(sounding: Beats, dots: u8, tuplet: Option<TupletRatio>) -> Beats {
 }
 
 fn read_key(attributes: &Element) -> Option<Key> {
-    // A non-traditional key has no `<fifths>` and no place on the circle of
-    // fifths, so the previous key signature is left standing.
-    let fifths = attributes
-        .child("key")?
-        .child_text("fifths")?
-        .parse::<i8>()
-        .ok()?;
-    Some(Key { fifths })
+    let key = attributes.child("key")?;
+    if let Some(fifths) = key
+        .child_text("fifths")
+        .and_then(|text| text.parse::<i8>().ok())
+    {
+        return Some(Key::Fifths(fifths));
+    }
+    // A key with no `<fifths>` names its own accidentals instead, as a run of
+    // `<key-step>` each followed by its alteration and, optionally, the symbol
+    // to draw. They are siblings rather than nested and the symbol is optional,
+    // so only document order says which belongs to which.
+    let mut accidentals: Vec<(Step, i8, Option<Accidental>)> = Vec::new();
+    for child in key.children_all() {
+        let text = child.text();
+        match child.name() {
+            "key-step" => {
+                if let Some(step) = text.and_then(Step::parse) {
+                    accidentals.push((step, 0, None));
+                }
+            }
+            "key-alter" => {
+                if let Some((_, alter, _)) = accidentals.last_mut()
+                    && let Some(read) = text.and_then(|text| text.parse::<f64>().ok())
+                {
+                    *alter = read.round() as i8;
+                }
+            }
+            "key-accidental" => {
+                if let Some((_, _, drawn)) = accidentals.last_mut() {
+                    *drawn = text.and_then(parse_accidental);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The source's own choice of symbol wins; otherwise the alteration names
+    // one, and an alteration no symbol spells is a signature this engraver
+    // cannot draw.
+    let drawn: Vec<(Step, Accidental)> = accidentals
+        .into_iter()
+        .filter_map(|(step, alter, drawn)| {
+            drawn
+                .or_else(|| Accidental::from_alter(alter))
+                .map(|accidental| (step, accidental))
+        })
+        .collect();
+    // Nothing readable in it: the previous signature is left standing rather
+    // than replaced by an empty one.
+    (!drawn.is_empty()).then_some(Key::Custom(drawn))
 }
 
 fn read_time(attributes: &Element) -> Option<TimeSignature> {
@@ -680,7 +721,11 @@ fn read_ties(element: &Element) -> (bool, bool) {
 }
 
 fn read_accidental(element: &Element) -> Option<Accidental> {
-    Some(match element.child_text("accidental")? {
+    parse_accidental(element.child_text("accidental")?)
+}
+
+fn parse_accidental(text: &str) -> Option<Accidental> {
+    Some(match text {
         "flat-flat" | "double-flat" => Accidental::DoubleFlat,
         "flat" => Accidental::Flat,
         "natural" => Accidental::Natural,

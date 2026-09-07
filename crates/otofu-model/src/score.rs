@@ -1,7 +1,7 @@
 //! The score tree: parts, measures, voices and the events inside them.
 
 use crate::duration::{Beats, Duration, NoteValue};
-use crate::pitch::{Accidental, Pitch};
+use crate::pitch::{Accidental, Pitch, Step};
 
 /// Names one thing in a score, and goes on naming it across every edit.
 ///
@@ -107,15 +107,50 @@ impl Clef {
     }
 }
 
-/// A key signature, expressed as a position on the circle of fifths.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Key {
-    /// Positive counts sharps, negative counts flats.
-    pub fifths: i8,
+/// A key signature.
+///
+/// Almost every score carries a position on the circle of fifths, and that is
+/// what cancellation and transposition are worked out from; a signature that
+/// names its own accidentals is not on the circle at all and can only be laid
+/// out as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// A position on the circle of fifths. Positive counts sharps, negative
+    /// flats.
+    Fifths(i8),
+    /// Accidentals at chosen steps, in the order they are written.
+    ///
+    /// The accidental is stored rather than an alteration, because a signature
+    /// is a row of drawn symbols and every alteration that has no symbol has
+    /// nothing to put on the staff. A microtonal signature is therefore not
+    /// expressible, which matches the accidentals the engraver can draw.
+    Custom(Vec<(Step, Accidental)>),
 }
 
 impl Key {
-    pub const C_MAJOR: Self = Self { fifths: 0 };
+    pub const C_MAJOR: Self = Self::Fifths(0);
+
+    /// Its place on the circle of fifths, if it has one.
+    pub fn fifths(&self) -> Option<i8> {
+        match self {
+            Self::Fifths(fifths) => Some(*fifths),
+            Self::Custom(_) => None,
+        }
+    }
+
+    /// Whether the signature draws nothing at all.
+    pub fn is_open(&self) -> bool {
+        match self {
+            Self::Fifths(fifths) => *fifths == 0,
+            Self::Custom(accidentals) => accidentals.is_empty(),
+        }
+    }
+}
+
+impl Default for Key {
+    fn default() -> Self {
+        Self::C_MAJOR
+    }
 }
 
 /// How a time signature is drawn.

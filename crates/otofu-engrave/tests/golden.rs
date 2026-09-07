@@ -102,7 +102,7 @@ fn scale_score() -> Score {
 fn mixed_score() -> Score {
     let mut first = Measure::new(1);
     first.attributes.clef = Some(Clef::TREBLE);
-    first.attributes.key = Some(Key { fifths: -3 });
+    first.attributes.key = Some(Key::Fifths(-3));
     first.attributes.time = Some(TimeSignature::new(6, 8));
     let mut voice = Voice::new(1);
     voice.events.push(Event::Chord(Chord::single(
@@ -713,7 +713,7 @@ fn tacet_score() -> Score {
         }],
         ..Rest::new(Duration::Measure)
     });
-    measures[12].attributes.key = Some(Key { fifths: 2 });
+    measures[12].attributes.key = Some(Key::Fifths(2));
     // A bracket opening before a gathered rest and closing after it, so that
     // the ending has to run unbroken over the bar.
     measures[14].ending_start = Some(vec![1]);
@@ -1005,7 +1005,7 @@ fn key_change_score() -> Score {
     let mut measures = Vec::new();
     for (number, fifths) in [4, 2, 0, -2].into_iter().enumerate() {
         let mut measure = Measure::new(number as u32 + 1);
-        measure.attributes.key = Some(Key { fifths });
+        measure.attributes.key = Some(Key::Fifths(fifths));
         if number == 0 {
             measure.attributes.clef = Some(Clef::TREBLE);
             measure.attributes.time = Some(TimeSignature::new(2, 4));
@@ -1021,6 +1021,36 @@ fn key_change_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// A signature that names its own accidentals, then a traditional one after
+/// it: the second has to cancel what the first marked and the circle of fifths
+/// cannot say what that was.
+fn custom_key_score() -> Score {
+    let mut first = Measure::new(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::Custom(vec![
+        (Step::B, Accidental::Flat),
+        (Step::E, Accidental::Flat),
+        (Step::F, Accidental::Sharp),
+    ]));
+    first.attributes.time = Some(TimeSignature::new(2, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Half));
+    first.voices.push(voice);
+
+    let mut second = Measure::new(2);
+    second.attributes.key = Some(Key::Fifths(1));
+    second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Half));
+    second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
         ..Score::default()
     }
 }
@@ -1824,6 +1854,12 @@ fn articulations_engrave_as_expected() {
 fn key_changes_engrave_as_expected() {
     let font = font_or_skip!();
     check("key_changes", &key_change_score(), &font);
+}
+
+#[test]
+fn a_key_naming_its_own_accidentals_engraves_as_expected() {
+    let font = font_or_skip!();
+    check("custom_key", &custom_key_score(), &font);
 }
 
 #[test]

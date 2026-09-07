@@ -4,8 +4,8 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, NoteValue, Placement, Rest,
-    Score, SlurEnd, StemDirection, Step, TimeSignature, TimeSymbol,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, NoteValue, Placement,
+    Rest, Score, SlurEnd, StemDirection, Step, TimeSignature, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -46,7 +46,7 @@ fn reads_a_single_staff_single_voice_measure() {
     let measure = &part.staves[0].measures[0];
     assert_eq!(measure.number, 1);
     assert_eq!(measure.attributes.clef, Some(Clef::TREBLE));
-    assert_eq!(measure.attributes.key.expect("a key signature").fifths, 2);
+    assert_eq!(measure.attributes.key, Some(Key::Fifths(2)));
     let time = measure.attributes.time.expect("a time signature");
     assert_eq!(
         (time.beats, time.beat_type, time.symbol),
@@ -163,7 +163,7 @@ fn splits_a_two_staff_part_into_voices() {
     assert_eq!(lower.attributes.clef, Some(Clef::BASS));
     // Key and time apply to the whole part, clefs to one staff each.
     assert_eq!(upper.attributes.key, lower.attributes.key);
-    assert_eq!(upper.attributes.key.expect("a key signature").fifths, -1);
+    assert_eq!(upper.attributes.key, Some(Key::Fifths(-1)));
     assert_eq!(upper.attributes.time, lower.attributes.time);
 
     let numbers: Vec<u8> = upper.voices.iter().map(|voice| voice.number).collect();
@@ -624,6 +624,20 @@ fn a_hole_no_note_value_expresses_is_held_open_exactly() {
         .expect("the remainder no value covers");
     assert!(residual > Beats::from_integer(0));
     assert!(residual < NoteValue::TwoHundredFiftySixth.whole_notes());
+}
+
+#[test]
+fn reads_a_key_that_names_its_own_accidentals() {
+    let score = parse(include_str!("fixtures/custom_key.musicxml"));
+    let measure = &score.parts[0].staves[0].measures[0];
+    assert_eq!(
+        measure.attributes.key,
+        Some(Key::Custom(vec![
+            (Step::B, Accidental::Flat),
+            (Step::E, Accidental::Flat),
+            (Step::F, Accidental::Sharp),
+        ]))
+    );
 }
 
 #[test]
