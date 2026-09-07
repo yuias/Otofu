@@ -1937,3 +1937,65 @@ fn an_empty_score_produces_no_systems() {
     let layout = engrave(&Score::new(), &font, &NominalText, &options());
     assert!(layout.pages.iter().all(|page| page.systems.is_empty()));
 }
+
+/// A pickup bar is as wide as its music, not as wide as its metre.
+///
+/// Only the right hand plays the anacrusis; the left rests through it. The
+/// resting staff must not claim the width of a full bar, which is what a
+/// duration that answers the metre would do if it were allowed to set a column.
+#[test]
+fn a_staff_resting_through_a_pickup_does_not_widen_it() {
+    let font = font_or_skip!();
+    let text = NominalText;
+
+    let pickup = |lower: Event| {
+        let staff_of = |event: Event| {
+            let mut first = Measure::new(1);
+            first.attributes.time = Some(TimeSignature::new(4, 4));
+            let mut voice = Voice::new(1);
+            voice.events.push(event);
+            first.voices.push(voice);
+
+            let mut second = Measure::new(2);
+            let mut voice = Voice::new(1);
+            for _ in 0..4 {
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::G, 0, 4),
+                    Duration::new(NoteValue::Quarter),
+                )));
+            }
+            second.voices.push(voice);
+            Staff {
+                measures: vec![first, second],
+            }
+        };
+        let upper = staff_of(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Quarter),
+        )));
+        let mut lower_staff = staff_of(lower);
+        lower_staff.measures[0].attributes.clef = Some(Clef::BASS);
+        Score {
+            parts: vec![Part {
+                staves: vec![upper, lower_staff],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    };
+
+    let width = |score: &Score| {
+        let layout = engrave(score, &font, &text, &options());
+        let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+        measure.right - measure.left
+    };
+
+    let quarter = width(&pickup(Event::Rest(Rest::new(Duration::new(
+        NoteValue::Quarter,
+    )))));
+    let whole_bar = width(&pickup(Event::Rest(Rest::new(Duration::Measure))));
+    assert!(
+        (quarter - whole_bar).abs() < 0.01,
+        "the resting staff widened the pickup: {quarter} against {whole_bar}"
+    );
+}

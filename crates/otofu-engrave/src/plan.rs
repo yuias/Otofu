@@ -1280,9 +1280,27 @@ fn plan_measure(
                 onset += event.whole_notes(time);
             }
             // The measure's own end is a column too, so that the last note gets
-            // room before the barline.
-            merge_column(&mut columns, onset, 0.0, 0.0);
+            // room before the barline — except where the voice is nothing but
+            // a rest that lasts the measure. Such a voice has no end of its
+            // own: it is as long as the bar turns out to be, and in a pickup
+            // the bar is shorter than the metre. Asking the metre there would
+            // set a column past every note in the measure and widen it to a
+            // full bar.
+            if !fills_whole_measure(voice) {
+                merge_column(&mut columns, onset, 0.0, 0.0);
+            }
         }
+    }
+
+    // Every voice deferred, so the measure is silent and its width is the one
+    // thing nothing else will say.
+    if let Some(time) = columns
+        .iter()
+        .all(|column| column.onset == Beats::from_integer(0))
+        .then(|| attributes.first().map(|staff| staff[index].time))
+        .flatten()
+    {
+        merge_column(&mut columns, time.measure_length(), 0.0, 0.0);
     }
 
     columns.sort_by_key(|a| a.onset);
@@ -1469,6 +1487,14 @@ fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
     } else {
         drawn_value(&rest.duration).rest_glyph()
     }
+}
+
+/// Whether a voice is one rest and that rest lasts the measure.
+///
+/// Such a voice reaches the barline whatever the bar turns out to be, so it
+/// cannot say where the bar ends; anything else in the measure can.
+fn fills_whole_measure(voice: &Voice) -> bool {
+    matches!(voice.events.as_slice(), [Event::Rest(rest)] if rest.duration == Duration::Measure)
 }
 
 /// Whether a rest stands for its entire measure.

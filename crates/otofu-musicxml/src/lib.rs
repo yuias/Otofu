@@ -33,9 +33,6 @@
 //!   event has to mend the padding around it.
 //! * Unpitched percussion notes are ignored, since the model spells pitch only.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
-//! * A `<rest measure="yes"/>` is taken to last the metre, which is wrong in a
-//!   pickup or any other short bar: a measure does not yet know its own length
-//!   independently of the metre it is written in.
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and
