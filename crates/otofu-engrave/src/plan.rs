@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
-    GroupSymbol, Hairpin, Measure, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
-    SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    GroupSymbol, Hairpin, Measure, NoteValue, PartGroup, Pitch, Placement, Rest, Score, SlurEnd,
+    StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -1520,40 +1520,21 @@ fn plan_indents(
     metrics: &Metrics,
     options: &EngraveOptions,
 ) -> Indents {
-    let style = options.part_names;
-    let shown = match style.show {
-        PartNames::Always => true,
-        PartNames::Never => false,
-        PartNames::WhenSeveral => score.parts.len() > 1,
-    };
-    if !shown {
-        return Indents {
-            first: style.first_indent,
-            rest: 0.0,
-        };
-    }
-    let reach = plan_furniture(score, staves, offsets, metrics)
-        .1
-        .into_iter()
-        .fold(0.0f32, f32::max);
-    let widest = |pick: fn(&Part) -> Option<&String>| {
-        score
-            .parts
-            .iter()
-            .filter_map(pick)
-            .map(|name| metrics.text.width(name, false, false) * style.size)
-            .fold(0.0f32, f32::max)
-    };
-    let room = |width: f32| {
-        if width > 0.0 {
-            reach + style.gap + width + style.gap
-        } else {
+    // Measured from the labels themselves rather than from the widest one, so
+    // that a name beside a deeply nested staff is what widens the indent.
+    // Furniture alone does not: a bracket stands left of the systemic barline
+    // and into the margin, which is where a reader expects it.
+    let room = |is_first: bool| {
+        let (labels, reach) = plan_labels(score, staves, offsets, metrics, options, is_first);
+        if labels.is_empty() {
             0.0
+        } else {
+            reach.into_iter().fold(0.0f32, f32::max) + options.part_names.gap
         }
     };
     Indents {
-        first: room(widest(|part| part.name.as_ref())).max(style.first_indent),
-        rest: room(widest(|part| part.abbreviation.as_ref())),
+        first: room(true).max(options.part_names.first_indent),
+        rest: room(false),
     }
 }
 
@@ -1743,7 +1724,7 @@ fn emit_system(
 
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
-    emit_part_names(
+    emit_labels(
         &mut system,
         metrics,
         score,
@@ -1767,13 +1748,143 @@ fn emit_system(
     system
 }
 
-/// Writes the parts' names beside a system.
+/// A name written beside a system: a part's, or a family's.
+struct Label {
+    role: MarkRole,
+    text: String,
+    /// Middle of the staves it covers, measured from the system's own first
+    /// staff line.
+    middle: f32,
+    /// How far its right edge stands out from the system's left edge.
+    out: f32,
+}
+
+/// Where every name beside a system goes, and how far the ink reaches to the
+/// left of each staff once they are written.
 ///
 /// In full on the first system and abbreviated after it, which is what a reader
-/// needs: the names are read once and then only recalled. Each stands outside
-/// whatever the groups already take, centred on the staves of its own part.
+/// needs: the names are read once and then only recalled. A part's name stands
+/// outside whatever the group symbols take and a group's name outside the part
+/// names, so the two passes share one running reach, and the one returned is
+/// what a system's indent is measured from.
+fn plan_labels(
+    score: &Score,
+    staves: &[StaffKey],
+    offsets: &[f32],
+    metrics: &Metrics,
+    options: &EngraveOptions,
+    is_first: bool,
+) -> (Vec<Label>, Vec<f32>) {
+    let style = options.part_names;
+    let mut reach = plan_furniture(score, staves, offsets, metrics).1;
+    let shown = match style.show {
+        PartNames::Always => true,
+        PartNames::Never => false,
+        PartNames::WhenSeveral => score.parts.len() > 1,
+    };
+    if !shown {
+        return (Vec::new(), reach);
+    }
+    let written = |name: &Option<String>, abbreviation: &Option<String>| {
+        if is_first { name } else { abbreviation }.clone()
+    };
+    let mut labels = Vec::new();
+    let write = |labels: &mut Vec<Label>,
+                 reach: &mut Vec<f32>,
+                 role: MarkRole,
+                 text: String,
+                 first: usize,
+                 last: usize,
+                 out: f32| {
+        reach[first..=last].fill(out + metrics.text.width(&text, false, false) * style.size);
+        labels.push(Label {
+            role,
+            text,
+            // Centred on the staves the name covers.
+            middle: 0.5 * (offsets[first] + offsets[last] + STAFF_SPAN),
+            out,
+        });
+    };
+
+    let mut index = 0;
+    while index < staves.len() {
+        let part = staves[index].part;
+        let mut last = index;
+        while last + 1 < staves.len() && staves[last + 1].part == part {
+            last += 1;
+        }
+        let text = score
+            .parts
+            .get(part)
+            .and_then(|part| written(&part.name, &part.abbreviation));
+        if let Some(text) = text {
+            let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max) + style.gap;
+            write(
+                &mut labels,
+                &mut reach,
+                MarkRole::PartName,
+                text,
+                index,
+                last,
+                out,
+            );
+        }
+        index = last + 1;
+    }
+
+    // Named groups are placed a nesting level at a time for the same reason
+    // their symbols are: the families of one level line up with each other
+    // rather than each starting wherever the part names beside it happened to
+    // end. A group that draws no symbol still carries a name — such a group
+    // exists for the name and the barlines alone.
+    let named: Vec<(&PartGroup, usize, usize)> = score
+        .groups
+        .iter()
+        .filter(|group| written(&group.name, &group.abbreviation).is_some())
+        .filter_map(|group| {
+            let first = staves.iter().position(|key| group.contains(key.part))?;
+            let last = staves.iter().rposition(|key| group.contains(key.part))?;
+            Some((group, first, last))
+        })
+        .collect();
+
+    for level in (0..=named
+        .iter()
+        .map(|item| nesting(&named, item.0))
+        .max()
+        .unwrap_or(0))
+        .rev()
+    {
+        let at_level: Vec<&(&PartGroup, usize, usize)> = named
+            .iter()
+            .filter(|(group, _, _)| nesting(&named, group) == level)
+            .collect();
+        let out = at_level
+            .iter()
+            .flat_map(|(_, first, last)| reach[*first..=*last].iter().copied())
+            .fold(0.0f32, f32::max)
+            + style.gap;
+        for (group, first, last) in at_level {
+            let Some(text) = written(&group.name, &group.abbreviation) else {
+                continue;
+            };
+            write(
+                &mut labels,
+                &mut reach,
+                MarkRole::GroupName,
+                text,
+                *first,
+                *last,
+                out,
+            );
+        }
+    }
+    (labels, reach)
+}
+
+/// Writes the part and group names beside a system.
 #[allow(clippy::too_many_arguments)]
-fn emit_part_names(
+fn emit_labels(
     system: &mut SystemLayout,
     metrics: &Metrics,
     score: &Score,
@@ -1783,46 +1894,18 @@ fn emit_part_names(
     top: f32,
     is_first: bool,
 ) {
-    let style = options.part_names;
-    let shown = match style.show {
-        PartNames::Always => true,
-        PartNames::Never => false,
-        PartNames::WhenSeveral => score.parts.len() > 1,
-    };
-    if !shown {
-        return;
-    }
-    let reach = plan_furniture(score, staves, offsets, metrics).1;
-
-    let mut index = 0;
-    while index < staves.len() {
-        let part = staves[index].part;
-        let mut last = index;
-        while last + 1 < staves.len() && staves[last + 1].part == part {
-            last += 1;
-        }
-        let text = score.parts.get(part).and_then(|part| {
-            if is_first {
-                part.name.as_ref()
-            } else {
-                part.abbreviation.as_ref()
-            }
-        });
-        if let Some(text) = text {
-            // Centred on the part's staves, and set on the baseline that puts
-            // the middle of its capitals there.
-            let middle = top + 0.5 * (offsets[index] + offsets[last] + STAFF_SPAN);
-            let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max);
-            system.marks.push(Mark::Text(TextMark {
-                role: MarkRole::PartName,
-                content: text.clone(),
-                position: Point::new(system.left - out - style.gap, middle + style.size * 0.5),
-                size: style.size,
-                align: TextAlign::End,
-                style: FontStyle::REGULAR,
-            }));
-        }
-        index = last + 1;
+    let size = options.part_names.size;
+    for label in plan_labels(score, staves, offsets, metrics, options, is_first).0 {
+        system.marks.push(Mark::Text(TextMark {
+            role: label.role,
+            content: label.text,
+            // Set on the baseline that puts the middle of its capitals on the
+            // middle of the staves it covers.
+            position: Point::new(system.left - label.out, top + label.middle + size * 0.5),
+            size,
+            align: TextAlign::End,
+            style: FontStyle::REGULAR,
+        }));
     }
 }
 

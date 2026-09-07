@@ -13,9 +13,9 @@ use std::path::PathBuf;
 
 use otofu_drawlist::PageSize;
 use otofu_engrave::Overflow;
-use otofu_engrave::layout::{Mark, PathCommand};
+use otofu_engrave::layout::{Mark, MarkRole, PathCommand};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
-use otofu_font::{NominalText, SmuflFont};
+use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
     Event, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NoteValue, Part, PartGroup, Pitch,
@@ -632,21 +632,27 @@ fn grouped_score() -> Score {
                 first: 0,
                 end: 2,
                 symbol: GroupSymbol::Bracket,
+                name: Some("Woodwinds".into()),
+                abbreviation: Some("Ww.".into()),
                 barline: true,
-                ..PartGroup::default()
             },
             PartGroup {
                 first: 2,
                 end: 5,
                 symbol: GroupSymbol::Bracket,
+                name: Some("Strings".into()),
+                abbreviation: Some("Str.".into()),
                 ..PartGroup::default()
             },
             // The divided upper part of that family, which must not push the
-            // part below it away from its own section.
+            // part below it away from its own section. Its name is written
+            // inside the family's, one nesting level in.
             PartGroup {
                 first: 2,
                 end: 4,
                 symbol: GroupSymbol::Line,
+                name: Some("Violins".into()),
+                abbreviation: Some("Vlns.".into()),
                 ..PartGroup::default()
             },
         ],
@@ -1084,6 +1090,53 @@ fn repeats_engrave_as_expected() {
 fn part_groups_engrave_as_expected() {
     let font = font_or_skip!();
     check("part_groups", &grouped_score(), &font);
+}
+
+/// The golden pins where the names land; this pins why, so that a change of
+/// font metrics or of gap cannot quietly let one run into the margin.
+#[test]
+fn group_names_stand_outside_the_part_names_and_inside_the_margin() {
+    let font = font_or_skip!();
+    let options = options();
+    let layout = engrave(&grouped_score(), &font, &NominalText, &options);
+    let system = &layout.pages[0].systems[0];
+
+    // Names are right-aligned, so the position is the right edge and the width
+    // is what reaches back from it.
+    let labels: Vec<(&str, f32, f32)> = system
+        .marks()
+        .filter_map(|mark| match mark {
+            Mark::Text(text) if matches!(text.role, MarkRole::PartName | MarkRole::GroupName) => {
+                let width = NominalText.width(&text.content, false, false) * text.size;
+                Some((
+                    text.content.as_str(),
+                    text.position.x - width,
+                    text.position.x,
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    let label = |name: &str| {
+        *labels
+            .iter()
+            .find(|(content, _, _)| *content == name)
+            .unwrap_or_else(|| panic!("{name} was not written beside the system"))
+    };
+
+    let margin = options.page.margins.left / layout.pages[0].staff_space_mm;
+    for (name, left, _) in &labels {
+        assert!(*left >= margin, "{name} starts at {left}, past {margin}");
+    }
+
+    // Each family stands outside the parts it holds and outside the sub-group
+    // inside it, and the two outermost families share one column.
+    assert!(label("Woodwinds").2 <= label("Flute").1);
+    assert!(label("Violins").2 <= label("Violin I").1);
+    assert!(label("Violins").2 <= label("Violin II").1);
+    assert!(label("Strings").2 <= label("Violins").1);
+    assert!(label("Strings").2 <= label("Violoncello").1);
+    assert_eq!(label("Strings").2, label("Woodwinds").2);
 }
 
 #[test]
