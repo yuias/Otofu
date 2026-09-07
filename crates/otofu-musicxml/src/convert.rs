@@ -599,7 +599,7 @@ fn read_key(attributes: &Element) -> Option<Key> {
                 if let Some((_, alter, _)) = accidentals.last_mut()
                     && let Some(read) = text.and_then(|text| text.parse::<f64>().ok())
                 {
-                    *alter = read.round() as i8;
+                    *alter = (read * 2.0).round() as i8;
                 }
             }
             "key-accidental" => {
@@ -615,10 +615,14 @@ fn read_key(attributes: &Element) -> Option<Key> {
     // cannot draw.
     let drawn: Vec<(Step, Accidental)> = accidentals
         .into_iter()
-        .filter_map(|(step, alter, drawn)| {
-            drawn
-                .or_else(|| Accidental::from_alter(alter))
-                .map(|accidental| (step, accidental))
+        .filter_map(|(step, quarters, drawn)| {
+            // The alteration is read in quarter-tones so that a half-sharp is
+            // not silently rounded into a sharp; one that lands between two
+            // semitones has no symbol and is dropped rather than approximated.
+            let from_alter = (quarters % 2 == 0)
+                .then(|| Accidental::from_alter(quarters / 2))
+                .flatten();
+            drawn.or(from_alter).map(|accidental| (step, accidental))
         })
         .collect();
     // Nothing readable in it: the previous signature is left standing rather
