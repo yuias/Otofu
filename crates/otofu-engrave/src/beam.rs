@@ -371,6 +371,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_past_its_metre_still_breaks_somewhere() {
+        // Nine eighths in 4/4 overflow by one: the four beats group in pairs
+        // and the ninth stands alone rather than joining the last of them.
+        assert_eq!(
+            shapes(&groups(&eighths(9), &TimeSignature::new(4, 4))),
+            vec![2, 2, 2, 2]
+        );
+        // Past a stated grouping the last group's length carries on, so two
+        // eighths beyond 3+2/8 make a group of their own.
+        assert_eq!(
+            shapes(&groups(&eighths(7), &TimeSignature::grouped(vec![3, 2], 8))),
+            vec![3, 2, 2]
+        );
+    }
+
+    #[test]
     fn senza_misura_beams_nothing_by_the_beat() {
         assert!(groups(&eighths(4), &TimeSignature::Free).is_empty());
     }
