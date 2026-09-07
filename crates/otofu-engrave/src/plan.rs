@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, EndingStop, Event,
+    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
     GroupSymbol, Hairpin, Measure, MeasureAttributes, NoteValue, PartGroup, Pitch, Placement, Rest,
     Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
@@ -1377,7 +1377,7 @@ fn event_extent(
 ) -> (f32, f32) {
     match event {
         Event::Chord(chord) => {
-            let head = metrics.width(chord.duration.value.notehead_glyph());
+            let head = metrics.width(drawn_value(&chord.duration).notehead_glyph());
             // The graces are crushed in before the chord, so they take room on
             // the same side its accidentals do.
             let mut lead = accidental_lead + graces_width(metrics, chord);
@@ -1438,6 +1438,15 @@ fn grace_step(metrics: &Metrics, chord: &Chord) -> f32 {
     widest * GRACE_SCALE + GRACE_GAP
 }
 
+/// The note value an event is drawn with.
+///
+/// Asked rather than read off the duration so that the shape of a duration can
+/// change under this: not everything that lasts a measurable time has a written
+/// value to draw, and every glyph decision here needs one anyway.
+pub(crate) fn drawn_value(duration: &Duration) -> NoteValue {
+    duration.value
+}
+
 /// The glyph a rest is drawn with.
 ///
 /// A rest covering its whole measure is written as a whole rest whatever its
@@ -1446,7 +1455,7 @@ fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
     if fills_measure {
         NoteValue::Whole.rest_glyph()
     } else {
-        rest.duration.value.rest_glyph()
+        drawn_value(&rest.duration).rest_glyph()
     }
 }
 
@@ -1571,7 +1580,7 @@ fn collides(one: &[i32], other: &[i32]) -> bool {
 /// One notehead less a stem, so the two heads share the stem's edge rather
 /// than leaving a gap between them.
 fn voice_displacement(metrics: &Metrics, chord: &Chord) -> f32 {
-    metrics.width(chord.duration.value.notehead_glyph()) - metrics.stem
+    metrics.width(drawn_value(&chord.duration).notehead_glyph()) - metrics.stem
 }
 
 /// Decides which notes of a chord sit on the far side of the stem.
@@ -1707,7 +1716,7 @@ fn accidental_extent(
         StemDirection::Down | StemDirection::None
     );
     if down && has_seconds(chord) {
-        metrics.width(chord.duration.value.notehead_glyph()) - metrics.stem
+        metrics.width(drawn_value(&chord.duration).notehead_glyph()) - metrics.stem
     } else {
         0.0
     }
@@ -3386,7 +3395,7 @@ fn emit_chord(
         beam_tip,
         ..
     } = *placement;
-    let glyph = chord.duration.value.notehead_glyph();
+    let glyph = drawn_value(&chord.duration).notehead_glyph();
     let head_width = metrics.width(glyph);
 
     let positions: Vec<i32> = chord
@@ -3487,7 +3496,7 @@ fn emit_chord(
         });
     }
 
-    let stem_tip = if stem == StemDirection::None || !chord.duration.value.has_stem() {
+    let stem_tip = if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         None
     } else {
         stem_end(
@@ -3566,7 +3575,7 @@ fn emit_chord(
 
     emit_graces(layout, metrics, chord, clef, x, staff_top);
 
-    if stem == StemDirection::None || !chord.duration.value.has_stem() {
+    if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         return;
     }
     emit_stem(
@@ -4802,7 +4811,7 @@ fn beam_geometry(
         let Some(event @ Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
         };
-        let glyph = chord.duration.value.notehead_glyph();
+        let glyph = drawn_value(&chord.duration).notehead_glyph();
         let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
         // The beam has to clear the note furthest along the stem, so that is
         // the one its distance is measured from.
@@ -5032,7 +5041,7 @@ fn tuplet_side(
                     context.staff_top + staffpos::offset(if stem_up { highest } else { lowest });
                 match tips.get(index) {
                     Some(tip) => tip.y,
-                    None if chord.duration.value.has_stem() => {
+                    None if drawn_value(&chord.duration).has_stem() => {
                         head + if stem_up { -STEM_LENGTH } else { STEM_LENGTH }
                     }
                     None => head,
@@ -5145,7 +5154,7 @@ fn emit_stem(
     if beam_tip.is_some() {
         return;
     }
-    let Some(flag) = flag_glyph(chord.duration.value, stem_up) else {
+    let Some(flag) = flag_glyph(drawn_value(&chord.duration), stem_up) else {
         return;
     };
     let stem_left = stem_x - metrics.stem * 0.5;

@@ -5,6 +5,7 @@
 //! but most files say nothing, so the grouping is reconstructed from the metre
 //! instead.
 
+use crate::plan::drawn_value;
 use otofu_model::{BeamAction, Beats, Event, TimeSignature, Voice};
 
 /// A run of consecutive events in one voice that share at least one beam.
@@ -21,7 +22,7 @@ pub fn levels(event: &Event) -> u8 {
     match event {
         Event::Chord(chord) => {
             let written = chord.beams.len() as u8;
-            written.max(chord.duration.value.flag_count())
+            written.max(drawn_value(&chord.duration).flag_count())
         }
         Event::Rest(_) => 0,
     }
