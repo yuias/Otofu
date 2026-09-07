@@ -1,6 +1,6 @@
 //! The score tree: parts, measures, voices and the events inside them.
 
-use crate::duration::{Beats, Duration};
+use crate::duration::{Beats, Duration, NoteValue};
 use crate::pitch::{Accidental, Pitch};
 
 /// A clef shape.
@@ -321,6 +321,8 @@ pub struct Chord {
     pub directions: Vec<Direction>,
     /// Syllables sung on this chord, one per verse.
     pub lyrics: Vec<Lyric>,
+    /// Ornaments crushed in before this chord, in the order they are played.
+    pub graces: Vec<Grace>,
 }
 
 /// Where a syllable falls in the word it belongs to.
@@ -359,6 +361,7 @@ impl Chord {
             articulations: Vec::new(),
             directions: Vec::new(),
             lyrics: Vec::new(),
+            graces: Vec::new(),
         }
     }
 }
@@ -530,6 +533,38 @@ impl Measure {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Staff {
     pub measures: Vec<Measure>,
+}
+
+/// Ornamental notes crushed in before the chord they belong to.
+///
+/// Held on that chord rather than standing in the voice as events of their own,
+/// because a grace note has no written length: it takes its time from the note
+/// it ornaments, and a voice whose events are addressed by duration has nowhere
+/// to put one.
+///
+/// The small slur running from the graces to their principal is not recorded.
+/// It is part of the notation rather than a mark a source chooses, and sources
+/// disagree about whether to write it, so it is drawn either way — which also
+/// keeps a slur that a source did write from being left with no event to hang
+/// on once its grace is folded in here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grace {
+    pub notes: Vec<Note>,
+    /// Decides the flag or the beam. Not a [`Duration`]: a grace note takes no
+    /// dots, joins no tuplet, and occupies no time to be asked for.
+    pub value: NoteValue,
+    /// The stroke through the stem of an acciaccatura.
+    pub slash: bool,
+}
+
+impl Grace {
+    pub fn single(pitch: Pitch, value: NoteValue) -> Self {
+        Self {
+            notes: vec![Note::new(pitch)],
+            value,
+            slash: false,
+        }
+    }
 }
 
 /// One instrument or performer's music.

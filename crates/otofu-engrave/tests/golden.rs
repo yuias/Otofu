@@ -18,8 +18,8 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, 
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
-    Event, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NoteValue, Part, PartGroup, Pitch,
-    Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, Syllabic, TimeSignature,
+    Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NoteValue, Part, PartGroup,
+    Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, Syllabic, TimeSignature,
     TupletRatio, Voice,
 };
 
@@ -578,6 +578,57 @@ fn cross_voice_accidental_score() -> Score {
     lower.events.push(second(Step::C, 5, Step::D));
     lower.events.push(second(Step::G, 5, Step::A));
     measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// Grace notes before the notes they ornament.
+///
+/// One with a stroke through its stem, a pair beamed together, and a pair on
+/// the first note of the measure — which is where a grace has to share the room
+/// with the clef and key the system opens with.
+fn grace_score() -> Score {
+    let ornamented = |step: Step, graces: Vec<Grace>| {
+        let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(NoteValue::Quarter));
+        chord.graces = graces;
+        Event::Chord(chord)
+    };
+    let sharpened = |step: Step, value: NoteValue| {
+        let mut grace = Grace::single(Pitch::new(step, 1, 5), value);
+        grace.notes[0].accidental = Some(Accidental::Sharp);
+        grace
+    };
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    // On the first note, so its graces stand where the clef and key already are.
+    voice.events.push(ornamented(
+        Step::C,
+        vec![Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth)],
+    ));
+    voice.events.push(ornamented(Step::E, {
+        let mut slashed = Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth);
+        slashed.slash = true;
+        vec![slashed]
+    }));
+    voice.events.push(ornamented(
+        Step::G,
+        vec![
+            sharpened(Step::F, NoteValue::Sixteenth),
+            Grace::single(Pitch::new(Step::G, 0, 5), NoteValue::Sixteenth),
+        ],
+    ));
+    voice.events.push(ornamented(Step::A, Vec::new()));
+    measure.voices.push(voice);
 
     Score {
         info: ScoreInfo::default(),
@@ -1637,6 +1688,50 @@ fn a_declared_rest_gathers_measures_the_source_left_empty() {
     let mut undeclared = score.clone();
     undeclared.parts[0].staves[0].measures[1].multiple_rest = None;
     assert_eq!(numbers(&undeclared), vec![1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn grace_notes_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("grace_notes", &grace_score(), &font);
+}
+
+/// The golden pins the geometry; this pins that the graces stay inside the
+/// measure they ornament, which is the one thing their width has to buy.
+#[test]
+fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
+    let font = font_or_skip!();
+    let layout = engrave(&grace_score(), &font, &NominalText, &options());
+    let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+    let heads: Vec<(f32, f32)> = measure
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                Some((glyph.position.x, glyph.scale))
+            }
+            _ => None,
+        })
+        .collect();
+    let (graces, notes): (Vec<_>, Vec<_>) = heads.iter().partition(|(_, scale)| *scale < 1.0);
+    assert_eq!(graces.len(), 4, "one, one, then two");
+
+    // Every grace is left of the note it leads into and right of the clef.
+    let clef = measure
+        .marks
+        .iter()
+        .find_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph.position.x),
+            _ => None,
+        })
+        .expect("the measure opens with a clef");
+    for (x, _) in &graces {
+        assert!(*x > clef, "a grace at {x} sits on the clef at {clef}");
+        assert!(
+            notes.iter().any(|(note, _)| note > x),
+            "a grace at {x} has no note after it"
+        );
+    }
 }
 
 #[test]

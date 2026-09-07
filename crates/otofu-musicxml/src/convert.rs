@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Lyric, Measure,
+    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure,
     MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
     Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, TupletRatio,
     Voice,
@@ -222,6 +222,11 @@ impl<'a> PartReader<'a> {
         // until the staff it names produces an event to hang it on. One left
         // waiting at the end of the measure had nothing to mark.
         let mut pending: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
+        // Graces wait for the note they ornament, which is the next one of
+        // their own voice. One left waiting at the end of the measure had
+        // nothing to ornament: MusicXML can write graces after a note as well
+        // as before it, and those are not read.
+        let mut graces: BTreeMap<(usize, u8), Vec<Grace>> = BTreeMap::new();
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => self.read_attributes(child, &mut measures)?,
@@ -232,7 +237,9 @@ impl<'a> PartReader<'a> {
                         pending.entry(staff).or_default().extend(directions);
                     }
                 }
-                "note" => self.read_note(child, &mut measures, &mut cursor, &mut pending)?,
+                "note" => {
+                    self.read_note(child, &mut measures, &mut cursor, &mut pending, &mut graces)?
+                }
                 "backup" | "forward" => {
                     if let Some(ticks) = self.read_ticks(child)? {
                         cursor.moved_by(if child.name == "backup" {
@@ -316,22 +323,41 @@ impl<'a> PartReader<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_note(
         &mut self,
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
         cursor: &mut Cursor,
         pending: &mut BTreeMap<usize, Vec<Direction>>,
+        graces: &mut BTreeMap<(usize, u8), Vec<Grace>>,
     ) -> Result<(), MusicXmlError> {
-        // A grace note has no written length, so it cannot take a place in a
-        // voice whose events are addressed by duration alone.
-        if element.child("grace").is_some() {
-            return Ok(());
-        }
-
         let staff = staff_index(element.child_text("staff"));
         ensure_staves(measures, staff + 1);
         let voice = voice_number(element.child_text("voice"));
+
+        // A grace note has no written length, so it cannot take a place in a
+        // voice whose events are addressed by duration. It waits here for the
+        // note it ornaments instead, which folds it in.
+        if let Some(grace) = element.child("grace") {
+            if let Some(note) = read_pitched_note(element) {
+                let waiting = graces.entry((staff, voice)).or_default();
+                let chord_note = element.child("chord").is_some();
+                match waiting.last_mut().filter(|_| chord_note) {
+                    // A `<chord/>` on a grace adds to the one before it.
+                    Some(last) => last.notes.push(note),
+                    None => waiting.push(Grace {
+                        notes: vec![note],
+                        value: element
+                            .child_text("type")
+                            .and_then(NoteValue::parse)
+                            .unwrap_or(NoteValue::Eighth),
+                        slash: grace.attribute("slash") == Some("yes"),
+                    }),
+                }
+            }
+            return Ok(());
+        }
         let ticks = self.read_ticks(element)?;
         let rest = element.child("rest");
         let pitched = match rest {
@@ -377,6 +403,7 @@ impl<'a> PartReader<'a> {
                 Some(note) => Event::Chord(Chord {
                     duration,
                     notes: vec![note],
+                    graces: graces.remove(&(staff, voice)).unwrap_or_default(),
                     stem: read_stem(element),
                     beams: read_beams(element),
                     tuplet_start,

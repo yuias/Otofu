@@ -385,6 +385,53 @@ fn reads_a_multiple_rest_over_measures_the_source_left_empty() {
 }
 
 #[test]
+fn folds_grace_notes_into_the_note_they_ornament() {
+    let score = parse(include_str!("fixtures/grace_notes.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // Two notes, not four: a grace takes no time, so it takes no place in the
+    // voice either.
+    assert_eq!(voice.events.len(), 2);
+
+    let first = chord(&voice.events[0]);
+    assert_eq!(first.graces.len(), 1);
+    assert!(first.graces[0].slash);
+    assert_eq!(first.graces[0].value, NoteValue::Eighth);
+    assert_eq!(first.graces[0].notes[0].pitch.step, Step::B);
+
+    // The slur the source wrote from the grace to its principal is consumed:
+    // the small slur is drawn either way, and a surviving end would have had
+    // no event left to hang on.
+    assert!(first.slurs.is_empty());
+
+    let second = chord(&voice.events[1]);
+    let graces: Vec<(Step, Option<Accidental>, bool)> = second
+        .graces
+        .iter()
+        .map(|grace| {
+            (
+                grace.notes[0].pitch.step,
+                grace.notes[0].accidental,
+                grace.slash,
+            )
+        })
+        .collect();
+    assert_eq!(
+        graces,
+        vec![
+            (Step::D, Some(Accidental::Sharp), false),
+            (Step::E, None, false),
+        ]
+    );
+    assert!(
+        second
+            .graces
+            .iter()
+            .all(|grace| grace.value == NoteValue::Sixteenth)
+    );
+}
+
+#[test]
 fn reads_the_pedal_going_down_and_coming_up() {
     let score = parse(include_str!("fixtures/pedal.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];

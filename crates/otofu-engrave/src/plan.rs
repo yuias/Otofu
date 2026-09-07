@@ -388,6 +388,19 @@ const COLUMN_GAP: f32 = 0.4;
 const DOT_GAP: f32 = 0.3;
 /// Gap between an accidental and whatever stands to its right.
 const ACCIDENTAL_GAP: f32 = 0.16;
+
+/// How large a grace note is drawn beside a full-sized one.
+///
+/// The conventional reduction, and this project's own value: no reference to
+/// hand carries a grace note to measure against.
+const GRACE_SCALE: f32 = 0.6;
+
+/// Gap between one grace note and the next, and between the last and the note
+/// it ornaments.
+const GRACE_GAP: f32 = 0.3;
+
+/// How far the acciaccatura's stroke reaches either side of the stem it cuts.
+const GRACE_SLASH_REACH: f32 = 0.55;
 /// Stem length for a note near the staff, measured from the notehead anchor.
 const STEM_LENGTH: f32 = 3.5;
 /// Length of the beam stub a lone short note inside a group receives.
@@ -1365,7 +1378,9 @@ fn event_extent(
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord.duration.value.notehead_glyph());
-            let mut lead = accidental_lead;
+            // The graces are crushed in before the chord, so they take room on
+            // the same side its accidentals do.
+            let mut lead = accidental_lead + graces_width(metrics, chord);
             let mut body = head + dots_width(metrics, chord.duration.dots);
             if has_seconds(chord) {
                 // Which side a displaced notehead lands on depends on the stem,
@@ -1402,6 +1417,25 @@ fn event_extent(
         // voices, but asks for no room of its own.
         Event::Rest(_) => (0.0, 0.0),
     }
+}
+
+/// How much room a chord's graces need to the left of it.
+fn graces_width(metrics: &Metrics, chord: &Chord) -> f32 {
+    if chord.graces.is_empty() {
+        return 0.0;
+    }
+    let step = grace_step(metrics, chord);
+    chord.graces.len() as f32 * step + GRACE_GAP
+}
+
+/// From one grace note's head to the next.
+fn grace_step(metrics: &Metrics, chord: &Chord) -> f32 {
+    let widest = chord
+        .graces
+        .iter()
+        .map(|grace| metrics.width(grace.value.notehead_glyph()))
+        .fold(0.0f32, f32::max);
+    widest * GRACE_SCALE + GRACE_GAP
 }
 
 /// The glyph a rest is drawn with.
@@ -3530,12 +3564,189 @@ fn emit_chord(
         }));
     }
 
+    emit_graces(layout, metrics, chord, clef, x, staff_top);
+
     if stem == StemDirection::None || !chord.duration.value.has_stem() {
         return;
     }
     emit_stem(
         layout, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
     );
+}
+
+/// Draws the ornaments crushed in before a chord.
+///
+/// Small, stems up whatever the voice does — which is the convention, and which
+/// also keeps a grace out of the argument the voices are having about stem
+/// direction. The slur to the principal is drawn whether or not the source
+/// wrote one, since it belongs to the notation rather than to the source.
+fn emit_graces(
+    layout: &mut MeasureLayout,
+    metrics: &Metrics,
+    chord: &Chord,
+    clef: &Clef,
+    x: f32,
+    staff_top: f32,
+) {
+    if chord.graces.is_empty() {
+        return;
+    }
+    let step = grace_step(metrics, chord);
+    // Laid out leftwards from the note they ornament, then drawn in playing
+    // order, so the first grace stands furthest from it.
+    let first = x - GRACE_GAP - chord.graces.len() as f32 * step;
+    let stem_length = STEM_LENGTH * GRACE_SCALE;
+    // A run of graces is beamed, and a beam settles where every stem in the
+    // group ends: the highest of them, so none is left poking through it.
+    let beam_y = chord
+        .graces
+        .iter()
+        .map(|grace| {
+            let highest = grace
+                .notes
+                .iter()
+                .map(|note| staffpos::position(clef, note.pitch))
+                .max()
+                .unwrap_or(0);
+            staff_top + staffpos::offset(highest) - stem_length
+        })
+        .fold(f32::MAX, f32::min);
+    let beamed = chord.graces.len() > 1;
+    let mut tips: Vec<Point> = Vec::with_capacity(chord.graces.len());
+
+    for (index, grace) in chord.graces.iter().enumerate() {
+        let head = grace.value.notehead_glyph();
+        let width = metrics.width(head) * GRACE_SCALE;
+        let head_x = first + index as f32 * step;
+        let highest = grace
+            .notes
+            .iter()
+            .map(|note| staffpos::position(clef, note.pitch))
+            .max()
+            .unwrap_or(0);
+
+        for note in &grace.notes {
+            let position = staffpos::position(clef, note.pitch);
+            let y = staff_top + staffpos::offset(position);
+            if let Some(accidental) = note.accidental {
+                let accidental_glyph = accidental.glyph_name();
+                layout.marks.push(Mark::Glyph(GlyphMark {
+                    role: MarkRole::Accidental,
+                    glyph: accidental_glyph,
+                    position: Point::new(
+                        head_x - ACCIDENTAL_GAP - metrics.width(accidental_glyph) * GRACE_SCALE,
+                        y,
+                    ),
+                    scale: GRACE_SCALE,
+                }));
+            }
+            layout.marks.push(Mark::Glyph(GlyphMark {
+                role: MarkRole::Notehead,
+                glyph: head,
+                position: Point::new(head_x, y),
+                scale: GRACE_SCALE,
+            }));
+        }
+
+        let top = if beamed {
+            beam_y
+        } else {
+            staff_top + staffpos::offset(highest) - stem_length
+        };
+        let stem_x = head_x + width - metrics.stem * GRACE_SCALE * 0.5;
+        let lowest = grace
+            .notes
+            .iter()
+            .map(|note| staffpos::position(clef, note.pitch))
+            .min()
+            .unwrap_or(0);
+        layout.marks.push(Mark::Line(LineMark {
+            role: MarkRole::Stem,
+            from: Point::new(stem_x, staff_top + staffpos::offset(lowest)),
+            to: Point::new(stem_x, top),
+            thickness: metrics.stem * GRACE_SCALE,
+        }));
+        tips.push(Point::new(stem_x, top));
+
+        // A single grace carries a flag; a run of them is beamed instead, so
+        // the stroke of an acciaccatura is what tells the two kinds apart.
+        if !beamed && let Some(flag) = flag_glyph(grace.value, true) {
+            layout.marks.push(Mark::Glyph(GlyphMark {
+                role: MarkRole::Flag,
+                glyph: flag,
+                position: Point::new(stem_x - metrics.stem * GRACE_SCALE * 0.5, top),
+                scale: GRACE_SCALE,
+            }));
+        }
+        if grace.slash {
+            let middle = Point::new(stem_x, top + stem_length * 0.5);
+            layout.marks.push(Mark::Line(LineMark {
+                role: MarkRole::Flag,
+                from: Point::new(middle.x - GRACE_SLASH_REACH, middle.y + GRACE_SLASH_REACH),
+                to: Point::new(middle.x + GRACE_SLASH_REACH, middle.y - GRACE_SLASH_REACH),
+                thickness: metrics.stem,
+            }));
+        }
+    }
+
+    // One beam over the whole run, at every level the shortest of them asks
+    // for: a group of graces is beamed as one gesture, not grouped further.
+    if let (Some(start), Some(end)) = (tips.first(), tips.last())
+        && beamed
+    {
+        let levels = chord
+            .graces
+            .iter()
+            .map(|grace| grace.value.flag_count())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let thickness = metrics.beam * GRACE_SCALE;
+        let gap = metrics.beam_gap * GRACE_SCALE;
+        for level in 0..levels {
+            let y = start.y + f32::from(level) * (thickness + gap);
+            layout.marks.push(Mark::Line(LineMark {
+                role: MarkRole::Beam,
+                from: Point::new(
+                    start.x - metrics.stem * GRACE_SCALE * 0.5,
+                    y + thickness * 0.5,
+                ),
+                to: Point::new(
+                    end.x + metrics.stem * GRACE_SCALE * 0.5,
+                    y + thickness * 0.5,
+                ),
+                thickness,
+            }));
+        }
+    }
+
+    // The small slur, from the first grace to the note it leads into.
+    let from = Point::new(
+        first,
+        staff_top + staffpos::offset(grace_top(chord, clef)) - SLUR_GAP,
+    );
+    let to = Point::new(x, from.y);
+    push_curve(
+        &mut layout.marks,
+        metrics,
+        MarkRole::Slur,
+        from,
+        to,
+        false,
+        SLUR_SHAPE,
+    );
+}
+
+/// The highest note any of a chord's graces reaches, which is what their slur
+/// has to clear.
+fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
+    chord
+        .graces
+        .iter()
+        .flat_map(|grace| grace.notes.iter())
+        .map(|note| staffpos::position(clef, note.pitch))
+        .max()
+        .unwrap_or(0)
 }
 
 /// One end of a tie, remembered while the measures are laid out.
