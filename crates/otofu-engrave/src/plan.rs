@@ -473,7 +473,9 @@ const REST_COUNT_GAP: f32 = 1.0;
 
 /// The attributes in force for one staff at one measure, and whether each of
 /// them has to be printed there.
-#[derive(Debug, Clone, Copy)]
+///
+/// Not `Copy`, for the same reason [`MeasureAttributes`] is not.
+#[derive(Debug, Clone)]
 struct StaffAttributes {
     clef: Clef,
     fifths: i8,
@@ -962,8 +964,8 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
             };
             (0..measure_count)
                 .map(|index| {
-                    let attributes = measure_of(score, *key, index).map(|m| m.attributes);
-                    let mut next = current;
+                    let attributes = measure_of(score, *key, index).map(|m| &m.attributes);
+                    let mut next = current.clone();
                     next.clef_changed = false;
                     next.key_changed = false;
                     next.time_changed = false;
@@ -992,7 +994,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             next.time_changed = true;
                         }
                     }
-                    current = next;
+                    current = next.clone();
                     next
                 })
                 .collect()
@@ -1336,10 +1338,10 @@ fn plan_measure(
         .iter()
         .enumerate()
         .map(|(staff_index, _)| {
-            let attributes = attributes[staff_index][index];
+            let attributes = &attributes[staff_index][index];
             (
-                prefix_width(metrics, &attributes, false),
-                prefix_width(metrics, &attributes, true),
+                prefix_width(metrics, attributes, false),
+                prefix_width(metrics, attributes, true),
             )
         })
         .fold((0.0f32, 0.0f32), |acc, item| {
@@ -3043,7 +3045,7 @@ fn emit_measure(
     };
 
     let score_index = plan.index;
-    let Some(attributes) = context.attributes[staff_index].get(score_index).copied() else {
+    let Some(attributes) = context.attributes[staff_index].get(score_index) else {
         return layout;
     };
 

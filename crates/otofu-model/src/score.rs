@@ -508,7 +508,11 @@ impl Voice {
 ///
 /// Each is `None` when the measure inherits the previous one's value, which is
 /// also what decides whether the engraver reprints the symbol.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+///
+/// Deliberately not `Copy`: a key signature and a metre both have shapes that
+/// carry a list, and an attribute set that can be copied by accident is one
+/// that stops being copyable the moment either grows.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasureAttributes {
     pub clef: Option<Clef>,
     pub key: Option<Key>,
