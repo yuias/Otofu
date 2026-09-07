@@ -1627,6 +1627,13 @@ fn emit_system(
         edges.push(x);
     }
     let right = *edges.last().unwrap_or(&left);
+    // Where the music itself starts, past the clef and key a system reprints.
+    // A line carried over from the previous system opens there rather than at
+    // the staff's own left edge, which would run it under the clef.
+    let music_left = left
+        + plans
+            .first()
+            .map_or(0.0, |plan| plan.prefix_at_system_start);
 
     let offsets = staff_offsets(score, staves, options);
     // Directions wait until every staff is drawn: a dynamic under one staff of
@@ -1703,10 +1710,20 @@ fn emit_system(
         }
         // The words are set before the directions are placed, so that a row
         // of dynamics measures against them rather than through them.
-        if !spans.lyrics.is_empty() {
+        let carried = carried_lyrics(score, *key, plans.first().map_or(0, |plan| plan.index));
+        if !spans.lyrics.is_empty() || !carried.is_empty() {
             let lowest = staff_ink(&staff, metrics, staff_top).1;
             let lyrics = std::mem::take(&mut spans.lyrics);
-            emit_lyrics(&mut staff.marks, metrics, options, &lyrics, lowest, right);
+            emit_lyrics(
+                &mut staff.marks,
+                metrics,
+                options,
+                &lyrics,
+                &carried,
+                lowest,
+                music_left,
+                right,
+            );
         }
         emit_ties(&mut staff.marks, metrics, &spans.ties, left, right);
         emit_slurs(
@@ -1909,6 +1926,53 @@ fn emit_labels(
     }
 }
 
+/// Which verses of a staff are still under a held syllable when the measure at
+/// `from` begins.
+///
+/// A syllable sung across the notes after it carries a line out from it, and
+/// one still holding at a system break has to reopen that line on the next
+/// system. Nothing is carried for a word broken at a break: its hyphen stays
+/// with the syllable it belongs to.
+///
+/// Read from the score rather than handed on from the previous system, so that
+/// engraving one system stays independent of the others. The scan runs measure
+/// by measure and voice by voice within one, which is the order the anchors
+/// themselves are collected in.
+fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<u8> {
+    let Some(staff) = score
+        .parts
+        .get(key.part)
+        .and_then(|part| part.staves.get(key.staff))
+    else {
+        return Vec::new();
+    };
+    let mut last: Vec<(u8, bool)> = Vec::new();
+    let lyrics = staff
+        .measures
+        .iter()
+        .take(from)
+        .flat_map(|measure| measure.voices.iter())
+        .flat_map(|voice| voice.events.iter())
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.lyrics.iter()),
+            Event::Rest(_) => None,
+        })
+        .flatten();
+    for lyric in lyrics {
+        match last.iter_mut().find(|(verse, _)| *verse == lyric.number) {
+            Some(entry) => entry.1 = lyric.extend,
+            None => last.push((lyric.number, lyric.extend)),
+        }
+    }
+    let mut held: Vec<u8> = last
+        .into_iter()
+        .filter(|(_, extend)| *extend)
+        .map(|(verse, _)| verse)
+        .collect();
+    held.sort_unstable();
+    held
+}
+
 /// Whether anything is sung on a staff, which decides where its dynamics go.
 fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
     let Some(staff) = score
@@ -1934,17 +1998,28 @@ fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
 /// it is sung on. A word broken across notes is joined by a hyphen between its
 /// syllables, and a syllable held over the notes after it by a line running out
 /// from it.
+#[allow(clippy::too_many_arguments)]
 fn emit_lyrics(
     marks: &mut Vec<Mark>,
     metrics: &Metrics,
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
+    carried: &[u8],
     lowest: f32,
+    music_left: f32,
     right: f32,
 ) {
     let style = options.lyrics;
+    let half =
+        |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size * 0.5;
+    // A verse held over from the previous system still takes its row here, even
+    // where nothing is sung on this one.
     let verses: Vec<u8> = {
-        let mut seen: Vec<u8> = anchors.iter().map(|anchor| anchor.verse).collect();
+        let mut seen: Vec<u8> = anchors
+            .iter()
+            .map(|anchor| anchor.verse)
+            .chain(carried.iter().copied())
+            .collect();
         seen.sort_unstable();
         seen.dedup();
         seen
@@ -1955,6 +2030,20 @@ fn emit_lyrics(
             .iter()
             .filter(|anchor| anchor.verse == *verse)
             .collect();
+        if carried.contains(verse) {
+            let to = match sung.first() {
+                Some(first) => first.x - half(first) - style.separation,
+                None => right,
+            };
+            if to > music_left {
+                marks.push(Mark::Line(LineMark {
+                    role: MarkRole::Lyric,
+                    from: Point::new(music_left, baseline),
+                    to: Point::new(to, baseline),
+                    thickness: metrics.repeat_ending_line,
+                }));
+            }
+        }
         for (index, anchor) in sung.iter().enumerate() {
             let width = metrics.text.width(&anchor.text, false, false) * style.size;
             marks.push(Mark::Text(TextMark {
@@ -1971,10 +2060,17 @@ fn emit_lyrics(
             // to the edge of the system when there is no next word here.
             let next = sung.get(index + 1);
             let runs_on = matches!(anchor.syllabic, Syllabic::Begin | Syllabic::Middle);
-            if runs_on && let Some(next) = next {
-                let width_next = metrics.text.width(&next.text, false, false) * style.size;
-                let (from, to) = (anchor.x + width * 0.5, next.x - width_next * 0.5);
-                if to > from {
+            if runs_on {
+                // A word split by a system break is hyphenated on the system
+                // that holds its first half, and the next opens with the
+                // syllable alone. Repeating the hyphen at the start of the
+                // next line is an equally common house style; this is the
+                // default, not the only reading.
+                let (from, to) = match next {
+                    Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
+                    None => (anchor.x + width * 0.5, right),
+                };
+                if to - from > metrics.text.width("-", false, false) * style.size {
                     marks.push(Mark::Text(TextMark {
                         role: MarkRole::Lyric,
                         content: "-".into(),
@@ -1987,11 +2083,7 @@ fn emit_lyrics(
             } else if anchor.extend {
                 let from = anchor.x + width * 0.5 + style.separation;
                 let to = match next {
-                    Some(next) => {
-                        next.x
-                            - metrics.text.width(&next.text, false, false) * style.size * 0.5
-                            - style.separation
-                    }
+                    Some(next) => next.x - half(next) - style.separation,
                     None => right,
                 };
                 if to > from {

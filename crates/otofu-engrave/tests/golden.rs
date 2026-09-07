@@ -530,6 +530,67 @@ fn song_score() -> Score {
     }
 }
 
+/// A song long enough to break across systems, with a word and a held syllable
+/// running over the breaks.
+///
+/// One whole note to a measure, so the breaks fall where the width says and
+/// nothing else competes for the room. The word is drawn out over seven
+/// measures straddling the first break, and the syllable that follows is held
+/// to the end of the piece — over a whole system that carries no words at all,
+/// which is the case a line has to survive.
+fn broken_song_score() -> Score {
+    /// The measure the word starts on, chosen so that the first break falls
+    /// inside it.
+    const FIRST_SUNG_MEASURE: usize = 5;
+
+    let syllables = [
+        ("in", Syllabic::Begin, false),
+        ("ter", Syllabic::Middle, false),
+        ("mi", Syllabic::Middle, false),
+        ("na", Syllabic::Middle, false),
+        ("bly", Syllabic::Middle, false),
+        ("long", Syllabic::Middle, false),
+        ("word", Syllabic::End, false),
+        ("held", Syllabic::Single, true),
+    ];
+
+    let mut measures = Vec::new();
+    for number in 1..=26u32 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == 26 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut chord = match note(Step::G, 4, NoteValue::Whole) {
+            Event::Chord(chord) => chord,
+            Event::Rest(_) => unreachable!("a note is a chord"),
+        };
+        let sung = (number as usize).checked_sub(FIRST_SUNG_MEASURE);
+        if let Some((text, syllabic, extend)) = sung.and_then(|index| syllables.get(index)) {
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: (*text).into(),
+                syllabic: *syllabic,
+                extend: *extend,
+            });
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// A repeated section, opened and closed, ending where the next one begins.
 ///
 /// Long enough to break across systems, so that a repeat split by the break
@@ -1078,6 +1139,71 @@ fn measure_numbers_engrave_as_expected() {
 fn lyrics_engrave_as_expected() {
     let font = font_or_skip!();
     check("lyrics", &song_score(), &font);
+}
+
+#[test]
+fn lyric_spanners_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("lyric_spanners", &broken_song_score(), &font);
+}
+
+/// The golden pins where the spanners land; this pins what they mean, since a
+/// break moving one measure would otherwise quietly change which case is under
+/// test.
+#[test]
+fn lyric_spanners_carry_over_a_system_break() {
+    let font = font_or_skip!();
+    let layout = engrave(&broken_song_score(), &font, &NominalText, &options());
+    let systems: Vec<&_> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .collect();
+    assert!(systems.len() >= 3, "the fixture must break at least twice");
+
+    let words = |index: usize| -> Vec<&str> {
+        systems[index]
+            .marks()
+            .filter_map(|mark| match mark {
+                Mark::Text(text) if text.role == MarkRole::Lyric => Some(text.content.as_str()),
+                _ => None,
+            })
+            .collect()
+    };
+    let lines = |index: usize| -> Vec<(f32, f32)> {
+        systems[index]
+            .marks()
+            .filter_map(|mark| match mark {
+                Mark::Line(line) if line.role == MarkRole::Lyric => Some((line.from.x, line.to.x)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // A word split by the break is hyphenated where its first half ends, and
+    // the next system opens with the syllable rather than with a second hyphen.
+    let first = words(0);
+    assert_eq!(
+        first.last(),
+        Some(&"-"),
+        "no hyphen closed the first system"
+    );
+    assert_eq!(words(1).first(), Some(&"long"));
+
+    // The held syllable's line reaches the edge, then opens the system after it
+    // past the clef the system reprints — and survives a system sung on at all.
+    let held = *lines(1).last().expect("the held syllable drew no line");
+    assert_eq!(held.1, systems[1].right);
+    assert!(words(2).is_empty(), "the last system should carry no words");
+    let carried = lines(2);
+    assert_eq!(carried.len(), 1, "the held line did not reopen alone");
+    assert!(
+        carried[0].0 > systems[2].left,
+        "the carried line starts at {}, on the clef at {}",
+        carried[0].0,
+        systems[2].left
+    );
+    assert_eq!(carried[0].1, systems[2].right);
 }
 
 #[test]
