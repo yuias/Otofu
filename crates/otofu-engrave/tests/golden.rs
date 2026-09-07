@@ -1999,3 +1999,58 @@ fn a_staff_resting_through_a_pickup_does_not_widen_it() {
         "the resting staff widened the pickup: {quarter} against {whole_bar}"
     );
 }
+
+/// A bar with nothing written in it still occupies a bar.
+///
+/// A measure with no voices reaches the metre fallback the same way a silent
+/// one does, but with nothing to place at the start of it, so it asks for less
+/// room than a bar of rest and more than none. Pinned because the fallback
+/// catches it vacuously and the outcome is easy to change without noticing.
+#[test]
+fn an_empty_measure_asks_for_less_room_than_a_silent_one() {
+    let font = font_or_skip!();
+    let text = NominalText;
+
+    let score_of = |voices: Vec<Voice>| {
+        let mut first = Measure::new(1);
+        first.attributes.time = Some(TimeSignature::new(4, 4));
+        first.voices = voices;
+
+        let mut second = Measure::new(2);
+        let mut voice = Voice::new(1);
+        for _ in 0..4 {
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::G, 0, 4),
+                Duration::new(NoteValue::Quarter),
+            )));
+        }
+        second.voices.push(voice);
+        Score {
+            parts: vec![Part {
+                staves: vec![Staff {
+                    measures: vec![first, second],
+                }],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    };
+
+    let width = |score: &Score| {
+        let layout = engrave(score, &font, &text, &options());
+        let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+        measure.right - measure.left
+    };
+
+    let mut resting = Voice::new(1);
+    resting
+        .events
+        .push(Event::Rest(Rest::new(Duration::Measure)));
+    let silent = width(&score_of(vec![resting]));
+    let empty = width(&score_of(Vec::new()));
+    assert!(
+        empty < silent,
+        "an empty bar asked for more room than a rest: {empty} against {silent}"
+    );
+    assert!(empty > 0.0, "an empty bar collapsed to nothing: {empty}");
+}

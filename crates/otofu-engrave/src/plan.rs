@@ -1293,7 +1293,9 @@ fn plan_measure(
     }
 
     // Every voice deferred, so the measure is silent and its width is the one
-    // thing nothing else will say.
+    // thing nothing else will say. A measure with no voices at all takes this
+    // path too, and the metre is as good an answer for an empty bar as for a
+    // bar of rest.
     if let Some(time) = columns
         .iter()
         .all(|column| column.onset == Beats::from_integer(0))
