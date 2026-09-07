@@ -586,6 +586,40 @@ fn cross_voice_accidental_score() -> Score {
     }
 }
 
+/// A rest the source declares the length of, over measures it left empty.
+///
+/// An exporter that writes `multiple-rest` often does not write the rests it
+/// covers, so there is no silence to detect — only a measure with nothing in
+/// it, which on its own says nothing.
+fn declared_rest_score() -> Score {
+    let sounding = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::G, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut measures: Vec<Measure> = (1..=6)
+        .map(|number| match number {
+            1 | 6 => sounding(number),
+            // Empty, not silent.
+            _ => Measure::new(number),
+        })
+        .collect();
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[1].multiple_rest = Some(4);
+    measures[5].right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// Stretches of silence between snatches of music, and the two things that
 /// stop a stretch being gathered into one rest.
 ///
@@ -1578,6 +1612,31 @@ fn only_a_repeat_played_more_than_twice_is_counted() {
         "the count sits at {}, below the bracket at {bracket}",
         counts[0]
     );
+}
+
+/// A declared rest is gathered where a detected one could not be, and an empty
+/// measure with nothing declared over it is still left alone.
+#[test]
+fn a_declared_rest_gathers_measures_the_source_left_empty() {
+    let font = font_or_skip!();
+    let score = declared_rest_score();
+    let numbers = |score: &Score| -> Vec<u32> {
+        engrave(score, &font, &NominalText, &options())
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.staves.iter())
+            .flat_map(|staff| staff.measures.iter())
+            .map(|measure| measure.number)
+            .collect()
+    };
+    assert_eq!(numbers(&score), vec![1, 2, 6]);
+
+    // Without the declaration the same measures say nothing, and an omission
+    // is not something to read silence into.
+    let mut undeclared = score.clone();
+    undeclared.parts[0].staves[0].measures[1].multiple_rest = None;
+    assert_eq!(numbers(&undeclared), vec![1, 2, 3, 4, 5, 6]);
 }
 
 #[test]

@@ -492,6 +492,14 @@ pub struct Measure {
     pub ending_start: Option<Vec<u8>>,
     /// How an ending closing above this measure ends.
     pub ending_stop: Option<EndingStop>,
+    /// How many measures of rest this one stands for, where the source says so
+    /// rather than writing them out.
+    ///
+    /// Declared on the first measure of the run. An exporter that states this
+    /// often leaves the measures it covers empty rather than filling them with
+    /// rests, which is why it has to be read: an empty measure is not silence,
+    /// it is nothing, and nothing is not something to gather.
+    pub multiple_rest: Option<u32>,
     /// How many times a section closing here is played, where the source says.
     ///
     /// A repeat is played twice unless told otherwise, so this is written down

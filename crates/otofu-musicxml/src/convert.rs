@@ -292,6 +292,20 @@ impl<'a> PartReader<'a> {
                 measure.attributes.time = Some(time);
             }
         }
+        // A measure style is written per staff where the source says which, and
+        // for the part where it does not — but a rest lasting twenty measures
+        // is a fact about the part, so a declaration on any staff answers for
+        // all of them.
+        if let Some(measures_rested) = element
+            .children("measure-style")
+            .filter_map(|style| style.child_text("multiple-rest"))
+            .filter_map(|text| text.trim().parse::<u32>().ok())
+            .find(|count| *count > 0)
+        {
+            for measure in measures.iter_mut() {
+                measure.multiple_rest = Some(measures_rested);
+            }
+        }
         for declaration in element.children("clef") {
             let staff = staff_index(declaration.attribute("number"));
             ensure_staves(measures, staff + 1);
@@ -458,6 +472,7 @@ struct StaffMeasure {
     voices: Vec<Voice>,
     left_barline: Option<Barline>,
     right_barline: Barline,
+    multiple_rest: Option<u32>,
     repeat_times: Option<u8>,
     ending_start: Option<Vec<u8>>,
     ending_stop: Option<EndingStop>,
@@ -483,6 +498,7 @@ impl StaffMeasure {
             voices: self.voices,
             left_barline: self.left_barline,
             right_barline: self.right_barline,
+            multiple_rest: self.multiple_rest,
             repeat_times: self.repeat_times,
             ending_start: self.ending_start,
             ending_stop: self.ending_stop,

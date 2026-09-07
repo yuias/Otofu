@@ -362,6 +362,29 @@ fn reads_a_repeated_section_with_two_endings() {
 }
 
 #[test]
+fn reads_a_multiple_rest_over_measures_the_source_left_empty() {
+    let score = parse(include_str!("fixtures/multiple_rest.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+    assert_eq!(measures.len(), 6);
+
+    // Declared on the measure the rest starts at, and nowhere else.
+    let declared: Vec<Option<u32>> = measures
+        .iter()
+        .map(|measure| measure.multiple_rest)
+        .collect();
+    assert_eq!(declared, vec![None, Some(4), None, None, None, None]);
+
+    // The measures it covers hold nothing at all, which is exactly why the
+    // declaration has to be read.
+    assert!(
+        measures[1..5]
+            .iter()
+            .all(|measure| measure.voices.is_empty())
+    );
+    assert!(!measures[5].voices.is_empty());
+}
+
+#[test]
 fn reads_the_pedal_going_down_and_coming_up() {
     let score = parse(include_str!("fixtures/pedal.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];

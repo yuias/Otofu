@@ -1144,7 +1144,9 @@ fn plan_measures(
 ///
 /// The run stops at anything a reader has to be shown — a change of clef, key
 /// or metre, a barline that is not a plain one, an ending, a direction — since
-/// a gathered rest has nowhere to put it.
+/// a gathered rest has nowhere to put it. That holds even where the source
+/// declared the length itself: a key change inside a declared run is a source
+/// contradicting itself, and the change is the half a reader cannot do without.
 ///
 /// Both `index` and `index + span - 1` are real measure indices, which is what
 /// every barline lookup relies on: the run's opening is read from the first
@@ -1152,8 +1154,18 @@ fn plan_measures(
 /// measure absorbs is still found one measure to either side.
 fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
     let count = score.measure_count();
+    // A source that says how many measures its rest lasts is taken at its word
+    // as far as it goes, which is the only way to gather measures an exporter
+    // left empty rather than filling with rests.
+    let declared = staves
+        .iter()
+        .filter_map(|key| measure_of(score, *key, index).and_then(|m| m.multiple_rest))
+        .max()
+        .map(|measures| (measures as usize).max(1));
+    let limit = declared.map_or(count, |measures| (index + measures).min(count));
+
     let mut span = 0;
-    while index + span < count {
+    while index + span < limit {
         let at = index + span;
         let joins = span == 0
             || staves.iter().all(|key| {
@@ -1165,7 +1177,7 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
                 measure_of(score, *key, at - 1)
                     .is_some_and(|measure| measure.right_barline == Barline::Regular)
             });
-        if !joins || !measure_is_silent(score, staves, at) {
+        if !joins || !measure_is_silent(score, staves, at, declared.is_some()) {
             break;
         }
         span += 1;
@@ -1174,20 +1186,27 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
 }
 
 /// Whether every staff of a measure rests through the whole of it.
-fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize) -> bool {
+///
+/// A measure with nothing in it at all is silence only where the source
+/// declared the rest that covers it; on its own it says nothing, and gathering
+/// it would be reading meaning into an omission.
+fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_counts: bool) -> bool {
     staves.iter().all(|key| {
         measure_of(score, *key, index).is_some_and(|measure| {
-            !measure.voices.is_empty()
-                && measure.ending_start.is_none()
-                && measure.ending_stop.is_none()
-                && measure.voices.iter().all(|voice| {
-                    matches!(
-                        voice.events.as_slice(),
-                        [Event::Rest(rest)]
-                            if rest.directions.is_empty()
-                                && rest_fills_measure(rest, voice, measure.voices.len())
-                    )
-                })
+            if measure.ending_start.is_some() || measure.ending_stop.is_some() {
+                return false;
+            }
+            if measure.voices.is_empty() {
+                return empty_counts;
+            }
+            measure.voices.iter().all(|voice| {
+                matches!(
+                    voice.events.as_slice(),
+                    [Event::Rest(rest)]
+                        if rest.directions.is_empty()
+                            && rest_fills_measure(rest, voice, measure.voices.len())
+                )
+            })
         })
     })
 }
