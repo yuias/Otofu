@@ -6,6 +6,8 @@
 
 use num_rational::Ratio;
 
+use crate::score::TimeSignature;
+
 /// Musical time measured in whole notes.
 pub type Beats = Ratio<i64>;
 
@@ -161,18 +163,33 @@ impl TupletRatio {
     }
 }
 
-/// A complete written duration: a note value, its augmentation dots and any
-/// enclosing tuplet.
+/// How long an event lasts.
+///
+/// Usually a value as an engraver writes it, but not always: two things in real
+/// music have a length and no written value of their own, and a written value
+/// standing in for either of them says something false. A whole-measure rest
+/// lasts its measure whatever the metre is — writing it as a whole note claims
+/// four beats in a bar of three — and a captured performance has lengths no run
+/// of note values expresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Duration {
-    pub value: NoteValue,
-    pub dots: u8,
-    pub tuplet: Option<TupletRatio>,
+pub enum Duration {
+    /// A value as an engraver writes it.
+    Written {
+        value: NoteValue,
+        dots: u8,
+        tuplet: Option<TupletRatio>,
+    },
+    /// As long as the measure it stands in; the metre answers how long that is.
+    Measure,
+    /// An exact length with no written value: a captured performance, or a hole
+    /// no run of values expresses. A quantiser's input, and its output is
+    /// `Written`.
+    Exact(Beats),
 }
 
 impl Duration {
     pub const fn new(value: NoteValue) -> Self {
-        Self {
+        Self::Written {
             value,
             dots: 0,
             tuplet: None,
@@ -180,28 +197,74 @@ impl Duration {
     }
 
     pub const fn dotted(value: NoteValue, dots: u8) -> Self {
-        Self {
+        Self::Written {
             value,
             dots,
             tuplet: None,
         }
     }
 
-    pub const fn with_tuplet(mut self, tuplet: TupletRatio) -> Self {
-        self.tuplet = Some(tuplet);
-        self
+    /// Puts a written duration inside a tuplet; anything else is returned as it
+    /// was, since a length that is not written cannot be a tuplet member.
+    pub const fn with_tuplet(self, ratio: TupletRatio) -> Self {
+        match self {
+            Self::Written { value, dots, .. } => Self::Written {
+                value,
+                dots,
+                tuplet: Some(ratio),
+            },
+            other => other,
+        }
     }
 
-    /// The sounding length in whole notes, dots and tuplet included.
-    pub fn whole_notes(self) -> Beats {
-        // Each dot adds half of what has accumulated so far, which is the same
-        // as scaling by (2^(n+1) - 1) / 2^n for n dots.
-        let dots = self.dots.min(8) as u32;
-        let scale = Ratio::new((1i64 << (dots + 1)) - 1, 1i64 << dots);
-        let base = self.value.whole_notes() * scale;
-        match self.tuplet {
-            Some(tuplet) => base * tuplet.factor(),
-            None => base,
+    /// The note value this was written with, if it was written with one.
+    pub const fn value(self) -> Option<NoteValue> {
+        match self {
+            Self::Written { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// How many augmentation dots follow the notehead; none where there is no
+    /// written value to dot.
+    pub const fn dots(self) -> u8 {
+        match self {
+            Self::Written { dots, .. } => dots,
+            _ => 0,
+        }
+    }
+
+    pub const fn tuplet(self) -> Option<TupletRatio> {
+        match self {
+            Self::Written { tuplet, .. } => tuplet,
+            _ => None,
+        }
+    }
+
+    /// The sounding length in whole notes.
+    ///
+    /// The metre is passed in rather than resolved once and cached, because a
+    /// cached length is a second place the truth can live and only one kind of
+    /// duration ever needs it.
+    pub fn whole_notes(self, time: &TimeSignature) -> Beats {
+        match self {
+            Self::Written {
+                value,
+                dots,
+                tuplet,
+            } => {
+                // Each dot adds half of what has accumulated so far, which is
+                // the same as scaling by (2^(n+1) - 1) / 2^n for n dots.
+                let dots = dots.min(8) as u32;
+                let scale = Ratio::new((1i64 << (dots + 1)) - 1, 1i64 << dots);
+                let base = value.whole_notes() * scale;
+                match tuplet {
+                    Some(tuplet) => base * tuplet.factor(),
+                    None => base,
+                }
+            }
+            Self::Measure => time.measure_length(),
+            Self::Exact(beats) => beats,
         }
     }
 }
@@ -210,18 +273,20 @@ impl Duration {
 mod tests {
     use super::*;
 
+    const COMMON: TimeSignature = TimeSignature::new(4, 4);
+
     #[test]
     fn dots_add_halves() {
         assert_eq!(
-            Duration::new(NoteValue::Half).whole_notes(),
+            Duration::new(NoteValue::Half).whole_notes(&COMMON),
             Ratio::new(1, 2)
         );
         assert_eq!(
-            Duration::dotted(NoteValue::Half, 1).whole_notes(),
+            Duration::dotted(NoteValue::Half, 1).whole_notes(&COMMON),
             Ratio::new(3, 4)
         );
         assert_eq!(
-            Duration::dotted(NoteValue::Half, 2).whole_notes(),
+            Duration::dotted(NoteValue::Half, 2).whole_notes(&COMMON),
             Ratio::new(7, 8)
         );
     }
@@ -229,6 +294,25 @@ mod tests {
     #[test]
     fn a_triplet_eighth_is_a_third_of_a_quarter() {
         let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
-        assert_eq!(triplet.whole_notes() * 3, Ratio::new(1, 4));
+        assert_eq!(triplet.whole_notes(&COMMON) * 3, Ratio::new(1, 4));
+    }
+
+    #[test]
+    fn a_measure_long_rest_answers_the_metre_it_stands_in() {
+        assert_eq!(Duration::Measure.whole_notes(&COMMON), Ratio::new(1, 1));
+        assert_eq!(
+            Duration::Measure.whole_notes(&TimeSignature::new(3, 4)),
+            Ratio::new(3, 4)
+        );
+    }
+
+    #[test]
+    fn a_length_with_no_written_value_keeps_it_exactly() {
+        let captured = Duration::Exact(Ratio::new(7, 30));
+        assert_eq!(captured.whole_notes(&COMMON), Ratio::new(7, 30));
+        assert_eq!(captured.value(), None);
+        assert_eq!(captured.dots(), 0);
+        // A tuplet needs a written value to shorten; there is none to shorten.
+        assert_eq!(captured.with_tuplet(TupletRatio::new(3, 2)), captured);
     }
 }

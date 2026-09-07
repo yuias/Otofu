@@ -126,11 +126,7 @@ fn mixed_score() -> Score {
     second.attributes.clef = Some(Clef::BASS);
     second.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
-    voice.events.push(Event::Rest(Rest {
-        duration: Duration::new(NoteValue::Whole),
-        full_measure: true,
-        ..Rest::new(Duration::new(NoteValue::Whole))
-    }));
+    voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
     second.voices.push(voice);
 
     Score {
@@ -685,10 +681,7 @@ fn tacet_score() -> Score {
     let silent = |number: u32| {
         let mut measure = Measure::new(number);
         let mut voice = Voice::new(1);
-        voice.events.push(Event::Rest(Rest {
-            full_measure: true,
-            ..Rest::new(Duration::new(NoteValue::Whole))
-        }));
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
         measure.voices.push(voice);
         measure
     };
@@ -710,7 +703,6 @@ fn tacet_score() -> Score {
     measures[0].attributes.key = Some(Key::C_MAJOR);
     measures[0].attributes.time = Some(TimeSignature::new(4, 4));
     measures[8].voices[0].events[0] = Event::Rest(Rest {
-        full_measure: true,
         directions: vec![Direction {
             kind: DirectionKind::Words {
                 text: "waiting".into(),
@@ -719,7 +711,7 @@ fn tacet_score() -> Score {
             },
             placement: Some(Placement::Above),
         }],
-        ..Rest::new(Duration::new(NoteValue::Whole))
+        ..Rest::new(Duration::Measure)
     });
     measures[12].attributes.key = Some(Key { fifths: 2 });
     // A bracket opening before a gathered rest and closing after it, so that

@@ -85,7 +85,7 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
     let mut onset = Beats::from_integer(0);
 
     for (index, event) in voice.events.iter().enumerate() {
-        let length = event.whole_notes();
+        let length = event.whole_notes(time);
         // A rest, or anything long enough to stand on its own, breaks the run.
         if levels(event) == 0 {
             finish(&mut groups, &mut current);

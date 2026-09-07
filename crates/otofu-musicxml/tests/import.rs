@@ -5,9 +5,12 @@ use std::path::Path;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, NoteValue, Placement, Rest,
-    Score, SlurEnd, StemDirection, Step, TimeSymbol,
+    Score, SlurEnd, StemDirection, Step, TimeSignature, TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
+
+const COMMON: TimeSignature = TimeSignature::new(4, 4);
+const WALTZ: TimeSignature = TimeSignature::new(3, 4);
 
 fn parse(xml: &str) -> Score {
     parse_score(xml).expect("the fixture should be readable")
@@ -50,7 +53,7 @@ fn reads_a_single_staff_single_voice_measure() {
         (4, 4, TimeSymbol::Common)
     );
     assert_eq!(measure.right_barline, Barline::Final);
-    assert_eq!(measure.length(), Beats::new(1, 1));
+    assert_eq!(measure.length(&COMMON), Beats::new(1, 1));
 
     assert_eq!(measure.voices.len(), 1);
     let voice = &measure.voices[0];
@@ -92,7 +95,7 @@ fn reads_dots_rests_and_accidentals() {
     let measures = &score.parts[0].staves[0].measures;
     let first = &measures[0];
     assert_eq!(first.right_barline, Barline::Double);
-    assert_eq!(first.length(), Beats::new(3, 4));
+    assert_eq!(first.length(&WALTZ), Beats::new(3, 4));
 
     let events = &first.voices[0].events;
     // The grace note carries no duration and is dropped.
@@ -106,7 +109,7 @@ fn reads_dots_rests_and_accidentals() {
 
     let eighth_rest = rest(&events[1]);
     assert_eq!(eighth_rest.duration, Duration::new(NoteValue::Eighth));
-    assert!(!eighth_rest.full_measure);
+    assert_ne!(eighth_rest.duration, Duration::Measure);
 
     // The last note has no <type>, so its value comes from the tick count.
     let derived = chord(&events[2]);
@@ -116,9 +119,11 @@ fn reads_dots_rests_and_accidentals() {
     // A non-numeric measure number falls back to the running counter.
     let second = &measures[1];
     assert_eq!(second.number, 2);
+    // The source writes the bar's rest as a half note, which is not how long
+    // three quarters is; `measure="yes"` is what it means and what is kept.
     let full_measure = rest(&second.voices[0].events[0]);
-    assert!(full_measure.full_measure);
-    assert_eq!(full_measure.duration.value, NoteValue::Half);
+    assert_eq!(full_measure.duration, Duration::Measure);
+    assert_eq!(second.length(&WALTZ), Beats::new(3, 4));
 }
 
 #[test]
@@ -143,7 +148,7 @@ fn merges_chord_notes_into_one_event() {
     assert_eq!(steps, vec![Step::C, Step::E, Step::G]);
 
     assert_eq!(chord(&events[1]).notes.len(), 1);
-    assert_eq!(measure.length(), Beats::new(1, 1));
+    assert_eq!(measure.length(&COMMON), Beats::new(1, 1));
 }
 
 #[test]
@@ -169,7 +174,7 @@ fn splits_a_two_staff_part_into_voices() {
         chord(&upper.voices[1].events[0]).duration,
         Duration::new(NoteValue::Whole)
     );
-    assert_eq!(upper.length(), Beats::new(1, 1));
+    assert_eq!(upper.length(&COMMON), Beats::new(1, 1));
 
     let numbers: Vec<u8> = lower.voices.iter().map(|voice| voice.number).collect();
     assert_eq!(numbers, vec![5]);
@@ -249,10 +254,10 @@ fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
     assert_eq!(first.events.len(), 3);
     assert!(!rest(&first.events[1]).visible);
     assert_eq!(
-        rest(&first.events[1]).duration.whole_notes(),
+        rest(&first.events[1]).duration.whole_notes(&COMMON),
         Beats::new(1, 2)
     );
-    assert_eq!(first.length(), Beats::new(1, 1));
+    assert_eq!(first.length(&COMMON), Beats::new(1, 1));
 
     // Voice 2 enters on the third beat, after a backup that stops short of the
     // measure start.
@@ -260,10 +265,10 @@ fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
     assert_eq!(second.events.len(), 2);
     assert!(!rest(&second.events[0]).visible);
     assert_eq!(
-        rest(&second.events[0]).duration.whole_notes(),
+        rest(&second.events[0]).duration.whole_notes(&COMMON),
         Beats::new(1, 2)
     );
-    assert_eq!(second.length(), Beats::new(1, 1));
+    assert_eq!(second.length(&COMMON), Beats::new(1, 1));
 }
 
 #[test]
@@ -475,19 +480,25 @@ fn reads_a_triplet_from_a_time_modification() {
     assert_eq!(voice.events.len(), 3);
     for event in &voice.events {
         let duration = chord(event).duration;
-        assert_eq!(duration.value, NoteValue::Eighth);
-        let tuplet = duration.tuplet.expect("a tuplet ratio");
+        assert_eq!(duration.value(), Some(NoteValue::Eighth));
+        let tuplet = duration.tuplet().expect("a tuplet ratio");
         assert_eq!((tuplet.actual, tuplet.normal), (3, 2));
-        assert_eq!(duration.whole_notes(), Beats::new(1, 12));
+        assert_eq!(duration.whole_notes(&COMMON), Beats::new(1, 12));
     }
-    assert_eq!(voice.length(), Beats::new(1, 4));
+    assert_eq!(voice.length(&COMMON), Beats::new(1, 4));
 
     // The first note of the second measure has no <type>, so the tuplet has to
     // be divided out of its tick count to recover the written value.
     let voice = &measures[1].voices[0];
-    assert_eq!(chord(&voice.events[0]).duration.value, NoteValue::Eighth);
-    assert_eq!(chord(&voice.events[1]).duration.value, NoteValue::Quarter);
-    assert_eq!(voice.length(), Beats::new(1, 4));
+    assert_eq!(
+        chord(&voice.events[0]).duration.value(),
+        Some(NoteValue::Eighth)
+    );
+    assert_eq!(
+        chord(&voice.events[1]).duration.value(),
+        Some(NoteValue::Quarter)
+    );
+    assert_eq!(voice.length(&COMMON), Beats::new(1, 4));
 }
 
 #[test]

@@ -1237,14 +1237,17 @@ fn plan_measure(
     let mut columns: Vec<Column> = Vec::new();
     let mut number = index as u32 + 1;
 
-    for key in staves {
+    for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
             continue;
         };
         number = measure.number;
+        // A duration with no written value asks the metre how long it is, so
+        // the metre travels with the measure everywhere a length is read.
+        let time = &attributes[staff_index][index].time;
         let voice_count = measure.voices.len();
-        let displaced = voice_displacements(measure);
-        let accidentals = accidental_stacks(measure, metrics);
+        let displaced = voice_displacements(measure, time);
+        let accidentals = accidental_stacks(measure, metrics, time);
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -1254,7 +1257,7 @@ fn plan_measure(
                 if let Event::Rest(rest) = event
                     && !rest.visible
                 {
-                    onset += event.whole_notes();
+                    onset += event.whole_notes(time);
                     continue;
                 }
                 let fills_measure = match event {
@@ -1274,7 +1277,7 @@ fn plan_measure(
                     body += voice_displacement(metrics, chord);
                 }
                 merge_column(&mut columns, onset, lead, body);
-                onset += event.whole_notes();
+                onset += event.whole_notes(time);
             }
             // The measure's own end is a column too, so that the last note gets
             // room before the barline.
@@ -1288,7 +1291,7 @@ fn plan_measure(
         // and one for the measure's end, so that the rest still stretches with
         // the system the way a measure of music does.
         let length = measure_of(score, staves[0], index).map_or(Beats::from_integer(1), |m| {
-            let length = m.length();
+            let length = m.length(&attributes[0][index].time);
             if length > Beats::from_integer(0) {
                 length
             } else {
@@ -1381,7 +1384,7 @@ fn event_extent(
             // The graces are crushed in before the chord, so they take room on
             // the same side its accidentals do.
             let mut lead = accidental_lead + graces_width(metrics, chord);
-            let mut body = head + dots_width(metrics, chord.duration.dots);
+            let mut body = head + dots_width(metrics, chord.duration.dots());
             if has_seconds(chord) {
                 // Which side a displaced notehead lands on depends on the stem,
                 // and the stem is not known here because the column is shared
@@ -1410,7 +1413,7 @@ fn event_extent(
             let glyph = rest_glyph(rest, fills_measure);
             (
                 0.0,
-                metrics.width(glyph) + dots_width(metrics, rest.duration.dots),
+                metrics.width(glyph) + dots_width(metrics, rest.duration.dots()),
             )
         }
         // A rest that is not printed still holds its column open for the other
@@ -1440,11 +1443,20 @@ fn grace_step(metrics: &Metrics, chord: &Chord) -> f32 {
 
 /// The note value an event is drawn with.
 ///
-/// Asked rather than read off the duration so that the shape of a duration can
-/// change under this: not everything that lasts a measurable time has a written
-/// value to draw, and every glyph decision here needs one anyway.
+/// Not every duration has a written value, and every glyph decision here needs
+/// one anyway, so the two that do not are answered rather than refused: a
+/// measure-long duration is written as a whole, and an exact length falls back
+/// to the longest value that fits inside it. The second is a placeholder for a
+/// quantiser — turning a captured length into notation is its work, not the
+/// engraver's, and until it exists the engraver still has to draw something.
 pub(crate) fn drawn_value(duration: &Duration) -> NoteValue {
-    duration.value
+    match duration {
+        Duration::Written { value, .. } => *value,
+        Duration::Measure => NoteValue::Whole,
+        Duration::Exact(beats) => {
+            NoteValue::closest_at_most(*beats).unwrap_or(NoteValue::TwoHundredFiftySixth)
+        }
+    }
 }
 
 /// The glyph a rest is drawn with.
@@ -1461,7 +1473,8 @@ fn rest_glyph(rest: &Rest, fills_measure: bool) -> &'static str {
 
 /// Whether a rest stands for its entire measure.
 fn rest_fills_measure(rest: &Rest, voice: &Voice, voice_count: usize) -> bool {
-    rest.visible && (rest.full_measure || (voice_count == 1 && voice.events.len() == 1))
+    rest.visible
+        && (rest.duration == Duration::Measure || (voice_count == 1 && voice.events.len() == 1))
 }
 
 fn dots_width(metrics: &Metrics, dots: u8) -> f32 {
@@ -1485,7 +1498,12 @@ struct Sounding {
 }
 
 /// The chords of one voice, with their onsets.
-fn sounding(voice: &Voice, voice_index: usize, voice_count: usize) -> Vec<Sounding> {
+fn sounding(
+    voice: &Voice,
+    voice_index: usize,
+    voice_count: usize,
+    time: &TimeSignature,
+) -> Vec<Sounding> {
     let mut chords = Vec::new();
     let mut onset = Beats::from_integer(0);
     for (event, item) in voice.events.iter().enumerate() {
@@ -1503,7 +1521,7 @@ fn sounding(voice: &Voice, voice_index: usize, voice_count: usize) -> Vec<Soundi
                     .collect(),
             });
         }
-        onset += item.whole_notes();
+        onset += item.whole_notes(time);
     }
     chords
 }
@@ -1535,7 +1553,7 @@ fn voice_stem_up(chord: &Chord, voice_index: usize, voice_count: usize) -> bool 
 ///
 /// The result carries one flag per event of each voice, in the order the
 /// measure lists them.
-fn voice_displacements(measure: &Measure) -> Vec<Vec<bool>> {
+fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>> {
     let mut flags: Vec<Vec<bool>> = measure
         .voices
         .iter()
@@ -1550,7 +1568,7 @@ fn voice_displacements(measure: &Measure) -> Vec<Vec<bool>> {
         .voices
         .iter()
         .enumerate()
-        .map(|(index, voice)| sounding(voice, index, count))
+        .map(|(index, voice)| sounding(voice, index, count, time))
         .collect();
 
     for (upper, above) in chords.iter().enumerate() {
@@ -1730,7 +1748,11 @@ fn accidental_extent(
 /// column, which is what had them writing over each other. This is a
 /// deliberately simple rule; refining it is part of the collision work still
 /// to come.
-fn accidental_stacks(measure: &Measure, metrics: &Metrics) -> AccidentalStacks {
+fn accidental_stacks(
+    measure: &Measure,
+    metrics: &Metrics,
+    time: &TimeSignature,
+) -> AccidentalStacks {
     let mut stacks = AccidentalStacks {
         columns: measure
             .voices
@@ -1768,7 +1790,7 @@ fn accidental_stacks(measure: &Measure, metrics: &Metrics) -> AccidentalStacks {
                     }
                 }
             }
-            onset += event.whole_notes();
+            onset += event.whole_notes(time);
         }
     }
     // Highest note first, which is the order engravers place accidentals in;
@@ -3096,8 +3118,8 @@ fn emit_measure(
         );
     } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
-        let displaced = voice_displacements(measure);
-        let accidentals = accidental_stacks(measure, metrics);
+        let displaced = voice_displacements(measure, &attributes.time);
+        let accidentals = accidental_stacks(measure, metrics, &attributes.time);
 
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
@@ -3121,7 +3143,7 @@ fn emit_measure(
                         x += voice_displacement(metrics, chord);
                     }
                     positions.push(x);
-                    onset += event.whole_notes();
+                    onset += event.whole_notes(&attributes.time);
                 }
                 positions
             })
@@ -3461,7 +3483,7 @@ fn emit_chord(
                 ledgers.push(ledger);
             }
         }
-        for dot in 0..chord.duration.dots {
+        for dot in 0..chord.duration.dots() {
             // A dot never sits on a staff line, so a note on a line pushes its
             // dots into the space above.
             let dot_position = if position % 2 == 0 {
@@ -5205,7 +5227,7 @@ fn emit_rest(
         position: Point::new(position_x, y),
         scale: 1.0,
     }));
-    for dot in 0..rest.duration.dots {
+    for dot in 0..rest.duration.dots() {
         let advance = metrics.width("augmentationDot") + DOT_GAP;
         layout.marks.push(Mark::Glyph(GlyphMark {
             role: MarkRole::AugmentationDot,
@@ -5494,26 +5516,35 @@ mod tests {
             Duration::new(NoteValue::Quarter),
         )));
         measure.voices.push(voice);
-        assert_eq!(voice_displacements(&measure), vec![vec![false]]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![false]]
+        );
     }
 
     #[test]
     fn the_upper_voice_steps_aside_for_a_second() {
         let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::D, 5)]);
-        assert_eq!(voice_displacements(&measure), vec![vec![true], vec![false]]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![true], vec![false]]
+        );
     }
 
     #[test]
     fn a_unison_between_voices_also_parts() {
         let measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
-        assert_eq!(voice_displacements(&measure), vec![vec![true], vec![false]]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![true], vec![false]]
+        );
     }
 
     #[test]
     fn voices_a_third_apart_stay_where_they_are() {
         let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::C, 5)]);
         assert_eq!(
-            voice_displacements(&measure),
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![false], vec![false]]
         );
     }
@@ -5523,7 +5554,7 @@ mod tests {
         let measure =
             two_voice_measure(&[(Step::E, 5), (Step::G, 5)], &[(Step::D, 5), (Step::C, 5)]);
         assert_eq!(
-            voice_displacements(&measure),
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![true, false], vec![false, false]]
         );
     }
@@ -5535,7 +5566,7 @@ mod tests {
             .events
             .insert(0, Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
         assert_eq!(
-            voice_displacements(&measure),
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![false], vec![false, false]]
         );
     }

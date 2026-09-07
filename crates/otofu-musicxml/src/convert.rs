@@ -393,8 +393,14 @@ impl<'a> PartReader<'a> {
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
                 id: Id::UNASSIGNED,
-                duration,
-                full_measure: rest.attribute("measure") == Some("yes"),
+                // `measure="yes"` is the source saying the rest lasts the bar,
+                // which is a length in its own right; whatever `<type>` it also
+                // carried would only be a value standing in for that length.
+                duration: if rest.attribute("measure") == Some("yes") {
+                    Duration::Measure
+                } else {
+                    duration
+                },
                 visible: element.attribute("print-object") != Some("no"),
                 tuplet_start,
                 tuplet_stop,
@@ -450,7 +456,7 @@ impl<'a> PartReader<'a> {
                     .unwrap_or(NoteValue::TwoHundredFiftySixth)
             }
         };
-        Ok(Duration {
+        Ok(Duration::Written {
             value,
             dots,
             tuplet,

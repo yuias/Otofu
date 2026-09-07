@@ -32,7 +32,7 @@ fn stops(event: &Event) -> bool {
 }
 
 fn ratio(event: &Event) -> Option<TupletRatio> {
-    event.duration().tuplet
+    event.duration().tuplet()
 }
 
 /// Collects the tuplets of one voice.

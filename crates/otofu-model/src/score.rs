@@ -422,9 +422,6 @@ pub enum BeamAction {
 pub struct Rest {
     pub id: Id,
     pub duration: Duration,
-    /// A rest that fills the whole measure regardless of the metre, drawn
-    /// centred as a whole rest.
-    pub full_measure: bool,
     /// Whether the rest is printed. An unprinted rest still occupies its time,
     /// which is how a voice that starts partway through a measure — or one
     /// whose source hid a rest outright — keeps its later notes in place.
@@ -441,7 +438,6 @@ impl Rest {
         Self {
             id: Id::UNASSIGNED,
             duration,
-            full_measure: false,
             visible: true,
             tuplet_start: false,
             tuplet_stop: false,
@@ -473,8 +469,10 @@ impl Event {
         }
     }
 
-    pub fn whole_notes(&self) -> Beats {
-        self.duration().whole_notes()
+    /// How long the event lasts. The metre answers for a duration that has no
+    /// written value of its own; see [`Duration`].
+    pub fn whole_notes(&self, time: &TimeSignature) -> Beats {
+        self.duration().whole_notes(time)
     }
 }
 
@@ -497,9 +495,12 @@ impl Voice {
         }
     }
 
-    /// Total written length of the voice.
-    pub fn length(&self) -> Beats {
-        self.events.iter().map(Event::whole_notes).sum()
+    /// Total length of the voice.
+    pub fn length(&self, time: &TimeSignature) -> Beats {
+        self.events
+            .iter()
+            .map(|event| event.whole_notes(time))
+            .sum()
     }
 }
 
@@ -557,10 +558,10 @@ impl Measure {
     }
 
     /// The longest voice, which is what the measure's width must accommodate.
-    pub fn length(&self) -> Beats {
+    pub fn length(&self, time: &TimeSignature) -> Beats {
         self.voices
             .iter()
-            .map(Voice::length)
+            .map(|voice| voice.length(time))
             .max()
             .unwrap_or_default()
     }
@@ -721,7 +722,6 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.graces == b.graces);
 
 eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
-    && a.full_measure == b.full_measure
     && a.visible == b.visible
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop

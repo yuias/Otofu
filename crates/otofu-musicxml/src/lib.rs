@@ -36,9 +36,6 @@
 //!   the model occupies musical time.
 //! * Unpitched percussion notes are ignored, since the model spells pitch only.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
-//! * A full-measure rest without a `<type>` takes the longest note value that
-//!   fits its tick count, so a bar of 3/4 yields a half rest carrying
-//!   `full_measure`; the flag, not the value, is what the engraver draws.
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and
