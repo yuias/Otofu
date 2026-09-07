@@ -99,23 +99,17 @@ fn positions(clef: &Clef, fifths: i8) -> Vec<i32> {
 /// The staff positions a change from `previous` to `next` has to cancel with
 /// naturals.
 ///
-/// An accidental of the old signature that the new one no longer has is
-/// cancelled, in the order the old signature wrote it. Between two traditional
-/// signatures that means moving from sharps to flats cancels everything and
-/// adding accidentals of the same kind cancels nothing, which is the rule the
-/// circle of fifths gives. Where either side names its own steps there is no
-/// circle to consult, so the answer comes from the positions themselves: what
-/// the old signature marked and the new one leaves alone.
+/// An accidental of the old signature that the new one leaves alone is
+/// cancelled, in the order the old signature wrote it. Nothing is cancelled
+/// where the new signature marks the same place, because the accidental it
+/// writes there says everything a natural in front of it would have said.
+///
+/// Read from the positions rather than from the circle of fifths, which cannot
+/// answer for a signature that names its own accidentals and gets one case
+/// wrong even for those that can: four sharps to four flats share a staff
+/// position, and the circle would print a natural under the flat that replaces
+/// it.
 pub fn cancellations(clef: &Clef, previous: &Key, next: &Key) -> Vec<i32> {
-    if let (Key::Fifths(previous), Key::Fifths(next)) = (previous, next) {
-        let old = positions(clef, *previous);
-        let kept = if previous.signum() == next.signum() {
-            next.unsigned_abs().min(7) as usize
-        } else {
-            0
-        };
-        return old.into_iter().skip(kept).collect();
-    }
     let kept: Vec<i32> = signature(clef, next)
         .into_iter()
         .map(|(position, _)| position)
@@ -247,6 +241,18 @@ mod tests {
             cancellations(&Clef::TREBLE, &Key::Fifths(3), &Key::Fifths(-2)),
             vec![8, 5, 9]
         );
+    }
+
+    #[test]
+    fn a_place_the_new_signature_marks_is_not_cancelled_first() {
+        // Four sharps to four flats: both signatures write something at
+        // position 6, so a natural there would only be crossed out by the flat
+        // that follows it.
+        let sharps = Key::Fifths(4);
+        let flats = Key::Fifths(-4);
+        assert!(traditional(&Clef::TREBLE, 4).contains(&6));
+        assert!(traditional(&Clef::TREBLE, -4).contains(&6));
+        assert_eq!(cancellations(&Clef::TREBLE, &sharps, &flats), vec![8, 5, 9]);
     }
 
     #[test]
