@@ -167,7 +167,12 @@ const MAX_SLOPE_RISE: f32 = 1.5;
 ///
 /// `min_stem` is the length the shortest stem in the group ends up with; every
 /// other stem comes out longer, which is what gives a beamed group its slant.
-pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32) -> BeamLine {
+///
+/// A stem carrying more than one beam needs that much more length, since the
+/// beams stack from the outermost one back towards the notehead and it is the
+/// innermost that has to clear it. `beam_step` is the distance from one beam to
+/// the next, so a stem of `levels` beams is lengthened by `levels - 1` of them.
+pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
         reference_y: 0.0,
@@ -194,10 +199,11 @@ pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32) -> BeamLine {
     let shift = stems
         .iter()
         .map(|stem| {
+            let length = min_stem + f32::from(stem.levels.saturating_sub(1)) * beam_step;
             let target = if stem_up {
-                stem.reference_y - min_stem
+                stem.reference_y - length
             } else {
-                stem.reference_y + min_stem
+                stem.reference_y + length
             };
             target - line.y_at(stem.x)
         })
@@ -297,6 +303,37 @@ mod tests {
         Voice { number: 1, events }
     }
 
+    fn stem(x: f32, reference_y: f32, levels: u8) -> Stem {
+        Stem {
+            x,
+            reference_y,
+            levels,
+        }
+    }
+
+    #[test]
+    fn a_stem_carrying_two_beams_reaches_further_than_one_carrying_one() {
+        // Level, so that the only thing separating the two lines is the depth
+        // the beams stack to.
+        let flat = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
+        let deep = [stem(0.0, 0.0, 2), stem(4.0, 0.0, 2)];
+        let one = place(&flat, true, 3.5, 0.75);
+        let two = place(&deep, true, 3.5, 0.75);
+        assert_eq!(one.y0 - two.y0, 0.75);
+    }
+
+    #[test]
+    fn the_deepest_stem_of_a_group_is_what_lifts_its_beam() {
+        // A run of eighths with one sixteenth in it: the beam clears the
+        // sixteenth's second beam, not the eighths' single one.
+        let mixed = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 2), stem(4.0, 0.0, 1)];
+        let shallow = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 1), stem(4.0, 0.0, 1)];
+        assert_eq!(
+            place(&shallow, true, 3.5, 0.75).y0 - place(&mixed, true, 3.5, 0.75).y0,
+            0.75
+        );
+    }
+
     #[test]
     fn simple_metre_beams_within_the_beat() {
         let voice = voice(vec![chord(NoteValue::Eighth); 8]);
@@ -368,7 +405,7 @@ mod tests {
                 levels: 1,
             },
         ];
-        let line = place(&stems, true, 3.5);
+        let line = place(&stems, true, 3.5, 0.75);
         let rise = line.y_at(6.0) - line.y_at(0.0);
         assert!((-MAX_SLOPE_RISE..0.0).contains(&rise), "rise was {rise}");
         // The higher note is the one that ends up with the shortest stem.

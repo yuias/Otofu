@@ -4507,7 +4507,12 @@ fn beam_geometry(
         });
     }
 
-    let line = beam::place(&stems, stem_up, STEM_LENGTH);
+    let line = beam::place(
+        &stems,
+        stem_up,
+        STEM_LENGTH,
+        metrics.beam + metrics.beam_gap,
+    );
     Some(BeamGeometry {
         stem_up,
         line,
