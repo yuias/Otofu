@@ -3,6 +3,36 @@
 use crate::duration::{Beats, Duration, NoteValue};
 use crate::pitch::{Accidental, Pitch};
 
+/// Names one thing in a score, and goes on naming it across every edit.
+///
+/// Handed out by the [`Score`] and never reused within it, so an id freed by a
+/// deletion is not handed to something else that an undo record may still be
+/// pointing at. A position cannot do this work: inserting an event shifts every
+/// index after it, and a selection, an undo record and a spanner end would all
+/// come to mean something they did not.
+///
+/// An id takes no part in equality. Two scores that differ only in the ids they
+/// happen to have handed out are the same music, and asking whether two things
+/// are the same music is what every comparison in this model is for; asking
+/// whether they are the same thing is what an id is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Id(u64);
+
+impl Id {
+    /// What something built outside a score carries until the score adopts it.
+    ///
+    /// Constructing a chord should not need a score to hand, so the ordinary
+    /// constructors leave the id unassigned and [`Score::assign_ids`] fills in
+    /// whatever is still waiting. Nothing outside the model should ever see one
+    /// of these: the importer assigns before it returns, and every edit mints
+    /// through the score.
+    pub const UNASSIGNED: Self = Self(0);
+
+    pub fn is_assigned(self) -> bool {
+        self != Self::UNASSIGNED
+    }
+}
+
 /// A clef shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClefShape {
@@ -275,8 +305,9 @@ pub struct Direction {
 }
 
 /// A single written note, always part of a [`Chord`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Note {
+    pub id: Id,
     pub pitch: Pitch,
     /// The accidental to draw, if any. Independent of [`Pitch::alter`], which
     /// says what the note sounds like rather than what is printed.
@@ -289,6 +320,7 @@ pub struct Note {
 impl Note {
     pub fn new(pitch: Pitch) -> Self {
         Self {
+            id: Id::UNASSIGNED,
             pitch,
             accidental: None,
             tie_start: false,
@@ -298,8 +330,9 @@ impl Note {
 }
 
 /// One or more noteheads sharing a stem and a duration.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Chord {
+    pub id: Id,
     pub duration: Duration,
     /// At least one note; a single-element chord is an ordinary note.
     pub notes: Vec<Note>,
@@ -351,6 +384,7 @@ pub struct Lyric {
 impl Chord {
     pub fn single(pitch: Pitch, duration: Duration) -> Self {
         Self {
+            id: Id::UNASSIGNED,
             duration,
             notes: vec![Note::new(pitch)],
             stem: StemDirection::Automatic,
@@ -384,8 +418,9 @@ pub enum BeamAction {
 }
 
 /// A silence.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Rest {
+    pub id: Id,
     pub duration: Duration,
     /// A rest that fills the whole measure regardless of the metre, drawn
     /// centred as a whole rest.
@@ -404,6 +439,7 @@ pub struct Rest {
 impl Rest {
     pub fn new(duration: Duration) -> Self {
         Self {
+            id: Id::UNASSIGNED,
             duration,
             full_measure: false,
             visible: true,
@@ -479,8 +515,9 @@ pub struct MeasureAttributes {
 }
 
 /// One measure of one staff.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Measure {
+    pub id: Id,
     /// The number printed above the measure; not necessarily its index.
     pub number: u32,
     pub attributes: MeasureAttributes,
@@ -568,11 +605,12 @@ impl Grace {
 }
 
 /// One instrument or performer's music.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Part {
+    pub id: Id,
     /// Identifier from the source file, kept so that later passes can refer
-    /// back to it.
-    pub id: String,
+    /// back to it. Not this part's identity within the score, which is `id`.
+    pub source_id: String,
     pub name: Option<String>,
     pub abbreviation: Option<String>,
     /// One entry per staff; a piano part has two.
@@ -652,9 +690,220 @@ pub struct ScoreInfo {
     pub copyright: Option<String>,
 }
 
+/// Equality across the model asks whether two things are the same music, so an
+/// id — and the counter that hands them out — takes no part in it. See [`Id`].
+macro_rules! eq_ignoring_id {
+    ($type:ty, |$one:ident, $other:ident| $body:expr) => {
+        impl PartialEq for $type {
+            fn eq(&self, other: &Self) -> bool {
+                let ($one, $other) = (self, other);
+                $body
+            }
+        }
+    };
+}
+
+eq_ignoring_id!(Note, |a, b| a.pitch == b.pitch
+    && a.accidental == b.accidental
+    && a.tie_start == b.tie_start
+    && a.tie_stop == b.tie_stop);
+
+eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
+    && a.notes == b.notes
+    && a.stem == b.stem
+    && a.beams == b.beams
+    && a.tuplet_start == b.tuplet_start
+    && a.tuplet_stop == b.tuplet_stop
+    && a.slurs == b.slurs
+    && a.articulations == b.articulations
+    && a.directions == b.directions
+    && a.lyrics == b.lyrics
+    && a.graces == b.graces);
+
+eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
+    && a.full_measure == b.full_measure
+    && a.visible == b.visible
+    && a.tuplet_start == b.tuplet_start
+    && a.tuplet_stop == b.tuplet_stop
+    && a.directions == b.directions);
+
+eq_ignoring_id!(Measure, |a, b| a.number == b.number
+    && a.attributes == b.attributes
+    && a.voices == b.voices
+    && a.left_barline == b.left_barline
+    && a.right_barline == b.right_barline
+    && a.ending_start == b.ending_start
+    && a.ending_stop == b.ending_stop
+    && a.multiple_rest == b.multiple_rest
+    && a.repeat_times == b.repeat_times);
+
+eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
+    && a.name == b.name
+    && a.abbreviation == b.abbreviation
+    && a.staves == b.staves);
+
+eq_ignoring_id!(Score, |a, b| a.info == b.info
+    && a.parts == b.parts
+    && a.groups == b.groups);
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use crate::duration::NoteValue;
+    use crate::pitch::Step;
+
+    fn sung(step: Step) -> Event {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, 4),
+            Duration::new(NoteValue::Quarter),
+        ))
+    }
+
+    fn one_measure(steps: &[Step]) -> Score {
+        let mut measure = Measure::new(1);
+        let mut voice = Voice::new(1);
+        for step in steps {
+            voice.events.push(sung(*step));
+        }
+        measure.voices.push(voice);
+        Score {
+            parts: vec![Part {
+                staves: vec![Staff {
+                    measures: vec![measure],
+                }],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    }
+
+    fn ids(score: &Score) -> Vec<Id> {
+        let mut seen = Vec::new();
+        for part in &score.parts {
+            seen.push(part.id);
+            for staff in &part.staves {
+                for measure in &staff.measures {
+                    seen.push(measure.id);
+                    for voice in &measure.voices {
+                        for event in &voice.events {
+                            match event {
+                                Event::Chord(chord) => {
+                                    seen.push(chord.id);
+                                    seen.extend(chord.notes.iter().map(|note| note.id));
+                                }
+                                Event::Rest(rest) => seen.push(rest.id),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn everything_built_without_an_id_is_given_one() {
+        let mut score = one_measure(&[Step::C, Step::D]);
+        assert!(ids(&score).iter().all(|id| !id.is_assigned()));
+
+        score.assign_ids();
+        let assigned = ids(&score);
+        assert!(assigned.iter().all(|id| id.is_assigned()));
+
+        let mut unique = assigned.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), assigned.len(), "an id was handed out twice");
+    }
+
+    #[test]
+    fn an_id_survives_an_insertion_in_front_of_it() {
+        let mut score = one_measure(&[Step::C, Step::D]);
+        score.assign_ids();
+        let second = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(rest) => rest.id,
+        };
+
+        // The position the note answered to is now another note's.
+        score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .insert(0, sung(Step::E));
+        score.assign_ids();
+        let moved = match &score.parts[0].staves[0].measures[0].voices[0].events[2] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(rest) => rest.id,
+        };
+        assert_eq!(
+            moved, second,
+            "the note stopped being itself when one moved"
+        );
+    }
+
+    #[test]
+    fn a_deleted_id_is_never_handed_out_again() {
+        let mut score = one_measure(&[Step::C, Step::D]);
+        score.assign_ids();
+        let removed = ids(&score);
+
+        score.parts[0].staves[0].measures[0].voices[0].events.pop();
+        score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .push(sung(Step::E));
+        score.assign_ids();
+
+        let after = ids(&score);
+        let fresh = after.last().copied().expect("the new note");
+        assert!(
+            !removed[..removed.len() - 2].contains(&fresh),
+            "an id an undo record might still name was reused"
+        );
+    }
+
+    #[test]
+    fn the_same_music_compares_equal_whatever_ids_it_was_handed() {
+        let plain = one_measure(&[Step::C, Step::D]);
+        let mut identified = plain.clone();
+        identified.assign_ids();
+        assert_eq!(plain, identified);
+
+        let mut twice = one_measure(&[Step::C, Step::D]);
+        twice.assign_ids();
+        twice.assign_ids();
+        assert_eq!(identified, twice);
+    }
+
+    #[test]
+    fn a_grace_note_is_identified_and_still_compares_by_its_music() {
+        let mut plain = one_measure(&[Step::C]);
+        match &mut plain.parts[0].staves[0].measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord
+                .graces
+                .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth)),
+            Event::Rest(_) => unreachable!("a note is a chord"),
+        }
+        let mut identified = plain.clone();
+        identified.assign_ids();
+
+        let grace_id = match &identified.parts[0].staves[0].measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord.graces[0].notes[0].id,
+            Event::Rest(_) => unreachable!("a note is a chord"),
+        };
+        assert!(grace_id.is_assigned(), "a grace note was left without one");
+        assert_eq!(plain, identified);
+    }
+}
+
 /// A complete score.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Score {
+    /// The last id handed out. Only ever goes up, so nothing is reused.
+    ///
+    /// Public because a score is built by literal all over the tests and the
+    /// importer, and a private field forbids that outright — but it is
+    /// bookkeeping, not content: leave it to [`Score::mint`] and
+    /// [`Score::assign_ids`], and never write it by hand.
+    pub next_id: u64,
     pub info: ScoreInfo,
     pub parts: Vec<Part>,
     /// Bracketed families, outermost first where they nest.
@@ -664,6 +913,69 @@ pub struct Score {
 impl Score {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hands out an id no other thing in this score has had.
+    pub fn mint(&mut self) -> Id {
+        self.next_id += 1;
+        Id(self.next_id)
+    }
+
+    /// Gives an id to everything built without one.
+    ///
+    /// The ordinary constructors leave ids unassigned, so that building a chord
+    /// does not need a score to hand; this is what adopts them. The importer
+    /// calls it before returning, and anything else that builds a score by hand
+    /// should too.
+    pub fn assign_ids(&mut self) {
+        // Collected first because minting borrows the score, and walking it
+        // mutably at the same time would not.
+        let mut next = self.next_id;
+        let mut mint = || {
+            next += 1;
+            Id(next)
+        };
+        for part in &mut self.parts {
+            if !part.id.is_assigned() {
+                part.id = mint();
+            }
+            for staff in &mut part.staves {
+                for measure in &mut staff.measures {
+                    if !measure.id.is_assigned() {
+                        measure.id = mint();
+                    }
+                    for voice in &mut measure.voices {
+                        for event in &mut voice.events {
+                            match event {
+                                Event::Chord(chord) => {
+                                    if !chord.id.is_assigned() {
+                                        chord.id = mint();
+                                    }
+                                    for note in &mut chord.notes {
+                                        if !note.id.is_assigned() {
+                                            note.id = mint();
+                                        }
+                                    }
+                                    for grace in &mut chord.graces {
+                                        for note in &mut grace.notes {
+                                            if !note.id.is_assigned() {
+                                                note.id = mint();
+                                            }
+                                        }
+                                    }
+                                }
+                                Event::Rest(rest) => {
+                                    if !rest.id.is_assigned() {
+                                        rest.id = mint();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.next_id = next;
     }
 
     /// The largest measure count across parts, which is how many measures the

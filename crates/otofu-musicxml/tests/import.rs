@@ -35,7 +35,7 @@ fn reads_a_single_staff_single_voice_measure() {
     assert_eq!(score.info.composer.as_deref(), Some("A Composer"));
 
     let part = &score.parts[0];
-    assert_eq!(part.id, "P1");
+    assert_eq!(part.source_id, "P1");
     assert_eq!(part.name.as_deref(), Some("Flute"));
     assert_eq!(part.abbreviation.as_deref(), Some("Fl."));
     assert_eq!(part.staves.len(), 1);

@@ -72,10 +72,9 @@ fn note(step: Step, octave: i8, value: NoteValue) -> Event {
 
 fn part(measures: Vec<Measure>) -> Part {
     Part {
-        id: "P1".into(),
-        name: None,
-        abbreviation: None,
+        source_id: "P1".into(),
         staves: vec![Staff { measures }],
+        ..Part::default()
     }
 }
 
@@ -212,7 +211,7 @@ fn grand_staff_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![Part {
-            id: "P1".into(),
+            source_id: "P1".into(),
             name: Some("Piano".into()),
             abbreviation: None,
             staves: vec![
@@ -223,6 +222,7 @@ fn grand_staff_score() -> Score {
                     measures: vec![lower_first, lower_second],
                 },
             ],
+            ..Part::default()
         }],
         ..Score::default()
     }
@@ -438,7 +438,7 @@ fn direction_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![Part {
-            id: "P1".into(),
+            source_id: "P1".into(),
             name: None,
             abbreviation: None,
             staves: vec![
@@ -449,6 +449,7 @@ fn direction_score() -> Score {
                     measures: vec![lower],
                 },
             ],
+            ..Part::default()
         }],
         ..Score::default()
     }
@@ -874,12 +875,13 @@ fn grouped_score() -> Score {
         voice.events.push(note(Step::G, 4, NoteValue::Half));
         measure.voices.push(voice);
         Part {
-            id: id.into(),
+            source_id: id.into(),
             name: Some(name.into()),
             abbreviation: Some(abbreviation.into()),
             staves: vec![Staff {
                 measures: vec![measure],
             }],
+            ..Part::default()
         }
     };
 
@@ -926,6 +928,7 @@ fn grouped_score() -> Score {
                 ..PartGroup::default()
             },
         ],
+        ..Score::default()
     }
 }
 

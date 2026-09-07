@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure,
-    MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo,
-    Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, TupletRatio,
-    Voice,
+    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
+    Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
+    ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
+    TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -24,13 +24,13 @@ pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
     let mut parts = declared_parts(root);
     for element in root.children("part") {
         let id = element.attribute("id").unwrap_or_default();
-        let index = match parts.iter().position(|part| part.id == id) {
+        let index = match parts.iter().position(|part| part.source_id == id) {
             Some(index) => index,
             // A `<part>` without a matching `<score-part>` still carries music,
             // so it is kept rather than dropped.
             None => {
                 parts.push(Part {
-                    id: id.to_owned(),
+                    source_id: id.to_owned(),
                     ..Part::default()
                 });
                 parts.len() - 1
@@ -43,6 +43,7 @@ pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
         info: read_info(root),
         groups: declared_groups(root),
         parts,
+        ..Score::default()
     })
 }
 
@@ -118,7 +119,8 @@ fn declared_parts(root: &Element) -> Vec<Part> {
     };
     list.children("score-part")
         .map(|element| Part {
-            id: element.attribute("id").unwrap_or_default().to_owned(),
+            id: Id::UNASSIGNED,
+            source_id: element.attribute("id").unwrap_or_default().to_owned(),
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
             staves: Vec::new(),
@@ -179,7 +181,7 @@ fn read_info(root: &Element) -> ScoreInfo {
 }
 
 fn read_part(element: &Element, part: &mut Part) -> Result<(), MusicXmlError> {
-    let mut reader = PartReader::new(&part.id);
+    let mut reader = PartReader::new(&part.source_id);
     for measure in element.children("measure") {
         reader.read_measure(measure)?;
     }
@@ -390,6 +392,7 @@ impl<'a> PartReader<'a> {
         let directions = pending.remove(&staff).unwrap_or_default();
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
+                id: Id::UNASSIGNED,
                 duration,
                 full_measure: rest.attribute("measure") == Some("yes"),
                 visible: element.attribute("print-object") != Some("no"),
@@ -401,6 +404,7 @@ impl<'a> PartReader<'a> {
             // percussion, which the model does not describe yet.
             None => match pitched {
                 Some(note) => Event::Chord(Chord {
+                    id: Id::UNASSIGNED,
                     duration,
                     notes: vec![note],
                     graces: graces.remove(&(staff, voice)).unwrap_or_default(),
@@ -520,6 +524,7 @@ impl StaffMeasure {
 
     fn into_measure(self, number: u32) -> Measure {
         Measure {
+            id: Id::UNASSIGNED,
             number,
             attributes: self.attributes,
             voices: self.voices,
@@ -636,6 +641,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         .unwrap_or(4);
     let (tie_start, tie_stop) = read_ties(element);
     Some(Note {
+        id: Id::UNASSIGNED,
         pitch: Pitch::new(step, alter, octave),
         accidental: read_accidental(element),
         tie_start,

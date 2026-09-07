@@ -192,7 +192,11 @@ fn inspect(args: InspectArgs) -> Result<()> {
     println!("measures {}", score.measure_count());
     for part in &score.parts {
         let name = part.name.as_deref().unwrap_or("(unnamed)");
-        println!("part     {} {name} ({} staves)", part.id, part.staves.len());
+        println!(
+            "part     {} {name} ({} staves)",
+            part.source_id,
+            part.staves.len()
+        );
     }
     Ok(())
 }

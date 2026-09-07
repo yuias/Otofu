@@ -73,6 +73,9 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     let root = tree::parse_document(xml)?;
     let mut score = convert::score_from_root(&root)?;
     spanner::prune_unmatched(&mut score);
+    // Nothing outside the model should ever see an unassigned id, and this is
+    // the last thing to touch the score before it leaves.
+    score.assign_ids();
     Ok(score)
 }
 

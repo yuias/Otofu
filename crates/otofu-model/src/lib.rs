@@ -18,7 +18,7 @@ pub use duration::{Beats, Duration, NoteValue, TupletRatio};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
     Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Direction, DirectionKind,
-    EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, MeasureAttributes, Note,
-    Part, PartGroup, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection,
+    EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric, Measure, MeasureAttributes,
+    Note, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection,
     Syllabic, TimeSignature, TimeSymbol, Voice,
 };
