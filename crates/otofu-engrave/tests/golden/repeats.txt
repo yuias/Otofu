@@ -96,7 +96,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Barline x1=111.179 y1=28.429 x2=111.179 y2=32.429 w=0.500
   system 2 left=8.571 right=111.429
     text MeasureNumber "20" x=10.671 y=43.529 size=1.700 align=Start
-    line Ending x1=8.571 y1=38.829 x2=72.647 y2=38.829 w=0.160
+    line Ending x1=15.075 y1=38.829 x2=72.647 y2=38.829 w=0.160
     line Ending x1=72.647 y1=38.829 x2=72.647 y2=40.329 w=0.160
     staff part=0 index=0 top=45.429
       line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.130

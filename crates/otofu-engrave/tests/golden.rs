@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use otofu_drawlist::PageSize;
 use otofu_engrave::Overflow;
-use otofu_engrave::layout::{Mark, MarkRole, PathCommand};
+use otofu_engrave::layout::{Mark, MarkRole, PathCommand, SystemLayout};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
@@ -1447,6 +1447,55 @@ fn two_voices_share_one_stack_of_accidentals() {
             "the {name} beat steps {gap}, where the first steps {step}"
         );
     }
+}
+
+/// An ending carried onto a new system reopens past what that system reprints.
+#[test]
+fn a_reopened_ending_clears_the_clef() {
+    let font = font_or_skip!();
+    let layout = engrave(&repeat_score(), &font, &NominalText, &options());
+    // A bracket that opens on its own system hooks downwards where it starts.
+    // One carried over from the system before does not, which is how the two
+    // are told apart here.
+    let ends = |system: &SystemLayout, vertical: bool| -> Vec<f32> {
+        system
+            .marks()
+            .filter_map(|mark| match mark {
+                Mark::Line(line)
+                    if line.role == MarkRole::Ending && (line.from.x == line.to.x) == vertical =>
+                {
+                    Some(line.from.x)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let carried = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .find_map(|system| {
+            let hooks = ends(system, true);
+            let opened = ends(system, false)
+                .into_iter()
+                .find(|x| !hooks.iter().any(|hook| (hook - x).abs() < 1e-3))?;
+            Some((system, opened))
+        });
+    let (system, opened) = carried.expect("no ending was carried onto a new system");
+    let clef = system
+        .staves
+        .iter()
+        .flat_map(|staff| staff.measures.iter())
+        .flat_map(|measure| measure.marks.iter())
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph.position.x),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(
+        opened > clef,
+        "the ending opens at {opened}, on the clef at {clef}"
+    );
 }
 
 #[test]

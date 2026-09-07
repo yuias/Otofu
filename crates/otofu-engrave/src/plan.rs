@@ -2442,10 +2442,12 @@ fn emit_endings(
     // An ending open where the system begins carries on from the one before,
     // so it is reopened without its numbers and without the hook that would
     // say it starts here.
+    // Past the clef and key the system reprints, not at the staff's own left
+    // edge, which would run the bracket over them.
     let mut open: Option<(f32, Option<Vec<u8>>)> = plans
         .first()
         .filter(|plan| reopens_ending(score, key, plan.index))
-        .map(|_| (system.left, None));
+        .map(|plan| (system.left + plan.prefix_at_system_start, None));
 
     for (index, plan) in plans.iter().enumerate() {
         let Some(measure) = measure_of(score, key, plan.index) else {
