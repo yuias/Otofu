@@ -52,6 +52,14 @@ The curve is anchored on the sixteenth: a sixteenth gets one and a half staff
 spaces, an eighth three, a quarter four and a half. How many measures a system
 holds falls out of that rather than being fixed.
 
+Beside the systems stand the names: a part's outside whatever group symbols
+already reach past its staves, and a family's outside the part names it holds.
+Families at one nesting level share a column, so the sections of a score line up
+with each other rather than each starting wherever the names below it happened
+to end. They are written in full on the first system and abbreviated after it,
+and the indent a system is set in by is measured from the names themselves —
+a long name widens the indent instead of running into the margin.
+
 The command line exposes the few of these a one-off render wants; anything not
 given follows the built-in style.
 
