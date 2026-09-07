@@ -371,6 +371,12 @@ const ENDING_SIZE: f32 = 1.6;
 /// Space between the bracket and the numbers it holds.
 const ENDING_TEXT_GAP: f32 = 0.4;
 
+/// Cap height of the count over a repeat played more than twice.
+const REPEAT_COUNT_SIZE: f32 = 1.6;
+
+/// Gap between a repeat's count and whatever it stands clear of.
+const REPEAT_COUNT_GAP: f32 = 0.6;
+
 /// SMuFL's dots for a repeat barline, drawn as one glyph for a five-line staff.
 const REPEAT_DOTS: &str = "repeatDots";
 
@@ -2068,7 +2074,72 @@ fn emit_system(
         &edges,
         top,
     );
+    // After the endings, since a count on a bar that also closes an ending has
+    // to stand clear of the bracket that is already there.
+    emit_repeat_counts(&mut system, metrics, score, staves, plans, &edges);
     system
+}
+
+/// Writes how many times a section is played over the barline that closes it.
+///
+/// A repeat is played twice without being told to, so only a source asking for
+/// more than that is worth printing. The count is right-aligned on the barline
+/// and stands above everything else the system has already put over its top
+/// staff — the measure numbers, and an ending's bracket.
+fn emit_repeat_counts(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    score: &Score,
+    staves: &[StaffKey],
+    plans: &[MeasurePlan],
+    edges: &[f32],
+) {
+    let Some(key) = staves.first().copied() else {
+        return;
+    };
+    let counted: Vec<(usize, u8)> = plans
+        .iter()
+        .enumerate()
+        .filter_map(|(index, plan)| {
+            let measure = measure_of(score, key, plan.index + plan.span - 1)?;
+            measure
+                .repeat_times
+                .filter(|times| *times > 2)
+                .map(|times| (index, times))
+        })
+        .collect();
+    if counted.is_empty() {
+        return;
+    }
+
+    let Some(staff) = system.staves.first() else {
+        return;
+    };
+    let ceiling = system
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Line(line) if line.role == MarkRole::Ending => Some(line.from.y.min(line.to.y)),
+            Mark::Text(text) if text.role == MarkRole::Ending => {
+                Some(text.position.y - ENDING_SIZE)
+            }
+            Mark::Text(text) if text.role == MarkRole::MeasureNumber => {
+                Some(text.position.y - text.size)
+            }
+            _ => None,
+        })
+        .fold(staff_ink(staff, metrics, staff.top).0, f32::min);
+
+    for (index, times) in counted {
+        system.marks.push(Mark::Text(TextMark {
+            role: MarkRole::Ending,
+            content: format!("\u{00d7}{times}"),
+            position: Point::new(edges[index + 1], ceiling - REPEAT_COUNT_GAP),
+            size: REPEAT_COUNT_SIZE,
+            align: TextAlign::End,
+            style: FontStyle::REGULAR,
+        }));
+    }
 }
 
 /// A name written beside a system: a part's, or a family's.

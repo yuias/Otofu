@@ -733,6 +733,9 @@ fn repeat_score() -> Score {
         if number == 4 {
             measure.right_barline = Barline::RepeatEnd;
             measure.ending_stop = Some(EndingStop::Hooked);
+            // Played three times, and its count has an ending's bracket over
+            // the same barline to stand clear of.
+            measure.repeat_times = Some(3);
         }
         if number == 5 {
             measure.left_barline = Some(Barline::RepeatStart);
@@ -748,6 +751,8 @@ fn repeat_score() -> Score {
         }
         if number == 19 {
             measure.right_barline = Barline::RepeatEnd;
+            // The twice a repeat means anyway, which is not worth printing.
+            measure.repeat_times = Some(2);
         }
         if number == 20 {
             measure.left_barline = Some(Barline::RepeatStart);
@@ -1534,6 +1539,44 @@ fn a_reopened_ending_clears_the_clef() {
     assert!(
         opened > clef,
         "the ending opens at {opened}, on the clef at {clef}"
+    );
+}
+
+/// The golden pins where the count lands; this pins which repeats get one.
+#[test]
+fn only_a_repeat_played_more_than_twice_is_counted() {
+    let font = font_or_skip!();
+    let layout = engrave(&repeat_score(), &font, &NominalText, &options());
+    let marks: Vec<&Mark> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .collect();
+    let counts: Vec<f32> = marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Text(text) if text.content.starts_with('\u{00d7}') => Some(text.position.y),
+            _ => None,
+        })
+        .collect();
+    // The fixture repeats twice at one barline and three times at another;
+    // only the second is worth printing.
+    assert_eq!(counts.len(), 1);
+
+    // That barline also closes an ending, so the count has to stand over the
+    // bracket rather than inside it.
+    let bracket = marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Line(line) if line.role == MarkRole::Ending => Some(line.from.y.min(line.to.y)),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(
+        counts[0] < bracket,
+        "the count sits at {}, below the bracket at {bracket}",
+        counts[0]
     );
 }
 

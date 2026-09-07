@@ -341,6 +341,12 @@ fn reads_a_repeated_section_with_two_endings() {
     // The last time is not repeated, so its own barline stands.
     assert_eq!(measures[2].right_barline, Barline::Final);
 
+    // Read as the source states it. Only a backward repeat is played a number
+    // of times, so the forward one at the start carries no count.
+    assert_eq!(measures[0].repeat_times, None);
+    assert_eq!(measures[1].repeat_times, Some(3));
+    assert_eq!(measures[2].repeat_times, None);
+
     let brackets: Vec<(Option<&Vec<u8>>, Option<EndingStop>)> = measures
         .iter()
         .map(|measure| (measure.ending_start.as_ref(), measure.ending_stop))

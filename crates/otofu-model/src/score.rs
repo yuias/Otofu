@@ -492,6 +492,12 @@ pub struct Measure {
     pub ending_start: Option<Vec<u8>>,
     /// How an ending closing above this measure ends.
     pub ending_stop: Option<EndingStop>,
+    /// How many times a section closing here is played, where the source says.
+    ///
+    /// A repeat is played twice unless told otherwise, so this is written down
+    /// only where a source states it — and it is stated as the source states
+    /// it, including the twice that needs no printing.
+    pub repeat_times: Option<u8>,
 }
 
 impl Measure {

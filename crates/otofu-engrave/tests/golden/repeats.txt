@@ -7,6 +7,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
     line Ending x1=63.188 y1=4.829 x2=82.484 y2=4.829 w=0.160
     line Ending x1=63.188 y1=4.829 x2=63.188 y2=6.329 w=0.160
     text Ending "2, 3." x=63.588 y=6.829 size=1.600 align=Start
+    text Ending "×3" x=63.188 y=4.229 size=1.600 align=End
     staff part=0 index=0 top=11.429
       line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
       line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130

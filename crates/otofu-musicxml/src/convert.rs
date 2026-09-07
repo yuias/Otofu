@@ -458,6 +458,7 @@ struct StaffMeasure {
     voices: Vec<Voice>,
     left_barline: Option<Barline>,
     right_barline: Barline,
+    repeat_times: Option<u8>,
     ending_start: Option<Vec<u8>>,
     ending_stop: Option<EndingStop>,
 }
@@ -482,6 +483,7 @@ impl StaffMeasure {
             voices: self.voices,
             left_barline: self.left_barline,
             right_barline: self.right_barline,
+            repeat_times: self.repeat_times,
             ending_start: self.ending_start,
             ending_stop: self.ending_stop,
         }
@@ -921,9 +923,8 @@ fn read_barline(element: &Element, measures: &mut [StaffMeasure]) {
     // A repeat says what the barline is regardless of the style beside it:
     // sources disagree with themselves here, writing a plain style next to a
     // repeat or leaving the style out altogether.
-    let repeat = element
-        .child("repeat")
-        .and_then(|repeat| repeat.attribute("direction"));
+    let repeat_element = element.child("repeat");
+    let repeat = repeat_element.and_then(|repeat| repeat.attribute("direction"));
     let ending = element.child("ending");
     let numbers = ending.map(|ending| read_ending_numbers(ending.attribute("number")));
 
@@ -958,11 +959,20 @@ fn read_barline(element: &Element, measures: &mut [StaffMeasure]) {
         Some("discontinue") => Some(EndingStop::Open),
         _ => None,
     };
+    // Only a backward repeat is played a number of times; the attribute means
+    // nothing beside a forward one, and a source that writes it there is
+    // saying nothing.
+    let times = repeat_element
+        .filter(|_| repeat == Some("backward"))
+        .and_then(|repeat| repeat.attribute("times"))
+        .and_then(|times| times.trim().parse().ok());
+
     for measure in measures.iter_mut() {
         if let Some(style) = style {
             measure.right_barline = style;
         }
         measure.ending_stop = stop;
+        measure.repeat_times = times;
     }
 }
 

@@ -48,7 +48,7 @@
       <barline location="right">
         <bar-style>light-heavy</bar-style>
         <ending number="1" type="stop"/>
-        <repeat direction="backward"/>
+        <repeat direction="backward" times="3"/>
       </barline>
     </measure>
     <measure number="3">
