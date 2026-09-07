@@ -4,7 +4,7 @@
 //! so a five-line staff spans positions 0 to 8 and one step is half a staff
 //! space.
 
-use otofu_model::{Clef, Pitch};
+use otofu_model::{Clef, Note, Pitch};
 
 /// Number of lines on an ordinary staff.
 pub const STAFF_LINES: i32 = 5;
@@ -19,6 +19,23 @@ pub const MIDDLE_POSITION: i32 = TOP_POSITION / 2;
 /// Where `pitch` sits on a staff carrying `clef`.
 pub fn position(clef: &Clef, pitch: Pitch) -> i32 {
     pitch.diatonic_position() - clef.bottom_line_position()
+}
+
+/// Where a note is drawn on a staff carrying `clef`.
+///
+/// Asked instead of reading the pitch directly, because what a note is drawn at
+/// is not always something a pitch answers.
+pub fn note_position(clef: &Clef, note: &Note) -> i32 {
+    position(clef, note.pitch)
+}
+
+/// A note's place on the diatonic ladder, without a clef to read it against.
+///
+/// Only differences between notes of one staff mean anything here — which is
+/// all the callers want, since they are ordering accidentals and finding
+/// collisions within a single measure.
+pub fn diatonic(note: &Note) -> i32 {
+    note.pitch.diatonic_position()
 }
 
 /// Converts a staff position to a `y` offset below the top staff line.

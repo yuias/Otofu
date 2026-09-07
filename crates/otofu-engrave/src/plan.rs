@@ -1539,11 +1539,7 @@ fn sounding(
                 event,
                 onset,
                 stem_up: voice_stem_up(chord, voice_index, voice_count),
-                positions: chord
-                    .notes
-                    .iter()
-                    .map(|note| note.pitch.diatonic_position())
-                    .collect(),
+                positions: chord.notes.iter().map(staffpos::diatonic).collect(),
             });
         }
         onset += item.whole_notes(time);
@@ -1662,11 +1658,7 @@ fn second_displacements(positions: &[i32], stem_up: bool) -> Vec<bool> {
 
 /// Whether any two notes of a chord stand a second apart.
 fn has_seconds(chord: &Chord) -> bool {
-    let mut positions: Vec<i32> = chord
-        .notes
-        .iter()
-        .map(|note| note.pitch.diatonic_position())
-        .collect();
+    let mut positions: Vec<i32> = chord.notes.iter().map(staffpos::diatonic).collect();
     positions.sort_unstable();
     positions.windows(2).any(|pair| pair[1] - pair[0] == 1)
 }
@@ -1810,7 +1802,7 @@ fn accidental_stacks(
                             voice_index,
                             event_index,
                             note_index,
-                            note.pitch.diatonic_position(),
+                            staffpos::diatonic(note),
                         ));
                     }
                 }
@@ -3444,7 +3436,7 @@ fn emit_chord(
     let positions: Vec<i32> = chord
         .notes
         .iter()
-        .map(|note| staffpos::position(clef, note.pitch))
+        .map(|note| staffpos::note_position(clef, note))
         .collect();
     let highest = *positions.iter().max().unwrap_or(&0);
     let lowest = *positions.iter().min().unwrap_or(&0);
@@ -3657,7 +3649,7 @@ fn emit_graces(
             let highest = grace
                 .notes
                 .iter()
-                .map(|note| staffpos::position(clef, note.pitch))
+                .map(|note| staffpos::note_position(clef, note))
                 .max()
                 .unwrap_or(0);
             staff_top + staffpos::offset(highest) - stem_length
@@ -3673,12 +3665,12 @@ fn emit_graces(
         let highest = grace
             .notes
             .iter()
-            .map(|note| staffpos::position(clef, note.pitch))
+            .map(|note| staffpos::note_position(clef, note))
             .max()
             .unwrap_or(0);
 
         for note in &grace.notes {
-            let position = staffpos::position(clef, note.pitch);
+            let position = staffpos::note_position(clef, note);
             let y = staff_top + staffpos::offset(position);
             if let Some(accidental) = note.accidental {
                 let accidental_glyph = accidental.glyph_name();
@@ -3709,7 +3701,7 @@ fn emit_graces(
         let lowest = grace
             .notes
             .iter()
-            .map(|note| staffpos::position(clef, note.pitch))
+            .map(|note| staffpos::note_position(clef, note))
             .min()
             .unwrap_or(0);
         layout.marks.push(Mark::Line(LineMark {
@@ -3796,7 +3788,7 @@ fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
         .graces
         .iter()
         .flat_map(|grace| grace.notes.iter())
-        .map(|note| staffpos::position(clef, note.pitch))
+        .map(|note| staffpos::note_position(clef, note))
         .max()
         .unwrap_or(0)
 }
@@ -4834,7 +4826,7 @@ fn beam_geometry(
             return None;
         };
         for note in &chord.notes {
-            let position = staffpos::position(clef, note.pitch);
+            let position = staffpos::note_position(clef, note);
             highest = highest.max(position);
             lowest = lowest.min(position);
         }
@@ -4861,7 +4853,7 @@ fn beam_geometry(
         let outer = chord
             .notes
             .iter()
-            .map(|note| staffpos::position(clef, note.pitch))
+            .map(|note| staffpos::note_position(clef, note))
             .fold(
                 if stem_up { i32::MIN } else { i32::MAX },
                 |acc, position| {
@@ -5106,7 +5098,7 @@ fn chord_range(chord: &Chord, clef: &Clef) -> (i32, i32) {
     let mut highest = i32::MIN;
     let mut lowest = i32::MAX;
     for note in &chord.notes {
-        let position = staffpos::position(clef, note.pitch);
+        let position = staffpos::note_position(clef, note);
         highest = highest.max(position);
         lowest = lowest.min(position);
     }
