@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
-    GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, NotePlacement, NoteValue, PartGroup,
-    Placement, Rest, Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    Grace, GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
+    PartGroup, Placement, Rest, Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol,
+    Voice,
 };
 
 use crate::beam;
@@ -1411,7 +1412,7 @@ fn event_extent(
 ) -> (f32, f32) {
     match event {
         Event::Chord(chord) => {
-            let head = metrics.width(drawn_value(&chord.duration).notehead_glyph());
+            let head = metrics.width(chord_head(metrics, chord));
             // The graces are crushed in before the chord, so they take room on
             // the same side its accidentals do.
             let mut lead = accidental_lead + graces_width(metrics, chord);
@@ -1467,7 +1468,7 @@ fn grace_step(metrics: &Metrics, chord: &Chord) -> f32 {
     let widest = chord
         .graces
         .iter()
-        .map(|grace| metrics.width(grace.value.notehead_glyph()))
+        .map(|grace| metrics.width(grace_head(grace)))
         .fold(0.0f32, f32::max);
     widest * GRACE_SCALE + GRACE_GAP
 }
@@ -1488,6 +1489,35 @@ pub(crate) fn drawn_value(duration: &Duration) -> NoteValue {
             NoteValue::closest_at_most(*beats).unwrap_or(NoteValue::TwoHundredFiftySixth)
         }
     }
+}
+
+/// The glyph one notehead is drawn with.
+pub(crate) fn note_head(duration: &Duration, _note: &Note) -> &'static str {
+    drawn_value(duration).notehead_glyph()
+}
+
+/// The glyph a chord is measured and stemmed by.
+///
+/// The widest of its noteheads, so that a chord whose notes do not agree still
+/// reserves room for all of them and its stem meets the head it is drawn
+/// against rather than a narrower one.
+pub(crate) fn chord_head(metrics: &Metrics, chord: &Chord) -> &'static str {
+    chord
+        .notes
+        .iter()
+        .map(|note| note_head(&chord.duration, note))
+        .max_by(|a, b| {
+            metrics
+                .width(a)
+                .partial_cmp(&metrics.width(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or_else(|| drawn_value(&chord.duration).notehead_glyph())
+}
+
+/// The glyph a grace note is drawn with.
+pub(crate) fn grace_head(grace: &Grace) -> &'static str {
+    grace.value.notehead_glyph()
 }
 
 /// The glyph a rest is drawn with.
@@ -1633,7 +1663,7 @@ fn collides(one: &[i32], other: &[i32]) -> bool {
 /// One notehead less a stem, so the two heads share the stem's edge rather
 /// than leaving a gap between them.
 fn voice_displacement(metrics: &Metrics, chord: &Chord) -> f32 {
-    metrics.width(drawn_value(&chord.duration).notehead_glyph()) - metrics.stem
+    metrics.width(chord_head(metrics, chord)) - metrics.stem
 }
 
 /// Decides which notes of a chord sit on the far side of the stem.
@@ -1765,7 +1795,7 @@ fn accidental_extent(
         StemDirection::Down | StemDirection::None
     );
     if down && has_seconds(chord) {
-        metrics.width(drawn_value(&chord.duration).notehead_glyph()) - metrics.stem
+        metrics.width(chord_head(metrics, chord)) - metrics.stem
     } else {
         0.0
     }
@@ -3466,7 +3496,7 @@ fn emit_chord(
         beam_tip,
         ..
     } = *placement;
-    let glyph = drawn_value(&chord.duration).notehead_glyph();
+    let glyph = chord_head(metrics, chord);
     let head_width = metrics.width(glyph);
 
     let positions: Vec<i32> = chord
@@ -3695,7 +3725,7 @@ fn emit_graces(
     let mut tips: Vec<Point> = Vec::with_capacity(chord.graces.len());
 
     for (index, grace) in chord.graces.iter().enumerate() {
-        let head = grace.value.notehead_glyph();
+        let head = grace_head(grace);
         let width = metrics.width(head) * GRACE_SCALE;
         let head_x = first + index as f32 * step;
         let highest = grace
@@ -4884,7 +4914,7 @@ fn beam_geometry(
         let Some(event @ Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
         };
-        let glyph = drawn_value(&chord.duration).notehead_glyph();
+        let glyph = chord_head(metrics, chord);
         let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
         // The beam has to clear the note furthest along the stem, so that is
         // the one its distance is measured from.
