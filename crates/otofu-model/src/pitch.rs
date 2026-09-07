@@ -70,21 +70,32 @@ impl Step {
 
 /// A written pitch.
 ///
-/// `alter` counts chromatic semitones away from the natural step, so 1 is a
-/// sharp and -2 a double flat. Octave numbering is scientific: middle C is
-/// `C4`.
+/// The alteration is counted in quarter-tones rather than semitones, so that a
+/// source spelling a half-sharp is kept as written rather than rounded to the
+/// nearest semitone. A sharp is 2, a double flat -4, a half-sharp 1. The field
+/// is named for its unit because the meaning changed while the type did not,
+/// and a silent reinterpretation of every existing `1` would have compiled.
+///
+/// Octave numbering is scientific: middle C is `C4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pitch {
     pub step: Step,
-    pub alter: i8,
+    pub alter_quarters: i8,
     pub octave: i8,
 }
 
 impl Pitch {
-    pub const fn new(step: Step, alter: i8, octave: i8) -> Self {
+    /// A pitch altered by whole semitones, which is how nearly every source and
+    /// every caller spells one: 1 is a sharp, -2 a double flat.
+    pub const fn new(step: Step, semitones: i8, octave: i8) -> Self {
+        Self::altered(step, semitones * 2, octave)
+    }
+
+    /// A pitch altered by quarter-tones, for the microtones `new` cannot spell.
+    pub const fn altered(step: Step, alter_quarters: i8, octave: i8) -> Self {
         Self {
             step,
-            alter,
+            alter_quarters,
             octave,
         }
     }
@@ -96,18 +107,22 @@ impl Pitch {
     }
 
     /// MIDI note number, for playback and for interval arithmetic.
+    ///
+    /// A microtonal alteration has no MIDI number, so it rounds towards the
+    /// natural: a half-sharp C and a half-flat C both answer plain C.
     pub fn midi_number(self) -> i32 {
         const SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
         (self.octave as i32 + 1) * 12
             + SEMITONES[self.step.diatonic_index() as usize]
-            + self.alter as i32
+            + (self.alter_quarters / 2) as i32
     }
 }
 
 /// The accidental drawn in front of a notehead.
 ///
-/// This is a notational choice, not a consequence of [`Pitch::alter`]: the same
-/// altered pitch may need a courtesy accidental in one bar and none in the next.
+/// This is a notational choice, not a consequence of the pitch's alteration:
+/// the same altered pitch may need a courtesy accidental in one bar and none in
+/// the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Accidental {
     DoubleFlat,
@@ -160,6 +175,21 @@ mod tests {
     fn middle_c_is_midi_60() {
         assert_eq!(Pitch::new(Step::C, 0, 4).midi_number(), 60);
         assert_eq!(Pitch::new(Step::B, 1, 3).midi_number(), 60);
+    }
+
+    #[test]
+    fn a_semitone_is_two_quarter_tones() {
+        assert_eq!(Pitch::new(Step::C, 1, 4).alter_quarters, 2);
+        assert_eq!(Pitch::new(Step::B, -2, 3).alter_quarters, -4);
+    }
+
+    #[test]
+    fn a_microtone_survives_and_sounds_as_its_natural() {
+        let half_sharp = Pitch::altered(Step::C, 1, 4);
+        let half_flat = Pitch::altered(Step::C, -1, 4);
+        assert_ne!(half_sharp, half_flat);
+        assert_eq!(half_sharp.midi_number(), 60);
+        assert_eq!(half_flat.midi_number(), 60);
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn reads_dots_rests_and_accidentals() {
     let dotted = chord(&events[0]);
     assert_eq!(dotted.duration, Duration::dotted(NoteValue::Quarter, 1));
     assert_eq!(dotted.notes[0].accidental, Some(Accidental::Sharp));
-    assert_eq!(dotted.notes[0].pitch.alter, 1);
+    assert_eq!(dotted.notes[0].pitch.alter_quarters, 2);
     assert_eq!(dotted.notes[0].pitch.step, Step::F);
 
     let eighth_rest = rest(&events[1]);
@@ -175,7 +175,12 @@ fn splits_a_two_staff_part_into_voices() {
     assert_eq!(numbers, vec![5]);
     assert_eq!(lower.voices[0].events.len(), 2);
     rest(&lower.voices[0].events[0]);
-    assert_eq!(chord(&lower.voices[0].events[1]).notes[0].pitch.alter, -1);
+    assert_eq!(
+        chord(&lower.voices[0].events[1]).notes[0]
+            .pitch
+            .alter_quarters,
+        -2
+    );
 }
 
 #[test]

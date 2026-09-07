@@ -630,11 +630,12 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
     let pitch = element.child("pitch")?;
     let step = Step::parse(pitch.child_text("step")?)?;
     // `<alter>` is a decimal so that microtones can be spelled; the model
-    // counts whole semitones, so anything finer rounds.
-    let alter = pitch
+    // counts quarter-tones, so a half-sharp arrives exact and only something
+    // finer still rounds.
+    let alter_quarters = pitch
         .child_text("alter")
         .and_then(|text| text.parse::<f64>().ok())
-        .map_or(0, |alter| alter.round() as i8);
+        .map_or(0, |alter| (alter * 2.0).round() as i8);
     let octave = pitch
         .child_text("octave")
         .and_then(|text| text.parse::<i8>().ok())
@@ -642,7 +643,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
     let (tie_start, tie_stop) = read_ties(element);
     Some(Note {
         id: Id::UNASSIGNED,
-        pitch: Pitch::new(step, alter, octave),
+        pitch: Pitch::altered(step, alter_quarters, octave),
         accidental: read_accidental(element),
         tie_start,
         tie_stop,
