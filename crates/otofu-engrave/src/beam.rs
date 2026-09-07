@@ -112,8 +112,8 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
 /// showing six separate eighths. 3/8 counts among them: its bar is one beat,
 /// and its three eighths are beamed together rather than left standing apart.
 fn beat_length(time: &TimeSignature) -> Beats {
-    let beat_type = time.beat_type.max(1) as i64;
-    let beats = time.beats.max(1) as i64;
+    let beat_type = time.beat_type().max(1) as i64;
+    let beats = time.beats().max(1) as i64;
     let compound = beat_type >= 8 && beats >= 3 && beats % 3 == 0;
     if compound {
         Beats::new(3, beat_type)

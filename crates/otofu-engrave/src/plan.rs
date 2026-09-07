@@ -471,6 +471,9 @@ const H_BAR_SERIF: f32 = 1.0;
 /// Gap between the top staff line and the bottom of a rest's count.
 const REST_COUNT_GAP: f32 = 1.0;
 
+/// The sign between the groups of an additive metre.
+const TIME_PLUS: &str = "timeSigPlus";
+
 /// The attributes in force for one staff at one measure, and whether each of
 /// them has to be printed there.
 ///
@@ -1024,13 +1027,24 @@ fn cancellation_width(metrics: &Metrics, attributes: &StaffAttributes) -> f32 {
 }
 
 fn time_width(metrics: &Metrics, time: &TimeSignature) -> f32 {
-    match time.symbol {
+    match time.symbol() {
         TimeSymbol::Common => metrics.width("timeSigCommon"),
         TimeSymbol::Cut => metrics.width("timeSigCutCommon"),
         TimeSymbol::Numeric => {
-            digits_width(metrics, time.beats).max(digits_width(metrics, time.beat_type))
+            numerator_width(metrics, time).max(digits_width(metrics, time.beat_type()))
         }
     }
+}
+
+/// Room for the numerator, which is a row of groups with a plus between each.
+fn numerator_width(metrics: &Metrics, time: &TimeSignature) -> f32 {
+    let groups = time.groups();
+    let digits: f32 = groups
+        .iter()
+        .map(|group| digits_width(metrics, *group))
+        .sum();
+    let pluses = groups.len().saturating_sub(1) as f32;
+    digits + pluses * metrics.width(TIME_PLUS)
 }
 
 fn digits(value: u8) -> Vec<u8> {
@@ -3314,9 +3328,9 @@ fn emit_time_signature(
     staff_top: f32,
 ) {
     let middle = staff_top + staffpos::offset(MIDDLE_POSITION);
-    match time.symbol {
+    match time.symbol() {
         TimeSymbol::Common | TimeSymbol::Cut => {
-            let glyph = if time.symbol == TimeSymbol::Cut {
+            let glyph = if time.symbol() == TimeSymbol::Cut {
                 "timeSigCutCommon"
             } else {
                 "timeSigCommon"
@@ -3332,22 +3346,42 @@ fn emit_time_signature(
             let total = time_width(metrics, time);
             // Numerator and denominator each sit centred in one half of the
             // staff, which is where SMuFL's digit origins expect to be.
-            for (value, y) in [
-                (time.beats, staff_top + 1.0),
-                (time.beat_type, staff_top + 3.0),
-            ] {
-                let width = digits_width(metrics, value);
-                let mut digit_x = x + 0.5 * (total - width);
-                for digit in digits(value) {
+            let numerator = numerator_width(metrics, time);
+            let mut digit_x = x + 0.5 * (total - numerator);
+            for (index, group) in time.groups().iter().enumerate() {
+                if index > 0 {
+                    layout.marks.push(Mark::Glyph(GlyphMark {
+                        role: MarkRole::TimeSignature,
+                        glyph: TIME_PLUS,
+                        position: Point::new(digit_x, staff_top + 1.0),
+                        scale: 1.0,
+                    }));
+                    digit_x += metrics.width(TIME_PLUS);
+                }
+                for digit in digits(*group) {
                     let glyph = time_digit_glyph(digit);
                     layout.marks.push(Mark::Glyph(GlyphMark {
                         role: MarkRole::TimeSignature,
                         glyph,
-                        position: Point::new(digit_x, y),
+                        position: Point::new(digit_x, staff_top + 1.0),
                         scale: 1.0,
                     }));
                     digit_x += metrics.width(glyph);
                 }
+            }
+
+            let beat_type = time.beat_type();
+            let width = digits_width(metrics, beat_type);
+            let mut digit_x = x + 0.5 * (total - width);
+            for digit in digits(beat_type) {
+                let glyph = time_digit_glyph(digit);
+                layout.marks.push(Mark::Glyph(GlyphMark {
+                    role: MarkRole::TimeSignature,
+                    glyph,
+                    position: Point::new(digit_x, staff_top + 3.0),
+                    scale: 1.0,
+                }));
+                digit_x += metrics.width(glyph);
             }
         }
     }

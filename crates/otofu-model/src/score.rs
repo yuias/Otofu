@@ -182,7 +182,29 @@ impl TimeSignature {
 
     /// The length of one full measure in this metre.
     pub fn measure_length(&self) -> Beats {
-        Beats::new(self.beats as i64, self.beat_type.max(1) as i64)
+        Beats::new(self.beats() as i64, self.beat_type().max(1) as i64)
+    }
+
+    /// The numerator, in the groups it is written as.
+    ///
+    /// One group for an ordinary metre; a metre that states its own grouping —
+    /// `3+2/8` — has one per addend. Asked instead of reading the numerator so
+    /// that a metre can grow a grouping without every caller learning about it.
+    pub fn groups(&self) -> Vec<u8> {
+        vec![self.beats]
+    }
+
+    /// The whole numerator, however it is grouped.
+    pub fn beats(&self) -> u8 {
+        self.groups().iter().copied().sum()
+    }
+
+    pub fn beat_type(&self) -> u8 {
+        self.beat_type
+    }
+
+    pub fn symbol(&self) -> TimeSymbol {
+        self.symbol
     }
 }
 
