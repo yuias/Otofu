@@ -31,7 +31,8 @@
 //!   voice entering mid-measure keeps its offset. What the model does not have
 //!   is an onset a voice could simply state, so an edit that lengthens one
 //!   event has to mend the padding around it.
-//! * Unpitched percussion notes are ignored, since the model spells pitch only.
+//! * A note's `<notehead>` is not read, so every drum is drawn with an
+//!   ordinary black head where an X or a diamond is often what is written.
 //! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an

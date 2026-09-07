@@ -4,8 +4,9 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, NoteValue, Placement,
-    Rest, Score, SlurEnd, StemDirection, Step, TimeSignature, TimeSymbol,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Note, NotePlacement,
+    NoteValue, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, Step, TimeSignature,
+    TimeSymbol,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -14,6 +15,11 @@ const WALTZ: TimeSignature = TimeSignature::new(3, 4);
 
 fn parse(xml: &str) -> Score {
     parse_score(xml).expect("the fixture should be readable")
+}
+
+/// The pitch of a note the test knows to be pitched.
+fn pitched(note: &Note) -> Pitch {
+    note.pitch().expect("a pitched note")
 }
 
 fn chord(event: &Event) -> &Chord {
@@ -63,8 +69,8 @@ fn reads_a_single_staff_single_voice_measure() {
     let first = chord(&voice.events[0]);
     assert_eq!(first.duration, Duration::new(NoteValue::Quarter));
     assert_eq!(first.notes.len(), 1);
-    assert_eq!(first.notes[0].pitch.step, Step::C);
-    assert_eq!(first.notes[0].pitch.octave, 4);
+    assert_eq!(pitched(&first.notes[0]).step, Step::C);
+    assert_eq!(pitched(&first.notes[0]).octave, 4);
 
     let second = chord(&voice.events[1]);
     assert!(second.notes[0].tie_start);
@@ -104,8 +110,8 @@ fn reads_dots_rests_and_accidentals() {
     let dotted = chord(&events[0]);
     assert_eq!(dotted.duration, Duration::dotted(NoteValue::Quarter, 1));
     assert_eq!(dotted.notes[0].accidental, Some(Accidental::Sharp));
-    assert_eq!(dotted.notes[0].pitch.alter_quarters, 2);
-    assert_eq!(dotted.notes[0].pitch.step, Step::F);
+    assert_eq!(pitched(&dotted.notes[0]).alter_quarters, 2);
+    assert_eq!(pitched(&dotted.notes[0]).step, Step::F);
 
     let eighth_rest = rest(&events[1]);
     assert_eq!(eighth_rest.duration, Duration::new(NoteValue::Eighth));
@@ -144,7 +150,7 @@ fn merges_chord_notes_into_one_event() {
 
     let triad = chord(&events[0]);
     assert_eq!(triad.stem, StemDirection::Down);
-    let steps: Vec<Step> = triad.notes.iter().map(|note| note.pitch.step).collect();
+    let steps: Vec<Step> = triad.notes.iter().map(|note| pitched(note).step).collect();
     assert_eq!(steps, vec![Step::C, Step::E, Step::G]);
 
     assert_eq!(chord(&events[1]).notes.len(), 1);
@@ -181,9 +187,7 @@ fn splits_a_two_staff_part_into_voices() {
     assert_eq!(lower.voices[0].events.len(), 2);
     rest(&lower.voices[0].events[0]);
     assert_eq!(
-        chord(&lower.voices[0].events[1]).notes[0]
-            .pitch
-            .alter_quarters,
+        pitched(&chord(&lower.voices[0].events[1]).notes[0]).alter_quarters,
         -2
     );
 }
@@ -407,7 +411,7 @@ fn folds_grace_notes_into_the_note_they_ornament() {
     assert_eq!(first.graces.len(), 1);
     assert!(first.graces[0].slash);
     assert_eq!(first.graces[0].value, NoteValue::Eighth);
-    assert_eq!(first.graces[0].notes[0].pitch.step, Step::B);
+    assert_eq!(pitched(&first.graces[0].notes[0]).step, Step::B);
 
     // The slur the source wrote from the grace to its principal is consumed:
     // the small slur is drawn either way, and a surviving end would have had
@@ -420,7 +424,7 @@ fn folds_grace_notes_into_the_note_they_ornament() {
         .iter()
         .map(|grace| {
             (
-                grace.notes[0].pitch.step,
+                pitched(&grace.notes[0]).step,
                 grace.notes[0].accidental,
                 grace.slash,
             )
@@ -445,7 +449,7 @@ fn folds_grace_notes_into_the_note_they_ornament() {
     let steps: Vec<Step> = second.graces[1]
         .notes
         .iter()
-        .map(|note| note.pitch.step)
+        .map(|note| pitched(note).step)
         .collect();
     assert_eq!(steps, vec![Step::E, Step::G]);
 }
@@ -637,6 +641,28 @@ fn reads_a_key_that_names_its_own_accidentals() {
             (Step::E, Accidental::Flat),
             (Step::F, Accidental::Sharp),
         ]))
+    );
+}
+
+#[test]
+fn reads_an_unpitched_note_instead_of_dropping_it() {
+    let score = parse(include_str!("fixtures/percussion.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(voice.events.len(), 2, "neither drum was dropped");
+
+    let placed = chord(&voice.events[0]).notes[0].placement;
+    assert_eq!(
+        placed,
+        NotePlacement::Unpitched {
+            display: Some((Step::C, 5))
+        }
+    );
+    assert_eq!(placed.pitch(), None, "a drum does not sound at a pitch");
+
+    // A note that says nothing about where it goes takes the middle line.
+    assert_eq!(
+        chord(&voice.events[1]).notes[0].placement,
+        NotePlacement::Unpitched { display: None }
     );
 }
 

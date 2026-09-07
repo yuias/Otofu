@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
-    Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
-    ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    TupletRatio, Voice,
+    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic, TimeSignature,
+    TimeSymbol, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -342,7 +342,7 @@ impl<'a> PartReader<'a> {
         // voice whose events are addressed by duration. It waits here for the
         // note it ornaments instead, which folds it in.
         if let Some(grace) = element.child("grace") {
-            if let Some(note) = read_pitched_note(element) {
+            if let Some(note) = read_note(element) {
                 let waiting = graces.entry((staff, voice)).or_default();
                 let chord_note = element.child("chord").is_some();
                 match waiting.last_mut().filter(|_| chord_note) {
@@ -362,13 +362,13 @@ impl<'a> PartReader<'a> {
         }
         let ticks = self.read_ticks(element)?;
         let rest = element.child("rest");
-        let pitched = match rest {
+        let sounded = match rest {
             Some(_) => None,
-            None => read_pitched_note(element),
+            None => read_note(element),
         };
 
         // A chord note continues the event before it instead of starting one.
-        let chord_note = pitched
+        let chord_note = sounded
             .as_ref()
             .filter(|_| element.child("chord").is_some());
         if let Some(note) = chord_note {
@@ -406,9 +406,9 @@ impl<'a> PartReader<'a> {
                 tuplet_stop,
                 directions,
             }),
-            // A note that is neither a rest nor pitched is unpitched
-            // percussion, which the model does not describe yet.
-            None => match pitched {
+            // A note that is neither a rest nor anything this reader
+            // recognises — a figured bass line, say — is skipped.
+            None => match sounded {
                 Some(note) => Event::Chord(Chord {
                     id: Id::UNASSIGNED,
                     duration,
@@ -677,6 +677,31 @@ fn read_clef(element: &Element) -> Option<Clef> {
     })
 }
 
+/// A note, however it says where it goes.
+fn read_note(element: &Element) -> Option<Note> {
+    read_pitched_note(element).or_else(|| read_unpitched_note(element))
+}
+
+/// An unpitched note: a drum, and the line the source puts it on.
+fn read_unpitched_note(element: &Element) -> Option<Note> {
+    let unpitched = element.child("unpitched")?;
+    let step = unpitched.child_text("display-step").and_then(Step::parse);
+    let octave = unpitched
+        .child_text("display-octave")
+        .and_then(|text| text.parse::<i8>().ok());
+    // Both or neither: a half-stated position is no position, and the middle
+    // line is what the source means when it says nothing.
+    let display = step.zip(octave);
+    let (tie_start, tie_stop) = read_ties(element);
+    Some(Note {
+        id: Id::UNASSIGNED,
+        placement: NotePlacement::Unpitched { display },
+        accidental: read_accidental(element),
+        tie_start,
+        tie_stop,
+    })
+}
+
 fn read_pitched_note(element: &Element) -> Option<Note> {
     let pitch = element.child("pitch")?;
     let step = Step::parse(pitch.child_text("step")?)?;
@@ -694,7 +719,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
     let (tie_start, tie_stop) = read_ties(element);
     Some(Note {
         id: Id::UNASSIGNED,
-        pitch: Pitch::altered(step, alter_quarters, octave),
+        placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         accidental: read_accidental(element),
         tie_start,
         tie_stop,

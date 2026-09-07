@@ -4,7 +4,7 @@
 //! so a five-line staff spans positions 0 to 8 and one step is half a staff
 //! space.
 
-use otofu_model::{Clef, Note, Pitch};
+use otofu_model::{Clef, Note, NotePlacement, Pitch, Step};
 
 /// Number of lines on an ordinary staff.
 pub const STAFF_LINES: i32 = 5;
@@ -23,10 +23,15 @@ pub fn position(clef: &Clef, pitch: Pitch) -> i32 {
 
 /// Where a note is drawn on a staff carrying `clef`.
 ///
-/// Asked instead of reading the pitch directly, because what a note is drawn at
-/// is not always something a pitch answers.
+/// An unpitched note is read as if the staff carried a treble clef whatever it
+/// actually carries, which is what MusicXML says a percussion staff means; a
+/// pitched note is read against the clef that is there.
 pub fn note_position(clef: &Clef, note: &Note) -> i32 {
-    position(clef, note.pitch)
+    let reading = match note.placement {
+        NotePlacement::Pitched(_) => clef,
+        NotePlacement::Unpitched { .. } => &Clef::TREBLE,
+    };
+    diatonic(note) - reading.bottom_line_position()
 }
 
 /// A note's place on the diatonic ladder, without a clef to read it against.
@@ -35,7 +40,15 @@ pub fn note_position(clef: &Clef, note: &Note) -> i32 {
 /// all the callers want, since they are ordering accidentals and finding
 /// collisions within a single measure.
 pub fn diatonic(note: &Note) -> i32 {
-    note.pitch.diatonic_position()
+    match note.placement {
+        NotePlacement::Pitched(pitch) => pitch.diatonic_position(),
+        NotePlacement::Unpitched {
+            display: Some((step, octave)),
+        } => octave as i32 * 7 + step.diatonic_index(),
+        // The middle line, read the way an unpitched note is read: B in the
+        // fourth octave is the middle line of a treble staff.
+        NotePlacement::Unpitched { display: None } => Pitch::new(Step::B, 0, 4).diatonic_position(),
+    }
 }
 
 /// Converts a staff position to a `y` offset below the top staff line.

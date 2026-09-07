@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-use otofu_model::{Chord, Event, Pitch, Score, SlurEnd, Staff};
+use otofu_model::{Chord, Event, NotePlacement, Score, SlurEnd, Staff};
 
 /// Where one end of a curve sits inside a staff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,7 +107,7 @@ fn unmatched_slurs(staff: &Staff, voice: u8) -> Vec<EndAt> {
 /// note that both stops and starts a tie is the middle of a chain, so the stop
 /// is resolved before the start is opened.
 fn unmatched_ties(staff: &Staff, voice: u8) -> (Vec<EndAt>, Vec<EndAt>) {
-    let mut open: HashMap<Pitch, Vec<EndAt>> = HashMap::new();
+    let mut open: HashMap<NotePlacement, Vec<EndAt>> = HashMap::new();
     let mut stops = Vec::new();
     for (measure, event, chord) in chords(staff, voice) {
         for (index, note) in chord.notes.iter().enumerate() {
@@ -116,11 +116,11 @@ fn unmatched_ties(staff: &Staff, voice: u8) -> (Vec<EndAt>, Vec<EndAt>) {
                 event,
                 index,
             };
-            if note.tie_stop && open.get_mut(&note.pitch).and_then(Vec::pop).is_none() {
+            if note.tie_stop && open.get_mut(&note.placement).and_then(Vec::pop).is_none() {
                 stops.push(at);
             }
             if note.tie_start {
-                open.entry(note.pitch).or_default().push(at);
+                open.entry(note.placement).or_default().push(at);
             }
         }
     }

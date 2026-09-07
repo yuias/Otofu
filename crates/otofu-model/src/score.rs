@@ -339,13 +339,46 @@ pub struct Direction {
     pub placement: Option<Placement>,
 }
 
+/// What a note is, and so where it goes on a staff.
+///
+/// A drum is not a pitch. Nothing about it sounds at a frequency, transposing
+/// it would be meaningless, and it earns its line on the staff by convention
+/// rather than by any reading of a clef. Keeping the two apart is what stops a
+/// transposition from moving a snare drum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotePlacement {
+    Pitched(Pitch),
+    /// An instrument with no pitch of its own.
+    ///
+    /// MusicXML gives the position as a step and octave read as if the staff
+    /// carried a treble clef, whatever clef it actually carries; where the
+    /// source says nothing, the note goes on the middle line, which is what a
+    /// one-line staff wants. The step and octave are kept as written rather
+    /// than resolved to a line, because resolving needs a clef and the clef is
+    /// the engraver's to know.
+    Unpitched {
+        display: Option<(Step, i8)>,
+    },
+}
+
+impl NotePlacement {
+    /// The pitch this sounds at, if it sounds at one.
+    pub fn pitch(self) -> Option<Pitch> {
+        match self {
+            Self::Pitched(pitch) => Some(pitch),
+            Self::Unpitched { .. } => None,
+        }
+    }
+}
+
 /// A single written note, always part of a [`Chord`].
 #[derive(Debug, Clone)]
 pub struct Note {
     pub id: Id,
-    pub pitch: Pitch,
-    /// The accidental to draw, if any. Independent of [`Pitch::alter`], which
-    /// says what the note sounds like rather than what is printed.
+    pub placement: NotePlacement,
+    /// The accidental to draw, if any. Independent of the pitch's own
+    /// alteration, which says what the note sounds like rather than what is
+    /// printed.
     pub accidental: Option<Accidental>,
     /// Whether a tie starts or stops here.
     pub tie_start: bool,
@@ -354,9 +387,18 @@ pub struct Note {
 
 impl Note {
     pub fn new(pitch: Pitch) -> Self {
+        Self::placed(NotePlacement::Pitched(pitch))
+    }
+
+    /// The pitch this note sounds at, if it has one.
+    pub fn pitch(&self) -> Option<Pitch> {
+        self.placement.pitch()
+    }
+
+    pub fn placed(placement: NotePlacement) -> Self {
         Self {
             id: Id::UNASSIGNED,
-            pitch,
+            placement,
             accidental: None,
             tie_start: false,
             tie_stop: false,
@@ -743,7 +785,7 @@ macro_rules! eq_ignoring_id {
     };
 }
 
-eq_ignoring_id!(Note, |a, b| a.pitch == b.pitch
+eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.accidental == b.accidental
     && a.tie_start == b.tie_start
     && a.tie_stop == b.tie_stop);

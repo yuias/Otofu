@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
-    GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, NoteValue, PartGroup, Pitch, Placement,
-    Rest, Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, NotePlacement, NoteValue, PartGroup,
+    Placement, Rest, Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -3482,7 +3482,7 @@ fn emit_chord(
         if note.tie_start || note.tie_stop {
             curves.spans.ties.push(TieAnchor {
                 voice: curves.voice,
-                pitch: note.pitch,
+                placement: note.placement,
                 left: head_x,
                 right: head_x + head_width,
                 y,
@@ -3805,7 +3805,9 @@ fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TieAnchor {
     voice: u8,
-    pitch: Pitch,
+    /// What the note is, which is what pairs the two ends of a tie. A drum ties
+    /// to the same drum on the same line, exactly as a pitch ties to itself.
+    placement: NotePlacement,
     /// Left and right edges of the notehead.
     left: f32,
     right: f32,
@@ -3961,7 +3963,7 @@ fn emit_ties(
                 !used[*other]
                     && candidate.stops
                     && candidate.voice == anchor.voice
-                    && candidate.pitch == anchor.pitch
+                    && candidate.placement == anchor.placement
             });
         let (from, to) = match partner {
             Some((other, candidate)) => {
@@ -5475,7 +5477,7 @@ fn emit_copyright(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Duration, Step};
+    use otofu_model::{Duration, Pitch, Step};
 
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {

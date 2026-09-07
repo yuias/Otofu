@@ -1,0 +1,22 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=111.429
+        glyph Clef unpitchedPercussionClef1 x=14.871 y=13.429 scale=1.000
+        glyph TimeSignature timeSig4 x=17.399 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=17.399 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=20.279 y=12.929 scale=1.000
+        line Stem x1=20.339 y1=13.097 x2=20.339 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=42.767 y=13.429 scale=1.000
+        line Stem x1=42.827 y1=13.597 x2=42.827 y2=16.929 w=0.120
+        glyph Notehead noteheadBlack x=65.254 y=14.429 scale=1.000
+        line Stem x1=66.374 y1=14.261 x2=66.374 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=87.741 y=15.429 scale=1.000
+        line Stem x1=88.861 y1=15.261 x2=88.861 y2=11.929 w=0.120
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

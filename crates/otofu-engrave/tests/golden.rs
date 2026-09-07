@@ -17,10 +17,10 @@ use otofu_engrave::layout::{Mark, MarkRole, PathCommand, SystemLayout};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, StaffStyle, SystemStyle, engrave};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, Barline, Chord, Clef, Direction, DirectionKind, Duration, EndingStop,
-    Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NoteValue, Part, PartGroup,
-    Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, Step, Syllabic, TimeSignature,
-    TupletRatio, Voice,
+    Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
+    EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
+    NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff,
+    Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -1055,6 +1055,43 @@ fn custom_key_score() -> Score {
     }
 }
 
+/// Drums on a percussion staff: a stated line, and one left to the default.
+///
+/// The staff carries a percussion clef, but the display step and octave are
+/// read as if it were a treble clef, so C5 is the third space whatever the
+/// clef says. A note that states nothing goes on the middle line.
+fn percussion_score() -> Score {
+    let drum = |display| {
+        Event::Chord(Chord {
+            id: Default::default(),
+            duration: Duration::new(NoteValue::Quarter),
+            notes: vec![Note::placed(NotePlacement::Unpitched { display })],
+            ..Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter))
+        })
+    };
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef {
+        shape: ClefShape::Percussion,
+        line: 3,
+        octave_change: 0,
+    });
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(drum(Some((Step::C, 5))));
+    voice.events.push(drum(None));
+    voice.events.push(drum(Some((Step::G, 4))));
+    voice.events.push(drum(Some((Step::E, 4))));
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// A phrase under one slur and a second slur running over the barline, which
 /// is what forces the stub at a system edge to be right.
 fn slur_score() -> Score {
@@ -1860,6 +1897,40 @@ fn key_changes_engrave_as_expected() {
 fn a_key_naming_its_own_accidentals_engraves_as_expected() {
     let font = font_or_skip!();
     check("custom_key", &custom_key_score(), &font);
+}
+
+#[test]
+fn unpitched_notes_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("percussion", &percussion_score(), &font);
+}
+
+/// The percussion clef does not move a drum: its line comes from a treble
+/// reading whatever clef the staff carries.
+#[test]
+fn a_drum_sits_where_a_treble_reading_puts_it() {
+    let font = font_or_skip!();
+    let text = NominalText;
+
+    let heads = |score: &Score| -> Vec<f32> {
+        let layout = engrave(score, &font, &text, &options());
+        layout.pages[0].systems[0].staves[0].measures[0]
+            .marks
+            .iter()
+            .filter_map(|mark| match mark {
+                Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.position.y),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut treble = percussion_score();
+    treble.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::TREBLE);
+    assert_eq!(
+        heads(&percussion_score()),
+        heads(&treble),
+        "the clef moved the drums"
+    );
 }
 
 #[test]
