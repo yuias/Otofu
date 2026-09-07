@@ -6,7 +6,7 @@ use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Note, NotePlacement,
     NoteValue, NoteheadShape, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, Step,
-    TimeSignature, TimeSymbol,
+    TimeSignature, TimeSymbol, Transpose,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -698,6 +698,30 @@ fn reads_an_additive_metre_and_no_metre_at_all() {
         .expect("senza misura is a metre, not the absence of one");
     assert_eq!(*free, TimeSignature::Free);
     assert!(!free.is_printed());
+}
+
+#[test]
+fn reads_what_a_transposing_part_sounds() {
+    let score = parse(include_str!("fixtures/clarinet.musicxml"));
+    let clarinet = &score.parts[0];
+    let cello = &score.parts[1];
+
+    assert_eq!(
+        clarinet.transpose,
+        Some(Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        })
+    );
+    assert_eq!(cello.transpose, None, "a cello is at concert pitch");
+
+    // The written note is what the model holds; the transposition is asked
+    // for, never applied on the way in.
+    let written = pitched(&chord(&clarinet.staves[0].measures[0].voices[0].events[0]).notes[0]);
+    assert_eq!(written, Pitch::new(Step::C, 0, 4));
+    assert_eq!(clarinet.sounding(written), written.midi_number() - 2);
+    assert_eq!(cello.sounding(written), written.midi_number());
 }
 
 #[test]

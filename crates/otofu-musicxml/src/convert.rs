@@ -7,7 +7,7 @@ use otofu_model::{
     DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
     Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
     Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic,
-    TimeSignature, TimeSymbol, TupletRatio, Voice,
+    TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -124,6 +124,7 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
             staves: Vec::new(),
+            transpose: None,
         })
         .collect()
 }
@@ -186,12 +187,16 @@ fn read_part(element: &Element, part: &mut Part) -> Result<(), MusicXmlError> {
         reader.read_measure(measure)?;
     }
     part.staves = reader.staves;
+    part.transpose = reader.transpose;
     Ok(())
 }
 
 /// The per-part state that MusicXML carries implicitly from measure to measure.
 struct PartReader<'a> {
     id: &'a str,
+    /// The first `<transpose>` the part declares. MusicXML allows it to change
+    /// mid-part; the model says a part has one, so the rest are ignored.
+    transpose: Option<Transpose>,
     /// Ticks per quarter note, which a part may redefine at any measure.
     divisions: Option<i64>,
     staff_count: usize,
@@ -206,6 +211,7 @@ impl<'a> PartReader<'a> {
     fn new(id: &'a str) -> Self {
         Self {
             id,
+            transpose: None,
             divisions: None,
             staff_count: 1,
             staves: Vec::new(),
@@ -291,6 +297,9 @@ impl<'a> PartReader<'a> {
         }
         ensure_staves(measures, self.staff_count);
 
+        if self.transpose.is_none() {
+            self.transpose = read_transpose(element);
+        }
         if let Some(key) = read_key(element) {
             for measure in measures.iter_mut() {
                 measure.attributes.key = Some(key.clone());
@@ -652,6 +661,26 @@ fn read_time(attributes: &Element) -> Option<TimeSignature> {
         _ => TimeSymbol::Numeric,
     };
     Some(TimeSignature::grouped(groups, beat_type).with_symbol(symbol))
+}
+
+/// How far the part's written pitch sits from what it sounds.
+///
+/// `<double/>` — an octave down on top of the rest — is not read: it belongs
+/// to a part written at one octave and played at another, which is a playback
+/// concern rather than a notational one.
+fn read_transpose(attributes: &Element) -> Option<Transpose> {
+    let transpose = attributes.child("transpose")?;
+    let read = |name: &str| {
+        transpose
+            .child_text(name)
+            .and_then(|text| text.parse::<i8>().ok())
+            .unwrap_or(0)
+    };
+    Some(Transpose {
+        chromatic: read("chromatic"),
+        diatonic: read("diatonic"),
+        octave_change: read("octave-change"),
+    })
 }
 
 fn read_clef(element: &Element) -> Option<Clef> {

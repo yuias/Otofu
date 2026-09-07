@@ -766,6 +766,23 @@ impl Grace {
     }
 }
 
+/// How far a part's written pitch sits from what it sounds.
+///
+/// Both numbers are needed, and neither implies the other: the chromatic
+/// distance is what sounds, the diatonic distance is how many staff steps the
+/// spelling moves. A B flat clarinet is `chromatic: -2, diatonic: -1` — a
+/// written C sounds a B flat, not an A sharp — and a written F sharp sounds an
+/// E, which no semitone count alone would spell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Transpose {
+    /// Semitones from written to sounding.
+    pub chromatic: i8,
+    /// Staff steps from written to sounding, which fixes the spelling.
+    pub diatonic: i8,
+    /// Whole octaves on top of the two above.
+    pub octave_change: i8,
+}
+
 /// One instrument or performer's music.
 #[derive(Debug, Clone, Default)]
 pub struct Part {
@@ -777,9 +794,31 @@ pub struct Part {
     pub abbreviation: Option<String>,
     /// One entry per staff; a piano part has two.
     pub staves: Vec<Staff>,
+    /// From written to sounding; `None` for an instrument at concert pitch.
+    ///
+    /// The model holds the written pitch, which is what an engraver reads and
+    /// what an editor types, so this is never applied on the way in or out —
+    /// it is asked for when something needs to know what the part sounds.
+    pub transpose: Option<Transpose>,
 }
 
 impl Part {
+    /// What `pitch`, written in this part, sounds at.
+    ///
+    /// Answers a MIDI number rather than a spelled pitch: a sounding pitch has
+    /// no spelling of its own, and inventing one would be the model deciding
+    /// how a reader of the concert score should write it.
+    pub fn sounding(&self, pitch: Pitch) -> i32 {
+        match self.transpose {
+            Some(transpose) => {
+                pitch.midi_number()
+                    + transpose.chromatic as i32
+                    + 12 * transpose.octave_change as i32
+            }
+            None => pitch.midi_number(),
+        }
+    }
+
     pub fn measure_count(&self) -> usize {
         self.staves
             .iter()
@@ -902,7 +941,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
 eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.name == b.name
     && a.abbreviation == b.abbreviation
-    && a.staves == b.staves);
+    && a.staves == b.staves
+    && a.transpose == b.transpose);
 
 eq_ignoring_id!(Score, |a, b| a.info == b.info
     && a.parts == b.parts
