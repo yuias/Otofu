@@ -429,6 +429,15 @@ fn folds_grace_notes_into_the_note_they_ornament() {
             .iter()
             .all(|grace| grace.value == NoteValue::Sixteenth)
     );
+
+    // A `<chord/>` on a grace adds to the one before it rather than starting
+    // another, exactly as it does on a full-sized note.
+    let steps: Vec<Step> = second.graces[1]
+        .notes
+        .iter()
+        .map(|note| note.pitch.step)
+        .collect();
+    assert_eq!(steps, vec![Step::E, Step::G]);
 }
 
 #[test]

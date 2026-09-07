@@ -1716,17 +1716,37 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
     let (graces, notes): (Vec<_>, Vec<_>) = heads.iter().partition(|(_, scale)| *scale < 1.0);
     assert_eq!(graces.len(), 4, "one, one, then two");
 
-    // Every grace is left of the note it leads into and right of the clef.
-    let clef = measure
+    // The graces on the first note share the measure's opening with the clef,
+    // key and metre it reprints, so what they have to clear is the right edge
+    // of the last of those, not the left edge of the first.
+    let prefix = measure
         .marks
         .iter()
-        .find_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph.position.x),
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph)
+                if matches!(
+                    glyph.role,
+                    MarkRole::Clef | MarkRole::KeySignature | MarkRole::TimeSignature
+                ) =>
+            {
+                Some(glyph.position.x + font.advance_width(glyph.glyph).unwrap_or(0.0))
+            }
             _ => None,
         })
-        .expect("the measure opens with a clef");
+        .fold(f32::MIN, f32::max);
+    let ink = measure
+        .marks
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Glyph(glyph) if glyph.scale < 1.0 => Some(glyph.position.x),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(
+        ink > prefix,
+        "a grace starts at {ink}, on the measure's opening which ends at {prefix}"
+    );
     for (x, _) in &graces {
-        assert!(*x > clef, "a grace at {x} sits on the clef at {clef}");
         assert!(
             notes.iter().any(|(note, _)| note > x),
             "a grace at {x} has no note after it"
