@@ -128,7 +128,12 @@ pub struct StaffLayout {
     pub staff: usize,
     /// Vertical position of the topmost staff line.
     pub top: f32,
-    /// The five staff lines and anything else spanning the whole system.
+    /// Everything drawn against this staff rather than within one of its
+    /// measures: the five staff lines, and the marks that run across measure
+    /// boundaries — ties, slurs, lyrics, dynamics, words, hairpins and pedals.
+    ///
+    /// Coordinates are the page's, not the staff's, so a mark here may reach
+    /// anywhere; what it belongs to decides which list it goes in.
     pub marks: Vec<Mark>,
     pub measures: Vec<MeasureLayout>,
 }

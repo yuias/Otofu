@@ -1,10 +1,11 @@
 //! Reconciling the ends of curves after import.
 //!
-//! A tie or a slur is written as a pair of ends, and the notes they hang on are
-//! not all representable: grace notes and unpitched percussion are dropped, and
-//! whatever curve touched them keeps its surviving end. The engraver reads a
-//! lone end as a curve carrying on to another system and draws a stub towards
-//! the edge of the page, so a leftover end becomes ink that means nothing.
+//! A tie or a slur is written as a pair of ends, and an end may be left without
+//! its partner: a grace note is folded into the chord it ornaments and loses
+//! the slur that reached it, and a source may simply write an end that closes
+//! nothing. The engraver reads a lone end as a curve carrying on to another
+//! system and draws a stub towards the edge of the page, so a leftover end
+//! becomes ink that means nothing.
 //!
 //! Only the importer can tell the two apart, because only here is it known that
 //! the partner never made it into the score at all.

@@ -35,8 +35,14 @@
 //! Beaming follows the source when it states one and is reconstructed from the
 //! metre otherwise, which is what most files need.
 //!
-//! Not yet: slurs, key signature cancellation, part names beside the first
-//! system, consolidating consecutive rests, and lyrics.
+//! Slurs, lyrics, dynamics, words, hairpins and pedal marks are drawn; a key
+//! signature cancels what the one before it wrote; parts are named beside the
+//! first system and abbreviated after it; and consecutive measures silent on
+//! every staff are gathered into a multi-measure rest.
+//!
+//! Not yet: a tie, slur or hairpin whose two ends sit on different staves of
+//! one part. Ends are paired within a staff, so such a curve is drawn as two
+//! stubs pointing at nothing.
 
 pub mod beam;
 pub mod key;
