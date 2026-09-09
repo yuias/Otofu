@@ -11,12 +11,13 @@
 //! at, which the engraver knows nothing about.
 
 use otofu_drawlist::{Point, Rect, TextAlign};
+use serde::{Deserialize, Serialize};
 
 use crate::layout::{Layout, Mark, MarkKind, MarkRole, PageLayout, Source};
 use crate::metrics::Metrics;
 
 /// Something on the page that can be picked, and where it sits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Target {
     pub rect: Rect,
     /// What in the score this draws.

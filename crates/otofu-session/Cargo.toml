@@ -7,10 +7,12 @@ rust-version.workspace = true
 
 [dependencies]
 otofu-document.workspace = true
-otofu-drawlist.workspace = true
+otofu-drawlist = { workspace = true, features = ["serde"] }
 otofu-engrave.workspace = true
 otofu-font.workspace = true
 otofu-model.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 otofu-musicxml.workspace = true
+serde_json.workspace = true

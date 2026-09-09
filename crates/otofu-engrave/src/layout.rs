@@ -11,13 +11,14 @@
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, TextAlign};
 use otofu_model::Id;
+use serde::{Deserialize, Serialize};
 
 pub use otofu_drawlist::PathCommand;
 
 /// What a mark represents, kept so that later passes can reason about the
 /// page without re-deriving it: hit-testing in an editor, selective redraw,
 /// and readable regression diffs all need it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MarkRole {
     StaffLine,
     Clef,
@@ -116,7 +117,7 @@ impl MarkKind {
 /// together name an accidental or a stem without either needing an id of its
 /// own: a mark whose role is `Accidental` and whose source is a note is the
 /// accidental of that note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Source {
     /// What in the score this mark belongs to.
     pub id: Id,

@@ -390,6 +390,8 @@ dependencies = [
  "otofu-font",
  "otofu-model",
  "otofu-musicxml",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

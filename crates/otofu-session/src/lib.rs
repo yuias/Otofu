@@ -28,6 +28,7 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{Command, EditError, Id, Located, Score};
+use serde::{Deserialize, Serialize};
 
 /// What an edit did to the pages.
 ///
@@ -36,7 +37,7 @@ use otofu_model::{Command, EditError, Id, Located, Score};
 /// along. Where the edit changed how many pages there are, every page from the
 /// first difference onwards is named, since page three is no longer the page
 /// that was page three.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Changed {
     /// How many pages the score now has, so that a caller can make or drop
     /// whatever it draws them into.

@@ -1,0 +1,162 @@
+//! What the boundary carries, written out and read back.
+//!
+//! The wasm layer is a shell: JSON in, a session call, JSON out. So the shape
+//! of that JSON is the contract with whatever draws the pages, and it can be
+//! pinned here rather than in a browser.
+
+use otofu_document::Document;
+use otofu_drawlist::Page;
+use otofu_engrave::hit::Target;
+use otofu_engrave::{EngraveOptions, Layout};
+use otofu_font::{NominalText, SmuflFont};
+use otofu_model::{Accidental, Command, Id, Score};
+use otofu_session::{Changed, Session};
+
+fn font() -> Option<SmuflFont> {
+    let assets = otofu_font::assets_dir()?;
+    Some(SmuflFont::load_bravura(&assets).expect("assets are there but unreadable"))
+}
+
+macro_rules! font_or_skip {
+    () => {
+        match font() {
+            Some(font) => font,
+            None => {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                return;
+            }
+        }
+    };
+}
+
+fn imported() -> Score {
+    otofu_musicxml::parse_score(include_str!(
+        "../../otofu-musicxml/tests/fixtures/slurs.musicxml"
+    ))
+    .expect("the fixture should be readable")
+}
+
+fn opened(score: Score, font: SmuflFont) -> Session {
+    Session::open(
+        Document::new(score, EngraveOptions::default()),
+        font,
+        Box::new(NominalText),
+    )
+}
+
+#[test]
+fn a_command_crosses_as_the_model_names_it() {
+    // Externally tagged, which is what serde does when nothing says otherwise
+    // and therefore what the front end has to send. Written down here because
+    // it is a contract now, not an implementation detail.
+    let command = Command::SetAccidental {
+        note: Id::UNASSIGNED,
+        accidental: Some(Accidental::Flat),
+    };
+    let json = serde_json::to_string(&command).expect("a command is writable");
+    assert_eq!(json, r#"{"SetAccidental":{"note":0,"accidental":"Flat"}}"#);
+    assert_eq!(
+        serde_json::from_str::<Command>(&json).expect("and readable"),
+        command
+    );
+}
+
+#[test]
+fn an_id_crosses_as_a_number() {
+    // Not as a string and not as anything a JavaScript caller has to unwrap: a
+    // click hands back an id and the next call takes it straight back.
+    let json = serde_json::to_string(&Id::UNASSIGNED).expect("an id is writable");
+    assert_eq!(json, "0");
+}
+
+#[test]
+fn what_changed_crosses_both_ways() {
+    let changed = Changed {
+        pages: 3,
+        redraw: vec![1, 2],
+    };
+    let json = serde_json::to_string(&changed).expect("writable");
+    assert_eq!(json, r#"{"pages":3,"redraw":[1,2]}"#);
+    assert_eq!(
+        serde_json::from_str::<Changed>(&json).expect("readable"),
+        changed
+    );
+}
+
+#[test]
+fn a_page_of_drawing_crosses_whole() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let page = session.draw(0).expect("the score has a first page");
+
+    let json = serde_json::to_string(page).expect("a page is writable");
+    let read: Page = serde_json::from_str(&json).expect("and readable");
+    assert_eq!(&read, page, "a page did not survive the round trip");
+
+    // The fonts its items refer to travel once for the whole document rather
+    // than with every page.
+    let fonts = serde_json::to_string(session.fonts()).expect("writable");
+    assert!(
+        fonts.contains("Bravura"),
+        "the music font is not named: {fonts}"
+    );
+}
+
+#[test]
+fn what_a_click_hit_crosses_whole() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let page = &session.layout().pages[0];
+    let notehead = Layout::page_marks(page)
+        .find(|mark| mark.role() == otofu_engrave::layout::MarkRole::Notehead)
+        .and_then(|mark| mark.source)
+        .expect("the fixture has a note");
+
+    let found = session
+        .hit(0, first_notehead_point(&session), 0.0)
+        .expect("a click on a notehead lands on it");
+    assert_eq!(found.source, notehead);
+
+    let json = serde_json::to_string(&found).expect("writable");
+    let read: Target = serde_json::from_str(&json).expect("readable");
+    assert_eq!(read, found);
+}
+
+/// The origin of the first notehead drawn on the first page, which sits inside
+/// the shape and so is a point a click could be at.
+fn first_notehead_point(session: &Session) -> otofu_drawlist::Point {
+    use otofu_engrave::layout::{MarkKind, MarkRole};
+    let page = &session.layout().pages[0];
+    let head = Layout::page_marks(page)
+        .find(|mark| mark.role() == MarkRole::Notehead)
+        .expect("the fixture has a note");
+    match &head.kind {
+        MarkKind::Glyph(glyph) => glyph.position,
+        _ => panic!("a notehead is a glyph"),
+    }
+}
+
+#[test]
+#[ignore = "a measurement, not a check: point OTOFU_SAMPLE at a MusicXML file"]
+fn how_large_a_page_of_drawing_is() {
+    let font = font_or_skip!();
+    let Some(path) = std::env::var_os("OTOFU_SAMPLE") else {
+        eprintln!("set OTOFU_SAMPLE to a MusicXML file to measure a real score");
+        return;
+    };
+    let source = std::fs::read_to_string(&path).expect("the sample should be readable");
+    let score = otofu_musicxml::parse_score(&source).expect("the sample should import");
+    let session = opened(score, font);
+    let mut total = 0;
+    for page in 0..session.page_count() {
+        let drawn = session.draw(page).expect("a page");
+        let json = serde_json::to_string(drawn).expect("writable");
+        total += json.len();
+        eprintln!(
+            "page {page}: {} items, {} bytes",
+            drawn.items.len(),
+            json.len()
+        );
+    }
+    eprintln!("{} pages, {total} bytes in all", session.page_count());
+}
