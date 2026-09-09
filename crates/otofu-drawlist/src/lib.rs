@@ -194,14 +194,28 @@ pub struct PageSize {
 }
 
 impl PageSize {
-    pub const A4: Self = Self {
-        width_mm: 210.0,
-        height_mm: 297.0,
-    };
-    pub const LETTER: Self = Self {
-        width_mm: 215.9,
-        height_mm: 279.4,
-    };
+    pub const fn new(width_mm: f32, height_mm: f32) -> Self {
+        Self {
+            width_mm,
+            height_mm,
+        }
+    }
+
+    /// The same paper turned on its side, which is what a wide score is set on.
+    pub const fn landscape(self) -> Self {
+        Self::new(self.height_mm, self.width_mm)
+    }
+
+    pub const A3: Self = Self::new(297.0, 420.0);
+    pub const A4: Self = Self::new(210.0, 297.0);
+    pub const A5: Self = Self::new(148.0, 210.0);
+    /// The Japanese B series, which is what sheet music is printed on there and
+    /// is a different size from the ISO one of the same name.
+    pub const JIS_B4: Self = Self::new(257.0, 364.0);
+    pub const JIS_B5: Self = Self::new(182.0, 257.0);
+    pub const LETTER: Self = Self::new(215.9, 279.4);
+    pub const LEGAL: Self = Self::new(215.9, 355.6);
+    pub const TABLOID: Self = Self::new(279.4, 431.8);
 }
 
 /// A single page of drawing operations.

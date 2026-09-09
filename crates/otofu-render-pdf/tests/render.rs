@@ -650,6 +650,7 @@ fn ink_is_set_where_it_changes_and_nowhere_else() {
         &FontLibrary::new(),
         PdfOptions {
             colours: Colours::ForScreen,
+            ..PdfOptions::default()
         },
     )
     .expect("rendering should work");
@@ -714,5 +715,127 @@ fn a_page_for_print_puts_black_on_the_black_plate_alone() {
 "
         ),
         "nothing on a page for print should be grey or RGB, got: {content}"
+    );
+}
+
+/// The four numbers of a named box, as the page dictionary records them.
+fn box_of(pdf: &[u8], name: &str) -> Vec<f32> {
+    let text = String::from_utf8_lossy(pdf);
+    let at = text
+        .find(&format!("/{name} ["))
+        .unwrap_or_else(|| panic!("the page should declare a /{name}"));
+    let open = text[at..].find('[').expect("an open bracket") + at + 1;
+    let close = text[open..].find(']').expect("a close bracket") + open;
+    text[open..close]
+        .split_whitespace()
+        .map(|value| value.parse().expect("a number"))
+        .collect()
+}
+
+#[test]
+fn a_page_with_no_bleed_is_the_size_of_its_paper() {
+    let pdf = otofu_render_pdf::render(&inked_list(), &FontLibrary::new())
+        .expect("rendering should work");
+    let media = box_of(&pdf, "MediaBox");
+    let a4 = [
+        PageSize::A4.width_mm / 25.4 * 72.0,
+        PageSize::A4.height_mm / 25.4 * 72.0,
+    ];
+    assert!(
+        (media[2] - a4[0]).abs() < 0.01 && (media[3] - a4[1]).abs() < 0.01,
+        "{media:?}"
+    );
+}
+
+#[test]
+fn a_bleed_grows_the_sheet_and_says_where_to_cut() {
+    let bleed_mm = 3.0;
+    let pdf = otofu_render_pdf::render_with(
+        &inked_list(),
+        &FontLibrary::new(),
+        PdfOptions {
+            bleed_mm,
+            ..PdfOptions::default()
+        },
+    )
+    .expect("rendering should work");
+
+    let bleed_pt = bleed_mm / 25.4 * 72.0;
+    let media = box_of(&pdf, "MediaBox");
+    let trim = box_of(&pdf, "TrimBox");
+    // The sheet grew by the bleed on each side, and the cut is the page that
+    // was asked for, sitting in the middle of it.
+    assert!((trim[0] - bleed_pt).abs() < 0.01, "{trim:?}");
+    assert!(
+        (media[2] - trim[2] - bleed_pt).abs() < 0.01,
+        "{media:?} {trim:?}"
+    );
+    assert!(
+        (trim[2] - trim[0] - PageSize::A4.width_mm / 25.4 * 72.0).abs() < 0.01,
+        "the trimmed page should still be A4: {trim:?}"
+    );
+
+    // And the music moved with it: the page transform puts the top-left corner
+    // of the engraved page on the corner of the cut, not on the corner of the
+    // sheet, or every page would be printed a bleed's width off.
+    let content = content_stream(&pdf);
+    let at = content.find(" cm").expect("the page should be transformed");
+    let operands: Vec<f32> = content[..at]
+        .split_whitespace()
+        .rev()
+        .take(6)
+        .map(|value| value.parse().expect("a number"))
+        .collect();
+    // Reversed, so `f` comes first and `e` second.
+    assert!(
+        (operands[1] - trim[0]).abs() < 0.01,
+        "{operands:?} {trim:?}"
+    );
+    assert!(
+        (operands[0] - trim[3]).abs() < 0.01,
+        "{operands:?} {trim:?}"
+    );
+}
+
+#[test]
+fn crop_marks_are_drawn_in_registration_outside_the_bleed() {
+    let pdf = otofu_render_pdf::render_with(
+        &inked_list(),
+        &FontLibrary::new(),
+        PdfOptions {
+            bleed_mm: 3.0,
+            crop_marks: true,
+            ..PdfOptions::default()
+        },
+    )
+    .expect("rendering should work");
+    let content = content_stream(&pdf);
+
+    // Every plate at once, so the mark survives the separation.
+    assert!(
+        content.contains("1 1 1 1 K"),
+        "crop marks should be in registration colour, got: {content}"
+    );
+    // Eight of them, two at each corner, drawn as one stroked figure before
+    // anything on the page itself.
+    let from = content
+        .find("1 1 1 1 K")
+        .expect("the marks should set their colour first");
+    let to = from
+        + content[from..]
+            .find("\nS\n")
+            .expect("the marks should be stroked");
+    assert_eq!(
+        content[from..to].matches(" m\n").count(),
+        8,
+        "got: {content}"
+    );
+
+    // And the sheet grew by the bleed plus the room the marks need.
+    let media = box_of(&pdf, "MediaBox");
+    let trim = box_of(&pdf, "TrimBox");
+    assert!(
+        trim[0] > 3.0 / 25.4 * 72.0,
+        "the marks need room beyond the bleed: {trim:?} in {media:?}"
     );
 }

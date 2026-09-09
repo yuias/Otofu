@@ -75,9 +75,40 @@ pub enum Colours {
 }
 
 /// What a PDF is written for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PdfOptions {
     pub colours: Colours,
+    /// How far past the trimmed edge the sheet runs, in millimetres.
+    ///
+    /// A page of music has nothing to bleed off the edge, so this is not about
+    /// the ink: it is the paper a printer needs to hold while cutting, and the
+    /// boxes the file has to declare for the cut to land where it should.
+    pub bleed_mm: f32,
+    /// Whether the lines a printer cuts along are drawn outside the bleed.
+    pub crop_marks: bool,
+}
+
+/// How far a crop mark reaches, and the gap between the trim edge and where it
+/// starts. The gap is the bleed, so the marks never cross what is printed.
+const CROP_MARK_MM: f32 = 5.0;
+/// How thick a crop mark is drawn: hairline, since it is a guide and not ink.
+const CROP_MARK_WIDTH_MM: f32 = 0.1;
+
+/// The paper a page is printed on, which is the trimmed page plus whatever a
+/// bleed and its marks need around it.
+fn sheet(page: &Page, options: PdfOptions) -> (f32, f32, f32) {
+    let bleed = options.bleed_mm.max(0.0) / MM_PER_POINT;
+    let margin = bleed
+        + if options.crop_marks {
+            CROP_MARK_MM / MM_PER_POINT
+        } else {
+            0.0
+        };
+    (
+        margin,
+        page.size.width_mm / MM_PER_POINT + margin * 2.0,
+        page.size.height_mm / MM_PER_POINT + margin * 2.0,
+    )
 }
 
 /// Renders every page of `list` into a single PDF document, for print.
@@ -174,13 +205,23 @@ pub fn render_with(
     for (page, (page_id, content_id)) in list.pages.iter().zip(&page_ids) {
         let content = render_page(list, page, fonts, &embedded, &text_embedded, options)?;
 
-        let width_pt = page.size.width_mm / MM_PER_POINT;
-        let height_pt = page.size.height_mm / MM_PER_POINT;
+        let (margin, sheet_width, sheet_height) = sheet(page, options);
+        let trim = Rect::new(margin, margin, sheet_width - margin, sheet_height - margin);
+        let bleed = options.bleed_mm.max(0.0) / MM_PER_POINT;
 
         let mut writer = pdf.page(*page_id);
         writer
             .parent(page_tree_id)
-            .media_box(Rect::new(0.0, 0.0, width_pt, height_pt))
+            .media_box(Rect::new(0.0, 0.0, sheet_width, sheet_height))
+            // Where the paper is cut, and how far the sheet may be held past
+            // it. A reader sees the trimmed page; a printer sees the sheet.
+            .trim_box(trim)
+            .bleed_box(Rect::new(
+                trim.x1 - bleed,
+                trim.y1 - bleed,
+                trim.x2 + bleed,
+                trim.y2 + bleed,
+            ))
             .contents(*content_id);
         let mut resources = writer.resources();
         let mut dict = resources.fonts();
@@ -309,8 +350,8 @@ fn render_page(
     text_embedded: &[Option<EmbeddedFont>],
     options: PdfOptions,
 ) -> Result<Vec<u8>, PdfError> {
-    let width_pt = page.size.width_mm / MM_PER_POINT;
     let height_pt = page.size.height_mm / MM_PER_POINT;
+    let (margin, sheet_width, sheet_height) = sheet(page, options);
     let scale = page.to_points(1.0);
 
     let mut content = Content::new();
@@ -319,12 +360,18 @@ fn render_page(
     // Paper is white so that the page does not inherit whatever backdrop a
     // viewer happens to use, matching the SVG backend.
     set_paper(&mut content, options.colours);
-    content.rect(0.0, 0.0, width_pt, height_pt);
+    content.rect(0.0, 0.0, sheet_width, sheet_height);
     content.fill_nonzero();
 
+    if options.crop_marks {
+        write_crop_marks(&mut content, page, options);
+    }
+
     // From here on the content stream speaks staff spaces with `y` down: the
-    // origin moves to the top-left corner and the y axis is mirrored.
-    content.transform([scale, 0.0, 0.0, -scale, 0.0, height_pt]);
+    // origin moves to the trimmed page's top-left corner and the y axis is
+    // mirrored. Where there is no bleed the margin is zero and this is the
+    // corner of the sheet.
+    content.transform([scale, 0.0, 0.0, -scale, margin, margin + height_pt]);
     // The ink the stream is currently set to. Written once and then only where
     // it changes, which on almost every page is never.
     let mut ink = Ink::Black;
@@ -556,6 +603,39 @@ fn item_ink(item: &DrawItem) -> Ink {
         DrawItem::Text(text) => text.ink,
         DrawItem::Path { ink, .. } => *ink,
     }
+}
+
+/// Draws the lines a printer cuts along, outside the bleed at each corner.
+///
+/// In registration colour, which is every plate at once: a mark on one plate
+/// only would say where to cut that colour. Nothing else on a page of music is
+/// printed this way, which is why the marks are drawn here rather than reaching
+/// the drawing list, where black is the only ink a page ever asks for.
+fn write_crop_marks(content: &mut Content, page: &Page, options: PdfOptions) {
+    let (margin, sheet_width, sheet_height) = sheet(page, options);
+    let (left, bottom) = (margin, margin);
+    let (right, top) = (sheet_width - margin, sheet_height - margin);
+    let gap = options.bleed_mm.max(0.0) / MM_PER_POINT;
+    let reach = CROP_MARK_MM / MM_PER_POINT;
+
+    match options.colours {
+        Colours::ForPrint => content.set_stroke_cmyk(1.0, 1.0, 1.0, 1.0),
+        Colours::ForScreen => content.set_stroke_gray(0.0),
+    };
+    content.set_line_width(CROP_MARK_WIDTH_MM / MM_PER_POINT);
+    let mut mark = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        content.move_to(x1, y1);
+        content.line_to(x2, y2);
+    };
+    for x in [left, right] {
+        mark(x, top + gap, x, top + gap + reach);
+        mark(x, bottom - gap, x, bottom - gap - reach);
+    }
+    for y in [bottom, top] {
+        mark(left - gap, y, left - gap - reach, y);
+        mark(right + gap, y, right + gap + reach, y);
+    }
+    content.stroke();
 }
 
 /// The paper the page is laid on, which is white in whatever the document is

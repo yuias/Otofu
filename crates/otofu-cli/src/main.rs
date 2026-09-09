@@ -51,6 +51,8 @@ struct RenderArgs {
     format: Option<Format>,
     #[command(flatten)]
     layout: LayoutArgs,
+    #[command(flatten)]
+    print: PrintArgs,
     /// Directory holding the font assets; defaults to the usual locations
     /// relative to the working directory and the executable.
     #[arg(long)]
@@ -105,6 +107,25 @@ struct LayoutArgs {
     /// Stretch the final system to the full page width like the others.
     #[arg(long)]
     justify_last: bool,
+    /// Turn the paper on its side.
+    #[arg(long)]
+    landscape: bool,
+}
+
+/// What a PDF is written for, which is nothing to do with how the music is
+/// laid out on the page.
+#[derive(Debug, Args)]
+struct PrintArgs {
+    /// Write the file in DeviceGray and DeviceRGB rather than the CMYK a
+    /// printer expects.
+    #[arg(long)]
+    for_screen: bool,
+    /// How far the sheet runs past the trimmed page, in millimetres.
+    #[arg(long)]
+    bleed: Option<f32>,
+    /// Draw the lines a printer cuts along, outside the bleed.
+    #[arg(long)]
+    crop_marks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -115,15 +136,29 @@ enum Format {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Paper {
+    A3,
     A4,
+    A5,
+    /// The Japanese B series, which sheet music is printed on there and which
+    /// is a different size from the ISO paper of the same name.
+    JisB4,
+    JisB5,
     Letter,
+    Legal,
+    Tabloid,
 }
 
 impl Paper {
     fn size(self) -> PageSize {
         match self {
+            Self::A3 => PageSize::A3,
             Self::A4 => PageSize::A4,
+            Self::A5 => PageSize::A5,
+            Self::JisB4 => PageSize::JIS_B4,
+            Self::JisB5 => PageSize::JIS_B5,
             Self::Letter => PageSize::LETTER,
+            Self::Legal => PageSize::LEGAL,
+            Self::Tabloid => PageSize::TABLOID,
         }
     }
 }
@@ -218,7 +253,10 @@ fn render(args: RenderArgs) -> Result<()> {
     let defaults = EngraveOptions::default();
     let options = EngraveOptions {
         page: PageStyle {
-            size: args.layout.paper.size(),
+            size: match args.layout.landscape {
+                true => args.layout.paper.size().landscape(),
+                false => args.layout.paper.size(),
+            },
             overflow: if args.layout.no_shrink {
                 otofu_engrave::Overflow::Allow
             } else {
@@ -261,7 +299,18 @@ fn render(args: RenderArgs) -> Result<()> {
 
     match format {
         Format::Pdf => {
-            let pdf = otofu_render_pdf::render(&drawing, &fonts)?;
+            let pdf = otofu_render_pdf::render_with(
+                &drawing,
+                &fonts,
+                otofu_render_pdf::PdfOptions {
+                    colours: match args.print.for_screen {
+                        true => otofu_render_pdf::Colours::ForScreen,
+                        false => otofu_render_pdf::Colours::ForPrint,
+                    },
+                    bleed_mm: args.print.bleed.unwrap_or(0.0),
+                    crop_marks: args.print.crop_marks,
+                },
+            )?;
             std::fs::write(&args.output, pdf)
                 .with_context(|| format!("failed to write {}", args.output.display()))?;
             println!("{} ({} pages)", args.output.display(), drawing.pages.len());
