@@ -66,6 +66,6 @@ pub use place::{Spot, spot};
 pub use plan::{
     BarlineStyle, EngraveOptions, HeadingStyle, Margins, MeasureNumberStyle, MeasureNumbers,
     Overflow, PageStyle, PartNameStyle, PartNames, Parts, RepeatPair, RestStyle, StaffStyle,
-    SystemStyle, SystemsPerPage, engrave,
+    SystemOpeningRepeat, SystemStyle, SystemsPerPage, engrave,
 };
 pub use spacing::Spacing;

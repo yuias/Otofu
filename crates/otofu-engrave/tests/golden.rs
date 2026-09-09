@@ -15,8 +15,8 @@ use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{
-    BarlineStyle, EngraveOptions, Layout, PageStyle, Parts, RepeatPair, StaffStyle, SystemStyle,
-    engrave,
+    BarlineStyle, EngraveOptions, Layout, PageStyle, Parts, RepeatPair, StaffStyle,
+    SystemOpeningRepeat, SystemStyle, engrave,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
@@ -1884,6 +1884,7 @@ fn a_repeat_pair_is_drawn_the_way_the_settings_ask() {
     let apart = EngraveOptions {
         barlines: BarlineStyle {
             repeat_pair: RepeatPair::Apart,
+            ..BarlineStyle::default()
         },
         ..options()
     };
@@ -1891,6 +1892,66 @@ fn a_repeat_pair_is_drawn_the_way_the_settings_ask() {
     // a system break and already draws both repeats in full. So the setting
     // adds exactly one thick line.
     assert_eq!(thick(&apart), thick(&shared) + 1);
+}
+
+/// A repeat opening a system is the one barline whose place is a house's
+/// choice, so both places are pinned: after the clef and key, or in front of
+/// everything the system reprints.
+#[test]
+fn a_repeat_opening_a_system_stands_where_the_settings_say() {
+    let font = font_or_skip!();
+    // Where the sign and the clef of the system's first measure stand.
+    let places = |options: &EngraveOptions| -> (f32, f32) {
+        let layout = engrave(&repeat_score(), &font, &NominalText, options);
+        let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+        let find = |wanted: MarkRole| {
+            measure
+                .marks
+                .iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) if line.role == wanted => Some(line.from.x),
+                    MarkKind::Glyph(glyph) if glyph.role == wanted => Some(glyph.position.x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {wanted:?} in the system's first measure"))
+        };
+        (find(MarkRole::Barline), find(MarkRole::Clef))
+    };
+
+    let (sign, waiting) = places(&options());
+    assert!(
+        sign > waiting,
+        "by default the sign waits for the clef: sign at {sign}, clef at {waiting}"
+    );
+
+    let edged = EngraveOptions {
+        barlines: BarlineStyle {
+            system_opening: SystemOpeningRepeat::AtTheEdge,
+            ..BarlineStyle::default()
+        },
+        ..options()
+    };
+    let (sign, clef) = places(&edged);
+    assert!(
+        sign < clef,
+        "asked for the edge, the sign goes first: sign at {sign}, clef at {clef}"
+    );
+    // And the clef moves over to make room for it, rather than being drawn on
+    // top of a sign that reserved nothing.
+    assert!(
+        clef > waiting,
+        "the clef should stand clear of the sign: clef at {clef}, sign at {sign}"
+    );
+    // The measure is given the width the sign takes, so its music still ends
+    // before its own barline rather than running into the next measure.
+    let layout = engrave(&repeat_score(), &font, &NominalText, &edged);
+    let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+    let last = measure.columns.last().expect("a measure of music").x;
+    assert!(
+        last < measure.right,
+        "the music runs past the barline: last moment at {last}, barline at {}",
+        measure.right
+    );
 }
 
 #[test]

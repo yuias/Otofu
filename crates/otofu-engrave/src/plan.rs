@@ -227,10 +227,24 @@ pub enum RepeatPair {
     Apart,
 }
 
+/// Where a repeat opening a system stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SystemOpeningRepeat {
+    /// After the clef and key the system reprints. They say how the music is
+    /// read and the sign says where reading it begins again, so the sign comes
+    /// second.
+    #[default]
+    AfterClefAndKey,
+    /// At the system's own left edge, in front of them, where every repeat
+    /// that does not open a system stands.
+    AtTheEdge,
+}
+
 /// How the lines that divide the music are drawn, where houses differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BarlineStyle {
     pub repeat_pair: RepeatPair,
+    pub system_opening: SystemOpeningRepeat,
 }
 
 /// Everything that controls how a score is laid out on paper.
@@ -1426,13 +1440,13 @@ fn plan_measure(
         number,
         columns,
         prefix_inline: prefix_inline + if absorbed { 0.0 } else { opening },
-        // Standing after the clef and key rather than before them, the sign
-        // needs the padding that separates it from the music as well.
+        // Standing after the clef and key rather than in front of them, the
+        // sign needs the padding that separates it from the music as well.
         prefix_at_system_start: prefix_at_system_start
-            + if opening > 0.0 {
-                opening + MEASURE_START_PADDING
-            } else {
-                0.0
+            + match (opening > 0.0, options.barlines.system_opening) {
+                (false, _) => 0.0,
+                (true, SystemOpeningRepeat::AtTheEdge) => opening,
+                (true, SystemOpeningRepeat::AfterClefAndKey) => opening + MEASURE_START_PADDING,
             },
         suffix: (barline_width(metrics, right, options.barlines) - MEASURE_END_PADDING).max(0.0),
     }
@@ -3252,12 +3266,15 @@ fn emit_measure(
             .map_or_else(|| staff_id(score, key), |measure| measure.id),
     );
 
-    // Opening a system, the repeat sign waits for the clef and key: they say
-    // how the music is read, and the sign says where reading it begins again.
-    // Anywhere else it stands at the measure's own edge.
+    // A repeat that does not open a system stands at the measure's own edge.
+    // One that does waits for the clef and key unless the settings say
+    // otherwise, since they say how the music is read and the sign only says
+    // where reading it begins again.
     let opening = left_barline_form(score, key, score_index, at_system_start);
+    let at_edge = !at_system_start
+        || options.barlines.system_opening == SystemOpeningRepeat::AtTheEdge;
     let mut x = left + MEASURE_START_PADDING;
-    if let Some(form) = opening.filter(|_| !at_system_start) {
+    if let Some(form) = opening.filter(|_| at_edge) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
             Barlines::new(metrics, options),
@@ -3326,7 +3343,7 @@ fn emit_measure(
         x += time_width(metrics, &attributes.time) + PREFIX_GAP;
     }
 
-    if let Some(form) = opening.filter(|_| at_system_start) {
+    if let Some(form) = opening.filter(|_| !at_edge) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
             Barlines::new(metrics, options),
