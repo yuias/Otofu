@@ -91,6 +91,7 @@ pub struct Clef {
     pub line: u8,
     /// Transposition in octaves shown by a small 8 or 15, e.g. -1 for a tenor
     /// G clef.
+    #[serde(default)]
     pub octave_change: i8,
 }
 
@@ -193,6 +194,7 @@ pub enum TimeSignature {
         /// One entry for an ordinary metre, one per addend for an additive one.
         groups: Vec<u8>,
         beat_type: u8,
+        #[serde(default)]
         symbol: TimeSymbol,
     },
     /// No metre at all — *senza misura*. Barlines fall where the source puts
@@ -372,6 +374,7 @@ pub enum SpannerKind {
 /// exactly the boundary it does cross.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Spanner {
+    #[serde(default)]
     pub id: Id,
     pub kind: SpannerKind,
     /// A tie names two notes; a slur names two chords.
@@ -379,6 +382,7 @@ pub struct Spanner {
     pub to: Id,
     /// Set only when the source asked for a side; otherwise the engraver picks
     /// the side away from the stems.
+    #[serde(default)]
     pub placement: Option<Placement>,
 }
 
@@ -420,7 +424,9 @@ pub enum DirectionKind {
     /// italic, so the source's choice is kept rather than guessed at.
     Words {
         text: String,
+        #[serde(default)]
         italic: bool,
+        #[serde(default)]
         bold: bool,
     },
     /// Where a hairpin opens. The `number` tells overlapping hairpins apart,
@@ -451,6 +457,7 @@ pub struct Direction {
     pub kind: DirectionKind,
     /// Set only when the source asked for a side; otherwise dynamics go below
     /// the staff and words above it.
+    #[serde(default)]
     pub placement: Option<Placement>,
 }
 
@@ -472,6 +479,7 @@ pub enum NotePlacement {
     /// than resolved to a line, because resolving needs a clef and the clef is
     /// the engraver's to know.
     Unpitched {
+        #[serde(default)]
         display: Option<(Step, i8)>,
     },
 }
@@ -489,15 +497,18 @@ impl NotePlacement {
 /// A single written note, always part of a [`Chord`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
+    #[serde(default)]
     pub id: Id,
     pub placement: NotePlacement,
     /// The shape the head is drawn in. Beside the placement rather than inside
     /// it, because MusicXML writes `<notehead>` for pitched notes too — a ghost
     /// note and a harmonic both want one.
+    #[serde(default)]
     pub head: NoteheadShape,
     /// The accidental to draw, if any. Independent of the pitch's own
     /// alteration, which says what the note sounds like rather than what is
     /// printed.
+    #[serde(default)]
     pub accidental: Option<Accidental>,
 }
 
@@ -524,27 +535,39 @@ impl Note {
 /// One or more noteheads sharing a stem and a duration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chord {
+    #[serde(default)]
     pub id: Id,
     pub duration: Duration,
     /// At least one note; a single-element chord is an ordinary note.
+    ///
+    /// No `serde` default: a chord with nothing in it is not a chord, so a file
+    /// that leaves this out is a file to refuse rather than to guess at.
     pub notes: Vec<Note>,
+    #[serde(default)]
     pub stem: StemDirection,
     /// Beaming as the source wrote it, one entry per beam level, outermost
     /// first. Empty means the source said nothing, and the engraver groups the
     /// notes by the metre instead.
+    #[serde(default)]
     pub beams: Vec<BeamAction>,
     /// Whether a tuplet opens or closes here. The ratio itself lives on
     /// [`Duration`], which is what the timing needs; these only say where the
     /// bracket and its number belong.
+    #[serde(default)]
     pub tuplet_start: bool,
+    #[serde(default)]
     pub tuplet_stop: bool,
     /// Marks written against the chord, outermost last.
+    #[serde(default)]
     pub articulations: Vec<Articulation>,
     /// Directions printed at this chord.
+    #[serde(default)]
     pub directions: Vec<Direction>,
     /// Syllables sung on this chord, one per verse.
+    #[serde(default)]
     pub lyrics: Vec<Lyric>,
     /// Ornaments crushed in before this chord, in the order they are played.
+    #[serde(default)]
     pub graces: Vec<Grace>,
 }
 
@@ -565,9 +588,11 @@ pub struct Lyric {
     /// Which verse it belongs to, counted from one.
     pub number: u8,
     pub text: String,
+    #[serde(default)]
     pub syllabic: Syllabic,
     /// Whether the syllable is held on over the notes that follow, which is
     /// drawn as a line running out from it.
+    #[serde(default)]
     pub extend: bool,
 }
 
@@ -606,19 +631,30 @@ pub enum BeamAction {
     BackwardHook,
 }
 
+/// What [`Rest::visible`] is when a file does not say: a rest is printed
+/// unless something asks for it not to be.
+fn shown() -> bool {
+    true
+}
+
 /// A silence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rest {
+    #[serde(default)]
     pub id: Id,
     pub duration: Duration,
     /// Whether the rest is printed. An unprinted rest still occupies its time,
     /// which is how a voice that starts partway through a measure — or one
     /// whose source hid a rest outright — keeps its later notes in place.
+    #[serde(default = "shown")]
     pub visible: bool,
     /// See [`Chord::tuplet_start`].
+    #[serde(default)]
     pub tuplet_start: bool,
+    #[serde(default)]
     pub tuplet_stop: bool,
     /// Directions printed at this rest.
+    #[serde(default)]
     pub directions: Vec<Direction>,
 }
 
@@ -689,6 +725,7 @@ pub struct Voice {
     pub number: u8,
     /// Events in performance order; the model does not store absolute onsets
     /// because every edit would have to renumber them.
+    #[serde(default)]
     pub events: Vec<Event>,
 }
 
@@ -719,28 +756,37 @@ impl Voice {
 /// that stops being copyable the moment either grows.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeasureAttributes {
+    #[serde(default)]
     pub clef: Option<Clef>,
+    #[serde(default)]
     pub key: Option<Key>,
+    #[serde(default)]
     pub time: Option<TimeSignature>,
 }
 
 /// One measure of one staff.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Measure {
+    #[serde(default)]
     pub id: Id,
     /// The number printed above the measure; not necessarily its index.
     pub number: u32,
     pub attributes: MeasureAttributes,
+    #[serde(default)]
     pub voices: Vec<Voice>,
     /// Drawn at the measure's left edge. Only a repeat opening asks for one;
     /// every other measure simply abuts the one before it.
+    #[serde(default)]
     pub left_barline: Option<Barline>,
+    #[serde(default)]
     pub right_barline: Barline,
     /// Numbers of the endings opening above this measure, in the order the
     /// source gives them: `1, 2` for a bar taken both the first and second
     /// time.
+    #[serde(default)]
     pub ending_start: Option<Vec<u8>>,
     /// How an ending closing above this measure ends.
+    #[serde(default)]
     pub ending_stop: Option<EndingStop>,
     /// How many measures of rest this one stands for, where the source says so
     /// rather than writing them out.
@@ -749,12 +795,14 @@ pub struct Measure {
     /// often leaves the measures it covers empty rather than filling them with
     /// rests, which is why it has to be read: an empty measure is not silence,
     /// it is nothing, and nothing is not something to gather.
+    #[serde(default)]
     pub multiple_rest: Option<u32>,
     /// How many times a section closing here is played, where the source says.
     ///
     /// A repeat is played twice unless told otherwise, so this is written down
     /// only where a source states it — and it is stated as the source states
     /// it, including the twice that needs no printing.
+    #[serde(default)]
     pub repeat_times: Option<u8>,
 }
 
@@ -779,6 +827,7 @@ impl Measure {
 /// A staff belonging to a part, holding that part's measures.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Staff {
+    #[serde(default)]
     pub measures: Vec<Measure>,
 }
 
@@ -801,6 +850,7 @@ pub struct Grace {
     /// dots, joins no tuplet, and occupies no time to be asked for.
     pub value: NoteValue,
     /// The stroke through the stem of an acciaccatura.
+    #[serde(default)]
     pub slash: bool,
 }
 
@@ -828,29 +878,36 @@ pub struct Transpose {
     /// Staff steps from written to sounding, which fixes the spelling.
     pub diatonic: i8,
     /// Whole octaves on top of the two above.
+    #[serde(default)]
     pub octave_change: i8,
 }
 
 /// One instrument or performer's music.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Part {
+    #[serde(default)]
     pub id: Id,
     /// Identifier from the source file, kept so that later passes can refer
     /// back to it. Not this part's identity within the score, which is `id`.
     pub source_id: String,
+    #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
     pub abbreviation: Option<String>,
     /// One entry per staff; a piano part has two.
+    #[serde(default)]
     pub staves: Vec<Staff>,
     /// Ties and slurs running between this part's events, in no meaningful
     /// order. On the part rather than on a staff, because a curve crosses
     /// staves and never crosses parts.
+    #[serde(default)]
     pub spanners: Vec<Spanner>,
     /// From written to sounding; `None` for an instrument at concert pitch.
     ///
     /// The model holds the written pitch, which is what an engraver reads and
     /// what an editor types, so this is never applied on the way in or out —
     /// it is asked for when something needs to know what the part sounds.
+    #[serde(default)]
     pub transpose: Option<Transpose>,
 }
 
@@ -982,10 +1039,14 @@ pub struct PartGroup {
     /// Index of the first part, and one past the last.
     pub first: usize,
     pub end: usize,
+    #[serde(default)]
     pub symbol: GroupSymbol,
+    #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
     pub abbreviation: Option<String>,
     /// Whether barlines run from the group's first staff to its last.
+    #[serde(default)]
     pub barline: bool,
 }
 
@@ -1006,15 +1067,21 @@ impl PartGroup {
 /// Titling shown above the first system.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScoreInfo {
+    #[serde(default)]
     pub title: Option<String>,
     /// A second line under the title: a movement, or what the piece is a
     /// setting of.
+    #[serde(default)]
     pub subtitle: Option<String>,
+    #[serde(default)]
     pub composer: Option<String>,
+    #[serde(default)]
     pub arranger: Option<String>,
+    #[serde(default)]
     pub lyricist: Option<String>,
     /// The rights line, which belongs at the foot of the first page rather
     /// than with the other credits.
+    #[serde(default)]
     pub copyright: Option<String>,
 }
 
@@ -1304,8 +1371,10 @@ pub struct Score {
     #[serde(skip)]
     pub next_id: u64,
     pub info: ScoreInfo,
+    #[serde(default)]
     pub parts: Vec<Part>,
     /// Bracketed families, outermost first where they nest.
+    #[serde(default)]
     pub groups: Vec<PartGroup>,
 }
 

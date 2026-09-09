@@ -284,7 +284,9 @@ pub enum Duration {
     /// A value as an engraver writes it.
     Written {
         value: NoteValue,
+        #[serde(default)]
         dots: u8,
+        #[serde(default)]
         tuplet: Option<TupletRatio>,
     },
     /// As long as the measure it stands in; the metre answers how long that is.

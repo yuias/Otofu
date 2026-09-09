@@ -82,6 +82,7 @@ impl Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Pitch {
     pub step: Step,
+    #[serde(default)]
     pub alter_quarters: i8,
     pub octave: i8,
 }

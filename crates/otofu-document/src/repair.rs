@@ -8,7 +8,7 @@
 //! It fixes structure, not music. A tie whose end resolves to a note the writer
 //! did not mean is perfectly well formed, and nothing here can see it.
 
-use otofu_model::{Event, EventAt, Id, Located, Score};
+use otofu_model::{Event, EventAt, Id, Located, Rest, Score};
 
 use crate::check::{Problem, Trouble, lint, pointer};
 
@@ -33,6 +33,11 @@ pub enum Done {
     Renumbered { was: Id, now: Id },
     /// A curve with nowhere to hang was removed.
     Dropped,
+    /// A chord holding no notes became a rest of the same length.
+    ///
+    /// It already sounded nothing; this is what it takes to keep the bar the
+    /// length it was, which dropping the event outright would not.
+    Silenced,
 }
 
 impl std::fmt::Display for Repair {
@@ -47,6 +52,7 @@ impl std::fmt::Display for Repair {
                 was.number()
             )?,
             Done::Dropped => write!(out, "removed, having nowhere to hang")?,
+            Done::Silenced => write!(out, "held no notes, so it became a rest of its length")?,
         }
         write!(out, "\n  at {}", pointer(&self.at))
     }
@@ -62,6 +68,9 @@ pub fn repair(score: &mut Score) -> Vec<Repair> {
     // name, and that is not known while two things answer to one id.
     identify(score, &mut done);
     renumber(score, &mut done);
+    // Before the curves: silencing a chord makes it a rest, which a slur may
+    // not end on, and that is a curve for the next pass to drop.
+    silence_empty_chords(score, &mut done);
     drop_loose_curves(score, &mut done);
 
     let left = lint(score);
@@ -104,6 +113,35 @@ fn renumber(score: &mut Score, done: &mut Vec<Repair>) {
         done.push(Repair {
             at,
             done: Done::Renumbered { was, now },
+        });
+    }
+}
+
+fn silence_empty_chords(score: &mut Score, done: &mut Vec<Repair>) {
+    let empty: Vec<Located> = lint(score)
+        .into_iter()
+        .filter(|problem| problem.trouble == Trouble::EmptyChord)
+        .map(|problem| problem.at)
+        .collect();
+    for at in empty {
+        let Located::Chord(event) = at else {
+            unreachable!("only a chord can be an empty chord")
+        };
+        let held = event_at(score, event);
+        let Event::Chord(chord) = held else {
+            unreachable!("found as a chord")
+        };
+        let mut rest = Rest::new(chord.duration);
+        // The rest answers to what the chord answered to, so a selection or an
+        // undo record holding it still names something.
+        rest.id = chord.id;
+        rest.tuplet_start = chord.tuplet_start;
+        rest.tuplet_stop = chord.tuplet_stop;
+        rest.directions = std::mem::take(&mut chord.directions);
+        *held = Event::Rest(rest);
+        done.push(Repair {
+            at,
+            done: Done::Silenced,
         });
     }
 }

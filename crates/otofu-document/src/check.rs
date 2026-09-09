@@ -48,6 +48,9 @@ pub enum Trouble {
     /// A curve ends on the wrong sort of thing: a tie holds one note on into
     /// the next, and a slur draws a phrase over a run of chords.
     WrongEnd { end: Id, found: Located },
+    /// A chord with nothing in it. `Chord::notes` promises at least one note,
+    /// and a file is the only way that promise can arrive broken.
+    EmptyChord,
 }
 
 impl fmt::Display for Problem {
@@ -66,6 +69,7 @@ impl fmt::Display for Problem {
                 end.number(),
                 pointer(found)
             )?,
+            Trouble::EmptyChord => write!(out, "a chord with no notes in it")?,
         }
         write!(out, "\n  at {}", pointer(&self.at))
     }
@@ -92,7 +96,13 @@ pub fn lint(score: &Score) -> Vec<Problem> {
     let mut problems = Vec::new();
     let mut seen: HashMap<Id, Located> = HashMap::new();
 
-    for (id, at) in places(score) {
+    for (id, at, empty) in places(score) {
+        if empty {
+            problems.push(Problem {
+                at,
+                trouble: Trouble::EmptyChord,
+            });
+        }
         if !id.is_assigned() {
             problems.push(Problem {
                 at,
@@ -176,17 +186,18 @@ pub fn pointer(at: &Located) -> String {
     }
 }
 
-/// Every id in the score, with the place it was found.
+/// Every id in the score, with the place it was found and whether the thing
+/// there is a chord holding no notes.
 ///
-/// The model's own walk answers ids alone, and this needs both — for a repeated
-/// id, where each of the two sits, which `Score::locate` cannot say because it
-/// stops at the first.
-fn places(score: &Score) -> Vec<(Id, Located)> {
+/// The model's own walk answers ids alone, and this needs the place too — for a
+/// repeated id, where each of the two sits, which `Score::locate` cannot say
+/// because it stops at the first.
+fn places(score: &Score) -> Vec<(Id, Located, bool)> {
     let mut places = Vec::new();
     for (part, held) in score.parts.iter().enumerate() {
-        places.push((held.id, Located::Part { part }));
+        places.push((held.id, Located::Part { part }, false));
         for (spanner, held) in held.spanners.iter().enumerate() {
-            places.push((held.id, Located::Spanner { part, spanner }));
+            places.push((held.id, Located::Spanner { part, spanner }, false));
         }
         for (staff, held) in held.staves.iter().enumerate() {
             for (measure, held) in held.measures.iter().enumerate() {
@@ -197,6 +208,7 @@ fn places(score: &Score) -> Vec<(Id, Located)> {
                         staff,
                         measure,
                     },
+                    false,
                 ));
                 for (voice, held) in held.voices.iter().enumerate() {
                     for (event, held) in held.events.iter().enumerate() {
@@ -208,11 +220,15 @@ fn places(score: &Score) -> Vec<(Id, Located)> {
                             event,
                         };
                         match held {
-                            Event::Rest(rest) => places.push((rest.id, Located::Rest(at))),
+                            Event::Rest(rest) => places.push((rest.id, Located::Rest(at), false)),
                             Event::Chord(chord) => {
-                                places.push((chord.id, Located::Chord(at)));
+                                places.push((chord.id, Located::Chord(at), chord.notes.is_empty()));
                                 for (note, held) in chord.notes.iter().enumerate() {
-                                    places.push((held.id, Located::Note { event: at, note }));
+                                    places.push((
+                                        held.id,
+                                        Located::Note { event: at, note },
+                                        false,
+                                    ));
                                 }
                                 for (grace, held) in chord.graces.iter().enumerate() {
                                     for (note, held) in held.notes.iter().enumerate() {
@@ -223,6 +239,7 @@ fn places(score: &Score) -> Vec<(Id, Located)> {
                                                 grace,
                                                 note,
                                             },
+                                            false,
                                         ));
                                     }
                                 }

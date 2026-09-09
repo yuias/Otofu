@@ -258,3 +258,91 @@ fn what_a_repair_did_says_where_it_did_it() {
         );
     }
 }
+
+/// The document with one field taken out of the first note, as a file written
+/// before that field existed would have it.
+fn without(field: &str) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(imported())).expect("what was just written");
+    let note = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/notes/0")
+        .expect("the first note");
+    let object = note.as_object_mut().expect("a note is an object");
+    assert!(
+        object.remove(field).is_some(),
+        "the note should carry {field}"
+    );
+    serde_json::to_string(&value).expect("still a document")
+}
+
+#[test]
+fn a_file_missing_a_field_that_can_stand_in_for_itself_still_loads() {
+    // What a file written before a field existed looks like to a build that
+    // has since added one. A field added later is an absence, an emptiness, an
+    // off, or a shape nobody asked for — never something that names or
+    // measures, because those were there from the start.
+    for field in ["head", "accidental"] {
+        assert!(
+            Document::from_json(&without(field)).is_ok(),
+            "a file without {field} was refused"
+        );
+    }
+}
+
+#[test]
+fn a_file_missing_an_id_is_refused_with_somewhere_to_look() {
+    // An id is content, so a file without one is a file to refuse. It is
+    // refused by the lint rather than by the parser, which is the difference
+    // between being told where to look and being told a field name.
+    let json = without("id");
+    let Err(DocumentError::Invalid(problems)) = Document::from_json(&json) else {
+        panic!("a note without an id should be refused as unsound")
+    };
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].trouble, Trouble::Unassigned);
+    assert_eq!(
+        pointer(&problems[0].at),
+        "/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/notes/0"
+    );
+
+    // And `fix` is the way out of it.
+    let mut document: Document = serde_json::from_str(&json).expect("readable as JSON");
+    assert!(!repair(&mut document.score).is_empty());
+    assert!(lint(&document.score).is_empty());
+}
+
+#[test]
+fn a_file_missing_something_that_carries_meaning_is_still_refused() {
+    let json = saved(imported());
+    let gutted = json.replacen("          \"duration\": {\n", "          \"gone\": {\n", 1);
+    assert!(matches!(
+        Document::from_json(&gutted),
+        Err(DocumentError::Malformed(_))
+    ));
+}
+
+#[test]
+fn a_chord_with_no_notes_is_caught_and_becomes_a_rest() {
+    let mut score = imported();
+    let (id, duration) = match &mut score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        Event::Chord(chord) => {
+            chord.notes.clear();
+            (chord.id, chord.duration)
+        }
+        Event::Rest(_) => unreachable!("a chord sits there"),
+    };
+    assert!(
+        lint(&score)
+            .iter()
+            .any(|problem| problem.trouble == Trouble::EmptyChord)
+    );
+
+    let done = repair(&mut score);
+    assert!(done.iter().any(|repair| repair.done == Done::Silenced));
+    match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        // The rest keeps the chord's length and its id, so the bar is as long
+        // as it was and anything holding the id still names something.
+        Event::Rest(rest) => assert_eq!((rest.id, rest.duration), (id, duration)),
+        Event::Chord(_) => panic!("the empty chord is still a chord"),
+    }
+}
