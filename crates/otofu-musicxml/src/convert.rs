@@ -613,7 +613,11 @@ impl StaffMeasure {
         &mut self.voices[index]
     }
 
-    fn into_measure(self, number: u32) -> Measure {
+    fn into_measure(mut self, number: u32) -> Measure {
+        // A measure's voices are held in ascending order of number, so that a
+        // voice removed and put back by an undo lands where it was. The source
+        // presents them in whatever order it writes them in.
+        self.voices.sort_by_key(|voice| voice.number);
         Measure {
             id: Id::UNASSIGNED,
             number,
