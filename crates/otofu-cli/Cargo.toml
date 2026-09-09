@@ -12,9 +12,11 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+otofu-document.workspace = true
 otofu-drawlist.workspace = true
 otofu-engrave.workspace = true
 otofu-font.workspace = true
 otofu-musicxml.workspace = true
 otofu-render-pdf.workspace = true
 otofu-render-svg.workspace = true
+serde_json.workspace = true

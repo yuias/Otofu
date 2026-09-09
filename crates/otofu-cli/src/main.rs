@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use otofu_document::{Document, DocumentError};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
     EngraveOptions, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave, to_drawlist,
@@ -23,6 +24,19 @@ enum Command {
     Render(RenderArgs),
     /// Report what Otofu reads from a MusicXML file, without engraving it.
     Inspect(InspectArgs),
+    /// Report everything structurally wrong with a saved document.
+    ///
+    /// Exits with a failure when anything is wrong, so a script can lean on
+    /// it. What it checks is structure — ids, and curves ending on something
+    /// of the right sort — and never whether the music is what was meant.
+    Lint(LintArgs),
+    /// Put right what `lint` found, as far as it can be put right.
+    ///
+    /// First aid rather than repair: it gives ids to things that have none,
+    /// stops two things sharing one, and drops a curve with nowhere to hang.
+    /// Anything that would need music invented is left alone and still
+    /// reported.
+    Fix(FixArgs),
 }
 
 #[derive(Debug, Args)]
@@ -51,6 +65,24 @@ struct RenderArgs {
 #[derive(Debug, Args)]
 struct InspectArgs {
     input: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct LintArgs {
+    /// Saved document to check.
+    input: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct FixArgs {
+    /// Saved document to put right.
+    input: PathBuf,
+    /// Where to write the repaired document.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+    /// Write the repaired document back over the input.
+    #[arg(long)]
+    in_place: bool,
 }
 
 #[derive(Debug, Args)]
@@ -100,7 +132,76 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Render(args) => render(args),
         Command::Inspect(args) => inspect(args),
+        Command::Lint(args) => lint(args),
+        Command::Fix(args) => fix(args),
     }
+}
+
+/// Reads a saved document without refusing a broken one.
+///
+/// `Document::from_json` refuses a score it cannot trust, which is right for a
+/// program about to engrave it and wrong for the two commands whose whole
+/// purpose is to look at what is wrong. The version is still checked, since
+/// nothing here can say anything useful about a file it cannot parse.
+fn read_document(path: &Path) -> Result<Document> {
+    let json = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    match Document::from_json(&json) {
+        Ok(document) => Ok(document),
+        // Every other refusal is about the score, which is what is being
+        // examined, so the document itself is read again and handed over.
+        Err(DocumentError::Invalid(_)) => Ok(serde_json::from_str(&json)?),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn lint(args: LintArgs) -> Result<()> {
+    let document = read_document(&args.input)?;
+    let problems = otofu_document::lint(&document.score);
+    if problems.is_empty() {
+        println!("{}: nothing wrong", args.input.display());
+        return Ok(());
+    }
+    for problem in &problems {
+        println!("{problem}");
+    }
+    bail!(
+        "{}: {} problem(s); `otofu fix` puts right what it can",
+        args.input.display(),
+        problems.len()
+    )
+}
+
+fn fix(args: FixArgs) -> Result<()> {
+    let output = match (&args.output, args.in_place) {
+        (Some(_), true) => bail!("pass either --output or --in-place, not both"),
+        (Some(output), false) => output.clone(),
+        // First aid should not be able to destroy the only copy by accident.
+        (None, false) => bail!(
+            "pass --output to say where the repaired document goes, or --in-place to overwrite {}",
+            args.input.display()
+        ),
+        (None, true) => args.input.clone(),
+    };
+
+    let mut document = read_document(&args.input)?;
+    let done = otofu_document::repair(&mut document.score);
+    if done.is_empty() {
+        println!("{}: nothing to put right", args.input.display());
+        return Ok(());
+    }
+    for repair in &done {
+        println!("{repair}");
+    }
+    std::fs::write(&output, document.to_json())
+        .with_context(|| format!("failed to write {}", output.display()))?;
+    println!(
+        "{}: {} repair(s) written to {}",
+        args.input.display(),
+        done.len(),
+        output.display()
+    );
+    Ok(())
 }
 
 fn render(args: RenderArgs) -> Result<()> {

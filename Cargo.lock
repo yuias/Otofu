@@ -291,12 +291,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "otofu-document",
  "otofu-drawlist",
  "otofu-engrave",
  "otofu-font",
  "otofu-musicxml",
  "otofu-render-pdf",
  "otofu-render-svg",
+ "serde_json",
 ]
 
 [[package]]
