@@ -224,6 +224,34 @@ impl BeamLine {
 /// conventions the settings work will make selectable.
 const SLOPE_RISE: f32 = 0.5;
 
+/// One step of the grid a beam end lands on: half a staff space.
+///
+/// A beam sits on a line, hangs under one, or fills a space; what it never
+/// does is stop a quarter of the way through one. Every one of the 188 beam
+/// ends measured on the reference sat on this grid, and the beam is half a
+/// space thick, so both of its edges do.
+const GRID: f32 = 0.5;
+
+/// Moves `y` on to the grid `origin` sits on, away from the notes.
+///
+/// Away rather than to the nearest, because the line has already been slid
+/// until the tightest stem is exactly as long as it was asked to be, and
+/// rounding towards the notes would take that stem under it. So a group pays
+/// at most half a space of extra stem for landing where it should.
+fn on_grid(y: f32, origin: f32, stem_up: bool) -> f32 {
+    let steps = (y - origin) / GRID;
+    let nearest = steps.round();
+    // Already there, give or take what the arithmetic left behind.
+    let stepped = if (steps - nearest).abs() < 1e-4 {
+        nearest
+    } else if stem_up {
+        steps.floor()
+    } else {
+        steps.ceil()
+    };
+    origin + stepped * GRID
+}
+
 /// Whether a group turns around inside itself, which is drawn flat.
 ///
 /// A note higher than both outer notes, or lower than both, is a shape no
@@ -296,6 +324,10 @@ pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> Be
         })
         .unwrap_or(0.0);
     line.y0 += shift;
+    // Noteheads sit on the staff's own grid, so one of them is the grid: a
+    // group reaching across two staves takes the first note's, since a beam is
+    // one straight edge and cannot answer to both.
+    line.y0 = on_grid(line.y0, first.reference_y, stem_up);
     line
 }
 
@@ -459,7 +491,9 @@ mod tests {
         let deep = [stem(0.0, 0.0, 2), stem(4.0, 0.0, 2)];
         let one = place(&flat, true, 3.5, 0.75);
         let two = place(&deep, true, 3.5, 0.75);
-        assert_eq!(one.y0 - two.y0, 0.75);
+        // A whole space rather than the beam step itself: the second beam asks
+        // for three quarters more, and the group then lands on the staff grid.
+        assert_eq!(one.y0 - two.y0, 1.0);
     }
 
     #[test]
@@ -470,7 +504,7 @@ mod tests {
         let shallow = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 1), stem(4.0, 0.0, 1)];
         assert_eq!(
             place(&shallow, true, 3.5, 0.75).y0 - place(&mixed, true, 3.5, 0.75).y0,
-            0.75
+            1.0
         );
     }
 
@@ -490,6 +524,21 @@ mod tests {
         assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, 3.0, 1)]), 0.5);
         // Level notes leave the beam level.
         assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)]), 0.0);
+    }
+
+    #[test]
+    fn a_beam_lands_on_the_staffs_own_grid() {
+        // A stem length that is not a whole number of half spaces, so the beam
+        // would otherwise stop a quarter of the way through a space.
+        let level = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
+        // Nearer the grid line it came from than the one it goes to, so
+        // rounding to whichever is closest would shorten the stem.
+        let line = place(&level, true, 3.6, 0.75);
+        assert_eq!(line.y0, -4.0, "an up-stem group moves away from the notes");
+        let line = place(&level, false, 3.6, 0.75);
+        assert_eq!(line.y0, 4.0, "and a down-stem group the other way");
+        // A length already on the grid is left alone.
+        assert_eq!(place(&level, true, 3.5, 0.75).y0, -3.5);
     }
 
     #[test]

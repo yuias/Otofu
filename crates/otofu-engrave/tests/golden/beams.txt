@@ -19,22 +19,22 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Stem x1=47.828 y1=14.261 x2=47.828 y2=10.929 w=0.120
         glyph Notehead noteheadBlack x=59.412 y=9.929 scale=1.000
         line LedgerLine x1=59.012 y1=10.429 x2=60.992 y2=10.429 w=0.160
-        line Stem x1=59.472 y1=10.097 x2=59.472 y2=15.279 w=0.120
+        line Stem x1=59.472 y1=10.097 x2=59.472 y2=15.429 w=0.120
         glyph Notehead noteheadBlack x=65.764 y=10.429 scale=1.000
         line LedgerLine x1=65.364 y1=10.429 x2=67.344 y2=10.429 w=0.160
-        line Stem x1=65.824 y1=10.597 x2=65.824 y2=15.379 w=0.120
+        line Stem x1=65.824 y1=10.597 x2=65.824 y2=15.529 w=0.120
         glyph Notehead noteheadBlack x=72.116 y=10.929 scale=1.000
-        line Stem x1=72.176 y1=11.097 x2=72.176 y2=15.479 w=0.120
+        line Stem x1=72.176 y1=11.097 x2=72.176 y2=15.629 w=0.120
         glyph Notehead noteheadBlack x=84.820 y=11.429 scale=1.000
-        line Stem x1=84.880 y1=11.597 x2=84.880 y2=15.679 w=0.120
+        line Stem x1=84.880 y1=11.597 x2=84.880 y2=15.829 w=0.120
         glyph Notehead noteheadBlack x=91.172 y=11.929 scale=1.000
-        line Stem x1=91.232 y1=12.097 x2=91.232 y2=15.779 w=0.120
+        line Stem x1=91.232 y1=12.097 x2=91.232 y2=15.929 w=0.120
         glyph Notehead noteheadBlack x=103.877 y=12.429 scale=1.000
         line Stem x1=103.937 y1=12.597 x2=103.937 y2=15.929 w=0.120
         glyph Flag flag16thDown x=103.877 y=16.057 scale=1.000
         path Beam fill M22.359,11.430 L47.888,10.927 L47.888,11.427 L22.359,11.930 Z
-        path Beam fill M59.412,15.278 L91.292,15.780 L91.292,15.280 L59.412,14.778 Z
-        path Beam fill M59.412,14.528 L65.884,14.630 L65.884,14.130 L59.412,14.028 Z
-        path Beam fill M83.940,14.914 L84.940,14.930 L84.940,14.430 L83.940,14.414 Z
+        path Beam fill M59.412,15.428 L91.292,15.930 L91.292,15.430 L59.412,14.928 Z
+        path Beam fill M59.412,14.678 L65.884,14.780 L65.884,14.280 L59.412,14.178 Z
+        path Beam fill M83.940,15.064 L84.940,15.080 L84.940,14.580 L83.940,14.564 Z
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
