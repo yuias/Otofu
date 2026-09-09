@@ -177,7 +177,10 @@ fn drop_loose_curves(score: &mut Score, done: &mut Vec<Repair>) {
 /// Writes a fresh id over whatever sits at this place.
 fn set_id(score: &mut Score, at: Located, id: Id) {
     match at {
+        Located::Info => score.info.id = id,
         Located::Part { part } => score.parts[part].id = id,
+        Located::Staff { part, staff } => score.parts[part].staves[staff].id = id,
+        Located::Group { group } => score.groups[group].id = id,
         Located::Spanner { part, spanner } => score.parts[part].spanners[spanner].id = id,
         Located::Measure {
             part,

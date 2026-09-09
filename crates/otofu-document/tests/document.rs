@@ -4,7 +4,7 @@ use otofu_document::{
     Document, DocumentError, Done, Problem, Trouble, VERSION, lint, pointer, repair,
 };
 use otofu_engrave::EngraveOptions;
-use otofu_model::{Event, Located, Score, SpannerKind};
+use otofu_model::{Event, Located, PartGroup, Score, SpannerKind};
 
 /// A real score, read from the importer's own fixture rather than built by
 /// hand, so that what is saved is the shape the rest of the program produces.
@@ -257,6 +257,50 @@ fn what_a_repair_did_says_where_it_did_it() {
             "a repair that does not say where: {report}"
         );
     }
+}
+
+#[test]
+fn a_file_written_before_a_staff_a_group_and_the_title_were_named_is_repairable() {
+    // Exactly what an older document looks like now: the three ids the
+    // engraver needs to name a staff line, a brace and the title block were
+    // added after it was written, so it carries none of them. An id is
+    // content, so the file is refused — and `fix` is the way out, which is the
+    // path this change leaves behind rather than a silent reading.
+    let mut score = imported();
+    score.groups.push(PartGroup {
+        first: 0,
+        end: 1,
+        ..PartGroup::default()
+    });
+    score.assign_ids();
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    for place in ["/score/info", "/score/parts/0/staves/0", "/score/groups/0"] {
+        let held = value.pointer_mut(place).expect(place);
+        let object = held.as_object_mut().expect("an object");
+        assert!(object.remove("id").is_some(), "{place} should carry an id");
+    }
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let Err(DocumentError::Invalid(problems)) = Document::from_json(&json) else {
+        panic!("a document with three unnamed things should be refused")
+    };
+    let where_ = |problems: &[Problem]| -> Vec<String> {
+        problems
+            .iter()
+            .map(|problem| pointer(&problem.at))
+            .collect()
+    };
+    assert_eq!(
+        where_(&problems),
+        ["/score/info", "/score/parts/0/staves/0", "/score/groups/0"],
+        "each should be named, and none of them twice"
+    );
+
+    let mut document: Document = serde_json::from_str(&json).expect("readable as JSON");
+    assert_eq!(repair(&mut document.score).len(), 3);
+    assert!(lint(&document.score).is_empty());
 }
 
 /// The document with one field taken out of the first note, as a file written

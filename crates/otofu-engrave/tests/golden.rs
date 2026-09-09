@@ -73,7 +73,7 @@ fn note(step: Step, octave: i8, value: NoteValue) -> Event {
 fn part(measures: Vec<Measure>) -> Part {
     Part {
         source_id: "P1".into(),
-        staves: vec![Staff { measures }],
+        staves: vec![Staff::new(measures)],
         ..Part::default()
     }
 }
@@ -171,6 +171,7 @@ fn mixed_score() -> Score {
             arranger: Some("An Arranger".into()),
             lyricist: Some("A Lyricist".into()),
             copyright: Some("© nobody".into()),
+            ..ScoreInfo::default()
         },
         parts: vec![part(vec![first, second])],
         ..Score::default()
@@ -241,12 +242,8 @@ fn grand_staff_score() -> Score {
             name: Some("Piano".into()),
             abbreviation: None,
             staves: vec![
-                Staff {
-                    measures: vec![upper_first, upper_second],
-                },
-                Staff {
-                    measures: vec![lower_first, lower_second],
-                },
+                Staff::new(vec![upper_first, upper_second]),
+                Staff::new(vec![lower_first, lower_second]),
             ],
             ..Part::default()
         }],
@@ -469,14 +466,7 @@ fn direction_score() -> Score {
             source_id: "P1".into(),
             name: None,
             abbreviation: None,
-            staves: vec![
-                Staff {
-                    measures: vec![measure],
-                },
-                Staff {
-                    measures: vec![lower],
-                },
-            ],
+            staves: vec![Staff::new(vec![measure]), Staff::new(vec![lower])],
             ..Part::default()
         }],
         ..Score::default()
@@ -902,9 +892,7 @@ fn grouped_score() -> Score {
             source_id: id.into(),
             name: Some(name.into()),
             abbreviation: Some(abbreviation.into()),
-            staves: vec![Staff {
-                measures: vec![measure],
-            }],
+            staves: vec![Staff::new(vec![measure])],
             ..Part::default()
         }
     };
@@ -931,6 +919,7 @@ fn grouped_score() -> Score {
                 name: Some("Woodwinds".into()),
                 abbreviation: Some("Ww.".into()),
                 barline: true,
+                ..PartGroup::default()
             },
             PartGroup {
                 first: 2,
@@ -2066,12 +2055,12 @@ fn an_extracted_part_gathers_the_bars_it_rests_through() {
         parts: vec![
             Part {
                 name: Some("Flute".into()),
-                staves: vec![Staff { measures: flute }],
+                staves: vec![Staff::new(flute)],
                 ..Part::default()
             },
             Part {
                 name: Some("Violoncello".into()),
-                staves: vec![Staff { measures: cello }],
+                staves: vec![Staff::new(cello)],
                 ..Part::default()
             },
         ],
@@ -2120,14 +2109,7 @@ fn cross_staff_tie_score() -> Score {
     let mut score = Score {
         parts: vec![Part {
             source_id: "P1".into(),
-            staves: vec![
-                Staff {
-                    measures: vec![upper],
-                },
-                Staff {
-                    measures: vec![lower],
-                },
-            ],
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
             ..Part::default()
         }],
         ..Score::default()
@@ -2332,9 +2314,7 @@ fn a_staff_resting_through_a_pickup_does_not_widen_it() {
                 )));
             }
             second.voices.push(voice);
-            Staff {
-                measures: vec![first, second],
-            }
+            Staff::new(vec![first, second])
         };
         let upper = staff_of(Event::Chord(Chord::single(
             Pitch::new(Step::C, 0, 5),
@@ -2394,9 +2374,7 @@ fn an_empty_measure_asks_for_less_room_than_a_silent_one() {
         second.voices.push(voice);
         Score {
             parts: vec![Part {
-                staves: vec![Staff {
-                    measures: vec![first, second],
-                }],
+                staves: vec![Staff::new(vec![first, second])],
                 ..Part::default()
             }],
             ..Score::default()

@@ -161,6 +161,7 @@ fn read_info(root: &Element) -> ScoreInfo {
             .map(str::to_owned)
     };
     let mut info = ScoreInfo {
+        id: Id::UNASSIGNED,
         title: title.map(str::to_owned),
         subtitle: subtitle.map(str::to_owned),
         composer: creator("composer"),
@@ -582,7 +583,7 @@ impl<'a> PartReader<'a> {
                 .iter()
                 .map(|&number| Measure::new(number))
                 .collect();
-            self.staves.push(Staff { measures });
+            self.staves.push(Staff::new(measures));
         }
     }
 }

@@ -43,13 +43,23 @@ pub struct EventAt {
 /// than something to work around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Located {
+    /// The title block, which is a field of the score rather than a thing
+    /// standing in it, and still answers to an id because it is drawn.
+    Info,
     Part {
         part: usize,
+    },
+    Staff {
+        part: usize,
+        staff: usize,
     },
     Measure {
         part: usize,
         staff: usize,
         measure: usize,
+    },
+    Group {
+        group: usize,
     },
     Chord(EventAt),
     Rest(EventAt),
@@ -79,6 +89,9 @@ impl Score {
         if !id.is_assigned() {
             return None;
         }
+        if self.info.id == id {
+            return Some(Located::Info);
+        }
         for (part_index, part) in self.parts.iter().enumerate() {
             if part.id == id {
                 return Some(Located::Part { part: part_index });
@@ -90,6 +103,12 @@ impl Score {
                 });
             }
             for (staff_index, staff) in part.staves.iter().enumerate() {
+                if staff.id == id {
+                    return Some(Located::Staff {
+                        part: part_index,
+                        staff: staff_index,
+                    });
+                }
                 for (measure_index, measure) in staff.measures.iter().enumerate() {
                     if measure.id == id {
                         return Some(Located::Measure {
@@ -114,6 +133,9 @@ impl Score {
                     }
                 }
             }
+        }
+        if let Some(group) = self.groups.iter().position(|group| group.id == id) {
+            return Some(Located::Group { group });
         }
         None
     }
@@ -501,9 +523,15 @@ impl Score {
                     abbreviation: mem::replace(&mut target.abbreviation, abbreviation),
                 })
             }
-            Command::SetInfo { info } => Ok(Command::SetInfo {
-                info: mem::replace(&mut self.info, info),
-            }),
+            Command::SetInfo { mut info } => {
+                // The title block is the same thing before and after its words
+                // change, so its id stays with the score rather than being
+                // whatever the caller happened to build the replacement with.
+                info.id = self.info.id;
+                Ok(Command::SetInfo {
+                    info: mem::replace(&mut self.info, info),
+                })
+            }
         }
     }
 
@@ -881,8 +909,9 @@ mod tests {
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
-        Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, Placement, Rest, ScoreInfo,
-        Spanner, SpannerKind, Staff, StemDirection, Syllabic, TimeSignature, Transpose, Voice,
+        Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, PartGroup, Placement, Rest,
+        ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic, TimeSignature, Transpose,
+        Voice,
     };
 
     /// One voice holding one event.
@@ -973,12 +1002,8 @@ mod tests {
                     octave_change: 0,
                 }),
                 staves: vec![
-                    Staff {
-                        measures: vec![first, measure_of(2, half(Step::D))],
-                    },
-                    Staff {
-                        measures: vec![measure_of(1, rest()), measure_of(2, rest())],
-                    },
+                    Staff::new(vec![first, measure_of(2, half(Step::D))]),
+                    Staff::new(vec![measure_of(1, rest()), measure_of(2, rest())]),
                 ],
                 ..Part::default()
             }],
@@ -1471,18 +1496,16 @@ mod tests {
         let mut score = score();
         let here = named(&score).chord;
         score.parts.push(Part {
-            staves: vec![Staff {
-                measures: vec![{
-                    let mut measure = Measure::new(1);
-                    let mut voice = Voice::new(1);
-                    voice.events.push(Event::Chord(Chord::single(
-                        Pitch::new(Step::D, 0, 4),
-                        Duration::new(NoteValue::Half),
-                    )));
-                    measure.voices.push(voice);
-                    measure
-                }],
-            }],
+            staves: vec![Staff::new(vec![{
+                let mut measure = Measure::new(1);
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::D, 0, 4),
+                    Duration::new(NoteValue::Half),
+                )));
+                measure.voices.push(voice);
+                measure
+            }])],
             ..Part::default()
         });
         score.assign_ids();
@@ -1555,6 +1578,54 @@ mod tests {
             score.locate(chord_of(&score).id),
             Some(Located::Chord(_))
         ));
+    }
+
+    #[test]
+    fn the_things_drawn_against_no_event_are_found_too() {
+        // A staff line, a brace and the title are drawn like anything else, so
+        // a click on one has to land somewhere. Each is a place `locate` can
+        // reach rather than a gap in what an id can name.
+        let mut score = score();
+        score.groups.push(PartGroup {
+            first: 0,
+            end: 1,
+            ..PartGroup::default()
+        });
+        score.assign_ids();
+
+        assert_eq!(score.locate(score.info.id), Some(Located::Info));
+        assert_eq!(
+            score.locate(score.parts[0].staves[1].id),
+            Some(Located::Staff { part: 0, staff: 1 })
+        );
+        assert_eq!(
+            score.locate(score.groups[0].id),
+            Some(Located::Group { group: 0 })
+        );
+    }
+
+    #[test]
+    fn retitling_leaves_the_title_block_the_same_thing() {
+        // The words change; what a selection or an undo record is holding does
+        // not. A caller builds the replacement without a score to hand, so the
+        // id it carries is whatever `ScoreInfo::default` gave it.
+        let mut score = score();
+        score.assign_ids();
+        let was = score.info.id;
+
+        let undo = score
+            .apply(Command::SetInfo {
+                info: ScoreInfo {
+                    title: Some("A Study".to_owned()),
+                    ..ScoreInfo::default()
+                },
+            })
+            .expect("the title should be settable");
+        assert_eq!(score.info.id, was);
+        assert_eq!(score.info.title.as_deref(), Some("A Study"));
+
+        score.apply(undo).expect("the undo should apply");
+        assert_eq!(score.info.id, was);
     }
 
     #[test]

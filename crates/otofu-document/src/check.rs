@@ -168,7 +168,10 @@ pub fn pointer(at: &Located) -> String {
         )
     };
     match at {
+        Located::Info => "/score/info".to_string(),
         Located::Part { part } => format!("/score/parts/{part}"),
+        Located::Staff { part, staff } => format!("/score/parts/{part}/staves/{staff}"),
+        Located::Group { group } => format!("/score/groups/{group}"),
         Located::Spanner { part, spanner } => format!("/score/parts/{part}/spanners/{spanner}"),
         Located::Measure {
             part,
@@ -194,12 +197,14 @@ pub fn pointer(at: &Located) -> String {
 /// because it stops at the first.
 fn places(score: &Score) -> Vec<(Id, Located, bool)> {
     let mut places = Vec::new();
+    places.push((score.info.id, Located::Info, false));
     for (part, held) in score.parts.iter().enumerate() {
         places.push((held.id, Located::Part { part }, false));
         for (spanner, held) in held.spanners.iter().enumerate() {
             places.push((held.id, Located::Spanner { part, spanner }, false));
         }
         for (staff, held) in held.staves.iter().enumerate() {
+            places.push((held.id, Located::Staff { part, staff }, false));
             for (measure, held) in held.measures.iter().enumerate() {
                 places.push((
                     held.id,
@@ -250,5 +255,12 @@ fn places(score: &Score) -> Vec<(Id, Located, bool)> {
             }
         }
     }
+    places.extend(
+        score
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(group, held)| (held.id, Located::Group { group }, false)),
+    );
     places
 }

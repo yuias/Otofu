@@ -825,10 +825,25 @@ impl Measure {
 }
 
 /// A staff belonging to a part, holding that part's measures.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Staff {
+    /// A staff line, a clef and a key signature are drawn against the staff
+    /// rather than against anything in it, so a click on one has nothing else
+    /// to name.
+    #[serde(default)]
+    pub id: Id,
     #[serde(default)]
     pub measures: Vec<Measure>,
+}
+
+impl Staff {
+    /// A staff holding these measures, with no id until a score adopts it.
+    pub fn new(measures: Vec<Measure>) -> Self {
+        Self {
+            id: Id::UNASSIGNED,
+            measures,
+        }
+    }
 }
 
 /// Ornamental notes crushed in before the chord they belong to.
@@ -1034,8 +1049,12 @@ pub enum GroupSymbol {
 /// parts rather than inside them because a group is a fact about the score's
 /// presentation, and the same parts may be grouped differently in a full score
 /// and in a reduction.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Default, Serialize, Deserialize)]
 pub struct PartGroup {
+    /// A brace, a bracket and a group name are the group's own marks, and a
+    /// group is named by nothing else in the score.
+    #[serde(default)]
+    pub id: Id,
     /// Index of the first part, and one past the last.
     pub first: usize,
     pub end: usize,
@@ -1065,8 +1084,13 @@ impl PartGroup {
 }
 
 /// Titling shown above the first system.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScoreInfo {
+    /// The title block is drawn as marks like anything else and a user will
+    /// click it, so it answers to an id even though it is a field of the score
+    /// rather than a thing standing in one.
+    #[serde(default)]
+    pub id: Id,
     #[serde(default)]
     pub title: Option<String>,
     /// A second line under the title: a movement, or what the piece is a
@@ -1129,6 +1153,22 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.multiple_rest == b.multiple_rest
     && a.repeat_times == b.repeat_times);
 
+eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
+
+eq_ignoring_id!(PartGroup, |a, b| a.first == b.first
+    && a.end == b.end
+    && a.symbol == b.symbol
+    && a.name == b.name
+    && a.abbreviation == b.abbreviation
+    && a.barline == b.barline);
+
+eq_ignoring_id!(ScoreInfo, |a, b| a.title == b.title
+    && a.subtitle == b.subtitle
+    && a.composer == b.composer
+    && a.arranger == b.arranger
+    && a.lyricist == b.lyricist
+    && a.copyright == b.copyright);
+
 eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.name == b.name
     && a.abbreviation == b.abbreviation
@@ -1162,9 +1202,7 @@ mod identity_tests {
         measure.voices.push(voice);
         Score {
             parts: vec![Part {
-                staves: vec![Staff {
-                    measures: vec![measure],
-                }],
+                staves: vec![Staff::new(vec![measure])],
                 ..Part::default()
             }],
             ..Score::default()
@@ -1172,10 +1210,11 @@ mod identity_tests {
     }
 
     fn ids(score: &Score) -> Vec<Id> {
-        let mut seen = Vec::new();
+        let mut seen = vec![score.info.id];
         for part in &score.parts {
             seen.push(part.id);
             for staff in &part.staves {
+                seen.push(staff.id);
                 for measure in &staff.measures {
                     seen.push(measure.id);
                     for voice in &measure.voices {
@@ -1192,6 +1231,7 @@ mod identity_tests {
                 }
             }
         }
+        seen.extend(score.groups.iter().map(|group| group.id));
         seen
     }
 
@@ -1408,6 +1448,9 @@ impl Score {
             next += 1;
             Id(next)
         };
+        if !self.info.id.is_assigned() {
+            self.info.id = mint();
+        }
         for part in &mut self.parts {
             if !part.id.is_assigned() {
                 part.id = mint();
@@ -1418,6 +1461,9 @@ impl Score {
                 }
             }
             for staff in &mut part.staves {
+                if !staff.id.is_assigned() {
+                    staff.id = mint();
+                }
                 for measure in &mut staff.measures {
                     if !measure.id.is_assigned() {
                         measure.id = mint();
@@ -1453,6 +1499,11 @@ impl Score {
                 }
             }
         }
+        for group in &mut self.groups {
+            if !group.id.is_assigned() {
+                group.id = mint();
+            }
+        }
         self.next_id = next;
     }
 
@@ -1461,20 +1512,22 @@ impl Score {
     /// Includes what is still unassigned, so that a caller checking a score it
     /// did not build itself can see that too.
     pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
-        self.parts.iter().flat_map(|part| {
-            std::iter::once(part.id)
-                .chain(part.spanners.iter().map(|spanner| spanner.id))
-                .chain(part.staves.iter().flat_map(|staff| {
-                    staff.measures.iter().flat_map(|measure| {
-                        std::iter::once(measure.id).chain(
-                            measure
-                                .voices
-                                .iter()
-                                .flat_map(|voice| voice.events.iter().flat_map(Event::ids)),
-                        )
-                    })
-                }))
-        })
+        std::iter::once(self.info.id)
+            .chain(self.parts.iter().flat_map(|part| {
+                std::iter::once(part.id)
+                    .chain(part.spanners.iter().map(|spanner| spanner.id))
+                    .chain(part.staves.iter().flat_map(|staff| {
+                        std::iter::once(staff.id).chain(staff.measures.iter().flat_map(|measure| {
+                            std::iter::once(measure.id).chain(
+                                measure
+                                    .voices
+                                    .iter()
+                                    .flat_map(|voice| voice.events.iter().flat_map(Event::ids)),
+                            )
+                        }))
+                    }))
+            }))
+            .chain(self.groups.iter().map(|group| group.id))
     }
 
     /// The largest id anything in the score answers to.

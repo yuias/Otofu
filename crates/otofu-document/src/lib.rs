@@ -8,7 +8,11 @@
 //! ```
 //! use otofu_document::Document;
 //! # fn main() -> Result<(), otofu_document::DocumentError> {
-//! let document = Document::new(otofu_model::Score::new(), Default::default());
+//! // A score built by hand carries no ids until it is adopted, and a
+//! // document without them is one this crate refuses to read back.
+//! let mut score = otofu_model::Score::new();
+//! score.assign_ids();
+//! let document = Document::new(score, Default::default());
 //! let saved = document.to_json();
 //! let read = Document::from_json(&saved)?;
 //! assert_eq!(read.score, document.score);
