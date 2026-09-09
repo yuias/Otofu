@@ -37,6 +37,9 @@ const REACH: f32 = 2.0;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
     /// Index of the part, and of the staff within it.
+    ///
+    /// Both index the score, not the page: engraving a few parts of a large
+    /// score still names each staff by where it sits in the score itself.
     pub part: usize,
     pub staff: usize,
     /// Index of the measure within that staff.
@@ -103,27 +106,50 @@ fn position(staff: &StaffLayout, y: f32) -> i32 {
 
 /// The moments either side of an `x` within a measure.
 fn moment(measure: &MeasureLayout, x: f32) -> (Beats, Beats, f32) {
-    let Some(first) = measure.columns.first() else {
-        // Nothing sounds here, so the whole measure is one gap.
-        return (Beats::default(), measure.length, 0.0);
+    // A column at the measure's end is where the bar stops rather than a
+    // moment within it: an empty bar is given one so that it has a width, and
+    // a multi-measure rest so that it stretches. Columns are in onset order,
+    // so the moments are what comes before it.
+    let end = measure
+        .columns
+        .iter()
+        .position(|column| column.onset >= measure.length);
+    let moments = match end {
+        Some(at) => &measure.columns[..at],
+        None => &measure.columns[..],
+    };
+    // Where the last gap of the bar runs out. The end column stands where a
+    // note would if one were written there; failing that it is the barline,
+    // which is the padding further out than any note reaches.
+    let edge = end.map_or(measure.right, |at| measure.columns[at].x);
+
+    let Some(first) = moments.first() else {
+        // Nothing sounds here, so the whole bar is one gap. Reading a point in
+        // it proportionally is honest for once: there is no ink to have pushed
+        // anything anywhere, so the spacing across an empty bar is even.
+        return (
+            Beats::default(),
+            measure.length,
+            across(edge, measure.right, x),
+        );
     };
     if x <= first.x {
         return (first.onset, first.onset, 0.0);
     }
-    for pair in measure.columns.windows(2) {
+    for pair in moments.windows(2) {
         let (left, right) = (pair[0], pair[1]);
         if x < right.x {
             return (left.onset, right.onset, across(left.x, right.x, x));
         }
     }
-    // At or past the last moment, the rest of the measure is one gap and the
-    // barline is where it ends. A point exactly on that moment opens the gap
-    // with nothing across it, as every other moment does.
-    let last = *measure.columns.last().expect("there is a first");
+    // At or past the last moment, the rest of the measure is one gap. A point
+    // exactly on that moment opens the gap with nothing across it, as every
+    // other moment does.
+    let last = *moments.last().expect("there is a first");
     (
         last.onset,
         measure.length.max(last.onset),
-        across(last.x, measure.right, x),
+        across(last.x, edge, x),
     )
 }
 

@@ -149,6 +149,9 @@ impl Session {
 
     /// The pitch a spot spells, under the clef and the key in force there.
     ///
+    /// The written pitch, which is what was clicked on and what the model
+    /// stores. A transposing part sounds something else.
+    ///
     /// Both are facts about the score rather than about the page: a clef set
     /// three measures earlier is still the clef, and a note written on the F
     /// line in G major sounds F sharp with nothing printed beside it. Answers

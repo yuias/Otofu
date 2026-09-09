@@ -6,7 +6,7 @@ use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Clef, Command, Event, Id, Key, Pitch, Score, Step};
+use otofu_model::{Accidental, Beats, Clef, Command, Event, Id, Key, Pitch, Score, Step};
 use otofu_session::Session;
 
 fn font() -> Option<SmuflFont> {
@@ -332,4 +332,33 @@ fn a_spot_spells_its_pitch_under_the_key_in_force() {
     // The middle line is B4, which one sharp leaves alone.
     let middle = spot_of(&session, x, staff.top + 2.0);
     assert_eq!(session.pitch_at(middle), Some(Pitch::new(Step::B, 0, 4)));
+}
+
+#[test]
+fn a_point_in_an_empty_measure_falls_in_one_gap_the_measure_long() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    // Nothing at all in the measure, which is where a new score starts and so
+    // the first thing a front end asks about.
+    score.parts[0].staves[0].measures[0].voices.clear();
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let measure = &staff.measures[0];
+    // The bar is given a column so that it has a width, but nothing sounds at
+    // it and it is not a moment a note can be put on.
+    assert_eq!(
+        measure.columns.iter().map(|column| column.onset).max(),
+        Some(measure.length)
+    );
+
+    let start = measure.columns[0].x;
+    let spot = spot_of(&session, 0.5 * (start + measure.right), staff.top + 2.0);
+    assert_eq!((spot.before, spot.after), (Beats::default(), measure.length));
+    // An empty bar has no ink to have pushed anything anywhere, so half way
+    // along it is half way through it.
+    assert!(
+        (spot.across - 0.5).abs() < 0.01,
+        "half way across read as {}",
+        spot.across
+    );
 }
