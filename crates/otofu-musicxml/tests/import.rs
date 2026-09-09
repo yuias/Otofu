@@ -1,12 +1,13 @@
 //! Import tests over hand-written MusicXML fixtures.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Pitch, Placement, Rest, Score, SlurEnd, StemDirection, Step,
-    TimeSignature, TimeSymbol, Transpose,
+    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Id, Key, Note, NotePlacement,
+    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score, SpannerKind, StemDirection,
+    Step, TimeSignature, TimeSymbol, Transpose,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -32,6 +33,58 @@ fn chord(event: &Event) -> &Chord {
         Event::Chord(chord) => chord,
         other => panic!("expected a chord, found {other:?}"),
     }
+}
+
+/// What a curve draws, the side it takes, and where each of its ends sits: the
+/// staff, and the position within that staff's voice.
+type Curve = (
+    SpannerKind,
+    Option<Placement>,
+    (usize, usize),
+    (usize, usize),
+);
+
+/// A part's curves, as the places their ends sit rather than the ids they name.
+///
+/// A place is the staff and the position within its voice, which is what a
+/// test can state; the ids themselves are whatever the score handed out.
+fn curves(part: &Part) -> Vec<Curve> {
+    let mut at: HashMap<Id, (usize, usize)> = HashMap::new();
+    for (staff_index, staff) in part.staves.iter().enumerate() {
+        for measure in &staff.measures {
+            for voice in &measure.voices {
+                for (index, event) in voice.events.iter().enumerate() {
+                    let Event::Chord(chord) = event else { continue };
+                    let place = (staff_index, index);
+                    at.insert(chord.id, place);
+                    for note in &chord.notes {
+                        at.insert(note.id, place);
+                    }
+                    for grace in &chord.graces {
+                        for note in &grace.notes {
+                            at.insert(note.id, place);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut found: Vec<_> = part
+        .spanners
+        .iter()
+        .map(|spanner| {
+            let place = |id| *at.get(&id).expect("a spanner end that is in the part");
+            (
+                spanner.kind,
+                spanner.placement,
+                place(spanner.from),
+                place(spanner.to),
+            )
+        })
+        .collect();
+    // Gathering order is not something a source states.
+    found.sort_by_key(|(kind, _, from, to)| (*from, *to, *kind));
+    found
 }
 
 fn rest(event: &Event) -> &Rest {
@@ -77,14 +130,14 @@ fn reads_a_single_staff_single_voice_measure() {
     assert_eq!(pitched(&first.notes[0]).step, Step::C);
     assert_eq!(pitched(&first.notes[0]).octave, 4);
 
-    let second = chord(&voice.events[1]);
-    assert!(second.notes[0].tie_start);
-    assert!(!second.notes[0].tie_stop);
-
     let third = chord(&voice.events[2]);
     assert_eq!(third.duration, Duration::new(NoteValue::Half));
     assert_eq!(third.stem, StemDirection::Up);
-    assert!(third.notes[0].tie_stop);
+
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![(SpannerKind::Tie, None, (0, 1), (0, 2))]
+    );
 }
 
 #[test]
@@ -198,42 +251,47 @@ fn splits_a_two_staff_part_into_voices() {
 }
 
 #[test]
-fn reads_slur_ends_with_their_numbers() {
+fn pairs_slurs_by_the_number_the_source_numbered_them_with() {
     let score = parse(include_str!("fixtures/slurs.musicxml"));
-    let voice = &score.parts[0].staves[0].measures[0].voices[0];
 
-    let first = &chord(&voice.events[0]).slurs;
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].number, 1);
-    assert_eq!(first[0].end, SlurEnd::Start);
-    assert_eq!(first[0].placement, Some(Placement::Above));
-
-    // A note where one slur ends and the next begins carries both.
-    let third = &chord(&voice.events[2]).slurs;
-    assert_eq!(third.len(), 2);
-    assert_eq!((third[0].number, third[0].end), (1, SlurEnd::Stop));
-    assert_eq!((third[1].number, third[1].end), (2, SlurEnd::Start));
-    assert_eq!(third[1].placement, None);
-
-    assert!(chord(&voice.events[1]).slurs.is_empty());
-    assert_eq!(chord(&voice.events[3]).slurs.len(), 1);
+    // Two curves, the second beginning on the chord the first ends on. The
+    // side is taken from the end that opens the curve, which is where a source
+    // states it.
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![
+            (SpannerKind::Slur, Some(Placement::Above), (0, 0), (0, 2)),
+            (SpannerKind::Slur, None, (0, 2), (0, 3)),
+        ]
+    );
 }
 
 #[test]
-fn ends_left_behind_by_a_dropped_note_are_removed() {
+fn an_end_whose_partner_never_arrives_makes_no_curve() {
     let score = parse(include_str!("fixtures/orphan_spanners.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];
-
-    // The grace note that opened the slur and tied over is not in the score, so
-    // neither end that pointed at it may survive.
     assert_eq!(voice.events.len(), 3);
-    let first = chord(&voice.events[0]);
-    assert!(first.slurs.is_empty());
-    assert!(!first.notes[0].tie_stop);
 
-    // The slur whose ends both survived is untouched.
-    assert_eq!(chord(&voice.events[1]).slurs.len(), 1);
-    assert_eq!(chord(&voice.events[2]).slurs.len(), 1);
+    // The first chord closes a slur that the grace note in front of it opened,
+    // and a tie that nothing opened at all. A grace's slur is not read, so
+    // neither has a partner and neither becomes a curve; the slur whose two
+    // ends both survived is the only one left.
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![(SpannerKind::Slur, None, (0, 1), (0, 2))]
+    );
+}
+
+#[test]
+fn a_tie_survives_leaving_one_staff_of_a_part_and_landing_on_another() {
+    let score = parse(include_str!("fixtures/cross_staff_tie.musicxml"));
+
+    // Ends used to be paired within one staff, so neither of these ever saw
+    // its partner and both were dropped: the tie did not survive reading.
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![(SpannerKind::Tie, None, (0, 0), (1, 1))]
+    );
 }
 
 #[test]
@@ -421,7 +479,7 @@ fn folds_grace_notes_into_the_note_they_ornament() {
     // The slur the source wrote from the grace to its principal is consumed:
     // the small slur is drawn either way, and a surviving end would have had
     // no event left to hang on.
-    assert!(first.slurs.is_empty());
+    assert!(curves(&score.parts[0]).is_empty());
 
     let second = chord(&voice.events[1]);
     let graces: Vec<(Step, Option<Accidental>, bool)> = second

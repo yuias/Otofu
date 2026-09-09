@@ -8,13 +8,13 @@
 //! drawn at whatever width the system ends up giving it.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
-    Grace, GroupSymbol, Hairpin, Key, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
-    PartGroup, Placement, Rest, Score, SlurEnd, StemDirection, Syllabic, TimeSignature, TimeSymbol,
-    Voice,
+    Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note, NoteValue, PartGroup,
+    Placement, Rest, Score, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -2130,6 +2130,7 @@ fn emit_system(
     // Directions wait until every staff is drawn: a dynamic under one staff of
     // a grand staff belongs in the gap above the next one, so where its row
     // goes depends on a staff that has not been engraved yet.
+    let ends = Ends::of(score);
     let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
     // Curves wait for the same reason and one of its own: a tie or a slur may
     // leave one staff of a part and land on another, so neither end can be
@@ -2180,6 +2181,7 @@ fn emit_system(
 
         let context = StaffContext {
             score,
+            ends: &ends,
             key: *key,
             attributes,
             staff_index,
@@ -3073,9 +3075,53 @@ fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32
     }));
 }
 
+/// Which curves begin and end at each thing a score names.
+///
+/// A spanner names its two ends, but a chord being drawn has to ask the
+/// opposite question: which curves touch me? Walking every spanner per note
+/// would be quadratic, so the question is turned round once per system.
+#[derive(Debug, Default)]
+struct Ends {
+    at: HashMap<Id, Vec<CurveEnd>>,
+}
+
+/// One curve touching one thing: which curve, what it draws, the side the
+/// source asked for, and whether this is the end it starts at.
+type CurveEnd = (Id, SpannerKind, Option<Placement>, bool);
+
+impl Ends {
+    fn of(score: &Score) -> Self {
+        let mut at: HashMap<Id, Vec<_>> = HashMap::new();
+        for part in &score.parts {
+            for spanner in &part.spanners {
+                let mark = |starts| (spanner.id, spanner.kind, spanner.placement, starts);
+                at.entry(spanner.from).or_default().push(mark(true));
+                at.entry(spanner.to).or_default().push(mark(false));
+            }
+        }
+        Self { at }
+    }
+
+    fn touching(
+        &self,
+        id: Id,
+        kind: SpannerKind,
+    ) -> impl Iterator<Item = (Id, Option<Placement>, bool)> {
+        self.at
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(move |(_, of, ..)| *of == kind)
+            .map(|(spanner, _, placement, starts)| (*spanner, *placement, *starts))
+    }
+}
+
 /// What every measure of one staff shares.
 struct StaffContext<'a> {
     score: &'a Score,
+    /// The curves touching this score's events, turned round once per system.
+    ends: &'a Ends,
     key: StaffKey,
     attributes: &'a [Vec<StaffAttributes>],
     staff_index: usize,
@@ -3288,7 +3334,7 @@ fn emit_measure(
                         },
                         &mut SpanCollector {
                             staff: context.staff_index,
-                            voice: voice.number,
+                            ends: context.ends,
                             spans,
                         },
                     ),
@@ -3297,7 +3343,7 @@ fn emit_measure(
                         collect_directions(
                             &mut SpanCollector {
                                 staff: context.staff_index,
-                                voice: voice.number,
+                                ends: context.ends,
                                 spans,
                             },
                             &rest.directions,
@@ -3587,17 +3633,16 @@ fn emit_chord(
             scale: 1.0,
         }));
         let note = &chord.notes[index];
-        if note.tie_start || note.tie_stop {
+        for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
             curves.spans.ties.push(TieAnchor {
+                spanner,
                 staff: curves.staff,
-                voice: curves.voice,
-                placement: note.placement,
                 left: head_x,
                 right: head_x + head_width,
                 y,
                 below: curve_below,
-                starts: note.tie_start,
-                stops: note.tie_stop,
+                starts,
+                stops: !starts,
             });
         }
         for ledger in staffpos::ledger_positions(position) {
@@ -3657,19 +3702,18 @@ fn emit_chord(
         !curve_below,
     );
 
-    for slur in &chord.slurs {
+    for (spanner, placement, starts) in curves.ends.touching(chord.id, SpannerKind::Slur) {
         curves.spans.slurs.push(SlurAnchor {
+            spanner,
             staff: curves.staff,
-            voice: curves.voice,
-            number: slur.number,
-            starts: slur.end == SlurEnd::Start,
+            starts,
+            placement,
             below: curve_below,
             x: x + head_width * 0.5,
             top: staff_top + staffpos::offset(highest) - 0.5,
             bottom: staff_top + staffpos::offset(lowest) + 0.5,
             stem_up,
             stem_tip,
-            placement: slur.placement,
         });
     }
 
@@ -3914,13 +3958,12 @@ fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
 /// measure are always walked in that same order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TieAnchor {
+    /// The tie this is an end of. Both ends name it, so joining them is a
+    /// lookup rather than a search for a note that looks like a partner.
+    spanner: Id,
     /// Which staff of the system the end sits on. A tie may leave one staff of
     /// a part and land on another, so the two ends need not agree.
     staff: usize,
-    voice: u8,
-    /// What the note is, which is what pairs the two ends of a tie. A drum ties
-    /// to the same drum on the same line, exactly as a pitch ties to itself.
-    placement: NotePlacement,
     /// Left and right edges of the notehead.
     left: f32,
     right: f32,
@@ -3980,11 +4023,13 @@ fn emit_articulations(
 /// one voice, so overlapping slurs stay apart.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SlurAnchor {
+    /// See [`TieAnchor::spanner`].
+    spanner: Id,
     /// See [`TieAnchor::staff`].
     staff: usize,
-    voice: u8,
-    number: u8,
     starts: bool,
+    /// The side the source asked for, where it asked for one.
+    placement: Option<Placement>,
     /// Centre of the chord's noteheads, which is where a slur attaches.
     x: f32,
     /// Outer edges of the chord's noteheads.
@@ -3999,7 +4044,6 @@ struct SlurAnchor {
     /// the stem side hangs from here instead of from the notehead, which is
     /// what keeps it from cutting across the stem.
     stem_tip: Option<Point>,
-    placement: Option<Placement>,
 }
 
 /// One syllable, placed but not yet drawn.
@@ -4050,7 +4094,7 @@ struct Spans {
 /// Gathers curve ends from the chords of one voice.
 struct SpanCollector<'a> {
     staff: usize,
-    voice: u8,
+    ends: &'a Ends,
     spans: &'a mut Spans,
 }
 
@@ -4071,19 +4115,15 @@ fn emit_ties(
         if !anchor.starts {
             continue;
         }
-        let matches = |other: &usize, candidate: &&TieAnchor| {
-            !used[*other]
+        // Both ends name the tie, so the partner is looked up rather than
+        // guessed at from a note that resembles this one. Order does not come
+        // into it: a curve running back up the page finds its end all the same.
+        let partner = anchors.iter().enumerate().find(|(other, candidate)| {
+            *other != index
+                && !used[*other]
                 && candidate.stops
-                && candidate.voice == anchor.voice
-                && candidate.placement == anchor.placement
-        };
-        let later = || anchors.iter().enumerate().skip(index + 1);
-        // A partner on the same staff wins over one on another, so that two
-        // ends left hanging by a system break on two staves are not joined
-        // into a curve that was never written.
-        let partner = later()
-            .find(|(other, candidate)| candidate.staff == anchor.staff && matches(other, candidate))
-            .or_else(|| later().find(|(other, candidate)| matches(other, candidate)));
+                && candidate.spanner == anchor.spanner
+        });
         let (from, to, below) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
@@ -4654,7 +4694,8 @@ fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
 /// Joins the collected slur ends into curves.
 ///
 /// A slur whose partner sits on another system is drawn as a stub reaching
-/// towards the system edge, exactly as a tie is.
+/// towards the system edge, exactly as a tie is. Under a `Spanner` both ends
+/// are always known, so that is the only thing a stub can mean.
 fn emit_slurs(
     curves: &mut [Vec<Mark>],
     metrics: &Metrics,
@@ -4668,17 +4709,13 @@ fn emit_slurs(
         if !anchor.starts {
             continue;
         }
-        let matches = |other: &usize, candidate: &&SlurAnchor| {
-            !used[*other]
+        // See `emit_ties`: the partner is the other end of the same slur.
+        let partner = anchors.iter().enumerate().find(|(other, candidate)| {
+            *other != index
+                && !used[*other]
                 && !candidate.starts
-                && candidate.voice == anchor.voice
-                && candidate.number == anchor.number
-        };
-        let later = || anchors.iter().enumerate().skip(index + 1);
-        // See `emit_ties`: a partner on the same staff wins.
-        let partner = later()
-            .find(|(other, candidate)| candidate.staff == anchor.staff && matches(other, candidate))
-            .or_else(|| later().find(|(other, candidate)| matches(other, candidate)));
+                && candidate.spanner == anchor.spanner
+        });
         let (below, from, to) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
@@ -4755,16 +4792,12 @@ fn emit_curves(
             .position(|key| key.part != part)
             .map_or(staves.len(), |offset| slot + offset);
 
-        // Sorted so that "the next stop after this start" means the next one
-        // across the part rather than the next one further down the page. One
-        // staff's ends are already in this order, so nothing moves within one,
-        // and the sort is stable, so ends sharing a column keep theirs.
-        let mut part_ties: Vec<TieAnchor> = ties[slot..end].concat();
-        part_ties.sort_by(|one, other| one.left.total_cmp(&other.left));
+        // Gathered in staff order, which is the order the curves are drawn in.
+        // Pairing does not depend on it: both ends name their curve.
+        let part_ties = ties[slot..end].concat();
         emit_ties(&mut curves, metrics, &part_ties, left, right);
 
-        let mut part_slurs: Vec<SlurAnchor> = slurs[slot..end].concat();
-        part_slurs.sort_by(|one, other| one.x.total_cmp(&other.x));
+        let part_slurs = slurs[slot..end].concat();
         emit_slurs(
             &mut curves,
             metrics,

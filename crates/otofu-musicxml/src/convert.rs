@@ -6,15 +6,22 @@ use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
     Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
-    Pitch, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff, StemDirection, Step, Syllabic,
+    Pitch, Placement, Rest, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
+use crate::spanner::{EndKey, Place, SpannerEnd};
 use crate::tree::Element;
 
 /// Builds a score from the root element of a MusicXML document.
-pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
+///
+/// The curve ends are handed back beside the score rather than written into
+/// it: a spanner names its ends by id, and nothing has one until the score
+/// adopts it. See [`crate::spanner`].
+pub(crate) fn score_from_root(
+    root: &Element,
+) -> Result<(Score, Vec<Vec<SpannerEnd>>), MusicXmlError> {
     match root.name.as_str() {
         "score-partwise" => {}
         "score-timewise" => return Err(MusicXmlError::TimewiseNotSupported),
@@ -22,6 +29,7 @@ pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
     }
 
     let mut parts = declared_parts(root);
+    let mut ends: Vec<Vec<SpannerEnd>> = vec![Vec::new(); parts.len()];
     for element in root.children("part") {
         let id = element.attribute("id").unwrap_or_default();
         let index = match parts.iter().position(|part| part.source_id == id) {
@@ -33,18 +41,20 @@ pub(crate) fn score_from_root(root: &Element) -> Result<Score, MusicXmlError> {
                     source_id: id.to_owned(),
                     ..Part::default()
                 });
+                ends.push(Vec::new());
                 parts.len() - 1
             }
         };
-        read_part(element, &mut parts[index])?;
+        ends[index].extend(read_part(element, &mut parts[index])?);
     }
 
-    Ok(Score {
+    let score = Score {
         info: read_info(root),
         groups: declared_groups(root),
         parts,
         ..Score::default()
-    })
+    };
+    Ok((score, ends))
 }
 
 /// The bracketed families named by `part-list`.
@@ -124,6 +134,7 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
             staves: Vec::new(),
+            spanners: Vec::new(),
             transpose: None,
         })
         .collect()
@@ -181,14 +192,14 @@ fn read_info(root: &Element) -> ScoreInfo {
     info
 }
 
-fn read_part(element: &Element, part: &mut Part) -> Result<(), MusicXmlError> {
+fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, MusicXmlError> {
     let mut reader = PartReader::new(&part.source_id);
     for measure in element.children("measure") {
         reader.read_measure(measure)?;
     }
     part.staves = reader.staves;
     part.transpose = reader.transpose;
-    Ok(())
+    Ok(reader.ends)
 }
 
 /// The per-part state that MusicXML carries implicitly from measure to measure.
@@ -205,6 +216,8 @@ struct PartReader<'a> {
     /// only appears part way through the part.
     numbers: Vec<u32>,
     counter: u32,
+    /// Curve ends met so far, waiting for the ids that will let them be paired.
+    ends: Vec<SpannerEnd>,
 }
 
 impl<'a> PartReader<'a> {
@@ -217,6 +230,7 @@ impl<'a> PartReader<'a> {
             staves: Vec::new(),
             numbers: Vec::new(),
             counter: 0,
+            ends: Vec::new(),
         }
     }
 
@@ -235,6 +249,9 @@ impl<'a> PartReader<'a> {
         // nothing to ornament: MusicXML can write graces after a note as well
         // as before it, and those are not read.
         let mut graces: BTreeMap<(usize, u8), Vec<Grace>> = BTreeMap::new();
+        // A curve ending on a grace note cannot say which event it sits in
+        // until the note that grace ornaments arrives, so it waits with it.
+        let mut grace_ends: BTreeMap<(usize, u8), Vec<SpannerEnd>> = BTreeMap::new();
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => self.read_attributes(child, &mut measures)?,
@@ -245,9 +262,14 @@ impl<'a> PartReader<'a> {
                         pending.entry(staff).or_default().extend(directions);
                     }
                 }
-                "note" => {
-                    self.read_note(child, &mut measures, &mut cursor, &mut pending, &mut graces)?
-                }
+                "note" => self.read_note(
+                    child,
+                    &mut measures,
+                    &mut cursor,
+                    &mut pending,
+                    &mut graces,
+                    &mut grace_ends,
+                )?,
                 "backup" | "forward" => {
                     if let Some(ticks) = self.read_ticks(child)? {
                         cursor.moved_by(if child.name == "backup" {
@@ -342,10 +364,14 @@ impl<'a> PartReader<'a> {
         cursor: &mut Cursor,
         pending: &mut BTreeMap<usize, Vec<Direction>>,
         graces: &mut BTreeMap<(usize, u8), Vec<Grace>>,
+        grace_ends: &mut BTreeMap<(usize, u8), Vec<SpannerEnd>>,
     ) -> Result<(), MusicXmlError> {
         let staff = staff_index(element.child_text("staff"));
         ensure_staves(measures, staff + 1);
         let voice = voice_number(element.child_text("voice"));
+        // The measure being read is the one after every measure already
+        // emitted, which is where its curve ends will be looked for.
+        let measure = self.numbers.len();
 
         // A grace note has no written length, so it cannot take a place in a
         // voice whose events are addressed by duration. It waits here for the
@@ -354,18 +380,39 @@ impl<'a> PartReader<'a> {
             if let Some(note) = read_note(element) {
                 let waiting = graces.entry((staff, voice)).or_default();
                 let chord_note = element.child("chord").is_some();
-                match waiting.last_mut().filter(|_| chord_note) {
+                let last = waiting.len().saturating_sub(1);
+                let within = match waiting.last_mut().filter(|_| chord_note) {
                     // A `<chord/>` on a grace adds to the one before it.
-                    Some(last) => last.notes.push(note),
-                    None => waiting.push(Grace {
-                        notes: vec![note],
-                        value: element
-                            .child_text("type")
-                            .and_then(NoteValue::parse)
-                            .unwrap_or(NoteValue::Eighth),
-                        slash: grace.attribute("slash") == Some("yes"),
-                    }),
-                }
+                    Some(previous) => {
+                        previous.notes.push(note.clone());
+                        (last, previous.notes.len() - 1)
+                    }
+                    None => {
+                        waiting.push(Grace {
+                            notes: vec![note.clone()],
+                            value: element
+                                .child_text("type")
+                                .and_then(NoteValue::parse)
+                                .unwrap_or(NoteValue::Eighth),
+                            slash: grace.attribute("slash") == Some("yes"),
+                        });
+                        (waiting.len() - 1, 0)
+                    }
+                };
+                // `event` is filled in below, once the note this ornaments has
+                // taken its place in the voice.
+                let at = Place {
+                    measure,
+                    staff,
+                    voice,
+                    event: 0,
+                    grace: Some(within.0),
+                    note: Some(within.1),
+                };
+                grace_ends
+                    .entry((staff, voice))
+                    .or_default()
+                    .extend(tie_end(element, &note, at));
             }
             return Ok(());
         }
@@ -382,6 +429,7 @@ impl<'a> PartReader<'a> {
             .filter(|_| element.child("chord").is_some());
         if let Some(note) = chord_note {
             let target = measures[staff].voice_mut(voice);
+            let event = target.events.len().saturating_sub(1);
             if let Some(Event::Chord(chord)) = target.events.last_mut() {
                 chord.notes.push(note.clone());
                 // Beaming belongs to the chord as a whole, and an exporter may
@@ -389,6 +437,15 @@ impl<'a> PartReader<'a> {
                 if chord.beams.is_empty() {
                     chord.beams = read_beams(element);
                 }
+                let at = Place {
+                    measure,
+                    staff,
+                    voice,
+                    event,
+                    grace: None,
+                    note: Some(chord.notes.len() - 1),
+                };
+                self.ends.extend(tie_end(element, note, at));
                 return Ok(());
             }
             // A `<chord/>` with nothing in front of it starts a new event.
@@ -417,17 +474,16 @@ impl<'a> PartReader<'a> {
             }),
             // A note that is neither a rest nor anything this reader
             // recognises — a figured bass line, say — is skipped.
-            None => match sounded {
+            None => match &sounded {
                 Some(note) => Event::Chord(Chord {
                     id: Id::UNASSIGNED,
                     duration,
-                    notes: vec![note],
+                    notes: vec![note.clone()],
                     graces: graces.remove(&(staff, voice)).unwrap_or_default(),
                     stem: read_stem(element),
                     beams: read_beams(element),
                     tuplet_start,
                     tuplet_stop,
-                    slurs: read_slurs(element),
                     articulations: read_articulations(element),
                     directions,
                     lyrics: read_lyrics(element),
@@ -438,6 +494,26 @@ impl<'a> PartReader<'a> {
         let target = measures[staff].voice_mut(voice);
         pad(target, gap);
         target.events.push(event);
+
+        let event = target.events.len() - 1;
+        let at = |grace, note| Place {
+            measure,
+            staff,
+            voice,
+            event,
+            grace,
+            note,
+        };
+        if let Some(note) = &sounded {
+            self.ends.extend(tie_end(element, note, at(None, Some(0))));
+            self.ends.extend(read_slurs(element, at(None, None)));
+            // The graces this note took carry ends of their own, which only
+            // now know which event they sit in.
+            for mut end in grace_ends.remove(&(staff, voice)).unwrap_or_default() {
+                end.at.event = event;
+                self.ends.push(end);
+            }
+        }
         Ok(())
     }
 
@@ -727,14 +803,11 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
     // Both or neither: a half-stated position is no position, and the middle
     // line is what the source means when it says nothing.
     let display = step.zip(octave);
-    let (tie_start, tie_stop) = read_ties(element);
     Some(Note {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Unpitched { display },
         head: read_head(element),
         accidental: read_accidental(element),
-        tie_start,
-        tie_stop,
     })
 }
 
@@ -752,14 +825,11 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         .child_text("octave")
         .and_then(|text| text.parse::<i8>().ok())
         .unwrap_or(4);
-    let (tie_start, tie_stop) = read_ties(element);
     Some(Note {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
         accidental: read_accidental(element),
-        tie_start,
-        tie_stop,
     })
 }
 
@@ -1018,30 +1088,51 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
 ///
 /// `continue` carries no geometry of its own — the curve already spans the
 /// notes between its ends — so only starts and stops are kept.
-fn read_slurs(element: &Element) -> Vec<Slur> {
-    let mut slurs = Vec::new();
+fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
+    let mut ends = Vec::new();
     for notations in element.children("notations") {
         for slur in notations.children("slur") {
-            let end = match slur.attribute("type") {
-                Some("start") => SlurEnd::Start,
-                Some("stop") => SlurEnd::Stop,
+            let starts = match slur.attribute("type") {
+                Some("start") => true,
+                Some("stop") => false,
                 _ => continue,
             };
-            slurs.push(Slur {
-                number: slur
-                    .attribute("number")
-                    .and_then(|number| number.parse().ok())
-                    .unwrap_or(1),
-                end,
+            ends.push(SpannerEnd {
+                kind: SpannerKind::Slur,
+                starts,
+                stops: !starts,
+                key: EndKey::Number(
+                    slur.attribute("number")
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(1),
+                ),
                 placement: match slur.attribute("placement") {
                     Some("above") => Some(Placement::Above),
                     Some("below") => Some(Placement::Below),
                     _ => None,
                 },
+                at,
             });
         }
     }
-    slurs
+    ends
+}
+
+/// The tie end a `<note>` marks, if it marks one.
+///
+/// A tie's own `placement` is not read: MusicXML allows one on `<tied>`, but
+/// nothing in this reader has ever asked for it and the engraver picks the
+/// side away from the stems.
+fn tie_end(element: &Element, note: &Note, at: Place) -> Option<SpannerEnd> {
+    let (starts, stops) = read_ties(element);
+    (starts || stops).then_some(SpannerEnd {
+        kind: SpannerKind::Tie,
+        starts,
+        stops,
+        key: EndKey::Note(note.placement),
+        placement: None,
+        at,
+    })
 }
 
 fn read_beams(element: &Element) -> Vec<BeamAction> {

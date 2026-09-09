@@ -19,6 +19,6 @@ pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
     Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Direction, DirectionKind,
     EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric, Measure, MeasureAttributes,
-    Note, NotePlacement, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Slur, SlurEnd, Staff,
-    StemDirection, Syllabic, TimeSignature, TimeSymbol, Transpose, Voice,
+    Note, NotePlacement, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
+    Staff, StemDirection, Syllabic, TimeSignature, TimeSymbol, Transpose, Voice,
 };

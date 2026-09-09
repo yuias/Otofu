@@ -1,5 +1,7 @@
 //! The score tree: parts, measures, voices and the events inside them.
 
+use std::collections::HashMap;
+
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape};
 use crate::pitch::{Accidental, Pitch, Step};
 
@@ -336,27 +338,52 @@ pub enum Placement {
     Below,
 }
 
-/// Which end of a slur a chord carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SlurEnd {
-    Start,
-    Stop,
+/// What kind of curve a [`Spanner`] draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpannerKind {
+    /// Holds one note on into the next, so its ends are notes.
+    Tie,
+    /// Draws a phrase over a run of chords, so its ends are chords.
+    Slur,
 }
 
-/// One end of a slur, attached to the chord it begins or ends on.
+/// A curve running between two events, held as one thing.
 ///
-/// A slur is a span, but it is stored at its ends rather than as a separate
-/// object: the ends are what an edit moves, and a span held elsewhere would
-/// have to be repaired every time a note is inserted between them.
+/// An interchange format writes a curve as a mark at each of its ends and
+/// leaves the reader to work out which two belong together. Naming both ends
+/// once is what lets a curve be deleted, moved or given a side of its own —
+/// none of which is a single act while it is two flags in two places — and it
+/// is what lets a curve leave one staff of a part and land on another.
+///
+/// Held on the [`Part`], because a curve never crosses parts and a staff is
+/// exactly the boundary it does cross.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Slur {
-    /// The source's own number, which is what tells overlapping or nested
-    /// slurs apart. Sources that never overlap them write 1 throughout.
-    pub number: u8,
-    pub end: SlurEnd,
+pub struct Spanner {
+    pub id: Id,
+    pub kind: SpannerKind,
+    /// A tie names two notes; a slur names two chords.
+    pub from: Id,
+    pub to: Id,
     /// Set only when the source asked for a side; otherwise the engraver picks
     /// the side away from the stems.
     pub placement: Option<Placement>,
+}
+
+impl Spanner {
+    /// A curve between two things, on whichever side the engraver chooses.
+    pub fn new(kind: SpannerKind, from: Id, to: Id) -> Self {
+        Self {
+            id: Id::UNASSIGNED,
+            kind,
+            from,
+            to,
+            placement: None,
+        }
+    }
+
+    pub fn with_placement(self, placement: Option<Placement>) -> Self {
+        Self { placement, ..self }
+    }
 }
 
 /// Which way a hairpin opens.
@@ -459,9 +486,6 @@ pub struct Note {
     /// alteration, which says what the note sounds like rather than what is
     /// printed.
     pub accidental: Option<Accidental>,
-    /// Whether a tie starts or stops here.
-    pub tie_start: bool,
-    pub tie_stop: bool,
 }
 
 impl Note {
@@ -480,8 +504,6 @@ impl Note {
             placement,
             head: NoteheadShape::Normal,
             accidental: None,
-            tie_start: false,
-            tie_stop: false,
         }
     }
 }
@@ -503,8 +525,6 @@ pub struct Chord {
     /// bracket and its number belong.
     pub tuplet_start: bool,
     pub tuplet_stop: bool,
-    /// Slur ends beginning or finishing on this chord.
-    pub slurs: Vec<Slur>,
     /// Marks written against the chord, outermost last.
     pub articulations: Vec<Articulation>,
     /// Directions printed at this chord.
@@ -548,7 +568,6 @@ impl Chord {
             beams: Vec::new(),
             tuplet_start: false,
             tuplet_stop: false,
-            slurs: Vec::new(),
             articulations: Vec::new(),
             directions: Vec::new(),
             lyrics: Vec::new(),
@@ -794,6 +813,10 @@ pub struct Part {
     pub abbreviation: Option<String>,
     /// One entry per staff; a piano part has two.
     pub staves: Vec<Staff>,
+    /// Ties and slurs running between this part's events, in no meaningful
+    /// order. On the part rather than on a staff, because a curve crosses
+    /// staves and never crosses parts.
+    pub spanners: Vec<Spanner>,
     /// From written to sounding; `None` for an instrument at concert pitch.
     ///
     /// The model holds the written pitch, which is what an engraver reads and
@@ -826,7 +849,82 @@ impl Part {
             .max()
             .unwrap_or(0)
     }
+
+    /// Every spanner as the music it connects, rather than as the ids it names.
+    ///
+    /// Equality across the model asks whether two things are the same music,
+    /// and a spanner is the one place an id sits *inside* the music. Two parts
+    /// holding the same slur were handed different ids for its ends, so the
+    /// ends have to be resolved to where they sit before they can be compared.
+    /// See [`Id`].
+    fn spanning(&self) -> Vec<Spanning> {
+        let places = self.places();
+        let mut spanning: Vec<_> = self
+            .spanners
+            .iter()
+            .map(|spanner| {
+                (
+                    spanner.kind,
+                    spanner.placement,
+                    places.get(&spanner.from).cloned(),
+                    places.get(&spanner.to).cloned(),
+                )
+            })
+            .collect();
+        // Order is not part of the music: two parts may have gathered the same
+        // curves in either order.
+        spanning.sort_by(|one, other| (&one.2, &one.3, one.0).cmp(&(&other.2, &other.3, other.0)));
+        spanning
+    }
+
+    /// Where each identified thing in this part sits, as a path of indices.
+    ///
+    /// Anything still unassigned is left out, so that the many things sharing
+    /// [`Id::UNASSIGNED`] do not all answer to it.
+    fn places(&self) -> HashMap<Id, Path> {
+        let mut places = HashMap::new();
+        let mut put = |id: Id, path: Path| {
+            if id.is_assigned() {
+                places.insert(id, path);
+            }
+        };
+        for (staff_index, staff) in self.staves.iter().enumerate() {
+            for (measure_index, measure) in staff.measures.iter().enumerate() {
+                for (voice_index, voice) in measure.voices.iter().enumerate() {
+                    for (event_index, event) in voice.events.iter().enumerate() {
+                        let at = vec![staff_index, measure_index, voice_index, event_index];
+                        match event {
+                            Event::Chord(chord) => {
+                                put(chord.id, at.clone());
+                                for (index, note) in chord.notes.iter().enumerate() {
+                                    put(note.id, [at.as_slice(), &[index]].concat());
+                                }
+                                for (grace_index, grace) in chord.graces.iter().enumerate() {
+                                    for (index, note) in grace.notes.iter().enumerate() {
+                                        put(
+                                            note.id,
+                                            [at.as_slice(), &[grace_index, index]].concat(),
+                                        );
+                                    }
+                                }
+                            }
+                            Event::Rest(rest) => put(rest.id, at),
+                        }
+                    }
+                }
+            }
+        }
+        places
+    }
 }
+
+/// Where something sits inside a part: staff, measure, voice, event, and
+/// whatever is needed below that.
+type Path = Vec<usize>;
+
+/// One spanner as the music it connects: what it draws, which side it takes,
+/// and where each of its ends sits. See [`Part::spanning`].
+type Spanning = (SpannerKind, Option<Placement>, Option<Path>, Option<Path>);
 
 /// The symbol drawn down the left of a run of staves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -906,9 +1004,7 @@ macro_rules! eq_ignoring_id {
 
 eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.head == b.head
-    && a.accidental == b.accidental
-    && a.tie_start == b.tie_start
-    && a.tie_stop == b.tie_stop);
+    && a.accidental == b.accidental);
 
 eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.notes == b.notes
@@ -916,7 +1012,6 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.beams == b.beams
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
-    && a.slurs == b.slurs
     && a.articulations == b.articulations
     && a.directions == b.directions
     && a.lyrics == b.lyrics
@@ -942,7 +1037,8 @@ eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.name == b.name
     && a.abbreviation == b.abbreviation
     && a.staves == b.staves
-    && a.transpose == b.transpose);
+    && a.transpose == b.transpose
+    && a.spanning() == b.spanning());
 
 eq_ignoring_id!(Score, |a, b| a.info == b.info
     && a.parts == b.parts
@@ -1075,6 +1171,55 @@ mod identity_tests {
         assert_eq!(identified, twice);
     }
 
+    /// Ties the first note of a score to its second, and hands back the score.
+    fn tied(mut score: Score) -> Score {
+        score.assign_ids();
+        let notes: Vec<Id> = score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord.notes[0].id),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Tie, notes[0], notes[1]));
+        score.assign_ids();
+        score
+    }
+
+    #[test]
+    fn the_same_tie_compares_equal_whatever_ids_its_ends_were_handed() {
+        let one = tied(one_measure(&[Step::C, Step::C]));
+
+        // The same music, but every id is a different number: the score it is
+        // built on has already handed out a hundred.
+        let mut ahead = one_measure(&[Step::C, Step::C]);
+        ahead.next_id = 100;
+        let other = tied(ahead);
+
+        assert_ne!(
+            one.parts[0].spanners[0].from, other.parts[0].spanners[0].from,
+            "the two ties name the same id, so this proves nothing"
+        );
+        assert_eq!(one, other);
+    }
+
+    #[test]
+    fn a_tie_between_other_notes_is_other_music() {
+        let one = tied(one_measure(&[Step::C, Step::C, Step::C]));
+
+        let mut other = one.clone();
+        let last = match &other.parts[0].staves[0].measures[0].voices[0].events[2] {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => unreachable!("a note is a chord"),
+        };
+        other.parts[0].spanners[0].to = last;
+
+        assert_ne!(one, other);
+    }
+
     #[test]
     fn a_grace_note_is_identified_and_still_compares_by_its_music() {
         let mut plain = one_measure(&[Step::C]);
@@ -1140,6 +1285,11 @@ impl Score {
         for part in &mut self.parts {
             if !part.id.is_assigned() {
                 part.id = mint();
+            }
+            for spanner in &mut part.spanners {
+                if !spanner.id.is_assigned() {
+                    spanner.id = mint();
+                }
             }
             for staff in &mut part.staves {
                 for measure in &mut staff.measures {

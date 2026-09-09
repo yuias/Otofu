@@ -19,8 +19,8 @@ use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
     EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Slur,
-    SlurEnd, Staff, Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
+    SpannerKind, Staff, Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -76,6 +76,40 @@ fn part(measures: Vec<Measure>) -> Part {
         staves: vec![Staff { measures }],
         ..Part::default()
     }
+}
+
+/// The chord at a (staff, measure, voice, event) path in a score's first part.
+fn chord_at(score: &Score, staff: usize, measure: usize, voice: usize, event: usize) -> &Chord {
+    match &score.parts[0].staves[staff].measures[measure].voices[voice].events[event] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("expected a chord at ({staff}, {measure}, {voice}, {event})"),
+    }
+}
+
+/// Ties or slurs two events of a score's first part, by their path.
+///
+/// A tie names two notes and a slur names two chords, so the ids read back
+/// depend on `kind`. Ids only exist once assigned, and the spanner itself
+/// needs one too, so this brackets the push between two calls to
+/// `assign_ids`; the second is a no-op for everything but the spanner just
+/// added.
+fn span(
+    score: &mut Score,
+    kind: SpannerKind,
+    from: (usize, usize, usize, usize),
+    to: (usize, usize, usize, usize),
+) {
+    score.assign_ids();
+    let id_of = |score: &Score, (staff, measure, voice, event): (usize, usize, usize, usize)| {
+        let chord = chord_at(score, staff, measure, voice, event);
+        match kind {
+            SpannerKind::Tie => chord.notes[0].id,
+            SpannerKind::Slur => chord.id,
+        }
+    };
+    let spanner = Spanner::new(kind, id_of(score, from), id_of(score, to));
+    score.parts[0].spanners.push(spanner);
+    score.assign_ids();
 }
 
 /// One measure of plain quarter notes in C major.
@@ -178,17 +212,13 @@ fn grand_staff_score() -> Score {
     upper_first.attributes.time = Some(TimeSignature::new(4, 4));
     let mut voice = Voice::new(1);
     voice.events.push(note(Step::A, 4, NoteValue::Half));
-    let mut tied = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
-    tied.notes[0].tie_start = true;
-    voice.events.push(Event::Chord(tied));
+    voice.events.push(note(Step::G, 4, NoteValue::Half));
     upper_first.voices.push(voice);
 
     let mut upper_second = Measure::new(2);
     upper_second.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
-    let mut resolved = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
-    resolved.notes[0].tie_stop = true;
-    voice.events.push(Event::Chord(resolved));
+    voice.events.push(note(Step::G, 4, NoteValue::Half));
     voice.events.push(note(Step::F, 4, NoteValue::Half));
     upper_second.voices.push(voice);
 
@@ -204,7 +234,7 @@ fn grand_staff_score() -> Score {
     voice.events.push(note(Step::G, 2, NoteValue::Whole));
     lower_second.voices.push(voice);
 
-    Score {
+    let mut score = Score {
         info: ScoreInfo::default(),
         parts: vec![Part {
             source_id: "P1".into(),
@@ -221,7 +251,9 @@ fn grand_staff_score() -> Score {
             ..Part::default()
         }],
         ..Score::default()
-    }
+    };
+    span(&mut score, SpannerKind::Tie, (0, 0, 0, 1), (0, 1, 0, 0));
+    score
 }
 
 /// Chords whose notes stand a second apart, which have to straddle the stem.
@@ -1140,27 +1172,15 @@ fn slur_score() -> Score {
     first.attributes.time = Some(TimeSignature::new(4, 4));
 
     let mut voice = Voice::new(1);
-    voice.events.push(slurred(
-        note(Step::C, 5, NoteValue::Quarter),
-        &[(1, SlurEnd::Start)],
-    ));
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
     voice.events.push(note(Step::D, 5, NoteValue::Quarter));
-    voice.events.push(slurred(
-        note(Step::E, 5, NoteValue::Quarter),
-        &[(1, SlurEnd::Stop)],
-    ));
-    voice.events.push(slurred(
-        note(Step::A, 4, NoteValue::Quarter),
-        &[(1, SlurEnd::Start)],
-    ));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::A, 4, NoteValue::Quarter));
     first.voices.push(voice);
 
     let mut second = Measure::new(2);
     let mut voice = Voice::new(1);
-    voice.events.push(slurred(
-        note(Step::G, 4, NoteValue::Half),
-        &[(1, SlurEnd::Stop)],
-    ));
+    voice.events.push(note(Step::G, 4, NoteValue::Half));
     voice
         .events
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
@@ -1171,47 +1191,21 @@ fn slur_score() -> Score {
     let mut third = Measure::new(3);
     third.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
-    voice.events.push(slurred(
-        note(Step::E, 5, NoteValue::Quarter),
-        &[(1, SlurEnd::Start)],
-    ));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
     voice.events.push(note(Step::B, 5, NoteValue::Quarter));
     voice.events.push(note(Step::A, 5, NoteValue::Quarter));
-    voice.events.push(slurred(
-        note(Step::E, 5, NoteValue::Quarter),
-        &[(1, SlurEnd::Stop)],
-    ));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
     third.voices.push(voice);
 
-    Score {
+    let mut score = Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![first, second, third])],
         ..Score::default()
-    }
-}
-
-fn tied(event: Event, starts: bool, stops: bool) -> Event {
-    let Event::Chord(mut chord) = event else {
-        panic!("only a chord can carry a tie");
     };
-    chord.notes[0].tie_start = starts;
-    chord.notes[0].tie_stop = stops;
-    Event::Chord(chord)
-}
-
-fn slurred(event: Event, slurs: &[(u8, SlurEnd)]) -> Event {
-    let Event::Chord(mut chord) = event else {
-        panic!("only a chord can carry a slur");
-    };
-    chord.slurs = slurs
-        .iter()
-        .map(|(number, end)| Slur {
-            number: *number,
-            end: *end,
-            placement: None,
-        })
-        .collect();
-    Event::Chord(chord)
+    span(&mut score, SpannerKind::Slur, (0, 0, 0, 0), (0, 0, 0, 2));
+    span(&mut score, SpannerKind::Slur, (0, 0, 0, 3), (0, 1, 0, 0));
+    span(&mut score, SpannerKind::Slur, (0, 2, 0, 0), (0, 2, 0, 3));
+    score
 }
 
 /// Two voices meeting at a second and at a unison, which is what forces the
@@ -1232,30 +1226,25 @@ fn colliding_voice_score() -> Score {
     upper.events.push(note(Step::C, 5, NoteValue::Quarter));
     // Both voices tie across the last two beats: each one's curve belongs on
     // the outside of the staff, not between the voices.
-    upper
-        .events
-        .push(tied(note(Step::G, 5, NoteValue::Quarter), true, false));
-    upper
-        .events
-        .push(tied(note(Step::G, 5, NoteValue::Quarter), false, true));
+    upper.events.push(note(Step::G, 5, NoteValue::Quarter));
+    upper.events.push(note(Step::G, 5, NoteValue::Quarter));
     measure.voices.push(upper);
 
     let mut lower = Voice::new(2);
     lower.events.push(note(Step::D, 5, NoteValue::Quarter));
     lower.events.push(note(Step::C, 5, NoteValue::Quarter));
-    lower
-        .events
-        .push(tied(note(Step::C, 5, NoteValue::Quarter), true, false));
-    lower
-        .events
-        .push(tied(note(Step::C, 5, NoteValue::Quarter), false, true));
+    lower.events.push(note(Step::C, 5, NoteValue::Quarter));
+    lower.events.push(note(Step::C, 5, NoteValue::Quarter));
     measure.voices.push(lower);
 
-    Score {
+    let mut score = Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
         ..Score::default()
-    }
+    };
+    span(&mut score, SpannerKind::Tie, (0, 0, 0, 2), (0, 0, 0, 3));
+    span(&mut score, SpannerKind::Tie, (0, 0, 1, 2), (0, 0, 1, 3));
+    score
 }
 
 /// Renders the layout as stable text, one mark per line.
@@ -2102,9 +2091,7 @@ fn cross_staff_tie_score() -> Score {
     upper.attributes.time = Some(TimeSignature::new(4, 4));
     upper.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
-    let mut leaves = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
-    leaves.notes[0].tie_start = true;
-    voice.events.push(Event::Chord(leaves));
+    voice.events.push(note(Step::C, 4, NoteValue::Half));
     voice
         .events
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
@@ -2117,9 +2104,7 @@ fn cross_staff_tie_score() -> Score {
     voice
         .events
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
-    let mut lands = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
-    lands.notes[0].tie_stop = true;
-    voice.events.push(Event::Chord(lands));
+    voice.events.push(note(Step::C, 4, NoteValue::Half));
     lower.voices.push(voice);
 
     let mut score = Score {
@@ -2137,7 +2122,7 @@ fn cross_staff_tie_score() -> Score {
         }],
         ..Score::default()
     };
-    score.assign_ids();
+    span(&mut score, SpannerKind::Tie, (0, 0, 0, 0), (1, 0, 0, 1));
     score
 }
 

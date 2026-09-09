@@ -1,184 +1,156 @@
-//! Reconciling the ends of curves after import.
+//! Joining the ends of curves into spanners after import.
 //!
-//! A tie or a slur is written as a pair of ends, and an end may be left without
-//! its partner: a grace note is folded into the chord it ornaments and loses
-//! the slur that reached it, and a source may simply write an end that closes
-//! nothing. The engraver reads a lone end as a curve carrying on to another
-//! system and draws a stub towards the edge of the page, so a leftover end
-//! becomes ink that means nothing.
+//! MusicXML writes a tie or a slur as a mark at each of its ends and links the
+//! two by nothing at all, so the pairing has to be worked out here. It cannot
+//! be done while reading: a `Spanner` names its ends by `Id`, and nothing
+//! carries one until the score adopts it. Ends are therefore recorded as where
+//! they sit, and turned into spanners once the ids exist.
 //!
-//! Only the importer can tell the two apart, because only here is it known that
-//! the partner never made it into the score at all.
+//! Pairing is scoped to the part rather than to a staff, which is what lets a
+//! tie leave one hand of a keyboard part and land on the other. An end whose
+//! partner never arrives produces no spanner at all: a source may write one
+//! that closes nothing, and a grace note folded into the chord it ornaments can
+//! take the slur that reached it out of the score.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-use otofu_model::{Chord, Event, NotePlacement, Score, SlurEnd, Staff};
+use otofu_model::{Event, Id, NotePlacement, Part, Placement, Score, Spanner, SpannerKind};
 
-/// Where one end of a curve sits inside a staff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct EndAt {
-    measure: usize,
-    event: usize,
-    /// The slur's index within its chord, or the note's index for a tie.
-    index: usize,
+/// One end of a curve as the source wrote it.
+#[derive(Debug, Clone)]
+pub(crate) struct SpannerEnd {
+    pub kind: SpannerKind,
+    pub starts: bool,
+    pub stops: bool,
+    /// What this end pairs with. A tie joins two ends that are the same note;
+    /// a slur joins the two the source gave the same number.
+    pub key: EndKey,
+    /// Set only where the source asked for a side. Read from the end that
+    /// opens the curve, because a source may put a placement on the closing
+    /// mark that it did not put on the opening one.
+    pub placement: Option<Placement>,
+    pub at: Place,
 }
 
-/// Drops every slur and tie end whose partner is missing.
-pub fn prune_unmatched(score: &mut Score) {
-    for part in &mut score.parts {
-        for staff in &mut part.staves {
-            for voice in voice_numbers(staff) {
-                drop_slurs(staff, voice, &unmatched_slurs(staff, voice));
-                let (starts, stops) = unmatched_ties(staff, voice);
-                clear_ties(staff, voice, &starts, &stops);
-            }
-        }
-    }
+/// What tells one open curve from another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EndKey {
+    /// A tie: two ends are the same tie when they are the same note. A drum
+    /// ties to the same drum on the same line, as a pitch ties to itself.
+    Note(NotePlacement),
+    /// A slur, and the number the source gave it. Sources that never overlap
+    /// slurs write 1 throughout.
+    Number(u8),
 }
 
-/// The voice numbers a staff uses, in the order they first appear.
-fn voice_numbers(staff: &Staff) -> Vec<u8> {
-    let mut numbers = Vec::new();
-    for measure in &staff.measures {
-        for voice in &measure.voices {
-            if !numbers.contains(&voice.number) {
-                numbers.push(voice.number);
-            }
-        }
-    }
-    numbers
-}
-
-/// Walks one voice's chords in performance order.
-fn chords(staff: &Staff, voice: u8) -> impl Iterator<Item = (usize, usize, &Chord)> {
-    staff
-        .measures
-        .iter()
-        .enumerate()
-        .flat_map(move |(measure_index, measure)| {
-            measure
-                .voices
-                .iter()
-                .filter(move |candidate| candidate.number == voice)
-                .flat_map(move |candidate| {
-                    candidate
-                        .events
-                        .iter()
-                        .enumerate()
-                        .filter_map(move |(event_index, event)| match event {
-                            Event::Chord(chord) => Some((measure_index, event_index, chord)),
-                            Event::Rest(_) => None,
-                        })
-                })
-        })
-}
-
-/// Slur ends of one voice that never found a partner.
+/// Where an end sits inside a part.
 ///
-/// Slurs of the same number nest rather than interleave, so the most recently
-/// opened one is the one a stop closes.
-fn unmatched_slurs(staff: &Staff, voice: u8) -> Vec<EndAt> {
-    let mut open: BTreeMap<u8, Vec<EndAt>> = BTreeMap::new();
-    let mut orphans = Vec::new();
-    for (measure, event, chord) in chords(staff, voice) {
-        for (index, slur) in chord.slurs.iter().enumerate() {
-            let at = EndAt {
-                measure,
-                event,
-                index,
-            };
-            match slur.end {
-                SlurEnd::Start => open.entry(slur.number).or_default().push(at),
-                SlurEnd::Stop => {
-                    if open.get_mut(&slur.number).and_then(Vec::pop).is_none() {
-                        orphans.push(at);
+/// Ordered measure first, then staff, then voice, then position within the
+/// voice — close enough to the order the music is played in for "the next stop
+/// after this start" to mean what a reader would expect. A curve running
+/// backwards within one measure across two staves is not paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Place {
+    pub measure: usize,
+    pub staff: usize,
+    pub voice: u8,
+    pub event: usize,
+    /// Which ornament of the event, where the end sits on a grace note.
+    pub grace: Option<usize>,
+    /// Which note of the chord, or of the grace. `None` for a slur, which
+    /// hangs on the chord as a whole.
+    pub note: Option<usize>,
+}
+
+/// Turns each part's recorded ends into the spanners they describe.
+///
+/// Called after `Score::assign_ids`, because an end can only name what it
+/// connects once that thing has an id.
+pub(crate) fn gather(score: &mut Score, ends: Vec<Vec<SpannerEnd>>) {
+    for (part, mut part_ends) in score.parts.iter_mut().zip(ends) {
+        part_ends.sort_by_key(|end| end.at);
+        let places = identify(part);
+        part.spanners = pair(&part_ends)
+            .into_iter()
+            .filter_map(|(from, to, placement)| {
+                Some(Spanner {
+                    id: Id::UNASSIGNED,
+                    kind: part_ends[from].kind,
+                    from: *places.get(&part_ends[from].at)?,
+                    to: *places.get(&part_ends[to].at)?,
+                    placement,
+                })
+            })
+            .collect();
+    }
+    // The spanners themselves are still waiting for ids of their own.
+    score.assign_ids();
+}
+
+/// Joins each opening end to the end that closes what it opened.
+///
+/// Open ends are stacked per key so that nested curves close innermost first,
+/// which is what a source writing `1` throughout means by two slurs one inside
+/// the other.
+fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
+    // Keys are looked up by position in a list rather than hashed, because a
+    // tie's key and a slur's share one space and there are never many curves
+    // open at one time.
+    let mut keys: Vec<&EndKey> = Vec::new();
+    let mut open: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut joined = Vec::new();
+
+    for (index, end) in ends.iter().enumerate() {
+        let key = match keys.iter().position(|known| **known == end.key) {
+            Some(key) => key,
+            None => {
+                keys.push(&end.key);
+                keys.len() - 1
+            }
+        };
+        // A note in the middle of a tie chain closes one curve and opens the
+        // next, so the closing is done first.
+        if end.stops
+            && let Some(start) = open.entry(key).or_default().pop()
+        {
+            joined.push((start, index, ends[start].placement.or(end.placement)));
+        }
+        if end.starts {
+            open.entry(key).or_default().push(index);
+        }
+    }
+    joined
+}
+
+/// The id of whatever sits at each place a curve could end on.
+fn identify(part: &Part) -> HashMap<Place, Id> {
+    let mut places = HashMap::new();
+    for (staff_index, staff) in part.staves.iter().enumerate() {
+        for (measure_index, measure) in staff.measures.iter().enumerate() {
+            for voice in &measure.voices {
+                for (event_index, event) in voice.events.iter().enumerate() {
+                    let Event::Chord(chord) = event else { continue };
+                    let at = |grace, note| Place {
+                        measure: measure_index,
+                        staff: staff_index,
+                        voice: voice.number,
+                        event: event_index,
+                        grace,
+                        note,
+                    };
+                    places.insert(at(None, None), chord.id);
+                    for (index, note) in chord.notes.iter().enumerate() {
+                        places.insert(at(None, Some(index)), note.id);
+                    }
+                    for (grace_index, grace) in chord.graces.iter().enumerate() {
+                        for (index, note) in grace.notes.iter().enumerate() {
+                            places.insert(at(Some(grace_index), Some(index)), note.id);
+                        }
                     }
                 }
             }
         }
     }
-    orphans.extend(open.into_values().flatten());
-    orphans
-}
-
-/// Tie ends of one voice that never found a partner, starts first.
-///
-/// A tie joins one pitch to the same pitch, which is what pairs the ends; a
-/// note that both stops and starts a tie is the middle of a chain, so the stop
-/// is resolved before the start is opened.
-fn unmatched_ties(staff: &Staff, voice: u8) -> (Vec<EndAt>, Vec<EndAt>) {
-    let mut open: HashMap<NotePlacement, Vec<EndAt>> = HashMap::new();
-    let mut stops = Vec::new();
-    for (measure, event, chord) in chords(staff, voice) {
-        for (index, note) in chord.notes.iter().enumerate() {
-            let at = EndAt {
-                measure,
-                event,
-                index,
-            };
-            if note.tie_stop && open.get_mut(&note.placement).and_then(Vec::pop).is_none() {
-                stops.push(at);
-            }
-            if note.tie_start {
-                open.entry(note.placement).or_default().push(at);
-            }
-        }
-    }
-    (open.into_values().flatten().collect(), stops)
-}
-
-/// Applies `action` to every chord of one voice, giving it its own position.
-fn edit_chords(staff: &mut Staff, voice: u8, mut action: impl FnMut(usize, usize, &mut Chord)) {
-    for (measure_index, measure) in staff.measures.iter_mut().enumerate() {
-        for candidate in measure.voices.iter_mut() {
-            if candidate.number != voice {
-                continue;
-            }
-            for (event_index, event) in candidate.events.iter_mut().enumerate() {
-                if let Event::Chord(chord) = event {
-                    action(measure_index, event_index, chord);
-                }
-            }
-        }
-    }
-}
-
-fn drop_slurs(staff: &mut Staff, voice: u8, orphans: &[EndAt]) {
-    if orphans.is_empty() {
-        return;
-    }
-    edit_chords(staff, voice, |measure, event, chord| {
-        let mut index = 0;
-        chord.slurs.retain(|_| {
-            let at = EndAt {
-                measure,
-                event,
-                index,
-            };
-            index += 1;
-            !orphans.contains(&at)
-        });
-    });
-}
-
-fn clear_ties(staff: &mut Staff, voice: u8, starts: &[EndAt], stops: &[EndAt]) {
-    if starts.is_empty() && stops.is_empty() {
-        return;
-    }
-    edit_chords(staff, voice, |measure, event, chord| {
-        for (index, note) in chord.notes.iter_mut().enumerate() {
-            let at = EndAt {
-                measure,
-                event,
-                index,
-            };
-            if starts.contains(&at) {
-                note.tie_start = false;
-            }
-            if stops.contains(&at) {
-                note.tie_stop = false;
-            }
-        }
-    });
+    places
 }

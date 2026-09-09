@@ -70,11 +70,13 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?;
-    let mut score = convert::score_from_root(&root)?;
-    spanner::prune_unmatched(&mut score);
-    // Nothing outside the model should ever see an unassigned id, and this is
-    // the last thing to touch the score before it leaves.
+    let (mut score, ends) = convert::score_from_root(&root)?;
+    // Before the curves are joined, not after: an end names what it connects
+    // by id, and nothing carries one until the score adopts it. Nothing
+    // outside the model should ever see an unassigned id, and `gather` assigns
+    // again for the spanners it builds.
     score.assign_ids();
+    spanner::gather(&mut score, ends);
     Ok(score)
 }
 
