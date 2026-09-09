@@ -25,6 +25,7 @@ use crate::hit::{self, path_points};
 use crate::key;
 use otofu_font::TextMetrics;
 
+use crate::layout;
 use crate::layout::{
     GlyphMark, Layout, LineMark, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout,
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
@@ -3210,6 +3211,8 @@ fn emit_measure(
         number: plan.number,
         left,
         right,
+        columns: Vec::new(),
+        length: Beats::default(),
         marks: Vec::new(),
     };
 
@@ -3314,6 +3317,18 @@ fn emit_measure(
 
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);
     let content_start = x;
+    // Where every moment of the measure ended up, which nothing drawn on the
+    // page records and which is the only way back from a point to a beat.
+    layout.length = attributes.time.measure_length();
+    layout.columns = plan
+        .columns
+        .iter()
+        .zip(&offsets)
+        .map(|(column, offset)| layout::Column {
+            onset: column.onset,
+            x: content_start + offset,
+        })
+        .collect();
 
     if plan.span > 1 {
         emit_multi_measure_rest(

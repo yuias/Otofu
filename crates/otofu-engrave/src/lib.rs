@@ -50,6 +50,7 @@ pub mod key;
 pub mod layout;
 pub mod metrics;
 pub mod paint;
+pub mod place;
 pub mod plan;
 pub mod spacing;
 pub mod staffpos;
@@ -61,6 +62,7 @@ pub use layout::{
     StaffLayout, SystemLayout,
 };
 pub use paint::to_drawlist;
+pub use place::{Spot, spot};
 pub use plan::{
     EngraveOptions, HeadingStyle, Margins, MeasureNumberStyle, MeasureNumbers, Overflow, PageStyle,
     PartNameStyle, PartNames, Parts, RestStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,

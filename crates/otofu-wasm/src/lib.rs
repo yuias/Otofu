@@ -135,6 +135,33 @@ impl Otofu {
             .transpose()
     }
 
+    /// Where in the music a point on a page falls, with nothing drawn there.
+    ///
+    /// The other half of a click: [`Otofu::hit`] answers what was landed on,
+    /// this answers where the point is. The answer names the two moments the
+    /// point fell between and how far across it fell, because a gap widened to
+    /// make room for an accidental was not sized by any duration and reading a
+    /// beat out of it would be inventing one. Rounding to the duration being
+    /// entered is the caller's.
+    pub fn spot(&self, page: usize, x: f32, y: f32) -> Result<Option<String>, JsError> {
+        self.session
+            .spot(page, Point::new(x, y))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The pitch a spot spells, under the clef and the key in force there.
+    #[wasm_bindgen(js_name = pitchAt)]
+    pub fn pitch_at(&self, spot: &str) -> Result<Option<String>, JsError> {
+        let spot = serde_json::from_str(spot).map_err(refused)?;
+        self.session
+            .pitch_at(spot)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Where an id sits in the score, for a caller holding one from a click.
     pub fn locate(&self, id: f64) -> Result<Option<String>, JsError> {
         self.session

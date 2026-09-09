@@ -1,9 +1,12 @@
 //! Editing a held document, and what each edit says to draw again.
 
 use otofu_document::Document;
+use otofu_drawlist::Point;
+use otofu_engrave::place::Spot;
+use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Command, Event, Id, Score};
+use otofu_model::{Accidental, Clef, Command, Event, Id, Key, Pitch, Score, Step};
 use otofu_session::Session;
 
 fn font() -> Option<SmuflFont> {
@@ -207,7 +210,6 @@ fn last_note_on(session: &Session, page: usize) -> Option<Id> {
 
 #[test]
 fn slack_is_what_makes_a_thin_mark_reachable() {
-    use otofu_drawlist::Point;
     use otofu_engrave::layout::MarkRole;
 
     let font = font_or_skip!();
@@ -230,4 +232,104 @@ fn slack_is_what_makes_a_thin_mark_reachable() {
         .hit(0, beside, 0.2)
         .expect("a tenth of a space out, with two tenths allowed");
     assert_eq!(found.role, MarkRole::Stem);
+}
+
+/// The staff a spot names, read back out of the score.
+fn spot_of(session: &Session, x: f32, y: f32) -> Spot {
+    session
+        .spot(0, Point::new(x, y))
+        .unwrap_or_else(|| panic!("nothing at ({x}, {y})"))
+}
+
+#[test]
+fn a_point_on_a_moment_reads_back_as_that_moment() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let measure = &session.layout().pages[0].systems[0].staves[0].measures[0];
+    let second = measure.columns[1];
+
+    let staff_top = session.layout().pages[0].systems[0].staves[0].top;
+    let spot = spot_of(&session, second.x, staff_top + 2.0);
+    assert_eq!(spot.measure, 0);
+    // It opens the gap that follows, so what an editor works out from it is
+    // the moment itself.
+    assert_eq!(spot.before, second.onset);
+    assert_eq!(spot.across, 0.0);
+}
+
+#[test]
+fn a_point_between_two_moments_names_both() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let measure = &session.layout().pages[0].systems[0].staves[0].measures[0];
+    let (first, second) = (measure.columns[0], measure.columns[1]);
+    let staff_top = session.layout().pages[0].systems[0].staves[0].top;
+
+    let spot = spot_of(&session, 0.5 * (first.x + second.x), staff_top + 2.0);
+    assert_eq!((spot.before, spot.after), (first.onset, second.onset));
+    assert!(
+        (spot.across - 0.5).abs() < 0.01,
+        "half way across read as {}",
+        spot.across
+    );
+}
+
+#[test]
+fn a_point_reads_the_nearest_line_or_space() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let x = staff.measures[0].columns[0].x;
+    // Two spaces below the top line is the middle line of a five-line staff.
+    let middle = staff.top + 2.0;
+
+    assert_eq!(spot_of(&session, x, middle).position, MIDDLE_POSITION);
+    // A step is half a space, so a point a fifth of a space under the line is
+    // still nearer the line than the space beneath it.
+    assert_eq!(spot_of(&session, x, middle + 0.2).position, MIDDLE_POSITION);
+    // Past the halfway mark it is the space, which is the case that says the
+    // reading rounds rather than cuts off: cutting off answers the line here.
+    assert_eq!(
+        spot_of(&session, x, middle + 0.3).position,
+        MIDDLE_POSITION - 1
+    );
+}
+
+#[test]
+fn a_point_off_the_music_names_nothing() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    // Far above the staff, past the reach a ledger line would have.
+    assert_eq!(
+        session.spot(0, Point::new(staff.measures[0].left + 1.0, staff.top - 8.0)),
+        None
+    );
+    // Left of the first measure, where the clef is drawn.
+    assert_eq!(session.spot(0, Point::new(0.0, staff.top + 2.0)), None);
+}
+
+#[test]
+fn a_spot_spells_its_pitch_under_the_key_in_force() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    // One sharp, so the F line sounds F sharp with nothing printed beside it.
+    score.parts[0].staves[0].measures[0].attributes.clef = Some(Clef::TREBLE);
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(1));
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let x = staff.measures[0].columns[0].x;
+
+    // The top line of a treble staff is F5.
+    let top = spot_of(&session, x, staff.top);
+    assert_eq!(top.position, otofu_engrave::staffpos::TOP_POSITION);
+    assert_eq!(
+        session.pitch_at(top),
+        Some(Pitch::new(Step::F, 1, 5)),
+        "the signature was not applied"
+    );
+
+    // The middle line is B4, which one sharp leaves alone.
+    let middle = spot_of(&session, x, staff.top + 2.0);
+    assert_eq!(session.pitch_at(middle), Some(Pitch::new(Step::B, 0, 4)));
 }

@@ -155,6 +155,46 @@ impl Key {
     }
 
     /// Whether the signature draws nothing at all.
+    /// What this key does to a step, in semitones.
+    ///
+    /// A note written on the F line in G major sounds F sharp without anything
+    /// being printed beside it, so a pitch put there has to be spelled with
+    /// the signature already applied.
+    pub fn alteration(&self, step: Step) -> i8 {
+        match self {
+            // Sharps are added in fifths upwards from F and flats downwards
+            // from B, which is the order a signature is written in.
+            Self::Fifths(fifths) => {
+                const SHARPS: [Step; 7] = [
+                    Step::F,
+                    Step::C,
+                    Step::G,
+                    Step::D,
+                    Step::A,
+                    Step::E,
+                    Step::B,
+                ];
+                let count = fifths.unsigned_abs().min(7) as usize;
+                let written = if *fifths >= 0 {
+                    &SHARPS[..count]
+                } else {
+                    &SHARPS[7 - count..]
+                };
+                if !written.contains(&step) {
+                    0
+                } else if *fifths >= 0 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            Self::Custom(accidentals) => accidentals
+                .iter()
+                .find(|(written, _)| *written == step)
+                .map_or(0, |(_, accidental)| accidental.alter()),
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         match self {
             Self::Fifths(fifths) => *fifths == 0,
@@ -1596,6 +1636,29 @@ mod tests {
     fn bass_clef_puts_g2_on_the_bottom_line() {
         let bottom = Clef::BASS.bottom_line_position();
         assert_eq!(bottom, Pitch::new(Step::G, 0, 2).diatonic_position());
+    }
+
+    #[test]
+    fn a_signature_alters_the_steps_it_writes_and_no_others() {
+        // A note on the F line in G major sounds F sharp with nothing printed
+        // beside it, which is what a click on that line has to be spelled as.
+        assert_eq!(Key::Fifths(1).alteration(Step::F), 1);
+        assert_eq!(Key::Fifths(1).alteration(Step::C), 0);
+        // Two flats are B and E, in that order.
+        assert_eq!(Key::Fifths(-2).alteration(Step::B), -1);
+        assert_eq!(Key::Fifths(-2).alteration(Step::E), -1);
+        assert_eq!(Key::Fifths(-2).alteration(Step::A), 0);
+        assert_eq!(Key::C_MAJOR.alteration(Step::B), 0);
+        // Past seven the signature has run out of steps to alter.
+        assert_eq!(Key::Fifths(7).alteration(Step::B), 1);
+        assert_eq!(
+            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration(Step::D),
+            -1
+        );
+        assert_eq!(
+            Key::Custom(vec![(Step::D, Accidental::Flat)]).alteration(Step::E),
+            0
+        );
     }
 
     #[test]

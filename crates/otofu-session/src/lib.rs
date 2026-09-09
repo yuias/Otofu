@@ -25,9 +25,10 @@ use otofu_document::Document;
 use otofu_drawlist::{DrawList, Page, Point};
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::metrics::Metrics;
+use otofu_engrave::place::{self, Spot};
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
-use otofu_model::{Command, EditError, Id, Located, Score};
+use otofu_model::{Clef, Command, EditError, Id, Key, Located, Pitch, Score, Step};
 use serde::{Deserialize, Serialize};
 
 /// What an edit did to the pages.
@@ -135,6 +136,42 @@ impl Session {
             target.rect.bottom += slack;
         }
         hit::at(&targets, point).copied()
+    }
+
+    /// Where in the music a point on a page falls, with nothing drawn there.
+    ///
+    /// The other half of a click: [`Session::hit`] answers what was landed on,
+    /// which needs something to be there, and this answers where the point is,
+    /// which is what putting a note somewhere needs.
+    pub fn spot(&self, page: usize, point: Point) -> Option<Spot> {
+        place::spot(self.layout.pages.get(page)?, point)
+    }
+
+    /// The pitch a spot spells, under the clef and the key in force there.
+    ///
+    /// Both are facts about the score rather than about the page: a clef set
+    /// three measures earlier is still the clef, and a note written on the F
+    /// line in G major sounds F sharp with nothing printed beside it. Answers
+    /// `None` where the spot names no staff of this score.
+    pub fn pitch_at(&self, spot: Spot) -> Option<Pitch> {
+        let staff = self.score.parts.get(spot.part)?.staves.get(spot.staff)?;
+        let mut clef = Clef::TREBLE;
+        let mut key = Key::C_MAJOR;
+        for measure in staff.measures.iter().take(spot.measure + 1) {
+            if let Some(written) = measure.attributes.clef {
+                clef = written;
+            }
+            if let Some(written) = &measure.attributes.key {
+                key = written.clone();
+            }
+        }
+        let diatonic = spot.position + clef.bottom_line_position();
+        let step = Step::from_diatonic_index(diatonic);
+        Some(Pitch::new(
+            step,
+            key.alteration(step),
+            diatonic.div_euclid(7) as i8,
+        ))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.

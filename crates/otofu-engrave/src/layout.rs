@@ -10,7 +10,7 @@
 //! `y` growing downwards, matching the drawing layer.
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, TextAlign};
-use otofu_model::Id;
+use otofu_model::{Beats, Id};
 use serde::{Deserialize, Serialize};
 
 pub use otofu_drawlist::PathCommand;
@@ -236,6 +236,17 @@ impl<'a> Marks<'a> {
     }
 }
 
+/// One rhythmic moment of a measure, and where it was put.
+///
+/// The `x` is the page's, so a column can be read without knowing which
+/// measure or system it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    /// How far into the measure the moment falls, in whole notes.
+    pub onset: Beats,
+    pub x: f32,
+}
+
 /// One measure of one staff.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeasureLayout {
@@ -244,6 +255,19 @@ pub struct MeasureLayout {
     /// Left and right edges, the right edge being where the barline is drawn.
     pub left: f32,
     pub right: f32,
+    /// Where each rhythmic moment of the measure was put, in order.
+    ///
+    /// Stored rather than computed, which is the opposite of what a mark's
+    /// bounds are, and for the opposite reason: a box can be worked out again
+    /// from the mark it holds, and a column cannot be worked out from anything
+    /// on the page. A rest nobody prints has a column and no mark; two chords
+    /// sounding together share one. There are a handful per measure rather
+    /// than a thousand per page, so keeping them costs little and is the only
+    /// way back from a point on the paper to a moment in the music.
+    pub columns: Vec<Column>,
+    /// How long the measure is under the metre in force, which is where the
+    /// last column's moment ends.
+    pub length: Beats,
     pub marks: Vec<Mark>,
 }
 
