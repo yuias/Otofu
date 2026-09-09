@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use otofu_drawlist::PageSize;
+use otofu_drawlist::{PageSize, Point};
 use otofu_engrave::Overflow;
 use otofu_engrave::layout::{Mark, MarkRole, PathCommand, SystemLayout};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
@@ -2090,6 +2090,109 @@ fn an_extracted_part_gathers_the_bars_it_rests_through() {
         bars(Parts::Only(vec![1])),
         1,
         "the cello's four silent bars are one rest on its own part"
+    );
+}
+
+/// A grand staff whose tie leaves the upper staff and lands on the lower one,
+/// which is what a hand crossing writes.
+fn cross_staff_tie_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.key = Some(Key::C_MAJOR);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut leaves = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+    leaves.notes[0].tie_start = true;
+    voice.events.push(Event::Chord(leaves));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    let mut lands = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+    lands.notes[0].tie_stop = true;
+    voice.events.push(Event::Chord(lands));
+    lower.voices.push(voice);
+
+    let mut score = Score {
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![
+                Staff {
+                    measures: vec![upper],
+                },
+                Staff {
+                    measures: vec![lower],
+                },
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// Every tie drawn anywhere in a layout, as its first and last path points.
+fn tie_extents(layout: &Layout) -> Vec<(Point, Point)> {
+    let mut found = Vec::new();
+    for page in &layout.pages {
+        for system in &page.systems {
+            for mark in system.marks() {
+                let Mark::Path(path) = mark else { continue };
+                if path.role != MarkRole::Tie {
+                    continue;
+                }
+                let points: Vec<Point> = path
+                    .path
+                    .commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        PathCommand::MoveTo(point) | PathCommand::LineTo(point) => Some(*point),
+                        PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                            Some(*to)
+                        }
+                        PathCommand::Close => None,
+                    })
+                    .collect();
+                if let (Some(first), Some(last)) = (points.first(), points.iter().last()) {
+                    found.push((*first, *last));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A tie between two staves of one part is one curve, not a stub on each staff.
+///
+/// Ends used to be paired within a staff, so neither end of this tie ever saw
+/// its partner: each was taken for a curve carrying on to another system and
+/// drawn as a stub towards the page edge, pointing at nothing.
+#[test]
+fn a_tie_between_two_staves_is_drawn_as_one_curve() {
+    let font = font_or_skip!();
+    let layout = engrave(&cross_staff_tie_score(), &font, &NominalText, &options());
+
+    let ties = tie_extents(&layout);
+    assert_eq!(ties.len(), 1, "expected one curve, got {}", ties.len());
+
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+    let (from, to) = ties[0];
+    assert!(
+        from.y < lower.top && to.y > upper.top + 4.0,
+        "the curve does not reach from the upper staff to the lower one:          {from:?} to {to:?}, staves at {} and {}",
+        upper.top,
+        lower.top
     );
 }
 

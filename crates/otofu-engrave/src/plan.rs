@@ -2131,6 +2131,11 @@ fn emit_system(
     // a grand staff belongs in the gap above the next one, so where its row
     // goes depends on a staff that has not been engraved yet.
     let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
+    // Curves wait for the same reason and one of its own: a tie or a slur may
+    // leave one staff of a part and land on another, so neither end can be
+    // joined until both staves have been placed.
+    let mut ties: Vec<Vec<TieAnchor>> = Vec::with_capacity(staves.len());
+    let mut slurs: Vec<Vec<SlurAnchor>> = Vec::with_capacity(staves.len());
     let mut system = SystemLayout {
         left,
         right,
@@ -2216,20 +2221,17 @@ fn emit_system(
                 right,
             );
         }
-        emit_ties(&mut staff.marks, metrics, &spans.ties, left, right);
-        emit_slurs(
-            &mut staff.marks,
-            metrics,
-            &spans.slurs,
-            &staff.measures,
-            left,
-            right,
-        );
+        ties.push(std::mem::take(&mut spans.ties));
+        slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
 
         system.staves.push(staff);
     }
 
+    // Before the directions, so that a row of dynamics measures against the
+    // curves rather than through them: `place_directions` reads every staff's
+    // ink once, up front.
+    emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right);
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
     emit_labels(
@@ -3285,6 +3287,7 @@ fn emit_measure(
                             accidental_inset: accidentals.inset(voice_index, index),
                         },
                         &mut SpanCollector {
+                            staff: context.staff_index,
                             voice: voice.number,
                             spans,
                         },
@@ -3293,6 +3296,7 @@ fn emit_measure(
                         let fills = rest_fills_measure(rest, voice, voice_count);
                         collect_directions(
                             &mut SpanCollector {
+                                staff: context.staff_index,
                                 voice: voice.number,
                                 spans,
                             },
@@ -3585,6 +3589,7 @@ fn emit_chord(
         let note = &chord.notes[index];
         if note.tie_start || note.tie_stop {
             curves.spans.ties.push(TieAnchor {
+                staff: curves.staff,
                 voice: curves.voice,
                 placement: note.placement,
                 left: head_x,
@@ -3654,6 +3659,7 @@ fn emit_chord(
 
     for slur in &chord.slurs {
         curves.spans.slurs.push(SlurAnchor {
+            staff: curves.staff,
             voice: curves.voice,
             number: slur.number,
             starts: slur.end == SlurEnd::Start,
@@ -3908,6 +3914,9 @@ fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
 /// measure are always walked in that same order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TieAnchor {
+    /// Which staff of the system the end sits on. A tie may leave one staff of
+    /// a part and land on another, so the two ends need not agree.
+    staff: usize,
     voice: u8,
     /// What the note is, which is what pairs the two ends of a tie. A drum ties
     /// to the same drum on the same line, exactly as a pitch ties to itself.
@@ -3971,6 +3980,8 @@ fn emit_articulations(
 /// one voice, so overlapping slurs stay apart.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SlurAnchor {
+    /// See [`TieAnchor::staff`].
+    staff: usize,
     voice: u8,
     number: u8,
     starts: bool,
@@ -4038,6 +4049,7 @@ struct Spans {
 
 /// Gathers curve ends from the chords of one voice.
 struct SpanCollector<'a> {
+    staff: usize,
     voice: u8,
     spans: &'a mut Spans,
 }
@@ -4048,7 +4060,7 @@ struct SpanCollector<'a> {
 /// towards the system edge, which is what a reader needs to see the connection
 /// continue.
 fn emit_ties(
-    marks: &mut Vec<Mark>,
+    curves: &mut [Vec<Mark>],
     metrics: &Metrics,
     anchors: &[TieAnchor],
     left: f32,
@@ -4059,30 +4071,35 @@ fn emit_ties(
         if !anchor.starts {
             continue;
         }
-        let partner = anchors
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find(|(other, candidate)| {
-                !used[*other]
-                    && candidate.stops
-                    && candidate.voice == anchor.voice
-                    && candidate.placement == anchor.placement
-            });
-        let (from, to) = match partner {
+        let matches = |other: &usize, candidate: &&TieAnchor| {
+            !used[*other]
+                && candidate.stops
+                && candidate.voice == anchor.voice
+                && candidate.placement == anchor.placement
+        };
+        let later = || anchors.iter().enumerate().skip(index + 1);
+        // A partner on the same staff wins over one on another, so that two
+        // ends left hanging by a system break on two staves are not joined
+        // into a curve that was never written.
+        let partner = later()
+            .find(|(other, candidate)| candidate.staff == anchor.staff && matches(other, candidate))
+            .or_else(|| later().find(|(other, candidate)| matches(other, candidate)));
+        let (from, to, below) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
                 (
                     Point::new(anchor.right + TIE_GAP, anchor.y),
                     Point::new(candidate.left - TIE_GAP, candidate.y),
+                    curve_towards_gap(anchor.staff, candidate.staff).unwrap_or(anchor.below),
                 )
             }
             None => (
                 Point::new(anchor.right + TIE_GAP, anchor.y),
                 Point::new((anchor.right + TIE_STUB).min(right), anchor.y),
+                anchor.below,
             ),
         };
-        push_tie(marks, metrics, from, to, anchor.below);
+        push_tie(&mut curves[anchor.staff], metrics, from, to, below);
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -4092,8 +4109,17 @@ fn emit_ties(
         }
         let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
         let to = Point::new(anchor.left - TIE_GAP, anchor.y);
-        push_tie(marks, metrics, from, to, anchor.below);
+        push_tie(&mut curves[anchor.staff], metrics, from, to, anchor.below);
     }
+}
+
+/// Which way a curve between two staves arches, or `None` within one staff.
+///
+/// Between two staves the convention is to arch towards the gap, so a curve
+/// leaving an upper staff bulges downwards and one leaving a lower staff bulges
+/// up. Within a staff the stems decide it and the anchor already knows.
+fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
+    (from != to).then_some(from < to)
 }
 
 /// Puts every staff of a system's directions on a row of their own.
@@ -4630,10 +4656,10 @@ fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
 /// A slur whose partner sits on another system is drawn as a stub reaching
 /// towards the system edge, exactly as a tie is.
 fn emit_slurs(
-    marks: &mut Vec<Mark>,
+    curves: &mut [Vec<Mark>],
     metrics: &Metrics,
     anchors: &[SlurAnchor],
-    measures: &[MeasureLayout],
+    staves: &[StaffLayout],
     left: f32,
     right: f32,
 ) {
@@ -4642,20 +4668,22 @@ fn emit_slurs(
         if !anchor.starts {
             continue;
         }
-        let partner = anchors
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find(|(other, candidate)| {
-                !used[*other]
-                    && !candidate.starts
-                    && candidate.voice == anchor.voice
-                    && candidate.number == anchor.number
-            });
+        let matches = |other: &usize, candidate: &&SlurAnchor| {
+            !used[*other]
+                && !candidate.starts
+                && candidate.voice == anchor.voice
+                && candidate.number == anchor.number
+        };
+        let later = || anchors.iter().enumerate().skip(index + 1);
+        // See `emit_ties`: a partner on the same staff wins.
+        let partner = later()
+            .find(|(other, candidate)| candidate.staff == anchor.staff && matches(other, candidate))
+            .or_else(|| later().find(|(other, candidate)| matches(other, candidate)));
         let (below, from, to) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
-                let below = slur_below(anchor, Some(candidate));
+                let below = curve_towards_gap(anchor.staff, candidate.staff)
+                    .unwrap_or_else(|| slur_below(anchor, Some(candidate)));
                 (below, slur_end(anchor, below), slur_end(candidate, below))
             }
             None => {
@@ -4668,7 +4696,18 @@ fn emit_slurs(
                 )
             }
         };
-        push_slur(marks, metrics, measures, from, to, below);
+        // Clearance is measured against the staff the curve is drawn on, which
+        // is the one it leaves; the staff a cross-staff slur lands on does not
+        // know about it.
+        let measures = &staves[anchor.staff].measures;
+        push_slur(
+            &mut curves[anchor.staff],
+            metrics,
+            measures,
+            from,
+            to,
+            below,
+        );
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -4679,7 +4718,67 @@ fn emit_slurs(
         let below = slur_below(anchor, None);
         let to = slur_end(anchor, below);
         let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
-        push_slur(marks, metrics, measures, from, to, below);
+        let measures = &staves[anchor.staff].measures;
+        push_slur(
+            &mut curves[anchor.staff],
+            metrics,
+            measures,
+            from,
+            to,
+            below,
+        );
+    }
+}
+
+/// Joins every part's curve ends, once all of its staves are placed.
+///
+/// Ends are gathered per staff but paired per part, because a tie or a slur may
+/// leave one staff of a part and land on another; pairing within a staff loses
+/// both of its ends. The curve is drawn on the staff it leaves, which keeps it
+/// inside that staff's ink so a direction row clears it — the staff it lands on
+/// does not.
+fn emit_curves(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    staves: &[StaffKey],
+    ties: &[Vec<TieAnchor>],
+    slurs: &[Vec<SlurAnchor>],
+    left: f32,
+    right: f32,
+) {
+    let mut curves: Vec<Vec<Mark>> = vec![Vec::new(); system.staves.len()];
+    let mut slot = 0;
+    while slot < staves.len() {
+        let part = staves[slot].part;
+        let end = staves[slot..]
+            .iter()
+            .position(|key| key.part != part)
+            .map_or(staves.len(), |offset| slot + offset);
+
+        // Sorted so that "the next stop after this start" means the next one
+        // across the part rather than the next one further down the page. One
+        // staff's ends are already in this order, so nothing moves within one,
+        // and the sort is stable, so ends sharing a column keep theirs.
+        let mut part_ties: Vec<TieAnchor> = ties[slot..end].concat();
+        part_ties.sort_by(|one, other| one.left.total_cmp(&other.left));
+        emit_ties(&mut curves, metrics, &part_ties, left, right);
+
+        let mut part_slurs: Vec<SlurAnchor> = slurs[slot..end].concat();
+        part_slurs.sort_by(|one, other| one.x.total_cmp(&other.x));
+        emit_slurs(
+            &mut curves,
+            metrics,
+            &part_slurs,
+            &system.staves,
+            left,
+            right,
+        );
+
+        slot = end;
+    }
+
+    for (staff, drawn) in system.staves.iter_mut().zip(curves) {
+        staff.marks.extend(drawn);
     }
 }
 
