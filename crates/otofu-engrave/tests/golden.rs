@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use otofu_drawlist::{PageSize, Point};
 use otofu_engrave::Overflow;
-use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, SystemLayout};
+use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
@@ -2398,4 +2398,325 @@ fn an_empty_measure_asks_for_less_room_than_a_silent_one() {
         "an empty bar asked for more room than a rest: {empty} against {silent}"
     );
     assert!(empty > 0.0, "an empty bar collapsed to nothing: {empty}");
+}
+
+/// Every fixture in this file that between them draw one of each mark role.
+///
+/// The point of the list is coverage: a mark whose role no fixture reaches is
+/// a mark nothing here can say is named correctly, so the test below insists
+/// every role appears.
+fn identified_scores() -> Vec<(&'static str, Score)> {
+    let mut scores = vec![
+        ("mixed", mixed_score()),
+        ("beamed", beamed_score()),
+        ("grand staff", grand_staff_score()),
+        ("tuplet", tuplet_score()),
+        ("song", song_score()),
+        ("directions", direction_score()),
+        ("slurs", slur_score()),
+        ("grouped", grouped_score()),
+        ("repeats", repeat_score()),
+        ("graces", grace_score()),
+        ("articulations", articulation_score()),
+        ("many measures", many_measure_score()),
+        ("tacet", tacet_score()),
+        ("percussion", percussion_score()),
+    ];
+    for (_, score) in &mut scores {
+        score.assign_ids();
+    }
+    scores
+}
+
+/// The systemic barline joining a system's staves, which is the one mark with
+/// nothing in the score to name: it is drawn because a system has more than
+/// one staff, and a system is a fact about the page rather than about the
+/// music.
+fn unnamed(system: &SystemLayout) -> usize {
+    system
+        .marks
+        .iter()
+        .filter(|mark| mark.source.is_none() && mark.role() == MarkRole::Barline)
+        .count()
+}
+
+#[test]
+fn every_mark_says_what_in_the_score_it_draws() {
+    let font = font_or_skip!();
+    let mut seen: Vec<MarkRole> = Vec::new();
+
+    for (name, score) in identified_scores() {
+        let layout = engrave(&score, &font, &NominalText, &options());
+        for page in &layout.pages {
+            for mark in Layout::page_marks(page) {
+                if !seen.contains(&mark.role()) {
+                    seen.push(mark.role());
+                }
+                let Some(source) = mark.source else {
+                    assert_eq!(
+                        mark.role(),
+                        MarkRole::Barline,
+                        "a {:?} in {name} names nothing",
+                        mark.role()
+                    );
+                    continue;
+                };
+                assert!(
+                    score.locate(source.id).is_some(),
+                    "a {:?} in {name} names id {}, which the score does not answer to",
+                    mark.role(),
+                    source.id.number()
+                );
+            }
+            // Every mark that named nothing is one of those barlines, and
+            // there is exactly one per system that has staves to join.
+            let loose: usize = page.systems.iter().map(unnamed).sum();
+            let joined = page
+                .systems
+                .iter()
+                .filter(|system| system.staves.len() > 1)
+                .count();
+            assert_eq!(
+                loose, joined,
+                "unnamed marks in {name} beyond the systemic barlines"
+            );
+        }
+    }
+
+    let missing: Vec<MarkRole> = ALL_ROLES
+        .iter()
+        .copied()
+        .filter(|role| !seen.contains(role))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no fixture draws these, so nothing here says what they name: {missing:?}"
+    );
+}
+
+/// Every role a mark can carry, so that the coverage check above fails when
+/// one is added rather than passing over it in silence.
+const ALL_ROLES: [MarkRole; 28] = [
+    MarkRole::StaffLine,
+    MarkRole::Clef,
+    MarkRole::KeySignature,
+    MarkRole::TimeSignature,
+    MarkRole::Notehead,
+    MarkRole::Accidental,
+    MarkRole::AugmentationDot,
+    MarkRole::Stem,
+    MarkRole::Flag,
+    MarkRole::Beam,
+    MarkRole::LedgerLine,
+    MarkRole::Rest,
+    MarkRole::Barline,
+    MarkRole::Brace,
+    MarkRole::Bracket,
+    MarkRole::Articulation,
+    MarkRole::Tie,
+    MarkRole::Slur,
+    MarkRole::Tuplet,
+    MarkRole::Heading,
+    MarkRole::MeasureNumber,
+    MarkRole::PartName,
+    MarkRole::GroupName,
+    MarkRole::Lyric,
+    MarkRole::Ending,
+    MarkRole::Direction,
+    MarkRole::Hairpin,
+    MarkRole::Pedal,
+];
+
+/// What the first mark with this role says it draws.
+fn first_source(layout: &Layout, role: MarkRole) -> Source {
+    layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .find(|mark| mark.role() == role)
+        .unwrap_or_else(|| panic!("nothing drawn with role {role:?}"))
+        .source
+        .unwrap_or_else(|| panic!("the first {role:?} names nothing"))
+}
+
+#[test]
+fn a_mark_names_the_thing_it_is_drawn_for() {
+    let font = font_or_skip!();
+
+    let mut score = mixed_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &score.parts[0].staves[0];
+    let first = &staff.measures[0];
+    let chord = chord_at(&score, 0, 0, 0, 0);
+
+    assert_eq!(
+        first_source(&layout, MarkRole::Heading),
+        Source::nth(score.info.id, ScoreInfo::TITLE)
+    );
+    assert_eq!(
+        first_source(&layout, MarkRole::StaffLine),
+        Source::new(staff.id)
+    );
+    // The clef and the key are the measure's attributes, which is what an edit
+    // to either would name, rather than the staff they are drawn against.
+    assert_eq!(first_source(&layout, MarkRole::Clef), Source::new(first.id));
+    assert_eq!(
+        first_source(&layout, MarkRole::KeySignature),
+        Source::new(first.id)
+    );
+    assert_eq!(
+        first_source(&layout, MarkRole::Barline),
+        Source::new(first.id)
+    );
+    // A notehead and its dots are the note; the stem is the chord's, since one
+    // is drawn however many notes there are.
+    assert_eq!(
+        first_source(&layout, MarkRole::Notehead),
+        Source::new(chord.notes[0].id)
+    );
+    assert_eq!(
+        first_source(&layout, MarkRole::AugmentationDot),
+        Source::new(chord.notes[0].id)
+    );
+    assert_eq!(first_source(&layout, MarkRole::Stem), Source::new(chord.id));
+
+    // Every accidental in the chord names its own note, which asking only for
+    // the first would not show: they are drawn in stacking order rather than
+    // in the order the notes stand in.
+    let stacked = chord_at(&score, 0, 0, 0, 4);
+    let mut accidentals: Vec<Source> = layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.role() == MarkRole::Accidental)
+        .filter_map(|mark| mark.source)
+        .collect();
+    accidentals.sort_unstable_by_key(|source| source.id.number());
+    assert_eq!(
+        accidentals,
+        vec![
+            Source::new(stacked.notes[1].id),
+            Source::new(stacked.notes[2].id),
+        ]
+    );
+    let rest = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        Event::Rest(rest) => rest.id,
+        Event::Chord(_) => panic!("a rest was put there"),
+    };
+    assert_eq!(first_source(&layout, MarkRole::Rest), Source::new(rest));
+
+    let mut score = beamed_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    // A beam is one mark over several chords, and the first of them names it.
+    let beamed = chord_at(&score, 0, 0, 0, 0);
+    assert_eq!(
+        first_source(&layout, MarkRole::Beam),
+        Source::new(beamed.id)
+    );
+
+    // `nth` is an index into the owner's own list, which is what the tests
+    // below are for: the id alone cannot tell one of a chord's four directions
+    // from another, and that is the half a click needs.
+    let mut score = direction_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let marked = chord_at(&score, 0, 0, 0, 0);
+    assert_eq!(
+        first_source(&layout, MarkRole::Direction),
+        Source::nth(marked.id, 0),
+        "the words are the first direction written on the chord"
+    );
+    assert_eq!(
+        first_source(&layout, MarkRole::Hairpin),
+        Source::nth(marked.id, 2)
+    );
+    assert_eq!(
+        first_source(&layout, MarkRole::Pedal),
+        Source::nth(marked.id, 3)
+    );
+
+    let mut score = song_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    // The first syllable is verse one, so a source counting verses would read
+    // one here and an index reads zero. It is an index.
+    let sung = chord_at(&score, 0, 0, 0, 0);
+    assert_eq!(sung.lyrics[0].number, 1, "the fixture stopped proving this");
+    assert_eq!(
+        first_source(&layout, MarkRole::Lyric),
+        Source::nth(sung.id, 0)
+    );
+
+    let mut score = articulation_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let accented = chord_at(&score, 0, 0, 0, 0);
+    assert_eq!(
+        first_source(&layout, MarkRole::Articulation),
+        Source::nth(accented.id, 0)
+    );
+
+    let mut score = grand_staff_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    assert_eq!(
+        first_source(&layout, MarkRole::Tie),
+        Source::new(score.parts[0].spanners[0].id)
+    );
+
+    let mut score = grouped_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    // Order is not asserted: the symbols are drawn a nesting level at a time,
+    // so which group comes first is a fact about the page. What matters is
+    // that each group's marks name that group and no other.
+    let sources = |role: MarkRole| -> Vec<Source> {
+        let mut found: Vec<Source> = layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.role() == role)
+            .filter_map(|mark| mark.source)
+            .collect();
+        found.sort_unstable_by_key(|source| (source.id.number(), source.nth));
+        found.dedup();
+        found
+    };
+    let mut groups: Vec<Source> = score
+        .groups
+        .iter()
+        .map(|group| Source::new(group.id))
+        .collect();
+    groups.sort_unstable_by_key(|source| source.id.number());
+    assert_eq!(sources(MarkRole::Bracket), groups);
+    assert_eq!(
+        sources(MarkRole::GroupName),
+        groups
+            .iter()
+            .map(|source| Source::nth(source.id, PartGroup::NAME))
+            .collect::<Vec<_>>()
+    );
+    let mut parts: Vec<Source> = score
+        .parts
+        .iter()
+        .map(|part| Source::nth(part.id, Part::NAME))
+        .collect();
+    parts.sort_unstable_by_key(|source| source.id.number());
+    assert_eq!(sources(MarkRole::PartName), parts);
+    // The brace over a piano's two staves is the part's, not a group's: no
+    // group in this score covers exactly that part.
+    assert_eq!(
+        first_source(&layout, MarkRole::Brace),
+        Source::new(score.parts[5].id)
+    );
+
+    let mut score = slur_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    assert_eq!(
+        first_source(&layout, MarkRole::Slur),
+        Source::new(score.parts[0].spanners[0].id)
+    );
 }

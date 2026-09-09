@@ -700,6 +700,15 @@ impl Event {
         self.duration().whole_notes(time)
     }
 
+    /// What the event itself answers to, which is the chord or the rest rather
+    /// than anything inside it.
+    pub fn id(&self) -> Id {
+        match self {
+            Self::Chord(chord) => chord.id,
+            Self::Rest(rest) => rest.id,
+        }
+    }
+
     /// Every id this event answers to: its own, its notes' and its ornaments'.
     pub fn ids(&self) -> Vec<Id> {
         match self {
@@ -927,6 +936,11 @@ pub struct Part {
 }
 
 impl Part {
+    /// Which of the two names is drawn, as the `nth` beside the id: the full
+    /// one beside the first system, the short one after it.
+    pub const NAME: u16 = 0;
+    pub const ABBREVIATION: u16 = 1;
+
     /// What `pitch`, written in this part, sounds at.
     ///
     /// Answers a MIDI number rather than a spelled pitch: a sounding pitch has
@@ -1070,6 +1084,11 @@ pub struct PartGroup {
 }
 
 impl PartGroup {
+    /// Which of the two names is drawn, as the `nth` beside the id: the full
+    /// one beside the first system, the short one after it.
+    pub const NAME: u16 = 0;
+    pub const ABBREVIATION: u16 = 1;
+
     pub fn contains(&self, part: usize) -> bool {
         (self.first..self.end).contains(&part)
     }
@@ -1107,6 +1126,22 @@ pub struct ScoreInfo {
     /// than with the other credits.
     #[serde(default)]
     pub copyright: Option<String>,
+}
+
+impl ScoreInfo {
+    /// Which credit a mark drawn from the title block is, as the `nth` beside
+    /// the block's id.
+    ///
+    /// One id names all six, so the number is what tells a click on the title
+    /// from a click on the composer. It follows the order of the fields rather
+    /// than the order they are drawn in, so that moving a credit on the page
+    /// does not rename it.
+    pub const TITLE: u16 = 0;
+    pub const SUBTITLE: u16 = 1;
+    pub const COMPOSER: u16 = 2;
+    pub const ARRANGER: u16 = 3;
+    pub const LYRICIST: u16 = 4;
+    pub const COPYRIGHT: u16 = 5;
 }
 
 /// Equality across the model asks whether two things are the same music, so an

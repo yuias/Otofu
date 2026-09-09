@@ -201,6 +201,14 @@ impl<'a> Marks<'a> {
         Self { into, source: None }
     }
 
+    /// A list whose marks all belong to `source`.
+    pub fn of(into: &'a mut Vec<Mark>, source: Source) -> Self {
+        Self {
+            into,
+            source: Some(source),
+        }
+    }
+
     /// The same list, with everything pushed through it belonging to `source`.
     pub fn on(&mut self, source: Source) -> Marks<'_> {
         Marks {

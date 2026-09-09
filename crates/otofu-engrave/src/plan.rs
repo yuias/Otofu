@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
-    Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note, NoteValue, PartGroup,
-    Placement, Rest, Score, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note, NoteValue, Part,
+    PartGroup, Placement, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Syllabic,
+    TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -25,7 +26,7 @@ use otofu_font::TextMetrics;
 
 use crate::layout::{
     GlyphMark, Layout, LineMark, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout,
-    PathMark, StaffLayout, SystemLayout, TextMark,
+    PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
 use crate::spacing::Spacing;
@@ -538,6 +539,9 @@ struct Column {
 
 /// The measured shape of one measure across all staves.
 struct MeasurePlan {
+    /// The measure of the topmost staff this plan covers, which is what the
+    /// number written over the system belongs to.
+    id: Id,
     /// Index of the first measure within the score, which is not the same as
     /// the number printed above it.
     index: usize,
@@ -1277,12 +1281,16 @@ fn plan_measure(
 ) -> MeasurePlan {
     let mut columns: Vec<Column> = Vec::new();
     let mut number = index as u32 + 1;
+    let mut id = Id::UNASSIGNED;
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
             continue;
         };
         number = measure.number;
+        if !id.is_assigned() {
+            id = measure.id;
+        }
         // A duration with no written value asks the metre how long it is, so
         // the metre travels with the measure everywhere a length is read.
         let time = &attributes[staff_index][index].time;
@@ -1399,6 +1407,7 @@ fn plan_measure(
     let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
 
     MeasurePlan {
+        id,
         index,
         span,
         number,
@@ -2171,7 +2180,8 @@ fn emit_system(
             measures: Vec::new(),
         };
 
-        let mut marks = Marks::new(&mut staff.marks);
+        let mut lines = Marks::new(&mut staff.marks);
+        let mut marks = lines.on(Source::new(staff_id(score, *key)));
         for line in 0..STAFF_LINES {
             let y = staff_top + line as f32;
             marks.push(LineMark {
@@ -2283,7 +2293,7 @@ fn emit_repeat_counts(
     let Some(key) = staves.first().copied() else {
         return;
     };
-    let counted: Vec<(usize, u8)> = plans
+    let counted: Vec<(usize, u8, Id)> = plans
         .iter()
         .enumerate()
         .filter_map(|(index, plan)| {
@@ -2291,7 +2301,7 @@ fn emit_repeat_counts(
             measure
                 .repeat_times
                 .filter(|times| *times > 2)
-                .map(|times| (index, times))
+                .map(|times| (index, times, measure.id))
         })
         .collect();
     if counted.is_empty() {
@@ -2319,8 +2329,8 @@ fn emit_repeat_counts(
         .fold(staff_ink(staff, metrics, staff.top).0, f32::min);
 
     let mut marks = Marks::new(&mut system.marks);
-    for (index, times) in counted {
-        marks.push(TextMark {
+    for (index, times, measure) in counted {
+        marks.on(Source::new(measure)).push(TextMark {
             role: MarkRole::Ending,
             content: format!("\u{00d7}{times}"),
             position: Point::new(edges[index + 1], ceiling - REPEAT_COUNT_GAP),
@@ -2333,6 +2343,8 @@ fn emit_repeat_counts(
 
 /// A name written beside a system: a part's, or a family's.
 struct Label {
+    /// The part or the group whose name this is, and which of its two names.
+    source: Source,
     role: MarkRole,
     text: String,
     /// Middle of the staves it covers, measured from the system's own first
@@ -2376,8 +2388,14 @@ fn plan_labels(
         if is_first { name } else { abbreviation }.clone()
     };
     let mut labels = Vec::new();
+    let which = if is_first {
+        Part::NAME
+    } else {
+        Part::ABBREVIATION
+    };
     let write = |labels: &mut Vec<Label>,
                  reach: &mut Vec<f32>,
+                 owner: Id,
                  role: MarkRole,
                  text: String,
                  first: usize,
@@ -2385,6 +2403,7 @@ fn plan_labels(
                  out: f32| {
         reach[first..=last].fill(out + metrics.text.width(&text, false, false) * style.size);
         labels.push(Label {
+            source: Source::nth(owner, which),
             role,
             text,
             // Centred on the staves the name covers.
@@ -2400,15 +2419,14 @@ fn plan_labels(
         while last + 1 < staves.len() && staves[last + 1].part == part {
             last += 1;
         }
-        let text = score
-            .parts
-            .get(part)
-            .and_then(|part| written(&part.name, &part.abbreviation));
-        if let Some(text) = text {
+        let named = score.parts.get(part);
+        let text = named.and_then(|part| written(&part.name, &part.abbreviation));
+        if let (Some(text), Some(owner)) = (text, named.map(|part| part.id)) {
             let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max) + style.gap;
             write(
                 &mut labels,
                 &mut reach,
+                owner,
                 MarkRole::PartName,
                 text,
                 index,
@@ -2458,6 +2476,7 @@ fn plan_labels(
             write(
                 &mut labels,
                 &mut reach,
+                group.id,
                 MarkRole::GroupName,
                 text,
                 *first,
@@ -2484,7 +2503,7 @@ fn emit_labels(
     let size = options.part_names.size;
     let mut marks = Marks::new(&mut system.marks);
     for label in plan_labels(score, staves, offsets, metrics, options, is_first).0 {
-        marks.push(TextMark {
+        marks.on(label.source).push(TextMark {
             role: label.role,
             content: label.text,
             // Set on the baseline that puts the middle of its capitals on the
@@ -2509,7 +2528,12 @@ fn emit_labels(
 /// engraving one system stays independent of the others. The scan runs measure
 /// by measure and voice by voice within one, which is the order the anchors
 /// themselves are collected in.
-fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<u8> {
+/// The id the score gives the staff a key names.
+fn staff_id(score: &Score, key: StaffKey) -> Id {
+    score.parts[key.part].staves[key.staff].id
+}
+
+fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Source)> {
     let Some(staff) = score
         .parts
         .get(key.part)
@@ -2517,7 +2541,7 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<u8> {
     else {
         return Vec::new();
     };
-    let mut last: Vec<(u8, bool)> = Vec::new();
+    let mut last: Vec<(u8, bool, Source)> = Vec::new();
     let lyrics = staff
         .measures
         .iter()
@@ -2525,22 +2549,26 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<u8> {
         .flat_map(|measure| measure.voices.iter())
         .flat_map(|voice| voice.events.iter())
         .filter_map(|event| match event {
-            Event::Chord(chord) => Some(chord.lyrics.iter()),
+            Event::Chord(chord) => Some((chord.id, chord.lyrics.iter().enumerate())),
             Event::Rest(_) => None,
         })
-        .flatten();
-    for lyric in lyrics {
-        match last.iter_mut().find(|(verse, _)| *verse == lyric.number) {
-            Some(entry) => entry.1 = lyric.extend,
-            None => last.push((lyric.number, lyric.extend)),
+        .flat_map(|(chord, lyrics)| lyrics.map(move |(index, lyric)| (chord, index, lyric)));
+    for (chord, index, lyric) in lyrics {
+        // The line belongs to the syllable being held, which is what a click
+        // on it should reach even though that syllable is on an earlier
+        // system.
+        let source = Source::nth(chord, index as u16);
+        match last.iter_mut().find(|(verse, _, _)| *verse == lyric.number) {
+            Some(entry) => *entry = (lyric.number, lyric.extend, source),
+            None => last.push((lyric.number, lyric.extend, source)),
         }
     }
-    let mut held: Vec<u8> = last
+    let mut held: Vec<(u8, Source)> = last
         .into_iter()
-        .filter(|(_, extend)| *extend)
-        .map(|(verse, _)| verse)
+        .filter(|(_, extend, _)| *extend)
+        .map(|(verse, _, source)| (verse, source))
         .collect();
-    held.sort_unstable();
+    held.sort_unstable_by_key(|(verse, _)| *verse);
     held
 }
 
@@ -2575,7 +2603,7 @@ fn emit_lyrics(
     metrics: &Metrics,
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
-    carried: &[u8],
+    carried: &[(u8, Source)],
     lowest: f32,
     music_left: f32,
     right: f32,
@@ -2589,7 +2617,7 @@ fn emit_lyrics(
         let mut seen: Vec<u8> = anchors
             .iter()
             .map(|anchor| anchor.verse)
-            .chain(carried.iter().copied())
+            .chain(carried.iter().map(|(verse, _)| *verse))
             .collect();
         seen.sort_unstable();
         seen.dedup();
@@ -2601,13 +2629,13 @@ fn emit_lyrics(
             .iter()
             .filter(|anchor| anchor.verse == *verse)
             .collect();
-        if carried.contains(verse) {
+        if let Some((_, held)) = carried.iter().find(|(number, _)| number == verse) {
             let to = match sung.first() {
                 Some(first) => first.x - half(first) - style.separation,
                 None => right,
             };
             if to > music_left {
-                marks.push(LineMark {
+                marks.on(*held).push(LineMark {
                     role: MarkRole::Lyric,
                     from: Point::new(music_left, baseline),
                     to: Point::new(to, baseline),
@@ -2617,6 +2645,7 @@ fn emit_lyrics(
         }
         for (index, anchor) in sung.iter().enumerate() {
             let width = metrics.text.width(&anchor.text, false, false) * style.size;
+            let mut marks = marks.on(anchor.source);
             marks.push(TextMark {
                 role: MarkRole::Lyric,
                 content: anchor.text.clone(),
@@ -2709,23 +2738,23 @@ fn emit_endings(
     // say it starts here.
     // Past the clef and key the system reprints, not at the staff's own left
     // edge, which would run the bracket over them.
-    let mut open: Option<(f32, Option<Vec<u8>>)> = plans
-        .first()
-        .filter(|plan| reopens_ending(score, key, plan.index))
-        .map(|plan| (system.left + plan.prefix_at_system_start, None));
+    let mut open: Option<(f32, Option<Vec<u8>>, Id)> = plans.first().and_then(|plan| {
+        let opened = reopens_ending(score, key, plan.index)?;
+        Some((system.left + plan.prefix_at_system_start, None, opened))
+    });
 
     for (index, plan) in plans.iter().enumerate() {
         let Some(measure) = measure_of(score, key, plan.index) else {
             continue;
         };
         if let Some(numbers) = &measure.ending_start {
-            open = Some((edges[index], Some(numbers.clone())));
+            open = Some((edges[index], Some(numbers.clone()), measure.id));
         }
         if let Some(stop) = measure.ending_stop
-            && let Some((from, numbers)) = open.take()
+            && let Some((from, numbers, opened)) = open.take()
         {
             push_ending(
-                &mut Marks::new(&mut system.marks),
+                &mut Marks::of(&mut system.marks, Source::new(opened)),
                 metrics,
                 from,
                 edges[index + 1],
@@ -2736,10 +2765,10 @@ fn emit_endings(
         }
     }
     // Still open where the system ends: it carries on onto the next one.
-    if let Some((from, numbers)) = open {
+    if let Some((from, numbers, opened)) = open {
         let right = system.right;
         push_ending(
-            &mut Marks::new(&mut system.marks),
+            &mut Marks::of(&mut system.marks, Source::new(opened)),
             metrics,
             from,
             right,
@@ -2750,18 +2779,20 @@ fn emit_endings(
     }
 }
 
-/// Whether an ending is already open where the measure at `index` begins.
-fn reopens_ending(score: &Score, key: StaffKey, index: usize) -> bool {
-    (0..index)
-        .rev()
-        .find_map(|earlier| {
-            let measure = measure_of(score, key, earlier)?;
-            if measure.ending_stop.is_some() {
-                return Some(false);
-            }
-            measure.ending_start.is_some().then_some(true)
-        })
-        .unwrap_or(false)
+/// The measure that opened an ending still running where `index` begins, if
+/// one is.
+///
+/// The id is what the bracket drawn on this system is named by: an ending is
+/// one mark over a run of measures, and the run's first measure is what a
+/// click on any part of it should reach.
+fn reopens_ending(score: &Score, key: StaffKey, index: usize) -> Option<Id> {
+    (0..index).rev().find_map(|earlier| {
+        let measure = measure_of(score, key, earlier)?;
+        if measure.ending_stop.is_some() {
+            return None;
+        }
+        measure.ending_start.is_some().then_some(measure.id)
+    })
 }
 
 fn push_ending(
@@ -2830,23 +2861,29 @@ fn emit_system_furniture(
         return;
     }
     let bottom = top + offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
+    let left = system.left;
+    // The one mark with nothing in the score to name: it is drawn because a
+    // system has more than one staff, and a system is a fact about the page.
     Marks::new(&mut system.marks).push(LineMark {
         role: MarkRole::Barline,
-        from: Point::new(system.left + metrics.thin_barline * 0.5, top),
-        to: Point::new(system.left + metrics.thin_barline * 0.5, bottom),
+        from: Point::new(left + metrics.thin_barline * 0.5, top),
+        to: Point::new(left + metrics.thin_barline * 0.5, bottom),
         thickness: metrics.thin_barline,
     });
 
     for piece in plan_furniture(score, staves, offsets, metrics).0 {
         let (piece_top, piece_bottom) = (top + piece.top, top + piece.bottom);
+        let marks = &mut Marks::of(&mut system.marks, piece.source);
         match piece.symbol {
-            GroupSymbol::Brace => emit_brace(system, metrics, piece.depth, piece_top, piece_bottom),
+            GroupSymbol::Brace => {
+                emit_brace(marks, metrics, left, piece.depth, piece_top, piece_bottom)
+            }
             GroupSymbol::Bracket => {
-                emit_bracket(system, metrics, piece.depth, piece_top, piece_bottom)
+                emit_bracket(marks, metrics, left, piece.depth, piece_top, piece_bottom)
             }
             // A thin line has no tips and stands on its own width alone.
             GroupSymbol::Line | GroupSymbol::None => {
-                emit_group_line(system, metrics, piece.depth, piece_top, piece_bottom)
+                emit_group_line(marks, metrics, left, piece.depth, piece_top, piece_bottom)
             }
         }
     }
@@ -2854,6 +2891,9 @@ fn emit_system_furniture(
 
 /// One group symbol standing beside a system.
 struct FurniturePiece {
+    /// The group the symbol stands for, or the part whose own staves a brace
+    /// joins.
+    source: Source,
     symbol: GroupSymbol,
     /// Top and bottom of the span it covers, measured from the system's own
     /// first staff line.
@@ -2896,6 +2936,7 @@ fn plan_furniture(
         if last > index {
             let (brace_top, brace_bottom) = (offsets[index], offsets[last] + STAFF_SPAN);
             pieces.push(FurniturePiece {
+                source: Source::new(score.parts[part].id),
                 symbol: GroupSymbol::Brace,
                 top: brace_top,
                 bottom: brace_bottom,
@@ -2947,6 +2988,7 @@ fn plan_furniture(
                 GroupSymbol::Line | GroupSymbol::None => metrics.sub_bracket,
             };
             pieces.push(FurniturePiece {
+                source: Source::new(group.id),
                 symbol: group.symbol,
                 top: group_top,
                 bottom: group_bottom,
@@ -2981,21 +3023,27 @@ fn brace_width(metrics: &Metrics, height: f32) -> f32 {
 /// The tips are glyphs and the span between them a thick line, because a
 /// bracket has to reach any height without its tips growing with it — which is
 /// exactly how it differs from a brace.
-fn emit_bracket(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32, bottom: f32) {
-    let x = system.left - depth - metrics.bracket * 0.5;
-    let mut marks = Marks::new(&mut system.marks);
+fn emit_bracket(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    left: f32,
+    depth: f32,
+    top: f32,
+    bottom: f32,
+) {
+    let x = left - depth - metrics.bracket * 0.5;
     marks.push(LineMark {
         role: MarkRole::Bracket,
         from: Point::new(x, top),
         to: Point::new(x, bottom),
         thickness: metrics.bracket,
     });
-    let left = x - metrics.bracket * 0.5;
+    let tip = x - metrics.bracket * 0.5;
     for (glyph, y) in [("bracketTop", top), ("bracketBottom", bottom)] {
         marks.push(GlyphMark {
             role: MarkRole::Bracket,
             glyph,
-            position: Point::new(left, y),
+            position: Point::new(tip, y),
             scale: 1.0,
         });
     }
@@ -3003,14 +3051,15 @@ fn emit_bracket(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f
 
 /// The plain line a score draws beside a group inside a bracket.
 fn emit_group_line(
-    system: &mut SystemLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
+    left: f32,
     depth: f32,
     top: f32,
     bottom: f32,
 ) {
-    let x = system.left - depth - metrics.sub_bracket * 0.5;
-    Marks::new(&mut system.marks).push(LineMark {
+    let x = left - depth - metrics.sub_bracket * 0.5;
+    marks.push(LineMark {
         role: MarkRole::Bracket,
         from: Point::new(x, top),
         to: Point::new(x, bottom),
@@ -3052,7 +3101,7 @@ fn emit_measure_numbers(
         // reprints, and high enough to clear it — which is what keeps a number
         // of any width off the music, since it never grows downwards.
         let x = edges[index] + if index == 0 { style.indent } else { 0.0 };
-        marks.push(TextMark {
+        marks.on(Source::new(plan.id)).push(TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
             position: Point::new(x, top - style.gap),
@@ -3068,14 +3117,21 @@ fn emit_measure_numbers(
 ///
 /// The glyph is drawn one staff high and scaled to the span, which is how SMuFL
 /// intends it to be used: a brace is a shape, not a fixed-size symbol.
-fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32, bottom: f32) {
+fn emit_brace(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    left: f32,
+    depth: f32,
+    top: f32,
+    bottom: f32,
+) {
     let Some(bbox) = metrics.font().bbox("brace") else {
         return;
     };
     let scale = (bottom - top) / BRACE_DESIGN_HEIGHT;
     let width = bbox.ne[0] * scale;
-    let x = system.left - depth - BRACE_GAP - width;
-    Marks::new(&mut system.marks).push(GlyphMark {
+    let x = left - depth - BRACE_GAP - width;
+    marks.push(GlyphMark {
         role: MarkRole::Brace,
         glyph: "brace",
         // The glyph grows upwards from its origin, so it hangs from the bottom.
@@ -3174,6 +3230,12 @@ fn emit_measure(
     let Some(attributes) = context.attributes[staff_index].get(score_index) else {
         return layout;
     };
+    // A part shorter than the score still gets a barline and a staff prefix
+    // drawn against it, and there is no measure there to name them.
+    let furniture = Source::new(
+        measure_of(score, key, score_index)
+            .map_or_else(|| staff_id(score, key), |measure| measure.id),
+    );
 
     // Opening a system, the repeat sign waits for the clef and key: they say
     // how the music is read, and the sign says where reading it begins again.
@@ -3182,7 +3244,7 @@ fn emit_measure(
     let mut x = left + MEASURE_START_PADDING;
     if let Some(form) = opening.filter(|_| !at_system_start) {
         emit_barline(
-            &mut layout,
+            &mut Marks::of(&mut layout.marks, furniture),
             metrics,
             form,
             left,
@@ -3195,7 +3257,7 @@ fn emit_measure(
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
-        Marks::new(&mut layout.marks).push(GlyphMark {
+        Marks::of(&mut layout.marks, furniture).push(GlyphMark {
             role: MarkRole::Clef,
             glyph,
             position: Point::new(x, staff_top + staffpos::offset(line_position)),
@@ -3210,7 +3272,7 @@ fn emit_measure(
         let cancelled =
             key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key);
         for position in &cancelled {
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            Marks::of(&mut layout.marks, furniture).push(GlyphMark {
                 role: MarkRole::KeySignature,
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(*position)),
@@ -3225,7 +3287,7 @@ fn emit_measure(
     if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
         for (position, accidental) in key::signature(&attributes.clef, &attributes.key) {
             let glyph = accidental.glyph_name();
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            Marks::of(&mut layout.marks, furniture).push(GlyphMark {
                 role: MarkRole::KeySignature,
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(position)),
@@ -3240,13 +3302,19 @@ fn emit_measure(
     // Nothing is drawn for *senza misura*: the absence of a signature is how
     // it is written.
     if attributes.time_changed && attributes.time.is_printed() {
-        emit_time_signature(&mut layout, metrics, &attributes.time, x, staff_top);
+        emit_time_signature(
+            &mut Marks::of(&mut layout.marks, furniture),
+            metrics,
+            &attributes.time,
+            x,
+            staff_top,
+        );
         x += time_width(metrics, &attributes.time) + PREFIX_GAP;
     }
 
     if let Some(form) = opening.filter(|_| at_system_start) {
         emit_barline(
-            &mut layout,
+            &mut Marks::of(&mut layout.marks, furniture),
             metrics,
             form,
             x,
@@ -3262,7 +3330,7 @@ fn emit_measure(
 
     if plan.span > 1 {
         emit_multi_measure_rest(
-            &mut layout,
+            &mut Marks::of(&mut layout.marks, furniture),
             metrics,
             &options.rests,
             plan.span,
@@ -3322,7 +3390,7 @@ fn emit_measure(
             for (index, event) in voice.events.iter().enumerate() {
                 match event {
                     Event::Chord(chord) => emit_chord(
-                        &mut layout,
+                        &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
                         metrics,
                         chord,
                         &attributes.clef,
@@ -3355,12 +3423,13 @@ fn emit_measure(
                                 ends: context.ends,
                                 spans,
                             },
+                            rest.id,
                             &rest.directions,
                             positions[index],
                             positions[index] + metrics.width(rest_glyph(rest, fills)) * 0.5,
                         );
                         emit_rest(
-                            &mut layout,
+                            &mut Marks::of(&mut layout.marks, Source::new(rest.id)),
                             metrics,
                             rest,
                             positions[index],
@@ -3374,18 +3443,36 @@ fn emit_measure(
                 }
             }
 
+            // A beam and a tuplet bracket are one mark over several events,
+            // and the first of them is what a click on either should reach:
+            // the group is reachable from any member, and the first is the one
+            // that stays put while the rest are edited.
             for group in &groups {
-                emit_beams(&mut layout, metrics, &beams, group);
+                let first = voice.events[group.events[0]].id();
+                emit_beams(
+                    &mut Marks::of(&mut layout.marks, Source::new(first)),
+                    metrics,
+                    &beams,
+                    group,
+                );
             }
 
             for group in tuplet::groups(voice) {
-                emit_tuplet(&mut layout, metrics, &beams, &group, &tips, &groups);
+                let first = voice.events[group.events[0]].id();
+                emit_tuplet(
+                    &mut Marks::of(&mut layout.marks, Source::new(first)),
+                    metrics,
+                    &beams,
+                    &group,
+                    &tips,
+                    &groups,
+                );
             }
         }
     }
 
     emit_barline(
-        &mut layout,
+        &mut Marks::of(&mut layout.marks, furniture),
         metrics,
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end),
         right,
@@ -3404,7 +3491,7 @@ fn emit_measure(
 /// a reader knows; the count stands over the staff, set in the same digits a
 /// time signature uses.
 fn emit_multi_measure_rest(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     style: &RestStyle,
     span: usize,
@@ -3414,14 +3501,14 @@ fn emit_multi_measure_rest(
 ) {
     let middle = staff_top + staffpos::offset(MIDDLE_POSITION);
     let (from, to) = (left, right.max(left + style.h_bar_width));
-    Marks::new(&mut layout.marks).push(LineMark {
+    marks.push(LineMark {
         role: MarkRole::Rest,
         from: Point::new(from, middle),
         to: Point::new(to, middle),
         thickness: metrics.h_bar,
     });
     for x in [from, to] {
-        Marks::new(&mut layout.marks).push(LineMark {
+        marks.push(LineMark {
             role: MarkRole::Rest,
             from: Point::new(x, middle - H_BAR_SERIF),
             to: Point::new(x, middle + H_BAR_SERIF),
@@ -3439,7 +3526,7 @@ fn emit_multi_measure_rest(
     let width: f32 = digits.iter().map(|glyph| metrics.width(glyph)).sum();
     let mut x = 0.5 * (from + to) - width * 0.5;
     for glyph in digits {
-        Marks::new(&mut layout.marks).push(GlyphMark {
+        marks.push(GlyphMark {
             role: MarkRole::Rest,
             glyph,
             position: Point::new(x, staff_top - style.count_size * 0.5 - REST_COUNT_GAP),
@@ -3450,7 +3537,7 @@ fn emit_multi_measure_rest(
 }
 
 fn emit_time_signature(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     time: &TimeSignature,
     x: f32,
@@ -3464,7 +3551,7 @@ fn emit_time_signature(
             } else {
                 "timeSigCommon"
             };
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            marks.push(GlyphMark {
                 role: MarkRole::TimeSignature,
                 glyph,
                 position: Point::new(x, middle),
@@ -3479,7 +3566,7 @@ fn emit_time_signature(
             let mut digit_x = x + 0.5 * (total - numerator);
             for (index, group) in time.groups().iter().enumerate() {
                 if index > 0 {
-                    Marks::new(&mut layout.marks).push(GlyphMark {
+                    marks.push(GlyphMark {
                         role: MarkRole::TimeSignature,
                         glyph: TIME_PLUS,
                         position: Point::new(digit_x, staff_top + 1.0),
@@ -3489,7 +3576,7 @@ fn emit_time_signature(
                 }
                 for digit in digits(*group) {
                     let glyph = time_digit_glyph(digit);
-                    Marks::new(&mut layout.marks).push(GlyphMark {
+                    marks.push(GlyphMark {
                         role: MarkRole::TimeSignature,
                         glyph,
                         position: Point::new(digit_x, staff_top + 1.0),
@@ -3504,7 +3591,7 @@ fn emit_time_signature(
             let mut digit_x = x + 0.5 * (total - width);
             for digit in digits(beat_type) {
                 let glyph = time_digit_glyph(digit);
-                Marks::new(&mut layout.marks).push(GlyphMark {
+                marks.push(GlyphMark {
                     role: MarkRole::TimeSignature,
                     glyph,
                     position: Point::new(digit_x, staff_top + 3.0),
@@ -3574,7 +3661,7 @@ struct ChordPlacement<'a> {
 }
 
 fn emit_chord(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
     clef: &Clef,
@@ -3635,13 +3722,17 @@ fn emit_chord(
     for (index, position) in positions.iter().copied().enumerate() {
         let y = staff_top + staffpos::offset(position);
         let head_x = note_x(index);
-        Marks::new(&mut layout.marks).push(GlyphMark {
+        let note = &chord.notes[index];
+        // A notehead, its accidental and its dots are the note; the stem, the
+        // flag and the ledger lines are the chord's, because one of each is
+        // drawn however many notes there are.
+        let mut marks = marks.on(Source::new(note.id));
+        marks.push(GlyphMark {
             role: MarkRole::Notehead,
             glyph,
             position: Point::new(head_x, y),
             scale: 1.0,
         });
-        let note = &chord.notes[index];
         for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
             curves.spans.ties.push(TieAnchor {
                 spanner,
@@ -3668,7 +3759,7 @@ fn emit_chord(
                 position
             };
             let advance = metrics.width("augmentationDot") + DOT_GAP;
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            marks.push(GlyphMark {
                 role: MarkRole::AugmentationDot,
                 glyph: "augmentationDot",
                 position: Point::new(
@@ -3683,9 +3774,10 @@ fn emit_chord(
     }
 
     let head = metrics.width(glyph);
-    collect_directions(curves, &chord.directions, x, x + head * 0.5);
-    for lyric in &chord.lyrics {
+    collect_directions(curves, chord.id, &chord.directions, x, x + head * 0.5);
+    for (index, lyric) in chord.lyrics.iter().enumerate() {
         curves.spans.lyrics.push(LyricAnchor {
+            source: Source::nth(chord.id, index as u16),
             verse: lyric.number,
             x: x + head * 0.5,
             text: lyric.text.clone(),
@@ -3702,7 +3794,7 @@ fn emit_chord(
         )
     };
     emit_articulations(
-        layout,
+        marks,
         metrics,
         chord,
         x + head_width * 0.5,
@@ -3736,7 +3828,7 @@ fn emit_chord(
     let ledger_right = dot_column;
     for ledger in ledgers {
         let y = staff_top + staffpos::offset(ledger);
-        Marks::new(&mut layout.marks).push(LineMark {
+        marks.push(LineMark {
             role: MarkRole::LedgerLine,
             from: Point::new(ledger_left - metrics.leger_extension, y),
             to: Point::new(ledger_right + metrics.leger_extension, y),
@@ -3751,33 +3843,35 @@ fn emit_chord(
         let glyph = accidental.glyph_name();
         let step = placement.accidental_step;
         let position = positions[index];
-        Marks::new(&mut layout.marks).push(GlyphMark {
-            role: MarkRole::Accidental,
-            glyph,
-            position: Point::new(
-                // Accidentals stand clear of the whole chord, so they measure
-                // from its leftmost notehead rather than from the stem — and
-                // from where that notehead would have been had the chord not
-                // stepped aside, which is the side the other voice is on.
-                ledger_left
-                    - displacement
-                    - placement.accidental_inset
-                    - ACCIDENTAL_GAP
-                    - metrics.width(glyph)
-                    - column as f32 * step,
-                staff_top + staffpos::offset(position),
-            ),
-            scale: 1.0,
-        });
+        marks
+            .on(Source::new(chord.notes[index].id))
+            .push(GlyphMark {
+                role: MarkRole::Accidental,
+                glyph,
+                position: Point::new(
+                    // Accidentals stand clear of the whole chord, so they measure
+                    // from its leftmost notehead rather than from the stem — and
+                    // from where that notehead would have been had the chord not
+                    // stepped aside, which is the side the other voice is on.
+                    ledger_left
+                        - displacement
+                        - placement.accidental_inset
+                        - ACCIDENTAL_GAP
+                        - metrics.width(glyph)
+                        - column as f32 * step,
+                    staff_top + staffpos::offset(position),
+                ),
+                scale: 1.0,
+            });
     }
 
-    emit_graces(layout, metrics, chord, clef, x, staff_top);
+    emit_graces(marks, metrics, chord, clef, x, staff_top);
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         return;
     }
     emit_stem(
-        layout, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
+        marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
     );
 }
 
@@ -3788,7 +3882,7 @@ fn emit_chord(
 /// direction. The slur to the principal is drawn whether or not the source
 /// wrote one, since it belongs to the notation rather than to the source.
 fn emit_graces(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
     clef: &Clef,
@@ -3822,6 +3916,9 @@ fn emit_graces(
     let mut tips: Vec<Point> = Vec::with_capacity(chord.graces.len());
 
     for (index, grace) in chord.graces.iter().enumerate() {
+        // A grace has no id of its own, so its stem, flag and stroke are named
+        // by the first of its notes.
+        let leader = grace.notes.first().map_or(chord.id, |note| note.id);
         let head = grace_head(grace);
         let width = metrics.width(head) * GRACE_SCALE;
         let head_x = first + index as f32 * step;
@@ -3835,9 +3932,10 @@ fn emit_graces(
         for note in &grace.notes {
             let position = staffpos::note_position(clef, note);
             let y = staff_top + staffpos::offset(position);
+            let mut marks = marks.on(Source::new(note.id));
             if let Some(accidental) = note.accidental {
                 let accidental_glyph = accidental.glyph_name();
-                Marks::new(&mut layout.marks).push(GlyphMark {
+                marks.push(GlyphMark {
                     role: MarkRole::Accidental,
                     glyph: accidental_glyph,
                     position: Point::new(
@@ -3847,7 +3945,7 @@ fn emit_graces(
                     scale: GRACE_SCALE,
                 });
             }
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            marks.push(GlyphMark {
                 role: MarkRole::Notehead,
                 glyph: head,
                 position: Point::new(head_x, y),
@@ -3867,7 +3965,8 @@ fn emit_graces(
             .map(|note| staffpos::note_position(clef, note))
             .min()
             .unwrap_or(0);
-        Marks::new(&mut layout.marks).push(LineMark {
+        let mut marks = marks.on(Source::new(leader));
+        marks.push(LineMark {
             role: MarkRole::Stem,
             from: Point::new(stem_x, staff_top + staffpos::offset(lowest)),
             to: Point::new(stem_x, top),
@@ -3878,7 +3977,7 @@ fn emit_graces(
         // A single grace carries a flag; a run of them is beamed instead, so
         // the stroke of an acciaccatura is what tells the two kinds apart.
         if !beamed && let Some(flag) = flag_glyph(grace.value, true) {
-            Marks::new(&mut layout.marks).push(GlyphMark {
+            marks.push(GlyphMark {
                 role: MarkRole::Flag,
                 glyph: flag,
                 position: Point::new(stem_x - metrics.stem * GRACE_SCALE * 0.5, top),
@@ -3887,7 +3986,7 @@ fn emit_graces(
         }
         if grace.slash {
             let middle = Point::new(stem_x, top + stem_length * 0.5);
-            Marks::new(&mut layout.marks).push(LineMark {
+            marks.push(LineMark {
                 role: MarkRole::Flag,
                 from: Point::new(middle.x - GRACE_SLASH_REACH, middle.y + GRACE_SLASH_REACH),
                 to: Point::new(middle.x + GRACE_SLASH_REACH, middle.y - GRACE_SLASH_REACH),
@@ -3901,6 +4000,14 @@ fn emit_graces(
     if let (Some(start), Some(end)) = (tips.first(), tips.last())
         && beamed
     {
+        // The run is one gesture and its first note is what names it, as any
+        // other group of marks over several events is named.
+        let leader = chord
+            .graces
+            .first()
+            .and_then(|grace| grace.notes.first())
+            .map_or(chord.id, |note| note.id);
+        let mut marks = marks.on(Source::new(leader));
         let levels = chord
             .graces
             .iter()
@@ -3912,7 +4019,7 @@ fn emit_graces(
         let gap = metrics.beam_gap * GRACE_SCALE;
         for level in 0..levels {
             let y = start.y + f32::from(level) * (thickness + gap);
-            Marks::new(&mut layout.marks).push(LineMark {
+            marks.push(LineMark {
                 role: MarkRole::Beam,
                 from: Point::new(
                     start.x - metrics.stem * GRACE_SCALE * 0.5,
@@ -3927,14 +4034,21 @@ fn emit_graces(
         }
     }
 
-    // The small slur, from the first grace to the note it leads into.
+    // The small slur, from the first grace to the note it leads into. It is
+    // the ornament's own mark rather than the principal's, so the first grace
+    // names it as the beam over the run does.
+    let leader = chord
+        .graces
+        .first()
+        .and_then(|grace| grace.notes.first())
+        .map_or(chord.id, |note| note.id);
     let from = Point::new(
         first,
         staff_top + staffpos::offset(grace_top(chord, clef)) - SLUR_GAP,
     );
     let to = Point::new(x, from.y);
     push_curve(
-        &mut Marks::new(&mut layout.marks),
+        &mut marks.on(Source::new(leader)),
         metrics,
         MarkRole::Slur,
         from,
@@ -3994,7 +4108,7 @@ const ARTICULATION_GAP: f32 = 0.25;
 /// spaces is what makes a stack of them line up.
 #[allow(clippy::too_many_arguments)]
 fn emit_articulations(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
     centre: f32,
@@ -4010,18 +4124,20 @@ fn emit_articulations(
     if position.rem_euclid(2) == 0 {
         position += step;
     }
-    for articulation in &chord.articulations {
+    for (index, articulation) in chord.articulations.iter().enumerate() {
         let glyph = articulation.glyph_name(above);
-        Marks::new(&mut layout.marks).push(GlyphMark {
-            role: MarkRole::Articulation,
-            glyph,
-            position: Point::new(
-                centre - metrics.width(glyph) * 0.5,
-                // y grows downwards, so stepping away from the notes subtracts.
-                staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP,
-            ),
-            scale: 1.0,
-        });
+        marks
+            .on(Source::nth(chord.id, index as u16))
+            .push(GlyphMark {
+                role: MarkRole::Articulation,
+                glyph,
+                position: Point::new(
+                    centre - metrics.width(glyph) * 0.5,
+                    // y grows downwards, so stepping away from the notes subtracts.
+                    staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP,
+                ),
+                scale: 1.0,
+            });
         position += 2 * step;
     }
 }
@@ -4062,6 +4178,8 @@ struct SlurAnchor {
 /// may be in the next measure, or on the next system.
 #[derive(Debug, Clone, PartialEq)]
 struct LyricAnchor {
+    /// The chord this is sung on, and which of its lyrics.
+    source: Source,
     verse: u8,
     /// Centre of the notehead the syllable is sung on.
     x: f32,
@@ -4073,6 +4191,8 @@ struct LyricAnchor {
 /// A direction waiting for the row its staff will put it on.
 #[derive(Debug, Clone, PartialEq)]
 struct DirectionAnchor {
+    /// The event this direction was written on, and which of its directions.
+    source: Source,
     kind: DirectionKind,
     /// Left edge of the event the direction marks, which is where a hairpin or
     /// a pedal line starts from.
@@ -4149,7 +4269,7 @@ fn emit_ties(
             ),
         };
         push_tie(
-            &mut Marks::new(&mut curves[anchor.staff]),
+            &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             from,
             to,
@@ -4165,7 +4285,7 @@ fn emit_ties(
         let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
         let to = Point::new(anchor.left - TIE_GAP, anchor.y);
         push_tie(
-            &mut Marks::new(&mut curves[anchor.staff]),
+            &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             from,
             to,
@@ -4227,20 +4347,26 @@ fn place_directions(
         for anchor in staff_anchors {
             let baseline = if anchor.below { under } else { over };
             match &anchor.kind {
-                DirectionKind::Dynamic(text) => {
-                    push_dynamic(&mut marks, metrics, text, anchor.middle, baseline)
+                DirectionKind::Dynamic(text) => push_dynamic(
+                    &mut marks.on(anchor.source),
+                    metrics,
+                    text,
+                    anchor.middle,
+                    baseline,
+                ),
+                DirectionKind::Words { text, italic, bold } => {
+                    marks.on(anchor.source).push(TextMark {
+                        role: MarkRole::Direction,
+                        content: text.clone(),
+                        position: Point::new(anchor.x, baseline),
+                        size: WORDS_SIZE,
+                        align: TextAlign::Start,
+                        style: FontStyle {
+                            italic: *italic,
+                            bold: *bold,
+                        },
+                    })
                 }
-                DirectionKind::Words { text, italic, bold } => marks.push(TextMark {
-                    role: MarkRole::Direction,
-                    content: text.clone(),
-                    position: Point::new(anchor.x, baseline),
-                    size: WORDS_SIZE,
-                    align: TextAlign::Start,
-                    style: FontStyle {
-                        italic: *italic,
-                        bold: *bold,
-                    },
-                }),
                 // Both are drawn once, from the pairings below.
                 DirectionKind::HairpinStart { .. }
                 | DirectionKind::HairpinStop { .. }
@@ -4296,20 +4422,32 @@ fn emit_pedals(
     baseline: f32,
     right: f32,
 ) {
-    let mut open: Option<(f32, bool)> = None;
+    // A pedal line is named by where it goes down, which is the first thing in
+    // its span, and keeps that name through every retake to where it comes up.
+    let mut open: Option<(f32, bool, Source)> = None;
     let mut notches: Vec<f32> = Vec::new();
-    let close =
-        |marks: &mut Marks<'_>, open: &mut Option<(f32, bool)>, to: f32, notches: &mut Vec<f32>| {
-            if let Some((from, line)) = open.take() {
-                push_pedal(marks, metrics, from, to, baseline, line, notches);
-                notches.clear();
-            }
-        };
+    let close = |marks: &mut Marks<'_>,
+                 open: &mut Option<(f32, bool, Source)>,
+                 to: f32,
+                 notches: &mut Vec<f32>| {
+        if let Some((from, line, source)) = open.take() {
+            push_pedal(
+                &mut marks.on(source),
+                metrics,
+                from,
+                to,
+                baseline,
+                line,
+                notches,
+            );
+            notches.clear();
+        }
+    };
     for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
         match anchor.kind {
             DirectionKind::PedalDown { line } => {
                 close(marks, &mut open, anchor.x, &mut notches);
-                open = Some((anchor.x, line));
+                open = Some((anchor.x, line, anchor.source));
             }
             DirectionKind::PedalChange => notches.push(anchor.x),
             DirectionKind::PedalUp => close(marks, &mut open, anchor.x, &mut notches),
@@ -4442,7 +4580,14 @@ fn emit_hairpins(
             }
             None => (anchor.x + HAIRPIN_STUB).min(right),
         };
-        push_hairpin(marks, metrics, shape, anchor.x, end, centre(anchor.below));
+        push_hairpin(
+            &mut marks.on(anchor.source),
+            metrics,
+            shape,
+            anchor.x,
+            end,
+            centre(anchor.below),
+        );
     }
 
     // Whatever closed without opening began on the previous system.
@@ -4454,8 +4599,10 @@ fn emit_hairpins(
         // Which way it opened is only known where it opened, and that is on
         // another system; a hairpin arriving from off the page is read as
         // still doing whatever it was doing, so it keeps widening.
+        // Named by its closing mark, since the opening one that a span is
+        // otherwise named by is on another system.
         push_hairpin(
-            marks,
+            &mut marks.on(anchor.source),
             metrics,
             Hairpin::Crescendo,
             start,
@@ -4647,8 +4794,14 @@ fn push_dynamic(marks: &mut Marks<'_>, metrics: &Metrics, text: &str, middle: f3
 /// Dynamics and the hairpins that belong with them hang below the staff, words
 /// above it, unless the source says otherwise — which is where a reader looks
 /// for each.
-fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f32, middle: f32) {
-    for direction in directions {
+fn collect_directions(
+    curves: &mut SpanCollector,
+    event: Id,
+    directions: &[Direction],
+    x: f32,
+    middle: f32,
+) {
+    for (index, direction) in directions.iter().enumerate() {
         let below = match direction.placement {
             Some(placement) => placement == Placement::Below,
             // Dynamics sit below a staff and words above it, unless the staff
@@ -4657,6 +4810,7 @@ fn collect_directions(curves: &mut SpanCollector, directions: &[Direction], x: f
             None => !curves.spans.sung && !matches!(direction.kind, DirectionKind::Words { .. }),
         };
         curves.spans.directions.push(DirectionAnchor {
+            source: Source::nth(event, index as u16),
             kind: direction.kind.clone(),
             x,
             middle,
@@ -4759,7 +4913,7 @@ fn emit_slurs(
         // know about it.
         let measures = &staves[anchor.staff].measures;
         push_slur(
-            &mut Marks::new(&mut curves[anchor.staff]),
+            &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             measures,
             from,
@@ -4778,7 +4932,7 @@ fn emit_slurs(
         let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
         let measures = &staves[anchor.staff].measures;
         push_slur(
-            &mut Marks::new(&mut curves[anchor.staff]),
+            &mut Marks::of(&mut curves[anchor.staff], Source::new(anchor.spanner)),
             metrics,
             measures,
             from,
@@ -5173,7 +5327,7 @@ fn plan_beams(
 /// its ends perpendicular to the slope instead of vertical, and the joins with
 /// the stems would open up.
 fn emit_beams(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     context: &BeamContext,
     group: &beam::Group,
@@ -5212,7 +5366,7 @@ fn emit_beams(
         path.line_to(x_end, near_end + far);
         path.line_to(x_start, near_start + far);
         path.close();
-        Marks::new(&mut layout.marks).push(PathMark {
+        marks.push(PathMark {
             role: MarkRole::Beam,
             path,
             stroke: None,
@@ -5225,7 +5379,7 @@ fn emit_beams(
 /// A tuplet whose notes are all under one beam needs no bracket: the beam
 /// already shows how far the group reaches, and a bracket over it is clutter.
 fn emit_tuplet(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     context: &BeamContext,
     group: &tuplet::Group,
@@ -5256,7 +5410,7 @@ fn emit_tuplet(
     let mut digit_x = centre - number_width * 0.5;
     for digit in &digits {
         let glyph = tuplet_digit_glyph(*digit);
-        Marks::new(&mut layout.marks).push(GlyphMark {
+        marks.push(GlyphMark {
             role: MarkRole::Tuplet,
             glyph,
             // The digits are drawn upwards from their origin, so centring them
@@ -5276,7 +5430,7 @@ fn emit_tuplet(
 
     let hook = -outward * TUPLET_HOOK;
     let mut line = |from: Point, to: Point| {
-        Marks::new(&mut layout.marks).push(LineMark {
+        marks.push(LineMark {
             role: MarkRole::Tuplet,
             from,
             to,
@@ -5409,7 +5563,7 @@ fn stem_end(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_stem(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
     notehead: &str,
@@ -5437,7 +5591,7 @@ fn emit_stem(
     };
     let (stem_x, tip_y) = (tip.x, tip.y);
 
-    Marks::new(&mut layout.marks).push(LineMark {
+    marks.push(LineMark {
         role: MarkRole::Stem,
         from: Point::new(stem_x, root_y),
         to: Point::new(stem_x, tip_y),
@@ -5454,7 +5608,7 @@ fn emit_stem(
     let stem_left = stem_x - metrics.stem * 0.5;
     let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
     let (ax, ay) = metrics.anchor(flag, flag_anchor).unwrap_or((0.0, 0.0));
-    Marks::new(&mut layout.marks).push(GlyphMark {
+    marks.push(GlyphMark {
         role: MarkRole::Flag,
         glyph: flag,
         position: Point::new(stem_left - ax, tip_y - ay),
@@ -5464,7 +5618,7 @@ fn emit_stem(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_rest(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     rest: &Rest,
     x: f32,
@@ -5493,7 +5647,7 @@ fn emit_rest(
     } else {
         x
     };
-    Marks::new(&mut layout.marks).push(GlyphMark {
+    marks.push(GlyphMark {
         role: MarkRole::Rest,
         glyph,
         position: Point::new(position_x, y),
@@ -5501,7 +5655,7 @@ fn emit_rest(
     });
     for dot in 0..rest.duration.dots() {
         let advance = metrics.width("augmentationDot") + DOT_GAP;
-        Marks::new(&mut layout.marks).push(GlyphMark {
+        marks.push(GlyphMark {
             role: MarkRole::AugmentationDot,
             glyph: "augmentationDot",
             position: Point::new(
@@ -5583,7 +5737,7 @@ fn barline_width(metrics: &Metrics, form: BarlineForm) -> f32 {
 /// Draws a barline, which grows rightwards from `x` at a measure's left edge
 /// and leftwards from it at the right edge.
 fn emit_barline(
-    layout: &mut MeasureLayout,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     form: BarlineForm,
     x: f32,
@@ -5602,7 +5756,7 @@ fn emit_barline(
         }
         let width = barline_piece_width(metrics, *piece);
         match piece {
-            BarlinePiece::Dots => Marks::new(&mut layout.marks).push(GlyphMark {
+            BarlinePiece::Dots => marks.push(GlyphMark {
                 role: MarkRole::Barline,
                 glyph: REPEAT_DOTS,
                 // The glyph is drawn for a five-line staff from its bottom
@@ -5610,7 +5764,7 @@ fn emit_barline(
                 position: Point::new(cursor, staff_top + STAFF_SPAN),
                 scale: 1.0,
             }),
-            _ => Marks::new(&mut layout.marks).push(LineMark {
+            _ => marks.push(LineMark {
                 role: MarkRole::Barline,
                 from: Point::new(cursor + width * 0.5, staff_top),
                 to: Point::new(cursor + width * 0.5, bottom),
@@ -5631,20 +5785,25 @@ fn emit_headings(
 ) -> f32 {
     let style = options.heading;
     let info = &score.info;
-    let mut heading = |content: &String, x: f32, y: f32, size: f32, align: TextAlign| {
-        Marks::new(&mut page.marks).push(TextMark {
-            role: MarkRole::Heading,
-            content: content.clone(),
-            position: Point::new(x, y),
-            size,
-            align,
-            style: FontStyle::REGULAR,
-        });
-    };
+    let block = info.id;
+    let mut heading =
+        |credit: u16, content: &String, x: f32, y: f32, size: f32, align: TextAlign| {
+            Marks::new(&mut page.marks)
+                .on(Source::nth(block, credit))
+                .push(TextMark {
+                    role: MarkRole::Heading,
+                    content: content.clone(),
+                    position: Point::new(x, y),
+                    size,
+                    align,
+                    style: FontStyle::REGULAR,
+                });
+        };
 
     let mut used = 0.0;
     if let Some(title) = &info.title {
         heading(
+            ScoreInfo::TITLE,
             title,
             0.5 * (left + right),
             top + style.title_size,
@@ -5656,6 +5815,7 @@ fn emit_headings(
     if let Some(subtitle) = &info.subtitle {
         let size = style.title_size * 0.5;
         heading(
+            ScoreInfo::SUBTITLE,
             subtitle,
             0.5 * (left + right),
             top + used + size,
@@ -5672,6 +5832,7 @@ fn emit_headings(
         let baseline = top + used + style.credit_size;
         if let Some(lyricist) = &info.lyricist {
             heading(
+                ScoreInfo::LYRICIST,
                 lyricist,
                 left,
                 baseline,
@@ -5680,12 +5841,20 @@ fn emit_headings(
             );
         }
         if let Some(composer) = &info.composer {
-            heading(composer, right, baseline, style.credit_size, TextAlign::End);
+            heading(
+                ScoreInfo::COMPOSER,
+                composer,
+                right,
+                baseline,
+                style.credit_size,
+                TextAlign::End,
+            );
         }
         used += style.credit_size * 2.0;
     }
     if let Some(arranger) = &info.arranger {
         heading(
+            ScoreInfo::ARRANGER,
             arranger,
             right,
             top + used + style.credit_size,
@@ -5720,14 +5889,16 @@ fn emit_copyright(
     let Some(copyright) = &score.info.copyright else {
         return 0.0;
     };
-    Marks::new(&mut page.marks).push(TextMark {
-        role: MarkRole::Heading,
-        content: copyright.clone(),
-        position: Point::new(0.5 * (left + right), bottom),
-        size: style.copyright_size,
-        align: TextAlign::Center,
-        style: FontStyle::REGULAR,
-    });
+    Marks::new(&mut page.marks)
+        .on(Source::nth(score.info.id, ScoreInfo::COPYRIGHT))
+        .push(TextMark {
+            role: MarkRole::Heading,
+            content: copyright.clone(),
+            position: Point::new(0.5 * (left + right), bottom),
+            size: style.copyright_size,
+            align: TextAlign::Center,
+            style: FontStyle::REGULAR,
+        });
     style.copyright_size * 2.0
 }
 
