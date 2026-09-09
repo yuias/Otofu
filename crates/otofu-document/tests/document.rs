@@ -1,6 +1,8 @@
 //! Saving and loading, and what a file is not allowed to get away with.
 
-use otofu_document::{Document, DocumentError, Problem, Trouble, VERSION, lint, pointer};
+use otofu_document::{
+    Document, DocumentError, Done, Problem, Trouble, VERSION, lint, pointer, repair,
+};
 use otofu_engrave::EngraveOptions;
 use otofu_model::{Event, Located, Score, SpannerKind};
 
@@ -183,4 +185,76 @@ fn a_file_that_is_not_json_at_all_is_refused() {
         Document::from_json("not a document"),
         Err(DocumentError::Malformed(_))
     ));
+}
+
+/// A score carrying one of every problem the lint knows about.
+fn damaged() -> Score {
+    let mut score = imported();
+    let missing = score.mint();
+
+    // A curve ending on nothing, and one ending on the wrong sort of thing.
+    score.parts[0].spanners[0].from = missing;
+    let note = match &score.parts[0].staves[0].measures[0].voices[0].events[2] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("a chord sits there"),
+    };
+    score.parts[0].spanners[1].to = note;
+
+    // Something never given an id, and two things sharing one.
+    score.parts[0].staves[0].measures[0].id = otofu_model::Id::UNASSIGNED;
+    let part = score.parts[0].id;
+    match &mut score.parts[0].staves[0].measures[0].voices[0].events[3] {
+        Event::Chord(chord) => chord.id = part,
+        Event::Rest(_) => unreachable!("a chord sits there"),
+    }
+    score
+}
+
+#[test]
+fn first_aid_puts_right_everything_the_lint_can_see() {
+    let mut score = damaged();
+    assert_eq!(lint(&score).len(), 4, "one of each: {:?}", lint(&score));
+
+    let done = repair(&mut score);
+    assert!(lint(&score).is_empty(), "still unsound after a repair");
+
+    let kinds: Vec<&Done> = done.iter().map(|repair| &repair.done).collect();
+    assert!(kinds.iter().any(|done| **done == Done::Identified));
+    assert!(kinds.iter().any(|done| **done == Done::Dropped));
+    assert!(
+        kinds
+            .iter()
+            .any(|done| matches!(done, Done::Renumbered { .. }))
+    );
+}
+
+#[test]
+fn a_repaired_score_can_then_be_saved_and_read() {
+    let mut score = damaged();
+    assert!(Document::from_json(&saved(score.clone())).is_err());
+
+    repair(&mut score);
+    let read = Document::from_json(&saved(score.clone())).expect("sound after a repair");
+    assert_eq!(read.score, score);
+}
+
+#[test]
+fn first_aid_leaves_a_sound_score_alone() {
+    let mut score = imported();
+    let before = score.clone();
+    assert!(repair(&mut score).is_empty());
+    assert_eq!(score, before);
+}
+
+#[test]
+fn what_a_repair_did_says_where_it_did_it() {
+    let mut score = damaged();
+    let done = repair(&mut score);
+    for repair in &done {
+        let report = repair.to_string();
+        assert!(
+            report.contains("/score/parts/0"),
+            "a repair that does not say where: {report}"
+        );
+    }
 }

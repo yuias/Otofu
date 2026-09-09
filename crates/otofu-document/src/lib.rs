@@ -39,8 +39,10 @@ use otofu_model::Score;
 use serde::{Deserialize, Serialize};
 
 mod check;
+mod repair;
 
 pub use check::{DocumentError, Problem, Trouble, lint, pointer};
+pub use repair::{Done, Repair, repair};
 
 /// The format this build reads and writes.
 ///
