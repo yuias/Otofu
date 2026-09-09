@@ -10,7 +10,15 @@
 //! score's events, and re-engraving the whole score after the edit costs far
 //! more than finding the thing that was edited.
 
-use crate::score::{Event, Id, Score};
+use std::mem;
+
+use crate::duration::{Duration, NoteheadShape};
+use crate::pitch::Accidental;
+use crate::score::{
+    Articulation, Barline, BeamAction, Chord, Direction, EndingStop, Event, Grace, Id, Lyric,
+    Measure, MeasureAttributes, Note, NotePlacement, Part, Placement, Rest, Score, ScoreInfo,
+    Spanner, SpannerKind, StemDirection, Transpose, Voice,
+};
 
 /// Where an event sits: which part, which of its staves, which measure of that
 /// staff, which voice of that measure, and where in the voice.
@@ -131,43 +139,861 @@ fn locate_in_event(event: &Event, id: Id, at: EventAt) -> Option<Located> {
     }
 }
 
+/// Names a voice: which measure it is in, and its own number.
+///
+/// A `Voice` has no id and does not need one. A measure belongs to exactly one
+/// staff of one part, and a voice number is unique within a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VoiceRef {
+    pub measure: Id,
+    pub number: u8,
+}
+
+/// One reversible change to a score.
+///
+/// There are two shapes here and only two, which is what keeps the table of
+/// inverses mechanical rather than thirty entries to get right one at a time:
+///
+/// - A `Set` inverts to the same `Set` carrying the old value. That is why a
+///   list-valued field is set whole rather than added to an item at a time: an
+///   `AddArticulation` would invert to a `RemoveArticulation` naming an index,
+///   and the next command in the same batch invalidates the index.
+/// - An `Insert` inverts to the matching `Remove`, and back. The removed thing
+///   travels inside the inverse.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Puts an event into a voice, after the one named or at its front.
+    ///
+    /// A voice the measure does not have is created. An event carrying ids
+    /// already keeps them, which is what lets an undo restore the thing rather
+    /// than a copy of it.
+    InsertEvent {
+        voice: VoiceRef,
+        after: Option<Id>,
+        event: Event,
+    },
+    /// Takes an event out, and the voice with it if it was the last one there.
+    ///
+    /// Refuses while a curve still ends on the event or on one of its notes:
+    /// deleting a slurred chord is that removal and the slur's, as one batch.
+    RemoveEvent {
+        id: Id,
+    },
+
+    InsertNote {
+        chord: Id,
+        index: usize,
+        note: Note,
+    },
+    /// Refuses on a chord holding only one note, which is what the type
+    /// promises. Deleting the last note of a chord is `RemoveEvent`.
+    RemoveNote {
+        id: Id,
+    },
+
+    /// Puts a measure at one index of every staff of every part.
+    ///
+    /// A measure index means the same index across the whole score, so this
+    /// takes a position rather than an id: what it makes does not exist yet.
+    /// `measures` is read as one entry per part, each holding one per staff;
+    /// anything it does not cover is an empty measure, so an empty `measures`
+    /// is a blank bar everywhere.
+    InsertMeasure {
+        at: usize,
+        measures: Vec<Vec<Measure>>,
+    },
+    RemoveMeasure {
+        at: usize,
+    },
+
+    /// The part is the one holding the ends, so it is not named.
+    AddSpanner {
+        spanner: Spanner,
+    },
+    RemoveSpanner {
+        id: Id,
+    },
+
+    SetDuration {
+        event: Id,
+        duration: Duration,
+    },
+    SetPlacement {
+        note: Id,
+        placement: NotePlacement,
+    },
+    SetAccidental {
+        note: Id,
+        accidental: Option<Accidental>,
+    },
+    SetNotehead {
+        note: Id,
+        head: NoteheadShape,
+    },
+    SetStem {
+        chord: Id,
+        stem: StemDirection,
+    },
+    SetBeams {
+        chord: Id,
+        beams: Vec<BeamAction>,
+    },
+    SetArticulations {
+        chord: Id,
+        articulations: Vec<Articulation>,
+    },
+    SetLyrics {
+        chord: Id,
+        lyrics: Vec<Lyric>,
+    },
+    SetGraces {
+        chord: Id,
+        graces: Vec<Grace>,
+    },
+    SetDirections {
+        event: Id,
+        directions: Vec<Direction>,
+    },
+    SetTuplet {
+        event: Id,
+        start: bool,
+        stop: bool,
+    },
+    SetRestVisible {
+        rest: Id,
+        visible: bool,
+    },
+    /// The clef, the key and the metre together, because each is an `Option`
+    /// meaning "inherit" and three commands could not express setting one
+    /// while going on inheriting the others.
+    SetAttributes {
+        measure: Id,
+        attributes: MeasureAttributes,
+    },
+    SetMeasureNumber {
+        measure: Id,
+        number: u32,
+    },
+    SetLeftBarline {
+        measure: Id,
+        barline: Option<Barline>,
+    },
+    SetRightBarline {
+        measure: Id,
+        barline: Barline,
+    },
+    SetEnding {
+        measure: Id,
+        start: Option<Vec<u8>>,
+        stop: Option<EndingStop>,
+    },
+    SetRepeatTimes {
+        measure: Id,
+        times: Option<u8>,
+    },
+    SetMultipleRest {
+        measure: Id,
+        count: Option<u32>,
+    },
+    SetSpannerPlacement {
+        spanner: Id,
+        placement: Option<Placement>,
+    },
+    /// Changes what the part sounds, not what is printed: the model holds the
+    /// written pitch. Rewriting the notes as well is the editor's own gesture.
+    SetTranspose {
+        part: Id,
+        transpose: Option<Transpose>,
+    },
+    SetPartNames {
+        part: Id,
+        name: Option<String>,
+        abbreviation: Option<String>,
+    },
+    SetInfo {
+        info: ScoreInfo,
+    },
+}
+
+/// Why a command was refused.
+///
+/// A command that fails changes nothing, so a refusal is always safe to report
+/// and retry differently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// Nothing in the score answers to this id.
+    Unknown(Id),
+    /// Something does, but not the sort of thing this command edits.
+    WrongKind { id: Id, found: Located },
+    /// The event named as a position is not in the voice being inserted into.
+    NotInVoice(Id),
+    /// A curve still ends on what would be removed.
+    StillSpanned { target: Id, spanner: Id },
+    /// A chord must keep at least one note.
+    LastNote(Id),
+    /// A spanner's two ends are in different parts, which no curve crosses.
+    CrossesParts { from: Id, to: Id },
+    /// A position past the end of what it indexes.
+    OutOfRange(usize),
+}
+
+impl Score {
+    /// Applies one command and answers the command that undoes it.
+    ///
+    /// The inverse is answered rather than worked out by the caller because for
+    /// most commands it is not knowable in advance: an insert mints the ids its
+    /// removal will name, and every `Set` inverts to the old value, which only
+    /// the score has.
+    pub fn apply(&mut self, command: Command) -> Result<Command, EditError> {
+        match command {
+            Command::InsertEvent {
+                voice,
+                after,
+                event,
+            } => self.insert_event(voice, after, event),
+            Command::RemoveEvent { id } => self.remove_event(id),
+            Command::InsertNote { chord, index, note } => self.insert_note(chord, index, note),
+            Command::RemoveNote { id } => self.remove_note(id),
+            Command::InsertMeasure { at, measures } => self.insert_measure(at, measures),
+            Command::RemoveMeasure { at } => self.remove_measure(at),
+            Command::AddSpanner { spanner } => self.add_spanner(spanner),
+            Command::RemoveSpanner { id } => self.remove_spanner(id),
+
+            Command::SetDuration { event, duration } => {
+                let was = match self.event_mut(event)? {
+                    Event::Chord(chord) => mem::replace(&mut chord.duration, duration),
+                    Event::Rest(rest) => mem::replace(&mut rest.duration, duration),
+                };
+                Ok(Command::SetDuration {
+                    event,
+                    duration: was,
+                })
+            }
+            Command::SetPlacement { note, placement } => Ok(Command::SetPlacement {
+                note,
+                placement: mem::replace(&mut self.note_mut(note)?.placement, placement),
+            }),
+            Command::SetAccidental { note, accidental } => Ok(Command::SetAccidental {
+                note,
+                accidental: mem::replace(&mut self.note_mut(note)?.accidental, accidental),
+            }),
+            Command::SetNotehead { note, head } => Ok(Command::SetNotehead {
+                note,
+                head: mem::replace(&mut self.note_mut(note)?.head, head),
+            }),
+            Command::SetStem { chord, stem } => Ok(Command::SetStem {
+                chord,
+                stem: mem::replace(&mut self.chord_mut(chord)?.stem, stem),
+            }),
+            Command::SetBeams { chord, beams } => Ok(Command::SetBeams {
+                chord,
+                beams: mem::replace(&mut self.chord_mut(chord)?.beams, beams),
+            }),
+            Command::SetArticulations {
+                chord,
+                articulations,
+            } => Ok(Command::SetArticulations {
+                chord,
+                articulations: mem::replace(
+                    &mut self.chord_mut(chord)?.articulations,
+                    articulations,
+                ),
+            }),
+            Command::SetLyrics { chord, lyrics } => Ok(Command::SetLyrics {
+                chord,
+                lyrics: mem::replace(&mut self.chord_mut(chord)?.lyrics, lyrics),
+            }),
+            Command::SetGraces { chord, graces } => Ok(Command::SetGraces {
+                chord,
+                graces: mem::replace(&mut self.chord_mut(chord)?.graces, graces),
+            }),
+            Command::SetDirections { event, directions } => {
+                let was = match self.event_mut(event)? {
+                    Event::Chord(chord) => mem::replace(&mut chord.directions, directions),
+                    Event::Rest(rest) => mem::replace(&mut rest.directions, directions),
+                };
+                Ok(Command::SetDirections {
+                    event,
+                    directions: was,
+                })
+            }
+            Command::SetTuplet { event, start, stop } => {
+                let (was_start, was_stop) = match self.event_mut(event)? {
+                    Event::Chord(chord) => (
+                        mem::replace(&mut chord.tuplet_start, start),
+                        mem::replace(&mut chord.tuplet_stop, stop),
+                    ),
+                    Event::Rest(rest) => (
+                        mem::replace(&mut rest.tuplet_start, start),
+                        mem::replace(&mut rest.tuplet_stop, stop),
+                    ),
+                };
+                Ok(Command::SetTuplet {
+                    event,
+                    start: was_start,
+                    stop: was_stop,
+                })
+            }
+            Command::SetRestVisible { rest, visible } => Ok(Command::SetRestVisible {
+                rest,
+                visible: mem::replace(&mut self.rest_mut(rest)?.visible, visible),
+            }),
+            Command::SetAttributes {
+                measure,
+                attributes,
+            } => Ok(Command::SetAttributes {
+                measure,
+                attributes: mem::replace(&mut self.measure_mut(measure)?.attributes, attributes),
+            }),
+            Command::SetMeasureNumber { measure, number } => Ok(Command::SetMeasureNumber {
+                measure,
+                number: mem::replace(&mut self.measure_mut(measure)?.number, number),
+            }),
+            Command::SetLeftBarline { measure, barline } => Ok(Command::SetLeftBarline {
+                measure,
+                barline: mem::replace(&mut self.measure_mut(measure)?.left_barline, barline),
+            }),
+            Command::SetRightBarline { measure, barline } => Ok(Command::SetRightBarline {
+                measure,
+                barline: mem::replace(&mut self.measure_mut(measure)?.right_barline, barline),
+            }),
+            Command::SetEnding {
+                measure,
+                start,
+                stop,
+            } => {
+                let target = self.measure_mut(measure)?;
+                Ok(Command::SetEnding {
+                    measure,
+                    start: mem::replace(&mut target.ending_start, start),
+                    stop: mem::replace(&mut target.ending_stop, stop),
+                })
+            }
+            Command::SetRepeatTimes { measure, times } => Ok(Command::SetRepeatTimes {
+                measure,
+                times: mem::replace(&mut self.measure_mut(measure)?.repeat_times, times),
+            }),
+            Command::SetMultipleRest { measure, count } => Ok(Command::SetMultipleRest {
+                measure,
+                count: mem::replace(&mut self.measure_mut(measure)?.multiple_rest, count),
+            }),
+            Command::SetSpannerPlacement { spanner, placement } => {
+                Ok(Command::SetSpannerPlacement {
+                    spanner,
+                    placement: mem::replace(&mut self.spanner_mut(spanner)?.placement, placement),
+                })
+            }
+            Command::SetTranspose { part, transpose } => Ok(Command::SetTranspose {
+                part,
+                transpose: mem::replace(&mut self.part_mut(part)?.transpose, transpose),
+            }),
+            Command::SetPartNames {
+                part,
+                name,
+                abbreviation,
+            } => {
+                let target = self.part_mut(part)?;
+                Ok(Command::SetPartNames {
+                    part,
+                    name: mem::replace(&mut target.name, name),
+                    abbreviation: mem::replace(&mut target.abbreviation, abbreviation),
+                })
+            }
+            Command::SetInfo { info } => Ok(Command::SetInfo {
+                info: mem::replace(&mut self.info, info),
+            }),
+        }
+    }
+
+    /// Applies a batch, answering the inverses that undo it, latest first.
+    ///
+    /// A user's gesture is a batch rather than a command: putting a note at a
+    /// beat is an insert and a rest, and deleting a slurred chord is the slur's
+    /// removal and the chord's. If one command fails the inverses collected so
+    /// far are replayed, so a half-applied gesture is not a state the editor
+    /// can reach.
+    pub fn apply_all(&mut self, commands: Vec<Command>) -> Result<Vec<Command>, EditError> {
+        let mut inverses = Vec::with_capacity(commands.len());
+        for command in commands {
+            match self.apply(command) {
+                Ok(inverse) => inverses.push(inverse),
+                Err(error) => {
+                    for inverse in inverses.into_iter().rev() {
+                        // Undoing what was just done cannot itself fail, and if
+                        // it somehow did there would be nothing left to try.
+                        let _ = self.apply(inverse);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        inverses.reverse();
+        Ok(inverses)
+    }
+}
+
+/// Resolving an id to the thing it names, refusing anything of another sort.
+impl Score {
+    fn found(&self, id: Id) -> Result<Located, EditError> {
+        self.locate(id).ok_or(EditError::Unknown(id))
+    }
+
+    fn event_mut(&mut self, id: Id) -> Result<&mut Event, EditError> {
+        let at = match self.found(id)? {
+            Located::Chord(at) | Located::Rest(at) => at,
+            found => return Err(EditError::WrongKind { id, found }),
+        };
+        Ok(self.at_mut(at))
+    }
+
+    fn chord_mut(&mut self, id: Id) -> Result<&mut Chord, EditError> {
+        match self.found(id)? {
+            Located::Chord(at) => match self.at_mut(at) {
+                Event::Chord(chord) => Ok(chord),
+                Event::Rest(_) => unreachable!("located as a chord"),
+            },
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn rest_mut(&mut self, id: Id) -> Result<&mut Rest, EditError> {
+        match self.found(id)? {
+            Located::Rest(at) => match self.at_mut(at) {
+                Event::Rest(rest) => Ok(rest),
+                Event::Chord(_) => unreachable!("located as a rest"),
+            },
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn note_mut(&mut self, id: Id) -> Result<&mut Note, EditError> {
+        match self.found(id)? {
+            Located::Note { event, note } => match self.at_mut(event) {
+                Event::Chord(chord) => Ok(&mut chord.notes[note]),
+                Event::Rest(_) => unreachable!("located as a chord's note"),
+            },
+            Located::GraceNote { event, grace, note } => match self.at_mut(event) {
+                Event::Chord(chord) => Ok(&mut chord.graces[grace].notes[note]),
+                Event::Rest(_) => unreachable!("located as a grace note"),
+            },
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn measure_mut(&mut self, id: Id) -> Result<&mut Measure, EditError> {
+        match self.found(id)? {
+            Located::Measure {
+                part,
+                staff,
+                measure,
+            } => Ok(&mut self.parts[part].staves[staff].measures[measure]),
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn part_mut(&mut self, id: Id) -> Result<&mut Part, EditError> {
+        match self.found(id)? {
+            Located::Part { part } => Ok(&mut self.parts[part]),
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn spanner_mut(&mut self, id: Id) -> Result<&mut Spanner, EditError> {
+        match self.found(id)? {
+            Located::Spanner { part, spanner } => Ok(&mut self.parts[part].spanners[spanner]),
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn at_mut(&mut self, at: EventAt) -> &mut Event {
+        &mut self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
+            [at.event]
+    }
+}
+
+/// The insertions and removals, which are the commands that do not simply
+/// swap a field for a value.
+impl Score {
+    fn insert_event(
+        &mut self,
+        voice: VoiceRef,
+        after: Option<Id>,
+        event: Event,
+    ) -> Result<Command, EditError> {
+        let Located::Measure {
+            part,
+            staff,
+            measure,
+        } = self.found(voice.measure)?
+        else {
+            return Err(EditError::WrongKind {
+                id: voice.measure,
+                found: self.found(voice.measure)?,
+            });
+        };
+
+        let index = match after {
+            Some(id) => {
+                let at = match self.found(id)? {
+                    Located::Chord(at) | Located::Rest(at) => at,
+                    _ => return Err(EditError::NotInVoice(id)),
+                };
+                let same = at.part == part && at.staff == staff && at.measure == measure;
+                let target = &self.parts[part].staves[staff].measures[measure];
+                if !same || target.voices[at.voice].number != voice.number {
+                    return Err(EditError::NotInVoice(id));
+                }
+                at.event + 1
+            }
+            None => 0,
+        };
+
+        let target = &mut self.parts[part].staves[staff].measures[measure];
+        // Voices are held in ascending order of number, so that one removed
+        // from the middle and put back by an undo lands where it was.
+        let slot = match target
+            .voices
+            .iter()
+            .position(|held| held.number == voice.number)
+        {
+            Some(slot) => slot,
+            None => {
+                let slot = target
+                    .voices
+                    .iter()
+                    .position(|held| held.number > voice.number)
+                    .unwrap_or(target.voices.len());
+                target.voices.insert(slot, Voice::new(voice.number));
+                slot
+            }
+        };
+        let events = &mut target.voices[slot].events;
+        if index > events.len() {
+            return Err(EditError::OutOfRange(index));
+        }
+        events.insert(index, event);
+        // An event carrying ids already keeps them, which is what makes an undo
+        // restore the thing rather than a copy of it; only what has none is
+        // given any, and a freed id is never handed out twice.
+        self.assign_ids();
+
+        let inserted =
+            match &self.parts[part].staves[staff].measures[measure].voices[slot].events[index] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(rest) => rest.id,
+            };
+        Ok(Command::RemoveEvent { id: inserted })
+    }
+
+    fn remove_event(&mut self, id: Id) -> Result<Command, EditError> {
+        let at = match self.found(id)? {
+            Located::Chord(at) | Located::Rest(at) => at,
+            found => return Err(EditError::WrongKind { id, found }),
+        };
+        self.refuse_if_spanned(at.part, self.event_ids(at))?;
+
+        let measure_id = self.parts[at.part].staves[at.staff].measures[at.measure].id;
+        let voice = &mut self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice];
+        let number = voice.number;
+        let after = at
+            .event
+            .checked_sub(1)
+            .map(|before| match &voice.events[before] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(rest) => rest.id,
+            });
+        let event = voice.events.remove(at.event);
+        if voice.events.is_empty() {
+            self.parts[at.part].staves[at.staff].measures[at.measure]
+                .voices
+                .remove(at.voice);
+        }
+        Ok(Command::InsertEvent {
+            voice: VoiceRef {
+                measure: measure_id,
+                number,
+            },
+            after,
+            event,
+        })
+    }
+
+    fn insert_note(&mut self, chord: Id, index: usize, note: Note) -> Result<Command, EditError> {
+        let target = self.chord_mut(chord)?;
+        if index > target.notes.len() {
+            return Err(EditError::OutOfRange(index));
+        }
+        target.notes.insert(index, note);
+        self.assign_ids();
+        let inserted = self.chord_mut(chord)?.notes[index].id;
+        Ok(Command::RemoveNote { id: inserted })
+    }
+
+    fn remove_note(&mut self, id: Id) -> Result<Command, EditError> {
+        let (at, index) = match self.found(id)? {
+            Located::Note { event, note } => (event, note),
+            found => return Err(EditError::WrongKind { id, found }),
+        };
+        self.refuse_if_spanned(at.part, vec![id])?;
+
+        let Event::Chord(chord) = self.at_mut(at) else {
+            unreachable!("located as a chord's note")
+        };
+        if chord.notes.len() == 1 {
+            return Err(EditError::LastNote(id));
+        }
+        let chord_id = chord.id;
+        let note = chord.notes.remove(index);
+        Ok(Command::InsertNote {
+            chord: chord_id,
+            index,
+            note,
+        })
+    }
+
+    fn insert_measure(
+        &mut self,
+        at: usize,
+        measures: Vec<Vec<Measure>>,
+    ) -> Result<Command, EditError> {
+        if self
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .any(|staff| at > staff.measures.len())
+        {
+            return Err(EditError::OutOfRange(at));
+        }
+        for (part_index, part) in self.parts.iter_mut().enumerate() {
+            for (staff_index, staff) in part.staves.iter_mut().enumerate() {
+                let given = measures
+                    .get(part_index)
+                    .and_then(|staves| staves.get(staff_index))
+                    .cloned();
+                // What is not supplied is a blank bar, which is what "add a
+                // bar here" means; it takes the number of the bar it displaces.
+                let measure = given.unwrap_or_else(|| {
+                    let number = match staff.measures.get(at) {
+                        Some(displaced) => displaced.number,
+                        None => staff.measures.last().map_or(1, |last| last.number + 1),
+                    };
+                    Measure::new(number)
+                });
+                staff.measures.insert(at, measure);
+            }
+        }
+        self.assign_ids();
+        Ok(Command::RemoveMeasure { at })
+    }
+
+    fn remove_measure(&mut self, at: usize) -> Result<Command, EditError> {
+        if self
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .any(|staff| at >= staff.measures.len())
+        {
+            return Err(EditError::OutOfRange(at));
+        }
+        for part_index in 0..self.parts.len() {
+            let ids: Vec<Id> = self.parts[part_index]
+                .staves
+                .iter()
+                .flat_map(|staff| &staff.measures[at].voices)
+                .flat_map(|voice| &voice.events)
+                .flat_map(event_ids)
+                .collect();
+            self.refuse_if_spanned(part_index, ids)?;
+        }
+        let measures = self
+            .parts
+            .iter_mut()
+            .map(|part| {
+                part.staves
+                    .iter_mut()
+                    .map(|staff| staff.measures.remove(at))
+                    .collect()
+            })
+            .collect();
+        Ok(Command::InsertMeasure { at, measures })
+    }
+
+    fn add_spanner(&mut self, spanner: Spanner) -> Result<Command, EditError> {
+        let wants = |id: Id, found: Located| match (spanner.kind, found) {
+            (SpannerKind::Tie, Located::Note { event, .. })
+            | (SpannerKind::Tie, Located::GraceNote { event, .. }) => Ok(event.part),
+            (SpannerKind::Slur, Located::Chord(event)) => Ok(event.part),
+            (_, found) => Err(EditError::WrongKind { id, found }),
+        };
+        let from = wants(spanner.from, self.found(spanner.from)?)?;
+        let to = wants(spanner.to, self.found(spanner.to)?)?;
+        if from != to {
+            return Err(EditError::CrossesParts {
+                from: spanner.from,
+                to: spanner.to,
+            });
+        }
+        self.parts[from].spanners.push(spanner);
+        self.assign_ids();
+        let id = *self.parts[from]
+            .spanners
+            .last()
+            .map(|added| &added.id)
+            .expect("the spanner just pushed");
+        Ok(Command::RemoveSpanner { id })
+    }
+
+    fn remove_spanner(&mut self, id: Id) -> Result<Command, EditError> {
+        match self.found(id)? {
+            Located::Spanner { part, spanner } => Ok(Command::AddSpanner {
+                spanner: self.parts[part].spanners.remove(spanner),
+            }),
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    /// Every id an event answers to: its own, its notes', and its ornaments'.
+    fn event_ids(&self, at: EventAt) -> Vec<Id> {
+        event_ids(
+            &self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
+                [at.event],
+        )
+    }
+
+    fn refuse_if_spanned(&self, part: usize, ids: Vec<Id>) -> Result<(), EditError> {
+        for spanner in &self.parts[part].spanners {
+            for &id in &ids {
+                if spanner.from == id || spanner.to == id {
+                    return Err(EditError::StillSpanned {
+                        target: id,
+                        spanner: spanner.id,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn event_ids(event: &Event) -> Vec<Id> {
+    match event {
+        Event::Chord(chord) => std::iter::once(chord.id)
+            .chain(chord.notes.iter().map(|note| note.id))
+            .chain(
+                chord
+                    .graces
+                    .iter()
+                    .flat_map(|grace| grace.notes.iter().map(|note| note.id)),
+            )
+            .collect(),
+        Event::Rest(rest) => vec![rest.id],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::duration::{Duration, NoteValue};
     use crate::pitch::{Pitch, Step};
     use crate::score::{
-        Chord, Grace, Measure, Note, Part, Rest, Spanner, SpannerKind, Staff, Voice,
+        Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
+        Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, Placement, Rest, ScoreInfo,
+        Spanner, SpannerKind, Staff, StemDirection, Syllabic, TimeSignature, Transpose, Voice,
     };
 
-    /// One part of two staves: the upper carries a chord of two notes with an
-    /// ornament, the lower a rest, and a tie runs between the two staves.
+    /// One voice holding one event.
+    fn voice_of(event: Event) -> Voice {
+        let mut voice = Voice::new(1);
+        voice.events.push(event);
+        voice
+    }
+
+    fn measure_of(number: u32, event: Event) -> Measure {
+        let mut measure = Measure::new(number);
+        measure.voices.push(voice_of(event));
+        measure
+    }
+
+    fn half(step: Step) -> Event {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, 4),
+            Duration::new(NoteValue::Half),
+        ))
+    }
+
+    /// One part of two staves and two measures. The upper staff opens with a
+    /// chord of two notes carrying an ornament, tied across itself; the lower
+    /// staff rests throughout.
+    ///
+    /// Deliberately odd music: every field a command below sets holds a value
+    /// of its own here, and a different one from what the command puts there.
+    /// With a fixture left at its defaults, a `Set` that answered its type's
+    /// default instead of the value it displaced would undo correctly by
+    /// accident, and the round-trip test would pass while proving nothing.
     fn score() -> Score {
         let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+        chord.notes[0].accidental = Some(Accidental::Flat);
+        chord.notes[0].head = NoteheadShape::Diamond;
         chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
         chord
             .graces
             .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth));
-        let mut upper = Measure::new(1);
-        let mut voice = Voice::new(1);
-        voice.events.push(Event::Chord(chord));
-        upper.voices.push(voice);
+        chord.stem = StemDirection::Up;
+        chord.beams = vec![BeamAction::End];
+        chord.articulations = vec![Articulation::Accent];
+        chord.lyrics = vec![Lyric {
+            number: 1,
+            text: "sing".to_owned(),
+            syllabic: Syllabic::Single,
+            extend: false,
+        }];
+        chord.tuplet_stop = true;
 
-        let mut lower = Measure::new(1);
-        let mut voice = Voice::new(1);
-        voice
-            .events
-            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
-        lower.voices.push(voice);
+        let rest = || {
+            let mut rest = Rest::new(Duration::new(NoteValue::Half));
+            rest.directions = vec![Direction {
+                kind: DirectionKind::Words {
+                    text: "dolce".to_owned(),
+                    italic: true,
+                    bold: false,
+                },
+                placement: None,
+            }];
+            Event::Rest(rest)
+        };
+
+        let mut first = measure_of(1, Event::Chord(chord));
+        first.attributes = MeasureAttributes {
+            clef: Some(Clef::TREBLE),
+            key: Some(Key::Fifths(-1)),
+            time: Some(TimeSignature::new(4, 4)),
+        };
+        first.left_barline = Some(Barline::Double);
+        first.right_barline = Barline::RepeatEnd;
+        first.ending_start = Some(vec![1]);
+        first.ending_stop = Some(EndingStop::Open);
+        first.repeat_times = Some(2);
+        first.multiple_rest = Some(2);
 
         let mut score = Score {
+            info: ScoreInfo {
+                title: Some("Before".to_owned()),
+                ..ScoreInfo::default()
+            },
             parts: vec![Part {
+                name: Some("Flute".to_owned()),
+                abbreviation: Some("Fl.".to_owned()),
+                transpose: Some(Transpose {
+                    chromatic: 2,
+                    diatonic: 1,
+                    octave_change: 0,
+                }),
                 staves: vec![
                     Staff {
-                        measures: vec![upper],
+                        measures: vec![first, measure_of(2, half(Step::D))],
                     },
                     Staff {
-                        measures: vec![lower],
+                        measures: vec![measure_of(1, rest()), measure_of(2, rest())],
                     },
                 ],
                 ..Part::default()
@@ -184,7 +1010,7 @@ mod tests {
         let (from, to) = (notes[0].id, notes[1].id);
         score.parts[0]
             .spanners
-            .push(Spanner::new(SpannerKind::Tie, from, to));
+            .push(Spanner::new(SpannerKind::Tie, from, to).with_placement(Some(Placement::Below)));
         score.assign_ids();
         score
     }
@@ -204,6 +1030,440 @@ mod tests {
             voice: 0,
             event,
         }
+    }
+
+    /// Ids the commands below are built from, read out of the fixture.
+    struct Named {
+        part: Id,
+        measure: Id,
+        chord: Id,
+        next: Id,
+        note: Id,
+        rest: Id,
+        spanner: Id,
+    }
+
+    fn named(score: &Score) -> Named {
+        let chord = chord_of(score);
+        Named {
+            next: match &score.parts[0].staves[0].measures[1].voices[0].events[0] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("a chord was put there"),
+            },
+            part: score.parts[0].id,
+            measure: score.parts[0].staves[0].measures[0].id,
+            chord: chord.id,
+            note: chord.notes[0].id,
+            rest: match &score.parts[0].staves[1].measures[0].voices[0].events[0] {
+                Event::Rest(rest) => rest.id,
+                Event::Chord(_) => unreachable!("a rest was put there"),
+            },
+            spanner: score.parts[0].spanners[0].id,
+        }
+    }
+
+    /// One of every command, against the fixture above.
+    ///
+    /// A new command belongs here as a row rather than as a test of its own:
+    /// what is being asked of all of them is the same question.
+    fn every_command(score: &Score) -> Vec<(&'static str, Command)> {
+        let at = named(score);
+        vec![
+            (
+                "InsertEvent",
+                Command::InsertEvent {
+                    voice: VoiceRef {
+                        measure: at.measure,
+                        number: 1,
+                    },
+                    after: Some(at.chord),
+                    event: Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))),
+                },
+            ),
+            (
+                "InsertEvent into a voice the measure has not got",
+                Command::InsertEvent {
+                    voice: VoiceRef {
+                        measure: at.measure,
+                        number: 2,
+                    },
+                    after: None,
+                    event: Event::Rest(Rest::new(Duration::new(NoteValue::Whole))),
+                },
+            ),
+            ("RemoveEvent", Command::RemoveEvent { id: at.rest }),
+            (
+                "InsertNote",
+                Command::InsertNote {
+                    chord: at.chord,
+                    index: 1,
+                    note: Note::new(Pitch::new(Step::G, 0, 4)),
+                },
+            ),
+            (
+                "InsertMeasure",
+                Command::InsertMeasure {
+                    at: 1,
+                    measures: Vec::new(),
+                },
+            ),
+            ("RemoveMeasure", Command::RemoveMeasure { at: 1 }),
+            (
+                "AddSpanner",
+                Command::AddSpanner {
+                    spanner: Spanner::new(SpannerKind::Slur, at.chord, at.next),
+                },
+            ),
+            ("RemoveSpanner", Command::RemoveSpanner { id: at.spanner }),
+            (
+                "SetDuration",
+                Command::SetDuration {
+                    event: at.chord,
+                    duration: Duration::dotted(NoteValue::Quarter, 1),
+                },
+            ),
+            (
+                "SetPlacement",
+                Command::SetPlacement {
+                    note: at.note,
+                    placement: NotePlacement::Pitched(Pitch::new(Step::F, 0, 5)),
+                },
+            ),
+            (
+                "SetAccidental",
+                Command::SetAccidental {
+                    note: at.note,
+                    accidental: Some(Accidental::Sharp),
+                },
+            ),
+            (
+                "SetNotehead",
+                Command::SetNotehead {
+                    note: at.note,
+                    head: NoteheadShape::Cross,
+                },
+            ),
+            (
+                "SetStem",
+                Command::SetStem {
+                    chord: at.chord,
+                    stem: StemDirection::Down,
+                },
+            ),
+            (
+                "SetBeams",
+                Command::SetBeams {
+                    chord: at.chord,
+                    beams: vec![BeamAction::Begin],
+                },
+            ),
+            (
+                "SetArticulations",
+                Command::SetArticulations {
+                    chord: at.chord,
+                    articulations: vec![Articulation::Staccato],
+                },
+            ),
+            (
+                "SetLyrics",
+                Command::SetLyrics {
+                    chord: at.chord,
+                    lyrics: vec![Lyric {
+                        number: 1,
+                        text: "la".to_owned(),
+                        syllabic: Syllabic::Single,
+                        extend: false,
+                    }],
+                },
+            ),
+            (
+                "SetGraces",
+                Command::SetGraces {
+                    chord: at.chord,
+                    graces: Vec::new(),
+                },
+            ),
+            (
+                "SetDirections",
+                Command::SetDirections {
+                    event: at.rest,
+                    directions: vec![Direction {
+                        kind: DirectionKind::Dynamic("mf".to_owned()),
+                        placement: None,
+                    }],
+                },
+            ),
+            (
+                "SetTuplet",
+                Command::SetTuplet {
+                    event: at.chord,
+                    start: true,
+                    stop: false,
+                },
+            ),
+            (
+                "SetRestVisible",
+                Command::SetRestVisible {
+                    rest: at.rest,
+                    visible: false,
+                },
+            ),
+            (
+                "SetAttributes",
+                Command::SetAttributes {
+                    measure: at.measure,
+                    attributes: MeasureAttributes {
+                        clef: Some(Clef::BASS),
+                        key: Some(Key::Fifths(3)),
+                        time: Some(TimeSignature::new(6, 8)),
+                    },
+                },
+            ),
+            (
+                "SetMeasureNumber",
+                Command::SetMeasureNumber {
+                    measure: at.measure,
+                    number: 12,
+                },
+            ),
+            (
+                "SetLeftBarline",
+                Command::SetLeftBarline {
+                    measure: at.measure,
+                    barline: Some(Barline::RepeatStart),
+                },
+            ),
+            (
+                "SetRightBarline",
+                Command::SetRightBarline {
+                    measure: at.measure,
+                    barline: Barline::Final,
+                },
+            ),
+            (
+                "SetEnding",
+                Command::SetEnding {
+                    measure: at.measure,
+                    start: Some(vec![1, 2]),
+                    stop: Some(EndingStop::Hooked),
+                },
+            ),
+            (
+                "SetRepeatTimes",
+                Command::SetRepeatTimes {
+                    measure: at.measure,
+                    times: Some(3),
+                },
+            ),
+            (
+                "SetMultipleRest",
+                Command::SetMultipleRest {
+                    measure: at.measure,
+                    count: Some(4),
+                },
+            ),
+            (
+                "SetSpannerPlacement",
+                Command::SetSpannerPlacement {
+                    spanner: at.spanner,
+                    placement: Some(Placement::Above),
+                },
+            ),
+            (
+                "SetTranspose",
+                Command::SetTranspose {
+                    part: at.part,
+                    transpose: Some(Transpose {
+                        chromatic: -2,
+                        diatonic: -1,
+                        octave_change: 0,
+                    }),
+                },
+            ),
+            (
+                "SetPartNames",
+                Command::SetPartNames {
+                    part: at.part,
+                    name: Some("Clarinet".to_owned()),
+                    abbreviation: Some("Cl.".to_owned()),
+                },
+            ),
+            (
+                "SetInfo",
+                Command::SetInfo {
+                    info: ScoreInfo {
+                        title: Some("A Study".to_owned()),
+                        ..ScoreInfo::default()
+                    },
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_command_is_undone_by_the_inverse_it_answers() {
+        let before = score();
+        for (name, command) in every_command(&before) {
+            let mut edited = before.clone();
+            let inverse = edited
+                .apply(command)
+                .unwrap_or_else(|error| panic!("{name} was refused: {error:?}"));
+            edited
+                .apply(inverse)
+                .unwrap_or_else(|error| panic!("{name}'s inverse was refused: {error:?}"));
+            assert_eq!(edited, before, "{name} was not undone");
+        }
+    }
+
+    #[test]
+    fn every_command_does_something() {
+        let before = score();
+        for (name, command) in every_command(&before) {
+            let mut edited = before.clone();
+            edited
+                .apply(command)
+                .unwrap_or_else(|error| panic!("{name} was refused: {error:?}"));
+            assert_ne!(edited, before, "{name} left the score as it found it");
+        }
+    }
+
+    #[test]
+    fn a_failed_batch_leaves_the_score_as_it_found_it() {
+        let before = score();
+        let at = named(&before);
+        let mut edited = before.clone();
+
+        // The second command names a chord where it wants a note, so the batch
+        // cannot finish and the first must be taken back.
+        let refused = edited.apply_all(vec![
+            Command::SetMeasureNumber {
+                measure: at.measure,
+                number: 9,
+            },
+            Command::SetNotehead {
+                note: at.chord,
+                head: NoteheadShape::Cross,
+            },
+        ]);
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+        assert_eq!(edited, before);
+    }
+
+    #[test]
+    fn a_batch_is_undone_by_its_inverses_in_the_order_they_come_back() {
+        let before = score();
+        let at = named(&before);
+        let mut edited = before.clone();
+
+        // Deleting a slurred chord is the curve's removal and the chord's, in
+        // that order: the chord cannot go while the curve still ends on it.
+        let inverses = edited
+            .apply_all(vec![
+                Command::RemoveSpanner { id: at.spanner },
+                Command::RemoveEvent { id: at.chord },
+            ])
+            .expect("the batch should apply");
+        assert_ne!(edited, before);
+
+        for inverse in inverses {
+            edited.apply(inverse).expect("the inverse should apply");
+        }
+        assert_eq!(edited, before);
+    }
+
+    #[test]
+    fn a_chord_a_curve_still_ends_on_cannot_be_removed() {
+        let mut score = score();
+        let at = named(&score);
+        assert_eq!(
+            score.apply(Command::RemoveEvent { id: at.chord }),
+            Err(EditError::StillSpanned {
+                target: at.note,
+                spanner: at.spanner
+            })
+        );
+    }
+
+    #[test]
+    fn the_last_note_of_a_chord_cannot_be_removed() {
+        let mut score = score();
+        let rest = named(&score).rest;
+        // The lower staff's rest is turned into a chord of one note, which is
+        // then the only thing holding that chord together.
+        let single = Chord::single(Pitch::new(Step::A, 0, 3), Duration::new(NoteValue::Half));
+        let inverse = score
+            .apply(Command::RemoveEvent { id: rest })
+            .expect("the rest is not spanned");
+        let Command::InsertEvent { voice, after, .. } = inverse else {
+            unreachable!("removing an event undoes as an insertion")
+        };
+        score
+            .apply(Command::InsertEvent {
+                voice,
+                after,
+                event: Event::Chord(single),
+            })
+            .expect("the chord should go in");
+
+        let only = match &score.parts[0].staves[1].measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => unreachable!("a chord was just put there"),
+        };
+        assert_eq!(
+            score.apply(Command::RemoveNote { id: only }),
+            Err(EditError::LastNote(only))
+        );
+    }
+
+    #[test]
+    fn undoing_a_removal_restores_the_thing_and_not_a_copy_of_it() {
+        let mut score = score();
+        let rest = named(&score).rest;
+        let inverse = score
+            .apply(Command::RemoveEvent { id: rest })
+            .expect("removable");
+        assert_eq!(score.locate(rest), None);
+
+        score.apply(inverse).expect("the inverse should apply");
+        assert!(
+            score.locate(rest).is_some(),
+            "the id a selection was holding stopped naming anything"
+        );
+    }
+
+    #[test]
+    fn a_spanner_cannot_reach_between_two_parts() {
+        let mut score = score();
+        let here = named(&score).chord;
+        score.parts.push(Part {
+            staves: vec![Staff {
+                measures: vec![{
+                    let mut measure = Measure::new(1);
+                    let mut voice = Voice::new(1);
+                    voice.events.push(Event::Chord(Chord::single(
+                        Pitch::new(Step::D, 0, 4),
+                        Duration::new(NoteValue::Half),
+                    )));
+                    measure.voices.push(voice);
+                    measure
+                }],
+            }],
+            ..Part::default()
+        });
+        score.assign_ids();
+        let there = match &score.parts[1].staves[0].measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => unreachable!("a chord was put there"),
+        };
+        assert_eq!(
+            score.apply(Command::AddSpanner {
+                spanner: Spanner::new(SpannerKind::Slur, here, there),
+            }),
+            Err(EditError::CrossesParts {
+                from: here,
+                to: there
+            })
+        );
     }
 
     #[test]

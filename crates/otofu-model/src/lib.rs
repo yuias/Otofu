@@ -16,7 +16,7 @@ pub mod pitch;
 pub mod score;
 
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
-pub use edit::{EventAt, Located};
+pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
     Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Direction, DirectionKind,
