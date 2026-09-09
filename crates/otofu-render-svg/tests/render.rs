@@ -2,7 +2,8 @@
 //! without a font.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, Ink, Line, LineCap, Page, PageSize, Paint, Path, PathCommand, Point,
+    DrawItem, DrawList, FontKind, FontSpec, Ink, Line, LineCap, Page, PageSize, Paint, Path,
+    PathCommand, Point, Text, TextAlign,
 };
 use otofu_font::FontLibrary;
 
@@ -82,5 +83,112 @@ fn a_fill_names_its_ink_only_where_it_is_not_the_default() {
     assert!(
         svg.contains("fill=\"#008000\""),
         "a green fill should be green: {svg}"
+    );
+}
+
+/// A library whose text font is Bravura.
+///
+/// Any real OpenType file exercises the outlining path, and it is the one
+/// asset this repository can be sure of. Its "text" is therefore SMuFL
+/// characters, which is unusual and changes nothing about how a run is set.
+fn text_library() -> Option<FontLibrary> {
+    let dir = otofu_font::assets_dir()?;
+    let text = otofu_font::TextFont::load(&dir.join("Bravura.otf")).ok()?;
+    let mut fonts = FontLibrary::new();
+    fonts.insert_text(text);
+    Some(fonts)
+}
+
+/// A page holding one run of text.
+fn page_of(content: &str, align: TextAlign) -> DrawList {
+    let mut list = DrawList::new();
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: "serif".into(),
+        style: Default::default(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Text(Text {
+        ink: Ink::Black,
+        font,
+        content: content.into(),
+        origin: Point::new(30.0, 20.0),
+        size: 1.7,
+        align,
+    }));
+    list.pages.push(page);
+    list
+}
+
+/// Two of the same SMuFL character, which the one asset here can set.
+const TWICE: &str = "\u{E050}\u{E050}";
+
+#[test]
+fn a_run_is_drawn_as_shapes_where_the_font_is_there_to_trace() {
+    let Some(fonts) = text_library() else {
+        eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    let svg = otofu_render_svg::render(&page_of(TWICE, TextAlign::Start), &fonts)
+        .expect("rendering should work")
+        .remove(0);
+
+    assert!(
+        !svg.contains("<text"),
+        "a run with a font behind it should not be left to the viewer: {svg}"
+    );
+    // The same character twice: one outline in the defs, referred to twice,
+    // and each reference spelled both ways.
+    assert_eq!(svg.matches("<path id=\"t0-").count(), 1, "{svg}");
+    assert_eq!(svg.matches("href=\"#t0-").count(), 4, "{svg}");
+}
+
+#[test]
+fn a_run_with_no_font_behind_it_names_one_for_the_viewer() {
+    let svg = otofu_render_svg::render(&page_of("Andante", TextAlign::Start), &FontLibrary::new())
+        .expect("rendering should work")
+        .remove(0);
+    assert!(svg.contains("<text"), "{svg}");
+    assert!(svg.contains("Andante"), "{svg}");
+}
+
+#[test]
+fn an_aligned_run_is_measured_in_the_font_it_is_set_in() {
+    let Some(fonts) = text_library() else { return };
+    let placed = |align: TextAlign| -> Vec<f32> {
+        let svg = otofu_render_svg::render(&page_of(TWICE, align), &fonts)
+            .expect("rendering should work")
+            .remove(0);
+        svg.match_indices("translate(")
+            .map(|(at, marker)| {
+                svg[at + marker.len()..]
+                    .split(' ')
+                    .next()
+                    .expect("an x")
+                    .parse()
+                    .expect("a number")
+            })
+            .collect()
+    };
+    let first = |align: TextAlign| placed(align)[0];
+    let start = first(TextAlign::Start);
+    let centre = first(TextAlign::Center);
+    let end = first(TextAlign::End);
+    assert!(
+        start > centre && centre > end,
+        "aligning should move the run left: {start} {centre} {end}"
+    );
+    // Centred sits exactly half way between the two, whatever the run measures.
+    assert!((start - centre - (centre - end)).abs() < 0.01);
+
+    // And the pen moves by what the font says, not by some multiple of it: two
+    // of the same character stand one advance apart, and aligning to the end
+    // moves the run back by the two of them together.
+    let glyphs = placed(TextAlign::Start);
+    assert_eq!(glyphs.len(), 2, "both characters should be drawn");
+    assert!(
+        (glyphs[1] - glyphs[0] - (start - end) / 2.0).abs() < 0.01,
+        "one advance apart: {glyphs:?} against a run of {}",
+        start - end
     );
 }

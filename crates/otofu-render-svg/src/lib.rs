@@ -12,7 +12,7 @@ use otofu_drawlist::{
     DrawItem, DrawList, Glyph, Ink, Line, LineCap, Page, Paint, Path, PathCommand, Point, Text,
     TextAlign,
 };
-use otofu_font::FontLibrary;
+use otofu_font::{FontLibrary, TextRun};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SvgError {
@@ -44,7 +44,7 @@ pub fn render_page(list: &DrawList, page: &Page, fonts: &FontLibrary) -> Result<
             DrawItem::Glyph(glyph) => write_glyph(&mut body, &mut defs, list, glyph, fonts)?,
             DrawItem::Line(line) => write_line(&mut body, line),
             DrawItem::Path { ink, path, paint } => write_path(&mut body, *ink, path, *paint),
-            DrawItem::Text(text) => write_text(&mut body, list, text, fonts)?,
+            DrawItem::Text(text) => write_text(&mut body, &mut defs, list, text, fonts)?,
         }
     }
 
@@ -116,8 +116,9 @@ fn write_glyph(
         let _ = writeln!(
             body,
             "<use xlink:href=\"#{key}\" href=\"#{key}\" \
-             transform=\"translate({x:.4} {y:.4}) scale({:.4})\"/>",
-            glyph.scale
+             transform=\"translate({x:.4} {y:.4}) scale({:.4})\"{}/>",
+            glyph.scale,
+            paint_attr(glyph.ink)
         );
     }
     Ok(())
@@ -176,28 +177,93 @@ fn write_path(body: &mut String, ink: Ink, path: &Path, paint: Paint) {
 
 fn write_text(
     body: &mut String,
+    defs: &mut BTreeMap<String, Path>,
     list: &DrawList,
     text: &Text,
     fonts: &FontLibrary,
 ) -> Result<(), SvgError> {
+    let spec = font_spec(list, text.font)?;
+    // `Text::size` is a cap-to-baseline height, and an em is what a font's
+    // outlines and its `font-size` are both measured in, so the two differ by
+    // however tall the font draws a capital. The whole run takes the first
+    // font's, or a line mixing scripts would step up and down mid-word.
+    let size = match fonts.text().first().map(otofu_font::TextFont::cap_height) {
+        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
+        _ => text.size,
+    };
+    if !fonts.text().is_empty() {
+        return write_outlined_text(body, defs, text, fonts, spec.style, size);
+    }
+    write_named_text(body, text, fonts, spec, size)
+}
+
+/// Draws a run as shapes, which is how the music glyphs are already drawn.
+///
+/// The two backends then agree about text as well as about everything else: it
+/// is laid out by the same shaping, in the same font, and a viewer without the
+/// font still gets the page it was set in. What is given up is text a reader
+/// can select or search, which a page of engraving is not read for.
+fn write_outlined_text(
+    body: &mut String,
+    defs: &mut BTreeMap<String, Path>,
+    text: &Text,
+    fonts: &FontLibrary,
+    style: otofu_drawlist::FontStyle,
+    size: f32,
+) -> Result<(), SvgError> {
+    let runs = fonts.plan(&text.content, style.italic, style.bold);
+    let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
+    let shift = match text.align {
+        TextAlign::Start => 0.0,
+        TextAlign::Center => advance / 2.0,
+        TextAlign::End => advance,
+    };
+
+    let Point { x, y } = text.origin;
+    let mut cursor = x - shift;
+    for run in &runs {
+        let font = &fonts.text()[run.font];
+        for glyph in &run.glyphs {
+            let key = format!("t{}-{:04X}", run.font, glyph.id.0);
+            let outline = defs
+                .entry(key.clone())
+                .or_insert_with(|| font.outline_of(glyph.id));
+            // A space has no contours, and a `<use>` of an empty path is one
+            // element saying nothing.
+            if !outline.is_empty() {
+                let at_x = cursor + glyph.offset.0 * size;
+                let at_y = y - glyph.offset.1 * size;
+                let _ = writeln!(
+                    body,
+                    "<use xlink:href=\"#{key}\" href=\"#{key}\" \
+                     transform=\"translate({at_x:.4} {at_y:.4}) scale({size:.4})\"{}/>",
+                    paint_attr(text.ink)
+                );
+            }
+            cursor += glyph.advance * size;
+        }
+    }
+    Ok(())
+}
+
+/// Draws a run as text in whatever the viewer has, for a caller that supplied
+/// no font to trace.
+fn write_named_text(
+    body: &mut String,
+    text: &Text,
+    fonts: &FontLibrary,
+    spec: &otofu_drawlist::FontSpec,
+    size: f32,
+) -> Result<(), SvgError> {
     // The run names a generic family; the fonts the caller actually supplied
     // go in front of it, so a viewer that has them uses them and one that does
     // not still sets the text.
-    let spec = font_spec(list, text.font)?;
     let generic = &spec.family;
     let mut family = String::new();
     for font in fonts.text() {
         let _ = write!(family, "'{}', ", font.family().replace("'", ""));
     }
     family.push_str(generic);
-
-    // `Text::size` is a cap-to-baseline height, and `font-size` an em, so the
-    // two differ by however tall the font draws a capital. Without a font to
-    // ask, the size is passed through as it always was.
-    let size = match fonts.text().first().map(otofu_font::TextFont::cap_height) {
-        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
-        _ => text.size,
-    };
 
     let anchor = match text.align {
         TextAlign::Start => "start",

@@ -23,10 +23,10 @@ mod standard_font;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontSpec, FontStyle, Glyph, Ink, Line, LineCap, MM_PER_POINT, Page,
-    Paint, Path, PathCommand, Point, Text, TextAlign,
+    DrawItem, DrawList, FontId, FontSpec, Glyph, Ink, Line, LineCap, MM_PER_POINT, Page, Paint,
+    Path, PathCommand, Point, Text, TextAlign,
 };
-use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, ShapedGlyph};
+use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, TextRun};
 use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
@@ -288,7 +288,7 @@ fn collect_used_text(
             // Resolved for its error even though the family it names is not
             // honoured: the fallback order decides which font sets what.
             let style = font_spec(list, text.font)?.style;
-            for run in plan_text(fonts, &text.content, style) {
+            for run in fonts.plan(&text.content, style.italic, style.bold) {
                 for (index, glyph) in run.glyphs.iter().enumerate() {
                     used[run.font]
                         .entry(glyph.id.0)
@@ -298,66 +298,6 @@ fn collect_used_text(
         }
     }
     Ok(used)
-}
-
-/// One stretch of a text run set in a single font.
-struct TextRun {
-    /// Index into the fallback order.
-    font: usize,
-    /// The characters of this stretch, kept so that a glyph can be traced back
-    /// to what it spells.
-    source: String,
-    glyphs: Vec<ShapedGlyph>,
-}
-
-impl TextRun {
-    /// Total advance of the run, in ems.
-    fn advance(&self) -> f32 {
-        self.glyphs.iter().map(|glyph| glyph.advance).sum()
-    }
-
-    /// What the glyph at `index` spells, which for a ligature is every
-    /// character between its own cluster and the next one's.
-    fn spelling(&self, index: usize) -> String {
-        let from = self.glyphs[index].cluster as usize;
-        let to = self.glyphs[index + 1..]
-            .iter()
-            .map(|glyph| glyph.cluster as usize)
-            .find(|cluster| *cluster > from)
-            .unwrap_or(self.source.len());
-        self.source.get(from..to).unwrap_or_default().to_owned()
-    }
-}
-
-/// Splits a string into runs, each set in the first supplied font that holds
-/// the characters in it, and lays each run out by that font's own rules.
-///
-/// The split comes first and the shaping second, one run at a time: a kerning
-/// pair or a ligature only means anything within a single face, so shaping
-/// across a change of font would be shaping against a font that is not there.
-fn plan_text(fonts: &FontLibrary, content: &str, style: FontStyle) -> Vec<TextRun> {
-    let mut runs: Vec<(usize, String)> = Vec::new();
-    for codepoint in content.chars() {
-        let Some(font) = fonts.text_for_style(codepoint, style.italic, style.bold) else {
-            continue;
-        };
-        let index = fonts
-            .text()
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, font))
-            .unwrap_or(0);
-        match runs.last_mut() {
-            Some((other, source)) if *other == index => source.push(codepoint),
-            _ => runs.push((index, codepoint.to_string())),
-        }
-    }
-    runs.into_iter()
-        .map(|(font, source)| TextRun {
-            glyphs: fonts.text()[font].shape(&source),
-            font,
-            source,
-        })
-        .collect()
 }
 
 /// Builds the content stream of a single page.
@@ -498,7 +438,7 @@ fn write_text(
         text.size
     };
 
-    let runs = plan_text(fonts, &text.content, style);
+    let runs = fonts.plan(&text.content, style.italic, style.bold);
     let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,

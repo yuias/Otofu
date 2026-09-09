@@ -16,6 +16,7 @@ use std::path::{Path as FsPath, PathBuf};
 use ttf_parser::{Face, GlyphId, name_id};
 
 use crate::FontError;
+use otofu_drawlist::Path;
 
 /// One glyph as the font's own layout rules place it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,6 +222,20 @@ impl TextFont {
         Some(self.advance_of(self.face().glyph_index(codepoint)?))
     }
 
+    /// The glyph outline in ems relative to its origin, in Otofu's drawing
+    /// convention (`y` down), which a backend that draws text as shapes needs.
+    ///
+    /// An empty path is a valid result for a glyph with no contours, a space
+    /// being the common one.
+    pub fn outline_of(&self, id: GlyphId) -> Path {
+        let mut builder = crate::OutlineToPath {
+            path: Path::new(),
+            scale: 1.0 / self.units_per_em,
+        };
+        self.face().outline_glyph(id, &mut builder);
+        builder.path
+    }
+
     /// The same for an already-resolved glyph, `.notdef` included: a character
     /// no font covers still takes up the width of the box drawn in its place,
     /// or the text after it would be written over the top of it.
@@ -276,6 +291,35 @@ pub fn text_fonts_in(dir: &FsPath) -> Vec<TextFont> {
         .iter()
         .filter_map(|path| TextFont::load(path).ok())
         .collect()
+}
+
+/// One stretch of a text run set in a single font.
+pub struct TextRun {
+    /// Index into the fallback order.
+    pub font: usize,
+    /// The characters of this stretch, kept so that a glyph can be traced back
+    /// to what it spells.
+    pub source: String,
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+impl TextRun {
+    /// Total advance of the run, in ems.
+    pub fn advance(&self) -> f32 {
+        self.glyphs.iter().map(|glyph| glyph.advance).sum()
+    }
+
+    /// What the glyph at `index` spells, which for a ligature is every
+    /// character between its own cluster and the next one's.
+    pub fn spelling(&self, index: usize) -> String {
+        let from = self.glyphs[index].cluster as usize;
+        let to = self.glyphs[index + 1..]
+            .iter()
+            .map(|glyph| glyph.cluster as usize)
+            .find(|cluster| *cluster > from)
+            .unwrap_or(self.source.len());
+        self.source.get(from..to).unwrap_or_default().to_owned()
+    }
 }
 
 #[cfg(test)]

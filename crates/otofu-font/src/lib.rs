@@ -24,7 +24,7 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
 pub use metadata::{EngravingDefaults, FontMetadata, GlyphBBox};
-pub use text::{NominalText, ShapedGlyph, TextFont, TextMetrics, text_fonts_in};
+pub use text::{NominalText, ShapedGlyph, TextFont, TextMetrics, TextRun, text_fonts_in};
 
 /// How many staff spaces one em of a SMuFL font spans.
 ///
@@ -272,6 +272,39 @@ impl FontLibrary {
     /// rather than to another family: a Japanese face has no italic, and
     /// setting one word of a line in a different typeface would be worse than
     /// setting it upright.
+    /// Splits a string into runs, each set in the first supplied font that
+    /// holds the characters in it, and lays each run out by that font's own
+    /// rules.
+    ///
+    /// The split comes first and the shaping second, one run at a time: a
+    /// kerning pair or a ligature only means anything within a single face, so
+    /// shaping across a change of font would be shaping against a font that is
+    /// not there.
+    pub fn plan(&self, content: &str, italic: bool, bold: bool) -> Vec<TextRun> {
+        let mut runs: Vec<(usize, String)> = Vec::new();
+        for codepoint in content.chars() {
+            let Some(font) = self.text_for_style(codepoint, italic, bold) else {
+                continue;
+            };
+            let index = self
+                .text
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, font))
+                .unwrap_or(0);
+            match runs.last_mut() {
+                Some((other, source)) if *other == index => source.push(codepoint),
+                _ => runs.push((index, codepoint.to_string())),
+            }
+        }
+        runs.into_iter()
+            .map(|(font, source)| TextRun {
+                glyphs: self.text[font].shape(&source),
+                font,
+                source,
+            })
+            .collect()
+    }
+
     pub fn text_for_style(&self, codepoint: char, italic: bool, bold: bool) -> Option<&TextFont> {
         let covering: Vec<&TextFont> = self
             .text
@@ -347,9 +380,9 @@ impl TextMetrics for FontLibrary {
 
 /// Collects a `ttf-parser` outline into a [`Path`], scaling font units to staff
 /// spaces and flipping the vertical axis.
-struct OutlineToPath {
-    path: Path,
-    scale: f32,
+pub(crate) struct OutlineToPath {
+    pub(crate) path: Path,
+    pub(crate) scale: f32,
 }
 
 impl OutlineToPath {
