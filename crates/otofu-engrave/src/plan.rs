@@ -221,7 +221,13 @@ impl Default for MeasureNumberStyle {
 /// is drawn on it, how the staves and systems stack, and how the notes inside a
 /// measure are spread. The grouping is what a saved score setting would mirror,
 /// so that a house style can be described once and applied to any score.
+///
+/// Every setting stands in for itself when a file does not carry it. A setting
+/// left out is one the file has nothing to say about, and the answer to that is
+/// the default rather than a refusal: these are how a score is drawn, not what
+/// it says, and a file written before a setting existed is not a broken one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EngraveOptions {
     pub page: PageStyle,
     pub staff: StaffStyle,

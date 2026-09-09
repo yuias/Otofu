@@ -390,3 +390,26 @@ fn a_chord_with_no_notes_is_caught_and_becomes_a_rest() {
         Event::Chord(_) => panic!("the empty chord is still a chord"),
     }
 }
+
+#[test]
+fn a_file_written_before_a_setting_existed_still_opens() {
+    // A setting says how the score is drawn, not what it says, so a file that
+    // is silent about one gets the default rather than a refusal. Dropping
+    // every settings group at once stands for every version of the file that
+    // came before a group was added.
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let options = value
+        .pointer_mut("/options")
+        .expect("a document carries its settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(options.len() > 1, "there should be groups to drop");
+    options.clear();
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about its settings");
+    assert_eq!(read.options, EngraveOptions::default());
+}
