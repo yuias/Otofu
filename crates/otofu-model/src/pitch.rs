@@ -1,7 +1,9 @@
 //! Pitch, spelled the way it is written rather than the way it sounds.
 
+use serde::{Deserialize, Serialize};
+
 /// A diatonic step name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Step {
     C,
     D,
@@ -77,7 +79,7 @@ impl Step {
 /// and a silent reinterpretation of every existing `1` would have compiled.
 ///
 /// Octave numbering is scientific: middle C is `C4`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Pitch {
     pub step: Step,
     pub alter_quarters: i8,
@@ -123,7 +125,7 @@ impl Pitch {
 /// This is a notational choice, not a consequence of the pitch's alteration:
 /// the same altered pitch may need a courtesy accidental in one bar and none in
 /// the next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Accidental {
     DoubleFlat,
     Flat,

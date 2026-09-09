@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
@@ -31,7 +33,7 @@ use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
 
 /// Page margins, in millimetres.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Margins {
     pub top: f32,
     pub right: f32,
@@ -55,7 +57,7 @@ impl Default for Margins {
 /// Music does not stop at the staff: a run of ledger lines, a beam over a high
 /// chord or a dynamic under a low one reaches past it, and how far cannot be
 /// known before the page is drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Overflow {
     /// Let it run into the margin rather than change the size of the music.
     Allow,
@@ -74,7 +76,7 @@ impl Default for Overflow {
 }
 
 /// The paper a score is printed on.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PageStyle {
     pub size: PageSize,
     pub margins: Margins,
@@ -92,7 +94,7 @@ impl Default for PageStyle {
 }
 
 /// How large the music is drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StaffStyle {
     /// The physical size of one staff space, which sets the size of everything
     /// else on the page.
@@ -111,7 +113,7 @@ impl Default for StaffStyle {
 }
 
 /// How many systems a page is allowed to hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SystemsPerPage {
     /// As many as fit.
     #[default]
@@ -129,7 +131,7 @@ pub enum SystemsPerPage {
 /// instruments of one family, which sit closer than two families, which sit
 /// closer than two systems. A score that declares no families uses the one gap
 /// between instruments throughout.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SystemStyle {
     /// Between two staves of one instrument, such as a piano's grand staff.
     pub staff_gap: f32,
@@ -170,7 +172,7 @@ impl Default for SystemStyle {
 }
 
 /// Which measures print their number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MeasureNumbers {
     None,
     /// The first measure of every system, which is what a printed score does:
@@ -183,7 +185,7 @@ pub enum MeasureNumbers {
 }
 
 /// How measure numbers are printed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MeasureNumberStyle {
     pub show: MeasureNumbers,
     /// Height of the digits, in staff spaces.
@@ -216,7 +218,7 @@ impl Default for MeasureNumberStyle {
 /// is drawn on it, how the staves and systems stack, and how the notes inside a
 /// measure are spread. The grouping is what a saved score setting would mirror,
 /// so that a house style can be described once and applied to any score.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EngraveOptions {
     pub page: PageStyle,
     pub staff: StaffStyle,
@@ -237,7 +239,7 @@ pub struct EngraveOptions {
 /// Extracting a part is a view of the score rather than a copy of it: the same
 /// measures, engraved with fewer of them shown. Nothing is duplicated, so
 /// nothing can drift out of step with the score it came from.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Parts {
     #[default]
     All,
@@ -255,7 +257,7 @@ impl Parts {
 }
 
 /// How the rests of a silent stretch are written.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RestStyle {
     /// Whether consecutive measures silent on every staff are gathered into one
     /// multi-measure rest.
@@ -283,7 +285,7 @@ impl Default for RestStyle {
 }
 
 /// The words sung under a staff.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
     /// Cap height of the syllables, in staff spaces.
     pub size: f32,
@@ -307,7 +309,7 @@ impl Default for LyricStyle {
 }
 
 /// Whether the names of the parts are written beside the systems.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartNames {
     /// Where naming them tells the reader something: a score of several parts.
     /// A piano piece does not need the word Piano over it.
@@ -318,7 +320,7 @@ pub enum PartNames {
 }
 
 /// The names written beside the systems, and the room they take.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PartNameStyle {
     pub show: PartNames,
     /// Cap height of the names, in staff spaces.
@@ -348,7 +350,7 @@ impl Default for PartNameStyle {
 }
 
 /// The block of text standing above the first system of the first page.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HeadingStyle {
     /// How much room the block takes, in staff spaces, whatever it holds.
     ///

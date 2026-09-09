@@ -4,6 +4,8 @@
 //! tick count, so that tuplets nest without rounding error and the tick
 //! resolution of an imported file never leaks into the model.
 
+use serde::{Deserialize, Serialize};
+
 use num_rational::Ratio;
 
 use crate::score::TimeSignature;
@@ -12,7 +14,7 @@ use crate::score::TimeSignature;
 pub type Beats = Ratio<i64>;
 
 /// The written shape of a note or rest, before dots and tuplets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum NoteValue {
     Maxima,
     Longa,
@@ -149,7 +151,7 @@ impl NoteValue {
 /// consequence of it: an X head marks a cymbal or a ghost note, a diamond a
 /// harmonic, a slash a bar of rhythm. The value still decides whether the head
 /// is filled, open or a breve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum NoteheadShape {
     #[default]
     Normal,
@@ -253,7 +255,7 @@ impl NoteheadShape {
 ///
 /// `actual` notes are played in the time of `normal` notes, so a triplet is
 /// `actual = 3, normal = 2`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TupletRatio {
     pub actual: u16,
     pub normal: u16,
@@ -277,7 +279,7 @@ impl TupletRatio {
 /// lasts its measure whatever the metre is — writing it as a whole note claims
 /// four beats in a bar of three — and a captured performance has lengths no run
 /// of note values expresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Duration {
     /// A value as an engraver writes it.
     Written {

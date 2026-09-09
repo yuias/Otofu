@@ -1,5 +1,7 @@
 //! The score tree: parts, measures, voices and the events inside them.
 
+use serde::{Deserialize, Serialize};
+
 use std::collections::HashMap;
 
 use crate::duration::{Beats, Duration, NoteValue, NoteheadShape};
@@ -17,7 +19,9 @@ use crate::pitch::{Accidental, Pitch, Step};
 /// happen to have handed out are the same music, and asking whether two things
 /// are the same music is what every comparison in this model is for; asking
 /// whether they are the same thing is what an id is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct Id(u64);
 
 impl Id {
@@ -36,7 +40,7 @@ impl Id {
 }
 
 /// A clef shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ClefShape {
     G,
     F,
@@ -71,7 +75,7 @@ impl ClefShape {
 }
 
 /// A clef placed on a specific staff line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Clef {
     pub shape: ClefShape,
     /// Which staff line the clef sits on, counting the bottom line as 1.
@@ -115,7 +119,7 @@ impl Clef {
 /// what cancellation and transposition are worked out from; a signature that
 /// names its own accidentals is not on the circle at all and can only be laid
 /// out as written.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Key {
     /// A position on the circle of fifths. Positive counts sharps, negative
     /// flats.
@@ -156,7 +160,7 @@ impl Default for Key {
 }
 
 /// How a time signature is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TimeSymbol {
     #[default]
     Numeric,
@@ -174,7 +178,7 @@ pub enum TimeSymbol {
 /// what the writer meant, and someone who writes `6/8` rather than `3/8` twice
 /// over meant something by it. Inferring the beat from a compound metre is the
 /// engraver's business, where a written beaming can overrule it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimeSignature {
     Measured {
         /// One entry for an ordinary metre, one per addend for an additive one.
@@ -264,7 +268,7 @@ impl TimeSignature {
 }
 
 /// The barline drawn at one edge of a measure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Barline {
     #[default]
     Regular,
@@ -282,7 +286,7 @@ pub enum Barline {
 ///
 /// The source marks an ending's two ends rather than its span, as it does for a
 /// slur: it opens on one measure and closes on another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EndingStop {
     /// Turned down at its right end, closing the bar off.
     Hooked,
@@ -291,7 +295,7 @@ pub enum EndingStop {
 }
 
 /// Which way a stem points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum StemDirection {
     /// Chosen by the engraver from the notes' staff positions.
     #[default]
@@ -303,7 +307,7 @@ pub enum StemDirection {
 }
 
 /// A mark on a single note saying how it is to be played.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Articulation {
     Staccato,
     Staccatissimo,
@@ -332,14 +336,14 @@ impl Articulation {
 }
 
 /// Which side of the notes a curve or a mark is drawn on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Placement {
     Above,
     Below,
 }
 
 /// What kind of curve a [`Spanner`] draws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SpannerKind {
     /// Holds one note on into the next, so its ends are notes.
     Tie,
@@ -357,7 +361,7 @@ pub enum SpannerKind {
 ///
 /// Held on the [`Part`], because a curve never crosses parts and a staff is
 /// exactly the boundary it does cross.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Spanner {
     pub id: Id,
     pub kind: SpannerKind,
@@ -387,7 +391,7 @@ impl Spanner {
 }
 
 /// Which way a hairpin opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Hairpin {
     /// Opening rightwards: get louder.
     Crescendo,
@@ -396,7 +400,7 @@ pub enum Hairpin {
 }
 
 /// Something written against the music rather than sounded.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DirectionKind {
     /// A dynamic mark, held as it is printed rather than as a level, because
     /// `sfz` and `fp` are not points on a scale.
@@ -433,7 +437,7 @@ pub enum DirectionKind {
 /// the measure. A dynamic belongs to the note it marks, and stays with it when
 /// the music around it is edited; a time it merely sat at would have to be
 /// renumbered by every insertion.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Direction {
     pub kind: DirectionKind,
     /// Set only when the source asked for a side; otherwise dynamics go below
@@ -447,7 +451,7 @@ pub struct Direction {
 /// it would be meaningless, and it earns its line on the staff by convention
 /// rather than by any reading of a clef. Keeping the two apart is what stops a
 /// transposition from moving a snare drum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NotePlacement {
     Pitched(Pitch),
     /// An instrument with no pitch of its own.
@@ -474,7 +478,7 @@ impl NotePlacement {
 }
 
 /// A single written note, always part of a [`Chord`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
     pub id: Id,
     pub placement: NotePlacement,
@@ -509,7 +513,7 @@ impl Note {
 }
 
 /// One or more noteheads sharing a stem and a duration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chord {
     pub id: Id,
     pub duration: Duration,
@@ -536,7 +540,7 @@ pub struct Chord {
 }
 
 /// Where a syllable falls in the word it belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Syllabic {
     /// A word of one syllable.
     #[default]
@@ -547,7 +551,7 @@ pub enum Syllabic {
 }
 
 /// One syllable sung on one note.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lyric {
     /// Which verse it belongs to, counted from one.
     pub number: u8,
@@ -582,7 +586,7 @@ impl Chord {
 /// group is `[Continue, ForwardHook]`. The vocabulary is the one interchange
 /// formats use, because it is the only lossless way to record a beaming that a
 /// human chose rather than one a rule produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BeamAction {
     Begin,
     Continue,
@@ -594,7 +598,7 @@ pub enum BeamAction {
 }
 
 /// A silence.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rest {
     pub id: Id,
     pub duration: Duration,
@@ -631,7 +635,7 @@ impl Rest {
 }
 
 /// Something occupying musical time in a voice.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     Chord(Chord),
     Rest(Rest),
@@ -669,7 +673,7 @@ impl Event {
 }
 
 /// A monophonic stream of events within a measure.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Voice {
     /// Voice number as written in the source, used to keep stem directions and
     /// vertical offsets stable across measures.
@@ -704,7 +708,7 @@ impl Voice {
 /// Deliberately not `Copy`: a key signature and a metre both have shapes that
 /// carry a list, and an attribute set that can be copied by accident is one
 /// that stops being copyable the moment either grows.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeasureAttributes {
     pub clef: Option<Clef>,
     pub key: Option<Key>,
@@ -712,7 +716,7 @@ pub struct MeasureAttributes {
 }
 
 /// One measure of one staff.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Measure {
     pub id: Id,
     /// The number printed above the measure; not necessarily its index.
@@ -764,7 +768,7 @@ impl Measure {
 }
 
 /// A staff belonging to a part, holding that part's measures.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Staff {
     pub measures: Vec<Measure>,
 }
@@ -781,7 +785,7 @@ pub struct Staff {
 /// disagree about whether to write it, so it is drawn either way — which also
 /// keeps a slur that a source did write from being left with no event to hang
 /// on once its grace is folded in here.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Grace {
     pub notes: Vec<Note>,
     /// Decides the flag or the beam. Not a [`Duration`]: a grace note takes no
@@ -808,7 +812,7 @@ impl Grace {
 /// spelling moves. A B flat clarinet is `chromatic: -2, diatonic: -1` — a
 /// written C sounds a B flat, not an A sharp — and a written F sharp sounds an
 /// E, which no semitone count alone would spell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Transpose {
     /// Semitones from written to sounding.
     pub chromatic: i8,
@@ -819,7 +823,7 @@ pub struct Transpose {
 }
 
 /// One instrument or performer's music.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Part {
     pub id: Id,
     /// Identifier from the source file, kept so that later passes can refer
@@ -943,7 +947,7 @@ type Path = Vec<usize>;
 type Spanning = (SpannerKind, Option<Placement>, Option<Path>, Option<Path>);
 
 /// The symbol drawn down the left of a run of staves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum GroupSymbol {
     /// Grouped for the barlines and the name, but nothing is drawn.
     #[default]
@@ -964,7 +968,7 @@ pub enum GroupSymbol {
 /// parts rather than inside them because a group is a fact about the score's
 /// presentation, and the same parts may be grouped differently in a full score
 /// and in a reduction.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PartGroup {
     /// Index of the first part, and one past the last.
     pub first: usize,
@@ -991,7 +995,7 @@ impl PartGroup {
 }
 
 /// Titling shown above the first system.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScoreInfo {
     pub title: Option<String>,
     /// A second line under the title: a movement, or what the piece is a
@@ -1275,7 +1279,7 @@ mod identity_tests {
 }
 
 /// A complete score.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Score {
     /// The last id handed out. Only ever goes up, so nothing is reused.
     ///
@@ -1283,6 +1287,12 @@ pub struct Score {
     /// importer, and a private field forbids that outright — but it is
     /// bookkeeping, not content: leave it to [`Score::mint`] and
     /// [`Score::assign_ids`], and never write it by hand.
+    ///
+    /// Not serialised, for the same reason. It is one past the largest id in
+    /// the score, so a saved copy could only ever disagree with what it was
+    /// saved beside — and the way it would disagree is by handing out a number
+    /// something already answers to. [`Score::assign_ids`] recovers it.
+    #[serde(skip)]
     pub next_id: u64,
     pub info: ScoreInfo,
     pub parts: Vec<Part>,

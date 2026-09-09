@@ -6,9 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-otofu-drawlist.workspace = true
+otofu-drawlist = { workspace = true, features = ["serde"] }
 otofu-font.workspace = true
 otofu-model.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 otofu-drawlist.workspace = true

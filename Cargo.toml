@@ -13,12 +13,13 @@ otofu-musicxml = { path = "crates/otofu-musicxml" }
 otofu-font = { path = "crates/otofu-font" }
 otofu-engrave = { path = "crates/otofu-engrave" }
 otofu-drawlist = { path = "crates/otofu-drawlist" }
+otofu-document = { path = "crates/otofu-document" }
 otofu-render-svg = { path = "crates/otofu-render-svg" }
 otofu-render-pdf = { path = "crates/otofu-render-pdf" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-num-rational = { version = "0.4", default-features = false, features = ["std"] }
+num-rational = { version = "0.4", default-features = false, features = ["std", "serde"] }
 pdf-writer = "0.13"
 rustybuzz = "0.20"
 quick-xml = "0.38"

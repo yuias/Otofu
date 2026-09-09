@@ -6,3 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+serde = { workspace = true, optional = true }
+
+[features]
+# Off by default: this crate is the drawing primitives and nothing else, and a
+# renderer that wants only those should not pay for the save format.
+serde = ["dep:serde"]

@@ -10,6 +10,8 @@
 //! score's events, and re-engraving the whole score after the edit costs far
 //! more than finding the thing that was edited.
 
+use serde::{Deserialize, Serialize};
+
 use std::mem;
 
 use crate::duration::{Duration, NoteheadShape};
@@ -22,7 +24,7 @@ use crate::score::{
 
 /// Where an event sits: which part, which of its staves, which measure of that
 /// staff, which voice of that measure, and where in the voice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EventAt {
     pub part: usize,
     pub staff: usize,
@@ -39,7 +41,7 @@ pub struct EventAt {
 /// chord and a rest are told apart because the commands that edit them are
 /// different, and asking for one and finding the other is a mistake rather
 /// than something to work around.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Located {
     Part {
         part: usize,
@@ -143,7 +145,7 @@ fn locate_in_event(event: &Event, id: Id, at: EventAt) -> Option<Located> {
 ///
 /// A `Voice` has no id and does not need one. A measure belongs to exactly one
 /// staff of one part, and a voice number is unique within a measure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VoiceRef {
     pub measure: Id,
     pub number: u8,
@@ -160,7 +162,7 @@ pub struct VoiceRef {
 ///   and the next command in the same batch invalidates the index.
 /// - An `Insert` inverts to the matching `Remove`, and back. The removed thing
 ///   travels inside the inverse.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     /// Puts an event into a voice, after the one named or at its front.
     ///

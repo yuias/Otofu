@@ -6,10 +6,12 @@
 //! *logarithm* of the duration, so that each halving of the note value removes
 //! a constant amount of space.
 
+use serde::{Deserialize, Serialize};
+
 use otofu_model::Beats;
 
 /// Parameters of the spacing function.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spacing {
     /// Space given to a note of exactly [`Spacing::reference`].
     pub base: f32,

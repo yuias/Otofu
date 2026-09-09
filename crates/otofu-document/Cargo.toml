@@ -1,0 +1,16 @@
+[package]
+name = "otofu-document"
+description = "Otofu's own save format: a score and the settings it is engraved with"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-engrave.workspace = true
+otofu-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+otofu-musicxml.workspace = true

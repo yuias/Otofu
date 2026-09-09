@@ -142,6 +142,7 @@ pub enum DrawItem {
 
 /// The physical size of a page, in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PageSize {
     pub width_mm: f32,
     pub height_mm: f32,
