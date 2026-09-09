@@ -78,6 +78,37 @@ pub struct FontSpec {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontId(pub usize);
 
+/// The ink something is drawn in.
+///
+/// Black is a variant of its own rather than a colour that happens to be
+/// black. A printer sets black music with the black plate alone; a black
+/// mixed from the other three has to register perfectly or the staff lines go
+/// soft, and it is not what any engraver asks for. A backend that can say so
+/// should, and one that cannot draws the same black either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Ink {
+    #[default]
+    Black,
+    /// A colour something else named: a source that gives a note one, or an
+    /// editor drawing what the reader has selected.
+    Rgb { r: u8, g: u8, b: u8 },
+}
+
+impl Ink {
+    /// The three channels a screen wants, black included.
+    pub const fn channels(self) -> (u8, u8, u8) {
+        match self {
+            Self::Black => (0, 0, 0),
+            Self::Rgb { r, g, b } => (r, g, b),
+        }
+    }
+
+    pub const fn is_black(self) -> bool {
+        matches!(self, Self::Black)
+    }
+}
+
 /// How the ends of a stroked line are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -110,6 +141,7 @@ pub enum TextAlign {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Glyph {
+    pub ink: Ink,
     pub font: FontId,
     pub codepoint: char,
     /// The glyph origin, which for SMuFL sits on the baseline reference the
@@ -123,6 +155,7 @@ pub struct Glyph {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Line {
+    pub ink: Ink,
     pub from: Point,
     pub to: Point,
     pub thickness: f32,
@@ -133,6 +166,7 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Text {
+    pub ink: Ink,
     pub font: FontId,
     pub content: String,
     pub origin: Point,
@@ -147,7 +181,7 @@ pub struct Text {
 pub enum DrawItem {
     Glyph(Glyph),
     Line(Line),
-    Path { path: Path, paint: Paint },
+    Path { ink: Ink, path: Path, paint: Paint },
     Text(Text),
 }
 

@@ -5,8 +5,8 @@
 //! list of drawing operations.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontKind, FontSpec, FontStyle, Glyph, Line, LineCap, Page, Paint,
-    Text,
+    DrawItem, DrawList, FontId, FontKind, FontSpec, FontStyle, Glyph, Ink, Line, LineCap, Page,
+    Paint, Text,
 };
 use otofu_font::SmuflFont;
 
@@ -81,6 +81,7 @@ fn paint_page(
                     continue;
                 };
                 output.push(DrawItem::Glyph(Glyph {
+                    ink: Ink::Black,
                     font: music,
                     codepoint,
                     origin: glyph.position,
@@ -88,12 +89,14 @@ fn paint_page(
                 }));
             }
             MarkKind::Line(line) => output.push(DrawItem::Line(Line {
+                ink: Ink::Black,
                 from: line.from,
                 to: line.to,
                 thickness: line.thickness,
                 cap: LineCap::Butt,
             })),
             MarkKind::Path(shape) => output.push(DrawItem::Path {
+                ink: Ink::Black,
                 path: shape.path.clone(),
                 paint: match shape.stroke {
                     Some(width) => Paint::Stroke {
@@ -104,6 +107,7 @@ fn paint_page(
                 },
             }),
             MarkKind::Text(run) => output.push(DrawItem::Text(Text {
+                ink: Ink::Black,
                 font: styles
                     .iter()
                     .find(|(style, _)| *style == run.style)

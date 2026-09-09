@@ -4,7 +4,7 @@
 //! so every test that needs them skips when they are absent instead of failing.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontKind, FontSpec, Glyph, Line, LineCap, Page, PageSize, Paint, Path,
+    DrawItem, DrawList, FontKind, FontSpec, Glyph, Ink, Line, LineCap, Page, PageSize, Paint, Path,
     Point, Text, TextAlign,
 };
 use otofu_font::{FontLibrary, SmuflFont};
@@ -39,6 +39,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
     let thickness = font.engraving_defaults().staff_line();
     for line in 0..5 {
         page.push(DrawItem::Line(Line {
+            ink: Ink::Black,
             from: Point::new(STAFF_LEFT, STAFF_TOP + line as f32),
             to: Point::new(STAFF_RIGHT, STAFF_TOP + line as f32),
             thickness,
@@ -49,6 +50,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
     // The G clef's origin sits on the line it names, the second from the
     // bottom of the staff.
     page.push(DrawItem::Glyph(Glyph {
+        ink: Ink::Black,
         font: smufl,
         codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
         origin: Point::new(STAFF_LEFT + 1.0, STAFF_TOP + 3.0),
@@ -65,6 +67,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
     for (index, y) in [23.5_f32, 23.0, 22.5, 22.0].into_iter().enumerate() {
         let x = STAFF_LEFT + 8.0 + index as f32 * 4.0;
         page.push(DrawItem::Glyph(Glyph {
+            ink: Ink::Black,
             font: smufl,
             codepoint: notehead,
             origin: Point::new(x, y),
@@ -72,6 +75,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
         }));
         // Anchors keep SMuFL's `y` up convention, hence the sign flip.
         page.push(DrawItem::Line(Line {
+            ink: Ink::Black,
             from: Point::new(x + stem_anchor[0], y - stem_anchor[1]),
             to: Point::new(x + stem_anchor[0], y - 3.5),
             thickness: stem_thickness,
@@ -85,6 +89,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
     wedge.line_to(STAFF_LEFT + 6.0, STAFF_TOP + 7.4);
     wedge.close();
     page.push(DrawItem::Path {
+        ink: Ink::Black,
         path: wedge,
         paint: Paint::Fill,
     });
@@ -98,6 +103,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
         STAFF_TOP + 7.0,
     );
     page.push(DrawItem::Path {
+        ink: Ink::Black,
         path: slur,
         paint: Paint::Stroke {
             width: 0.16,
@@ -168,6 +174,7 @@ fn glyphs_are_shown_with_absolute_text_matrices() {
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
+        ink: Ink::Black,
         font: smufl,
         codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
         origin: Point::new(20.0, 30.0),
@@ -235,6 +242,7 @@ fn a_missing_glyph_is_reported() {
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
+        ink: Ink::Black,
         font: smufl,
         // Deep in a private use area Bravura does not populate.
         codepoint: '\u{F8FF}',
@@ -261,6 +269,7 @@ fn an_unknown_family_is_reported() {
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Glyph(Glyph {
+        ink: Ink::Black,
         font: smufl,
         codepoint: '\u{E050}',
         origin: Point::new(1.0, 1.0),
@@ -320,6 +329,7 @@ fn text_list(content: &str, align: TextAlign) -> DrawList {
     });
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     page.push(DrawItem::Text(Text {
+        ink: Ink::Black,
         font,
         content: content.to_owned(),
         origin: Point::new(30.0, 20.0),
@@ -588,6 +598,7 @@ fn a_centred_title_over_a_staff_can_be_rasterised() {
     let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
     for line in 0..5 {
         page.push(DrawItem::Line(Line {
+            ink: Ink::Black,
             from: Point::new(STAFF_LEFT, STAFF_TOP + line as f32),
             to: Point::new(STAFF_RIGHT, STAFF_TOP + line as f32),
             thickness: 0.13,
@@ -595,6 +606,7 @@ fn a_centred_title_over_a_staff_can_be_rasterised() {
         }));
     }
     page.push(DrawItem::Text(Text {
+        ink: Ink::Black,
         font,
         content: "Otofu Sample Title".into(),
         origin: Point::new((STAFF_LEFT + STAFF_RIGHT) / 2.0, STAFF_TOP - 6.0),
@@ -607,4 +619,65 @@ fn a_centred_title_over_a_staff_can_be_rasterised() {
     let path = std::env::temp_dir().join("otofu-render-pdf-title.pdf");
     std::fs::write(&path, &pdf).expect("the sample PDF should be writable");
     eprintln!("wrote {}", path.display());
+}
+
+/// A page whose lines are drawn in three inks in a row, so the stream has to
+/// say when each begins.
+fn inked_list() -> DrawList {
+    let mut list = DrawList::new();
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    for (index, ink) in [Ink::Black, Ink::Rgb { r: 255, g: 0, b: 0 }, Ink::Black]
+        .into_iter()
+        .enumerate()
+    {
+        page.push(DrawItem::Line(Line {
+            ink,
+            from: Point::new(STAFF_LEFT, STAFF_TOP + index as f32),
+            to: Point::new(STAFF_RIGHT, STAFF_TOP + index as f32),
+            thickness: 0.13,
+            cap: LineCap::Butt,
+        }));
+    }
+    list.pages.push(page);
+    list
+}
+
+#[test]
+fn ink_is_set_where_it_changes_and_nowhere_else() {
+    let pdf = otofu_render_pdf::render(&inked_list(), &FontLibrary::new())
+        .expect("rendering should work");
+    let content = content_stream(&pdf);
+
+    // Black is DeviceGray, which is what a printer wants of black music, and
+    // a colour is DeviceRGB until the CMYK work gives it somewhere better.
+    assert!(
+        content.contains("1 0 0 rg"),
+        "the red line should set a fill colour, got: {content}"
+    );
+    assert!(
+        content.contains("1 0 0 RG"),
+        "and a stroke colour, got: {content}"
+    );
+    // Twice: once before the first line, once going back to black after the
+    // red one. The third line is black already and asks for nothing.
+    assert_eq!(
+        content.matches("0 g").count(),
+        2,
+        "black should be set exactly where it changes, got: {content}"
+    );
+}
+
+#[test]
+fn a_page_drawn_all_in_black_says_so_once() {
+    let Some(font) = bravura() else { return };
+    let mut fonts = FontLibrary::new();
+    let list = sample_list(&font);
+    fonts.insert(font);
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
+    let content = content_stream(&pdf);
+    assert_eq!(
+        content.matches("0 g").count(),
+        1,
+        "an ordinary page should set its ink once, got: {content}"
+    );
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use otofu_drawlist::{
-    DrawItem, DrawList, Glyph, Line, LineCap, Page, Paint, Path, PathCommand, Point, Text,
+    DrawItem, DrawList, Glyph, Ink, Line, LineCap, Page, Paint, Path, PathCommand, Point, Text,
     TextAlign,
 };
 use otofu_font::FontLibrary;
@@ -43,7 +43,7 @@ pub fn render_page(list: &DrawList, page: &Page, fonts: &FontLibrary) -> Result<
         match item {
             DrawItem::Glyph(glyph) => write_glyph(&mut body, &mut defs, list, glyph, fonts)?,
             DrawItem::Line(line) => write_line(&mut body, line),
-            DrawItem::Path { path, paint } => write_path(&mut body, path, *paint),
+            DrawItem::Path { ink, path, paint } => write_path(&mut body, *ink, path, *paint),
             DrawItem::Text(text) => write_text(&mut body, list, text, fonts)?,
         }
     }
@@ -109,7 +109,8 @@ fn write_glyph(
     if (glyph.scale - 1.0).abs() < f32::EPSILON {
         let _ = writeln!(
             body,
-            "<use xlink:href=\"#{key}\" href=\"#{key}\" x=\"{x:.4}\" y=\"{y:.4}\"/>"
+            "<use xlink:href=\"#{key}\" href=\"#{key}\" x=\"{x:.4}\" y=\"{y:.4}\"{}/>",
+            paint_attr(glyph.ink)
         );
     } else {
         let _ = writeln!(
@@ -122,31 +123,51 @@ fn write_glyph(
     Ok(())
 }
 
+/// A `fill` for something that would otherwise take the viewer's default,
+/// which is the black most of a page is drawn in.
+fn paint_attr(ink: Ink) -> String {
+    if ink.is_black() {
+        String::new()
+    } else {
+        format!(" fill=\"{}\"", hex(ink))
+    }
+}
+
+/// A colour as SVG spells it.
+fn hex(ink: Ink) -> String {
+    let (r, g, b) = ink.channels();
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
 fn write_line(body: &mut String, line: &Line) {
     let _ = writeln!(
         body,
         "<line x1=\"{:.4}\" y1=\"{:.4}\" x2=\"{:.4}\" y2=\"{:.4}\" \
-         stroke=\"#000000\" stroke-width=\"{:.4}\" stroke-linecap=\"{}\"/>",
+         stroke=\"{}\" stroke-width=\"{:.4}\" stroke-linecap=\"{}\"/>",
         line.from.x,
         line.from.y,
         line.to.x,
         line.to.y,
+        hex(line.ink),
         line.thickness,
         cap_name(line.cap)
     );
 }
 
-fn write_path(body: &mut String, path: &Path, paint: Paint) {
+fn write_path(body: &mut String, ink: Ink, path: &Path, paint: Paint) {
     let data = path_data(path);
     match paint {
+        // A filled path takes the viewer's default fill, which is black, so it
+        // names one only where it is drawn in something else.
         Paint::Fill => {
-            let _ = writeln!(body, "<path d=\"{data}\"/>");
+            let _ = writeln!(body, "<path d=\"{data}\"{}/>", paint_attr(ink));
         }
         Paint::Stroke { width, cap } => {
             let _ = writeln!(
                 body,
-                "<path d=\"{data}\" fill=\"none\" stroke=\"#000000\" \
+                "<path d=\"{data}\" fill=\"none\" stroke=\"{}\" \
                  stroke-width=\"{width:.4}\" stroke-linecap=\"{}\"/>",
+                hex(ink),
                 cap_name(cap)
             );
         }
@@ -195,11 +216,12 @@ fn write_text(
     let _ = writeln!(
         body,
         "<text x=\"{:.4}\" y=\"{:.4}\" font-family=\"{}\" font-size=\"{:.4}\"{cut} \
-         text-anchor=\"{anchor}\">{}</text>",
+         text-anchor=\"{anchor}\"{}>{}</text>",
         text.origin.x,
         text.origin.y,
         escape(&family),
         size,
+        paint_attr(text.ink),
         escape(&text.content)
     );
     Ok(())

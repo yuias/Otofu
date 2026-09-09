@@ -23,7 +23,7 @@ mod standard_font;
 use std::collections::{BTreeMap, BTreeSet};
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontId, FontSpec, FontStyle, Glyph, Line, LineCap, MM_PER_POINT, Page,
+    DrawItem, DrawList, FontId, FontSpec, FontStyle, Glyph, Ink, Line, LineCap, MM_PER_POINT, Page,
     Paint, Path, PathCommand, Point, Text, TextAlign,
 };
 use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, ShapedGlyph};
@@ -355,13 +355,20 @@ fn render_page(
     // From here on the content stream speaks staff spaces with `y` down: the
     // origin moves to the top-left corner and the y axis is mirrored.
     content.transform([scale, 0.0, 0.0, -scale, 0.0, height_pt]);
-    content.set_fill_gray(0.0);
-    content.set_stroke_gray(0.0);
+    // The ink the stream is currently set to. Written once and then only where
+    // it changes, which on almost every page is never.
+    let mut ink = Ink::Black;
+    set_ink(&mut content, ink);
 
     // Glyph and text runs are batched into as few `BT`/`ET` blocks as the item
     // order allows, without reordering anything.
     let mut in_text = false;
     for item in &page.items {
+        let wanted = item_ink(item);
+        if wanted != ink {
+            ink = wanted;
+            set_ink(&mut content, ink);
+        }
         match item {
             DrawItem::Glyph(glyph) => {
                 if !in_text {
@@ -384,7 +391,7 @@ fn render_page(
                 }
                 match other {
                     DrawItem::Line(line) => write_line(&mut content, line),
-                    DrawItem::Path { path, paint } => write_path(&mut content, path, *paint),
+                    DrawItem::Path { path, paint, .. } => write_path(&mut content, path, *paint),
                     DrawItem::Glyph(_) | DrawItem::Text(_) => unreachable!("handled above"),
                 }
             }
@@ -569,6 +576,36 @@ fn write_standard_text(content: &mut Content, text: &Text) -> Result<(), PdfErro
     content.set_text_matrix([text.size, 0.0, 0.0, -text.size, x - shift, y]);
     content.show(Str(&encoded));
     Ok(())
+}
+
+/// What an item is drawn in.
+fn item_ink(item: &DrawItem) -> Ink {
+    match item {
+        DrawItem::Glyph(glyph) => glyph.ink,
+        DrawItem::Line(line) => line.ink,
+        DrawItem::Text(text) => text.ink,
+        DrawItem::Path { ink, .. } => *ink,
+    }
+}
+
+/// Sets both the fill and the stroke, since an item uses one or the other and
+/// the next one may use either.
+///
+/// Black is written as DeviceGray rather than mixed from three colours, which
+/// is what a printer wants of black music.
+fn set_ink(content: &mut Content, ink: Ink) {
+    match ink {
+        Ink::Black => {
+            content.set_fill_gray(0.0);
+            content.set_stroke_gray(0.0);
+        }
+        Ink::Rgb { r, g, b } => {
+            let channel = |value: u8| f32::from(value) / 255.0;
+            let (r, g, b) = (channel(r), channel(g), channel(b));
+            content.set_fill_rgb(r, g, b);
+            content.set_stroke_rgb(r, g, b);
+        }
+    }
 }
 
 fn write_line(content: &mut Content, line: &Line) {
