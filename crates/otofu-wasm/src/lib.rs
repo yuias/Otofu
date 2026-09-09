@@ -1,0 +1,167 @@
+//! Otofu's engine as it is reached from JavaScript.
+//!
+//! A shell over [`otofu_session`], and deliberately nothing more: every method
+//! reads JSON, calls the session, and writes JSON back. What the JSON looks
+//! like is pinned by tests in that crate, which run on the host and need no
+//! browser.
+//!
+//! # Why JSON and not `serde-wasm-bindgen`
+//!
+//! An id is a `u64`, and `serde-wasm-bindgen` hands JavaScript a `BigInt` for
+//! one. Every id a click gives back would then have to be converted before it
+//! could be sent anywhere, in every caller. Through JSON an id is a plain
+//! number. A page of drawing is about 140 KB of it on a fifteen-page sonata,
+//! against 166 KB for the same page as SVG, so the encoding is not what to
+//! optimise first — which is why it is worth staying simple until measured
+//! against something that matters.
+//!
+//! # Fonts
+//!
+//! The front end fetches the font files and hands the bytes over at startup,
+//! so there is no callback into the engine and nothing asynchronous inside it.
+//! Text is measured by [`NominalText`] for now: real text metrics need the text
+//! font's own bytes, and which fonts ship is a packaging decision nobody has
+//! taken.
+
+use otofu_document::Document;
+use otofu_drawlist::Point;
+use otofu_font::{NominalText, SmuflFont};
+use otofu_model::{Command, Id};
+use otofu_session::Session;
+use wasm_bindgen::prelude::*;
+
+/// A document being edited, held by the engine.
+#[wasm_bindgen]
+pub struct Otofu {
+    session: Session,
+}
+
+#[wasm_bindgen]
+impl Otofu {
+    /// Opens a saved document with the fonts it will be set in.
+    ///
+    /// `document` is the JSON a save produced. The three font arguments are the
+    /// bytes of the music font and the text of its two metadata files, fetched
+    /// by the front end.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        document: &str,
+        font: Vec<u8>,
+        metadata: &str,
+        glyphnames: &str,
+    ) -> Result<Otofu, JsError> {
+        let document = Document::from_json(document).map_err(refused)?;
+        let font = SmuflFont::from_parts(
+            font,
+            metadata,
+            glyphnames,
+            "bravura_metadata.json",
+            "glyphnames.json",
+        )
+        .map_err(refused)?;
+        Ok(Self {
+            session: Session::open(document, font, Box::new(NominalText)),
+        })
+    }
+
+    /// The document as it would be saved.
+    pub fn save(&self) -> String {
+        self.session.document().to_json()
+    }
+
+    #[wasm_bindgen(js_name = pageCount)]
+    pub fn page_count(&self) -> usize {
+        self.session.page_count()
+    }
+
+    /// The drawing operations for one page.
+    ///
+    /// One page at a time: a fifteen-page score does not send fifteen pages to
+    /// draw the one on screen. The items name their fonts by index into
+    /// [`Otofu::fonts`], which is asked for once.
+    pub fn draw(&self, page: usize) -> Result<Option<String>, JsError> {
+        self.session.draw(page).map(written).transpose()
+    }
+
+    /// The fonts every page's items refer to by index.
+    pub fn fonts(&self) -> Result<String, JsError> {
+        written(self.session.fonts())
+    }
+
+    /// Applies a batch of commands as one gesture, answering which pages to
+    /// draw again.
+    ///
+    /// `commands` is a JSON array. A refused batch changes nothing, and the
+    /// refusal names the id it stumbled on and what was wrong with it, though
+    /// not which of the batch it was.
+    pub fn apply(&mut self, commands: &str) -> Result<String, JsError> {
+        let commands: Vec<Command> = serde_json::from_str(commands).map_err(refused)?;
+        let changed = self.session.apply(commands).map_err(refused)?;
+        written(&changed)
+    }
+
+    /// Undoes the last batch, answering nothing where there is nothing to undo.
+    pub fn undo(&mut self) -> Result<Option<String>, JsError> {
+        self.session.undo().as_ref().map(written).transpose()
+    }
+
+    /// Redoes the last undone batch.
+    pub fn redo(&mut self) -> Result<Option<String>, JsError> {
+        self.session.redo().as_ref().map(written).transpose()
+    }
+
+    #[wasm_bindgen(js_name = canUndo)]
+    pub fn can_undo(&self) -> bool {
+        self.session.can_undo()
+    }
+
+    #[wasm_bindgen(js_name = canRedo)]
+    pub fn can_redo(&self) -> bool {
+        self.session.can_redo()
+    }
+
+    /// What a point on a page lands on, in staff spaces from the page's
+    /// top-left corner.
+    ///
+    /// `slack` widens every box by that much on all four sides. It belongs to
+    /// the caller because how far a click may miss by depends on the zoom: a
+    /// stem is an eighth of a staff space wide and no mouse reaches one
+    /// unaided.
+    pub fn hit(&self, page: usize, x: f32, y: f32, slack: f32) -> Result<Option<String>, JsError> {
+        self.session
+            .hit(page, Point::new(x, y), slack)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Where an id sits in the score, for a caller holding one from a click.
+    pub fn locate(&self, id: f64) -> Result<Option<String>, JsError> {
+        self.session
+            .locate(read_id(id)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+}
+
+/// An id arriving from the front end.
+///
+/// The model hands ids out and offers no way to build one, which is what keeps
+/// an invented id from naming something. One that arrives here came from a
+/// click, so it is read back the way a saved file's is rather than through a
+/// constructor that would let anything else in.
+fn read_id(number: f64) -> Result<Id, JsError> {
+    if number < 0.0 || number.fract() != 0.0 {
+        return Err(JsError::new(&format!("{number} is not an id")));
+    }
+    serde_json::from_str(&format!("{}", number as u64)).map_err(refused)
+}
+
+fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {
+    serde_json::to_string(&value).map_err(refused)
+}
+
+fn refused(error: impl std::fmt::Display) -> JsError {
+    JsError::new(&error.to_string())
+}

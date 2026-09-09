@@ -1,0 +1,22 @@
+[package]
+name = "otofu-wasm"
+description = "Otofu's engine as it is reached from JavaScript"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# `rlib` as well as `cdylib` so that the host build has something to compile and
+# `cargo check --workspace` still says something about this crate.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+otofu-document.workspace = true
+otofu-drawlist.workspace = true
+otofu-engrave.workspace = true
+otofu-font.workspace = true
+otofu-model.workspace = true
+otofu-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"

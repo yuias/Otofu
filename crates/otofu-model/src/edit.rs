@@ -79,6 +79,65 @@ pub enum Located {
     },
 }
 
+impl Located {
+    /// What sort of thing sits here, for a refusal that has to name it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Info => "the title block",
+            Self::Part { .. } => "a part",
+            Self::Staff { .. } => "a staff",
+            Self::Measure { .. } => "a measure",
+            Self::Group { .. } => "a group of parts",
+            Self::Chord(_) => "a chord",
+            Self::Rest(_) => "a rest",
+            Self::Note { .. } => "a note",
+            Self::GraceNote { .. } => "a grace note",
+            Self::Spanner { .. } => "a tie or a slur",
+        }
+    }
+}
+
+/// A refusal is only as good as what it says, and this one crosses a boundary
+/// where the variants themselves do not.
+impl std::fmt::Display for EditError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(id) => write!(out, "nothing answers to id {}", id.number()),
+            Self::WrongKind { id, found } => write!(
+                out,
+                "id {} names {}, which is not what this edits",
+                id.number(),
+                found.kind()
+            ),
+            Self::NotInVoice(id) => write!(
+                out,
+                "id {} is not in the voice being inserted into",
+                id.number()
+            ),
+            Self::StillSpanned { target, spanner } => write!(
+                out,
+                "id {} is still an end of the curve {}",
+                target.number(),
+                spanner.number()
+            ),
+            Self::LastNote(id) => write!(
+                out,
+                "id {} is the last note of its chord, which must keep one",
+                id.number()
+            ),
+            Self::CrossesParts { from, to } => write!(
+                out,
+                "ids {} and {} are in different parts, which no curve crosses",
+                from.number(),
+                to.number()
+            ),
+            Self::OutOfRange(at) => write!(out, "position {at} is past the end"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
 impl Score {
     /// What this id names, if anything in the score still does.
     ///
@@ -1626,6 +1685,43 @@ mod tests {
 
         score.apply(undo).expect("the undo should apply");
         assert_eq!(score.info.id, was);
+    }
+
+    #[test]
+    fn a_refusal_says_which_id_and_what_was_wrong_with_it() {
+        // It crosses a boundary the variants themselves do not, so the words
+        // are the whole of what the far side gets.
+        let mut score = score();
+        score.assign_ids();
+        let measure = score.parts[0].staves[0].measures[0].id;
+
+        let refused = score
+            .apply(Command::SetAccidental {
+                note: measure,
+                accidental: None,
+            })
+            .expect_err("a measure is not a note");
+        let said = refused.to_string();
+        assert!(
+            said.contains(&measure.number().to_string()),
+            "the refusal does not name the id: {said}"
+        );
+        assert!(
+            said.contains("a measure"),
+            "the refusal does not say what was found: {said}"
+        );
+
+        let missing = score.mint();
+        assert_eq!(
+            score
+                .apply(Command::SetAccidental {
+                    note: missing,
+                    accidental: None,
+                })
+                .expect_err("nothing answers to it")
+                .to_string(),
+            format!("nothing answers to id {}", missing.number())
+        );
     }
 
     #[test]

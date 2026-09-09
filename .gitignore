@@ -26,6 +26,9 @@ rustc-ice-*.txt
 # Assets
 assets/
 
+# The browser build, written by scripts/build-wasm.sh
+pkg/
+
 # Claude Code
 .claude/
 CLAUDE.local.md

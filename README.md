@@ -23,11 +23,33 @@ cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 | `otofu-drawlist` | Backend-agnostic drawing primitives |
 | `otofu-render-svg` | SVG output |
 | `otofu-render-pdf` | PDF output with embedded, subsetted fonts |
+| `otofu-document` | The save format: a score and its settings as one file |
+| `otofu-session` | A document being edited: its pages, its undo stacks, and what a click lands on |
 | `otofu-cli` | The `otofu` command |
+| `otofu-wasm` | The engine as it is reached from JavaScript |
 
 The dependency arrow only ever points from the front end towards the model: the
 engraver knows nothing about output formats, and a backend knows nothing about
 music.
+
+## The browser build
+
+```sh
+./scripts/build-wasm.sh
+```
+
+The engine compiles to WebAssembly and is driven from JavaScript through a thin
+shell: JSON in, a call, JSON out. The front end fetches the font files and hands
+the bytes over at startup, so nothing inside the engine is asynchronous and
+nothing calls back out of it.
+
+It holds the document being edited and the front end holds no score state at
+all. Commands go in and the answer is which page numbers now differ, so that
+only those are drawn again. A click goes the other way: a point on a page comes
+back as the thing in the score it landed on.
+
+The bindings land in `pkg/` and are not committed. Whatever draws the pages is a
+separate project; nothing is published from this repository.
 
 ## Page layout
 

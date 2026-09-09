@@ -105,6 +105,8 @@ fn a_page_of_drawing_crosses_whole() {
 #[test]
 fn what_a_click_hit_crosses_whole() {
     let font = font_or_skip!();
+    // A second copy to measure with: the session takes the first.
+    let measuring = font_or_skip!();
     let session = opened(imported(), font);
     let page = &session.layout().pages[0];
     let notehead = Layout::page_marks(page)
@@ -113,7 +115,7 @@ fn what_a_click_hit_crosses_whole() {
         .expect("the fixture has a note");
 
     let found = session
-        .hit(0, first_notehead_point(&session), 0.0)
+        .hit(0, first_notehead_point(&session, &measuring), 0.0)
         .expect("a click on a notehead lands on it");
     assert_eq!(found.source, notehead);
 
@@ -122,18 +124,20 @@ fn what_a_click_hit_crosses_whole() {
     assert_eq!(read, found);
 }
 
-/// The origin of the first notehead drawn on the first page, which sits inside
-/// the shape and so is a point a click could be at.
-fn first_notehead_point(session: &Session) -> otofu_drawlist::Point {
-    use otofu_engrave::layout::{MarkKind, MarkRole};
+/// The middle of the first notehead drawn on the first page, which is where a
+/// click aimed at it would be.
+fn first_notehead_point(session: &Session, font: &SmuflFont) -> otofu_drawlist::Point {
+    use otofu_engrave::layout::MarkRole;
+    use otofu_engrave::metrics::Metrics;
     let page = &session.layout().pages[0];
     let head = Layout::page_marks(page)
         .find(|mark| mark.role() == MarkRole::Notehead)
         .expect("the fixture has a note");
-    match &head.kind {
-        MarkKind::Glyph(glyph) => glyph.position,
-        _ => panic!("a notehead is a glyph"),
-    }
+    let rect = otofu_engrave::bounds(head, &Metrics::new(font, &NominalText));
+    otofu_drawlist::Point::new(
+        0.5 * (rect.left + rect.right),
+        0.5 * (rect.top + rect.bottom),
+    )
 }
 
 #[test]
