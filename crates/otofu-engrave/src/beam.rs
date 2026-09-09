@@ -211,14 +211,37 @@ impl BeamLine {
     }
 }
 
-/// How much of the vertical distance between the outer notes the beam takes
-/// on. Beams are deliberately far flatter than the notes they cover.
-const SLOPE_FRACTION: f32 = 0.25;
-/// A slope below this reads as a crooked horizontal, so it is either taken up
-/// to this or flattened away entirely.
-const MIN_SLOPE_RISE: f32 = 0.25;
-/// However far the notes travel, the beam rises no more than this.
-const MAX_SLOPE_RISE: f32 = 1.5;
+/// However far the notes travel, a beam rises this much and no less.
+///
+/// Not a fraction of what the notes do: measured off the Finale-set piano
+/// score the page layout was measured against, no beam over four pages rose by
+/// anything but zero or exactly half a space, and that held whether its outer
+/// notes were a second apart or two octaves. A beam says which way the music
+/// goes, not how far.
+///
+/// Published tables let a wide interval slant further, so this is one house's
+/// rule rather than the only one, and it is a candidate for the engraving
+/// conventions the settings work will make selectable.
+const SLOPE_RISE: f32 = 0.5;
+
+/// Whether a group turns around inside itself, which is drawn flat.
+///
+/// A note higher than both outer notes, or lower than both, is a shape no
+/// slant describes: the beam would claim the music travels one way while the
+/// middle of the group goes the other. The reference draws these horizontal.
+fn turns(stems: &[Stem]) -> bool {
+    let (Some(first), Some(last)) = (stems.first(), stems.last()) else {
+        return false;
+    };
+    let low = first.reference_y.min(last.reference_y);
+    let high = first.reference_y.max(last.reference_y);
+    // Positions land on a half-space grid, so anything genuinely outside the
+    // pair is further out than this.
+    const OUTSIDE: f32 = 0.01;
+    stems
+        .iter()
+        .any(|stem| stem.reference_y < low - OUTSIDE || stem.reference_y > high + OUTSIDE)
+}
 
 /// Places the outermost beam over a group of stems.
 ///
@@ -239,10 +262,10 @@ pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> Be
     let span = last.x - first.x;
 
     let rise = last.reference_y - first.reference_y;
-    let limited = if rise == 0.0 || span == 0.0 {
+    let limited = if rise == 0.0 || span == 0.0 || turns(stems) {
         0.0
     } else {
-        rise.signum() * (rise.abs() * SLOPE_FRACTION).clamp(MIN_SLOPE_RISE, MAX_SLOPE_RISE)
+        rise.signum() * SLOPE_RISE
     };
     let slope = if span == 0.0 { 0.0 } else { limited / span };
 
@@ -451,6 +474,38 @@ mod tests {
         );
     }
 
+    /// How far the beam rises over the group, in staff spaces.
+    fn rise_of(stems: &[Stem]) -> f32 {
+        let line = place(stems, true, 3.5, 0.75);
+        line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
+    }
+
+    #[test]
+    fn a_beam_rises_half_a_space_however_far_the_notes_go() {
+        // A second and two octaves, which any table would separate and the
+        // reference does not.
+        assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, -0.5, 1)]), -0.5);
+        assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, -7.0, 1)]), -0.5);
+        // Downwards is the same rule with the other sign.
+        assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, 3.0, 1)]), 0.5);
+        // Level notes leave the beam level.
+        assert_eq!(rise_of(&[stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)]), 0.0);
+    }
+
+    #[test]
+    fn a_group_that_turns_around_inside_itself_is_drawn_flat() {
+        // Out and back: the middle note is above both ends, so no slant
+        // describes where the music goes.
+        let arch = [stem(0.0, 0.0, 1), stem(2.0, -3.0, 1), stem(4.0, -1.0, 1)];
+        assert_eq!(rise_of(&arch), 0.0);
+        // The same three notes in order still slant.
+        let climb = [stem(0.0, 0.0, 1), stem(2.0, -1.0, 1), stem(4.0, -3.0, 1)];
+        assert_eq!(rise_of(&climb), -0.5);
+        // A note level with an outer one is inside the pair, not outside it.
+        let repeats = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 1), stem(4.0, -2.0, 1)];
+        assert_eq!(rise_of(&repeats), -0.5);
+    }
+
     #[test]
     fn simple_metre_beams_within_the_beat() {
         let voice = voice(vec![chord(NoteValue::Eighth); 8]);
@@ -540,7 +595,7 @@ mod tests {
         ];
         let line = place(&stems, true, 3.5, 0.75);
         let rise = line.y_at(6.0) - line.y_at(0.0);
-        assert!((-MAX_SLOPE_RISE..0.0).contains(&rise), "rise was {rise}");
+        assert_eq!(rise, -SLOPE_RISE, "the notes rise four spaces and the beam half of one");
         // The higher note is the one that ends up with the shortest stem.
         assert!((line.y_at(6.0) - (0.0 - 3.5)).abs() < 1e-4);
         assert!(line.y_at(0.0) < 4.0 - 3.5);

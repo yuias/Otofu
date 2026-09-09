@@ -13,16 +13,16 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=21.435 y=12.929 scale=1.000
         line Stem x1=21.495 y1=13.097 x2=21.495 y2=16.429 w=0.120
         glyph Notehead noteheadBlack x=32.370 y=12.429 scale=1.000
-        line Stem x1=32.430 y1=12.597 x2=32.430 y2=16.304 w=0.120
+        line Stem x1=32.430 y1=12.597 x2=32.430 y2=16.179 w=0.120
         glyph Notehead noteheadBlack x=43.305 y=11.929 scale=1.000
-        line Stem x1=43.365 y1=12.097 x2=43.365 y2=16.179 w=0.120
+        line Stem x1=43.365 y1=12.097 x2=43.365 y2=15.929 w=0.120
         glyph Notehead noteheadBlack x=54.240 y=14.429 scale=1.000
         line Stem x1=55.360 y1=14.261 x2=55.360 y2=10.929 w=0.120
         glyph Notehead noteheadBlack x=72.903 y=14.929 scale=1.000
         line Stem x1=74.023 y1=14.761 x2=74.023 y2=11.429 w=0.120
         glyph Notehead noteheadBlack x=91.566 y=15.429 scale=1.000
         line Stem x1=92.686 y1=15.261 x2=92.686 y2=11.929 w=0.120
-        path Beam fill M21.435,16.429 L43.425,16.178 L43.425,15.678 L21.435,15.929 Z
+        path Beam fill M21.435,16.430 L43.425,15.927 L43.425,15.427 L21.435,15.930 Z
         glyph Tuplet tuplet3 x=32.368 y=18.179 scale=1.000
         glyph Tuplet tuplet3 x=72.901 y=10.679 scale=1.000
         line Tuplet x1=54.240 y1=10.679 x2=54.240 y2=9.929 w=0.160
