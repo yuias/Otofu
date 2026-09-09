@@ -2,9 +2,8 @@
 # Builds the engine for the browser and writes the JavaScript bindings.
 #
 # The output lands in pkg/ and is not committed: it is built from the crate,
-# and a checked-in copy could only ever disagree with it. Whatever draws the
-# pages is a separate project, so there is no package manifest here and nothing
-# is published from this repository.
+# and a checked-in copy could only ever disagree with it. It moves under web/
+# once a front end is there to read it.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -48,8 +48,13 @@ all. Commands go in and the answer is which page numbers now differ, so that
 only those are drawn again. A click goes the other way: a point on a page comes
 back as the thing in the score it landed on.
 
-The bindings land in `pkg/` and are not committed. Whatever draws the pages is a
-separate project; nothing is published from this repository.
+The bindings land in `pkg/` and are not committed: they are built from the
+crate, and a checked-in copy could only ever disagree with it.
+
+What draws the pages will live here too, under `web/`, and the desktop build
+wraps that same application rather than being a second one. Keeping the Node
+toolchain to its own directory is what lets one repository hold both without
+either build knowing about the other.
 
 ## Page layout
 
