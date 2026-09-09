@@ -353,7 +353,10 @@ fn a_point_in_an_empty_measure_falls_in_one_gap_the_measure_long() {
 
     let start = measure.columns[0].x;
     let spot = spot_of(&session, 0.5 * (start + measure.right), staff.top + 2.0);
-    assert_eq!((spot.before, spot.after), (Beats::default(), measure.length));
+    assert_eq!(
+        (spot.before, spot.after),
+        (Beats::default(), measure.length)
+    );
     // An empty bar has no ink to have pushed anything anywhere, so half way
     // along it is half way through it.
     assert!(

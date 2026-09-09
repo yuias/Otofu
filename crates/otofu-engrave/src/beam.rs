@@ -644,7 +644,10 @@ mod tests {
         ];
         let line = place(&stems, true, 3.5, 0.75);
         let rise = line.y_at(6.0) - line.y_at(0.0);
-        assert_eq!(rise, -SLOPE_RISE, "the notes rise four spaces and the beam half of one");
+        assert_eq!(
+            rise, -SLOPE_RISE,
+            "the notes rise four spaces and the beam half of one"
+        );
         // The higher note is the one that ends up with the shortest stem.
         assert!((line.y_at(6.0) - (0.0 - 3.5)).abs() < 1e-4);
         assert!(line.y_at(0.0) < 4.0 - 3.5);

@@ -247,6 +247,25 @@ pub struct BarlineStyle {
     pub system_opening: SystemOpeningRepeat,
 }
 
+/// How an ending the source leaves open is finished.
+///
+/// A last-time bar is written open, because there is nothing after it to
+/// separate it from. Whether that is drawn open is a habit rather than a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LeftOpenEnding {
+    /// The bracket stops where the bar does, which is what the source said.
+    #[default]
+    NoHook,
+    /// Turned down like a closed ending, so that every bracket ends alike.
+    Hooked,
+}
+
+/// How the brackets over repeated endings are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EndingStyle {
+    pub left_open: LeftOpenEnding,
+}
+
 /// Everything that controls how a score is laid out on paper.
 ///
 /// Grouped the way a reader would change them: the paper, how large the music
@@ -267,6 +286,7 @@ pub struct EngraveOptions {
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
     pub barlines: BarlineStyle,
+    pub endings: EndingStyle,
     pub measure_numbers: MeasureNumberStyle,
     pub heading: HeadingStyle,
     pub part_names: PartNameStyle,
@@ -2787,7 +2807,10 @@ fn emit_endings(
                 edges[index + 1],
                 baseline,
                 numbers,
-                stop,
+                match stop {
+                    EndingStop::Hooked => true,
+                    EndingStop::Open => options.endings.left_open == LeftOpenEnding::Hooked,
+                },
             );
         }
     }
@@ -2801,7 +2824,9 @@ fn emit_endings(
             right,
             baseline,
             numbers,
-            EndingStop::Open,
+            // Open because the system broke, not because the music ended, so
+            // no habit puts a hook here.
+            false,
         );
     }
 }
@@ -2829,7 +2854,7 @@ fn push_ending(
     to: f32,
     baseline: f32,
     numbers: Option<Vec<u8>>,
-    stop: EndingStop,
+    hooked: bool,
 ) {
     let push = |marks: &mut Marks<'_>, a: Point, b: Point| {
         marks.push(LineMark {
@@ -2865,7 +2890,7 @@ fn push_ending(
             style: FontStyle::REGULAR,
         });
     }
-    if stop == EndingStop::Hooked {
+    if hooked {
         push(
             marks,
             Point::new(to, baseline),
@@ -3271,8 +3296,8 @@ fn emit_measure(
     // otherwise, since they say how the music is read and the sign only says
     // where reading it begins again.
     let opening = left_barline_form(score, key, score_index, at_system_start);
-    let at_edge = !at_system_start
-        || options.barlines.system_opening == SystemOpeningRepeat::AtTheEdge;
+    let at_edge =
+        !at_system_start || options.barlines.system_opening == SystemOpeningRepeat::AtTheEdge;
     let mut x = left + MEASURE_START_PADDING;
     if let Some(form) = opening.filter(|_| at_edge) {
         emit_barline(

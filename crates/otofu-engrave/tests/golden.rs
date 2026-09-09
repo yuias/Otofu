@@ -15,8 +15,8 @@ use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{
-    BarlineStyle, EngraveOptions, Layout, PageStyle, Parts, RepeatPair, StaffStyle,
-    SystemOpeningRepeat, SystemStyle, engrave,
+    BarlineStyle, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, PageStyle, Parts,
+    RepeatPair, StaffStyle, SystemOpeningRepeat, SystemStyle, engrave,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
@@ -1873,9 +1873,7 @@ fn a_repeat_pair_is_drawn_the_way_the_settings_ask() {
             .filter(|mark| match &mark.kind {
                 // The thick half of a repeat, which is what the two houses
                 // disagree about the number of.
-                MarkKind::Line(line) => {
-                    line.role == MarkRole::Barline && line.thickness > 0.3
-                }
+                MarkKind::Line(line) => line.role == MarkRole::Barline && line.thickness > 0.3,
                 _ => false,
             })
             .count()
@@ -1952,6 +1950,40 @@ fn a_repeat_opening_a_system_stands_where_the_settings_say() {
         "the music runs past the barline: last moment at {last}, barline at {}",
         measure.right
     );
+}
+
+/// The bracket over a last-time bar is written open, and whether it is drawn
+/// open is a habit. Both are pinned, and so is the one place neither reaches:
+/// a bracket carried over a system break, which is open for a reason no habit
+/// answers.
+#[test]
+fn a_last_time_bar_is_closed_off_only_where_the_settings_ask() {
+    let font = font_or_skip!();
+    let hooks = |options: &EngraveOptions| -> usize {
+        engrave(&repeat_score(), &font, &NominalText, options)
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.marks())
+            .filter(|mark| match &mark.kind {
+                // A hook is the vertical half of the bracket.
+                MarkKind::Line(line) => {
+                    line.role == MarkRole::Ending && (line.from.x - line.to.x).abs() < 1e-4
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let hooked = EngraveOptions {
+        endings: EndingStyle {
+            left_open: LeftOpenEnding::Hooked,
+        },
+        ..options()
+    };
+    // One ending in the fixture is left open where the music carries on past
+    // it. The other two close off, and the bracket the system break splits is
+    // open for a reason the habit does not answer, so neither gains a hook.
+    assert_eq!(hooks(&hooked), hooks(&options()) + 1);
 }
 
 #[test]
