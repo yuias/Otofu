@@ -11,10 +11,12 @@
 //! same score can be laid out for different page sizes without being modified.
 
 pub mod duration;
+pub mod edit;
 pub mod pitch;
 pub mod score;
 
 pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
+pub use edit::{EventAt, Located};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
     Articulation, Barline, BeamAction, Chord, Clef, ClefShape, Direction, DirectionKind,
