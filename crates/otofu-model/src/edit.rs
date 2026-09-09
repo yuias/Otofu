@@ -1372,6 +1372,57 @@ mod tests {
     }
 
     #[test]
+    fn undoing_a_curve_and_the_chord_it_held_leaves_the_curve_attached() {
+        let mut score = score();
+        let at = named(&score);
+        let (from, to) = {
+            let spanner = &score.parts[0].spanners[0];
+            (spanner.from, spanner.to)
+        };
+
+        let inverses = score
+            .apply_all(vec![
+                Command::RemoveSpanner { id: at.spanner },
+                Command::RemoveEvent { id: at.chord },
+            ])
+            .expect("the batch should apply");
+        for inverse in inverses {
+            score.apply(inverse).expect("the inverse should apply");
+        }
+
+        // Equality alone would not catch this: a part compares its curves by
+        // where their ends sit, and two ends that resolve to nothing resolve
+        // to nothing alike.
+        assert!(
+            score.locate(from).is_some() && score.locate(to).is_some(),
+            "the restored curve is hanging on notes that are no longer there"
+        );
+    }
+
+    #[test]
+    fn undoing_a_measure_removal_restores_the_measures_and_not_copies() {
+        let mut score = score();
+        let ids: Vec<Id> = score.parts[0]
+            .staves
+            .iter()
+            .map(|staff| staff.measures[1].id)
+            .collect();
+
+        let inverse = score
+            .apply(Command::RemoveMeasure { at: 1 })
+            .expect("nothing spans the second measure");
+        assert!(ids.iter().all(|id| score.locate(*id).is_none()));
+
+        score.apply(inverse).expect("the inverse should apply");
+        for id in ids {
+            assert!(
+                matches!(score.locate(id), Some(Located::Measure { measure: 1, .. })),
+                "a measure came back as a fresh one, so a selection lost it"
+            );
+        }
+    }
+
+    #[test]
     fn a_chord_a_curve_still_ends_on_cannot_be_removed() {
         let mut score = score();
         let at = named(&score);
