@@ -215,6 +215,24 @@ impl Default for MeasureNumberStyle {
     }
 }
 
+/// How a repeat closing where the next one opens is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RepeatPair {
+    /// One barline for the pair: dots, thin, thick, thin, dots, with the two
+    /// repeats sharing the thick line between them.
+    #[default]
+    Shared,
+    /// The closing repeat in full and then the opening one in full, so that
+    /// two thick lines stand side by side.
+    Apart,
+}
+
+/// How the lines that divide the music are drawn, where houses differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BarlineStyle {
+    pub repeat_pair: RepeatPair,
+}
+
 /// Everything that controls how a score is laid out on paper.
 ///
 /// Grouped the way a reader would change them: the paper, how large the music
@@ -234,6 +252,7 @@ pub struct EngraveOptions {
     pub system: SystemStyle,
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
+    pub barlines: BarlineStyle,
     pub measure_numbers: MeasureNumberStyle,
     pub heading: HeadingStyle,
     pub part_names: PartNameStyle,
@@ -1397,7 +1416,7 @@ fn plan_measure(
     let right = key.map_or(BarlineForm::Plain(Barline::Regular), |key| {
         right_barline_form(score, key, index + span - 1, false)
     });
-    let opening = left.map_or(0.0, |form| barline_width(metrics, form));
+    let opening = left.map_or(0.0, |form| barline_width(metrics, form, options.barlines));
     let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
 
     MeasurePlan {
@@ -1415,7 +1434,7 @@ fn plan_measure(
             } else {
                 0.0
             },
-        suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
+        suffix: (barline_width(metrics, right, options.barlines) - MEASURE_END_PADDING).max(0.0),
     }
 }
 
@@ -3241,14 +3260,13 @@ fn emit_measure(
     if let Some(form) = opening.filter(|_| !at_system_start) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
-            metrics,
+            Barlines::new(metrics, options),
             form,
             left,
             TextAlign::Start,
-            staff_top,
-            context.barline_bottom,
+            (staff_top, context.barline_bottom),
         );
-        x += barline_width(metrics, form);
+        x += barline_width(metrics, form, options.barlines);
     }
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
@@ -3311,14 +3329,13 @@ fn emit_measure(
     if let Some(form) = opening.filter(|_| at_system_start) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
-            metrics,
+            Barlines::new(metrics, options),
             form,
             x,
             TextAlign::Start,
-            staff_top,
-            context.barline_bottom,
+            (staff_top, context.barline_bottom),
         );
-        x += barline_width(metrics, form) + MEASURE_START_PADDING;
+        x += barline_width(metrics, form, options.barlines) + MEASURE_START_PADDING;
     }
 
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);
@@ -3481,12 +3498,11 @@ fn emit_measure(
 
     emit_barline(
         &mut Marks::of(&mut layout.marks, furniture),
-        metrics,
+        Barlines::new(metrics, options),
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end),
         right,
         TextAlign::End,
-        staff_top,
-        context.barline_bottom,
+        (staff_top, context.barline_bottom),
     );
 
     layout
@@ -5667,10 +5683,13 @@ enum BarlinePiece {
 }
 
 /// A barline's parts, in the order they are drawn from left to right.
-fn barline_pieces(form: BarlineForm) -> &'static [BarlinePiece] {
+fn barline_pieces(form: BarlineForm, style: BarlineStyle) -> &'static [BarlinePiece] {
     use BarlinePiece::{Dots, Thick, Thin};
     match form {
-        BarlineForm::BackToBack => &[Dots, Thin, Thick, Thin, Dots],
+        BarlineForm::BackToBack => match style.repeat_pair {
+            RepeatPair::Shared => &[Dots, Thin, Thick, Thin, Dots],
+            RepeatPair::Apart => &[Dots, Thin, Thick, Thick, Thin, Dots],
+        },
         BarlineForm::Plain(barline) => match barline {
             Barline::None => &[],
             Barline::Regular => &[Thin],
@@ -5702,8 +5721,25 @@ fn barline_piece_gap(metrics: &Metrics, before: BarlinePiece, after: BarlinePiec
     }
 }
 
-fn barline_width(metrics: &Metrics, form: BarlineForm) -> f32 {
-    let pieces = barline_pieces(form);
+/// The font's barline measurements and the house's rules for them, which every
+/// barline needs together and nothing needs one of.
+#[derive(Clone, Copy)]
+struct Barlines<'a, 'f> {
+    metrics: &'a Metrics<'f>,
+    style: BarlineStyle,
+}
+
+impl<'a, 'f> Barlines<'a, 'f> {
+    fn new(metrics: &'a Metrics<'f>, options: &EngraveOptions) -> Self {
+        Self {
+            metrics,
+            style: options.barlines,
+        }
+    }
+}
+
+fn barline_width(metrics: &Metrics, form: BarlineForm, style: BarlineStyle) -> f32 {
+    let pieces = barline_pieces(form, style);
     let mut width = 0.0;
     for (index, piece) in pieces.iter().enumerate() {
         if index > 0 {
@@ -5718,16 +5754,17 @@ fn barline_width(metrics: &Metrics, form: BarlineForm) -> f32 {
 /// and leftwards from it at the right edge.
 fn emit_barline(
     marks: &mut Marks<'_>,
-    metrics: &Metrics,
+    bars: Barlines<'_, '_>,
     form: BarlineForm,
     x: f32,
     align: TextAlign,
-    staff_top: f32,
-    bottom: f32,
+    vertical: (f32, f32),
 ) {
-    let pieces = barline_pieces(form);
+    let (metrics, style) = (bars.metrics, bars.style);
+    let (staff_top, bottom) = vertical;
+    let pieces = barline_pieces(form, style);
     let mut cursor = match align {
-        TextAlign::End => x - barline_width(metrics, form),
+        TextAlign::End => x - barline_width(metrics, form, style),
         _ => x,
     };
     for (index, piece) in pieces.iter().enumerate() {

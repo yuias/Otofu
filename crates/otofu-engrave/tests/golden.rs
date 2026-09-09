@@ -14,7 +14,10 @@ use std::path::PathBuf;
 use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::metrics::Metrics;
-use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
+use otofu_engrave::{
+    BarlineStyle, EngraveOptions, Layout, PageStyle, Parts, RepeatPair, StaffStyle, SystemStyle,
+    engrave,
+};
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
@@ -1852,6 +1855,42 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
 fn repeats_engrave_as_expected() {
     let font = font_or_skip!();
     check("repeats", &repeat_score(), &font);
+}
+
+/// The golden pins one house's answer; this pins that the other is reachable
+/// and that the setting is what reaches it.
+#[test]
+fn a_repeat_pair_is_drawn_the_way_the_settings_ask() {
+    let font = font_or_skip!();
+    let thick = |options: &EngraveOptions| -> usize {
+        engrave(&repeat_score(), &font, &NominalText, options)
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.staves.iter())
+            .flat_map(|staff| staff.measures.iter())
+            .flat_map(|measure| measure.marks.iter())
+            .filter(|mark| match &mark.kind {
+                // The thick half of a repeat, which is what the two houses
+                // disagree about the number of.
+                MarkKind::Line(line) => {
+                    line.role == MarkRole::Barline && line.thickness > 0.3
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let shared = options();
+    let apart = EngraveOptions {
+        barlines: BarlineStyle {
+            repeat_pair: RepeatPair::Apart,
+        },
+        ..options()
+    };
+    // One pair in the fixture stands on a single system; the other is split by
+    // a system break and already draws both repeats in full. So the setting
+    // adds exactly one thick line.
+    assert_eq!(thick(&apart), thick(&shared) + 1);
 }
 
 #[test]
