@@ -60,11 +60,40 @@ pub enum PdfError {
     },
 }
 
-/// Renders every page of `list` into a single PDF document.
+/// Which colours a PDF is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Colours {
+    /// DeviceCMYK, with black on the black plate alone: `0 0 0 1 k`. What the
+    /// reference writes, and what a printer wants of black music. A black
+    /// mixed from all four plates has to register perfectly or the staff lines
+    /// go soft.
+    #[default]
+    ForPrint,
+    /// DeviceGray for black and DeviceRGB for anything else, which is what a
+    /// screen works in and what every other PDF a reader opens is written in.
+    ForScreen,
+}
+
+/// What a PDF is written for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PdfOptions {
+    pub colours: Colours,
+}
+
+/// Renders every page of `list` into a single PDF document, for print.
 ///
 /// Fonts referenced by the list are looked up in `fonts` by family name and
 /// embedded once for the whole document, subsetted to the glyphs actually used.
 pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError> {
+    render_with(list, fonts, PdfOptions::default())
+}
+
+/// Renders every page of `list`, saying what the document is for.
+pub fn render_with(
+    list: &DrawList,
+    fonts: &FontLibrary,
+    options: PdfOptions,
+) -> Result<Vec<u8>, PdfError> {
     let used = collect_used_glyphs(list, fonts)?;
 
     let mut embedded = Vec::new();
@@ -143,7 +172,7 @@ pub fn render(list: &DrawList, fonts: &FontLibrary) -> Result<Vec<u8>, PdfError>
         .count(page_ids.len() as i32);
 
     for (page, (page_id, content_id)) in list.pages.iter().zip(&page_ids) {
-        let content = render_page(list, page, fonts, &embedded, &text_embedded)?;
+        let content = render_page(list, page, fonts, &embedded, &text_embedded, options)?;
 
         let width_pt = page.size.width_mm / MM_PER_POINT;
         let height_pt = page.size.height_mm / MM_PER_POINT;
@@ -338,6 +367,7 @@ fn render_page(
     fonts: &FontLibrary,
     embedded: &[EmbeddedFont],
     text_embedded: &[Option<EmbeddedFont>],
+    options: PdfOptions,
 ) -> Result<Vec<u8>, PdfError> {
     let width_pt = page.size.width_mm / MM_PER_POINT;
     let height_pt = page.size.height_mm / MM_PER_POINT;
@@ -348,7 +378,7 @@ fn render_page(
 
     // Paper is white so that the page does not inherit whatever backdrop a
     // viewer happens to use, matching the SVG backend.
-    content.set_fill_gray(1.0);
+    set_paper(&mut content, options.colours);
     content.rect(0.0, 0.0, width_pt, height_pt);
     content.fill_nonzero();
 
@@ -358,7 +388,7 @@ fn render_page(
     // The ink the stream is currently set to. Written once and then only where
     // it changes, which on almost every page is never.
     let mut ink = Ink::Black;
-    set_ink(&mut content, ink);
+    set_ink(&mut content, ink, options.colours);
 
     // Glyph and text runs are batched into as few `BT`/`ET` blocks as the item
     // order allows, without reordering anything.
@@ -367,7 +397,7 @@ fn render_page(
         let wanted = item_ink(item);
         if wanted != ink {
             ink = wanted;
-            set_ink(&mut content, ink);
+            set_ink(&mut content, ink, options.colours);
         }
         match item {
             DrawItem::Glyph(glyph) => {
@@ -588,24 +618,53 @@ fn item_ink(item: &DrawItem) -> Ink {
     }
 }
 
+/// The paper the page is laid on, which is white in whatever the document is
+/// written in.
+fn set_paper(content: &mut Content, colours: Colours) {
+    match colours {
+        Colours::ForPrint => content.set_fill_cmyk(0.0, 0.0, 0.0, 0.0),
+        Colours::ForScreen => content.set_fill_gray(1.0),
+    };
+}
+
 /// Sets both the fill and the stroke, since an item uses one or the other and
 /// the next one may use either.
 ///
-/// Black is written as DeviceGray rather than mixed from three colours, which
-/// is what a printer wants of black music.
-fn set_ink(content: &mut Content, ink: Ink) {
-    match ink {
-        Ink::Black => {
+/// A colour other than black is converted the plain way, without a profile:
+/// there is none to apply and inventing one would be worse than the arithmetic.
+fn set_ink(content: &mut Content, ink: Ink, colours: Colours) {
+    let channel = |value: u8| f32::from(value) / 255.0;
+    match (colours, ink) {
+        (Colours::ForPrint, Ink::Black) => {
+            content.set_fill_cmyk(0.0, 0.0, 0.0, 1.0);
+            content.set_stroke_cmyk(0.0, 0.0, 0.0, 1.0);
+        }
+        (Colours::ForPrint, Ink::Rgb { r, g, b }) => {
+            let (c, m, y, k) = to_cmyk(channel(r), channel(g), channel(b));
+            content.set_fill_cmyk(c, m, y, k);
+            content.set_stroke_cmyk(c, m, y, k);
+        }
+        (Colours::ForScreen, Ink::Black) => {
             content.set_fill_gray(0.0);
             content.set_stroke_gray(0.0);
         }
-        Ink::Rgb { r, g, b } => {
-            let channel = |value: u8| f32::from(value) / 255.0;
+        (Colours::ForScreen, Ink::Rgb { r, g, b }) => {
             let (r, g, b) = (channel(r), channel(g), channel(b));
             content.set_fill_rgb(r, g, b);
             content.set_stroke_rgb(r, g, b);
         }
     }
+}
+
+/// The plain conversion: as much of each colour as the channel is missing,
+/// with whatever all three share taken out on to the black plate.
+fn to_cmyk(r: f32, g: f32, b: f32) -> (f32, f32, f32, f32) {
+    let k = 1.0 - r.max(g).max(b);
+    if k >= 1.0 {
+        return (0.0, 0.0, 0.0, 1.0);
+    }
+    let channel = |value: f32| (1.0 - value - k) / (1.0 - k);
+    (channel(r), channel(g), channel(b), k)
 }
 
 fn write_line(content: &mut Content, line: &Line) {

@@ -8,6 +8,7 @@ use otofu_drawlist::{
     Point, Text, TextAlign,
 };
 use otofu_font::{FontLibrary, SmuflFont};
+use otofu_render_pdf::{Colours, PdfOptions};
 
 const STAFF_SPACE_MM: f32 = 1.75;
 /// The y coordinate of the top staff line, in staff spaces from the page top.
@@ -644,19 +645,19 @@ fn inked_list() -> DrawList {
 
 #[test]
 fn ink_is_set_where_it_changes_and_nowhere_else() {
-    let pdf = otofu_render_pdf::render(&inked_list(), &FontLibrary::new())
-        .expect("rendering should work");
+    let pdf = otofu_render_pdf::render_with(
+        &inked_list(),
+        &FontLibrary::new(),
+        PdfOptions {
+            colours: Colours::ForScreen,
+        },
+    )
+    .expect("rendering should work");
     let content = content_stream(&pdf);
 
-    // Black is DeviceGray, which is what a printer wants of black music, and
-    // a colour is DeviceRGB until the CMYK work gives it somewhere better.
     assert!(
-        content.contains("1 0 0 rg"),
-        "the red line should set a fill colour, got: {content}"
-    );
-    assert!(
-        content.contains("1 0 0 RG"),
-        "and a stroke colour, got: {content}"
+        content.contains("1 0 0 rg") && content.contains("1 0 0 RG"),
+        "the red line should set a fill and a stroke colour, got: {content}"
     );
     // Twice: once before the first line, once going back to black after the
     // red one. The third line is black already and asks for nothing.
@@ -676,8 +677,42 @@ fn a_page_drawn_all_in_black_says_so_once() {
     let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
     let content = content_stream(&pdf);
     assert_eq!(
-        content.matches("0 g").count(),
+        content.matches("0 0 0 1 k").count(),
         1,
         "an ordinary page should set its ink once, got: {content}"
+    );
+}
+
+#[test]
+fn a_page_for_print_puts_black_on_the_black_plate_alone() {
+    let pdf = otofu_render_pdf::render(&inked_list(), &FontLibrary::new())
+        .expect("rendering should work");
+    let content = content_stream(&pdf);
+
+    // What the reference writes, and what stops a printer mixing black out of
+    // all four plates.
+    assert!(
+        content.contains("0 0 0 1 k") && content.contains("0 0 0 1 K"),
+        "black should be the black plate alone, got: {content}"
+    );
+    // Red has no cyan in it and takes the other two in full.
+    assert!(
+        content.contains("0 1 1 0 k"),
+        "red should separate into magenta and yellow, got: {content}"
+    );
+    // The paper is white in the same colours as everything on it.
+    assert!(
+        content.contains("0 0 0 0 k"),
+        "the page should be laid on white paper, got: {content}"
+    );
+    assert!(
+        !content.contains(
+            " g
+"
+        ) && !content.contains(
+            " rg
+"
+        ),
+        "nothing on a page for print should be grey or RGB, got: {content}"
     );
 }
