@@ -1,8 +1,8 @@
 //! Saving and loading, and what a file is not allowed to get away with.
 
-use otofu_document::{Document, DocumentError, VERSION};
+use otofu_document::{Document, DocumentError, Problem, Trouble, VERSION, lint, pointer};
 use otofu_engrave::EngraveOptions;
-use otofu_model::{Event, Score, SpannerKind};
+use otofu_model::{Event, Located, Score, SpannerKind};
 
 /// A real score, read from the importer's own fixture rather than built by
 /// hand, so that what is saved is the shape the rest of the program produces.
@@ -79,16 +79,66 @@ fn a_file_from_another_version_is_refused() {
     ));
 }
 
+/// The one problem a score has, so that a test can state it in one line.
+fn only_problem(score: &Score) -> Problem {
+    let mut found = lint(score);
+    assert_eq!(found.len(), 1, "expected exactly one problem: {found:?}");
+    found.remove(0)
+}
+
 #[test]
 fn a_curve_ending_on_nothing_is_refused() {
     let mut score = imported();
     let missing = score.mint();
     score.parts[0].spanners[0].from = missing;
 
+    let problem = only_problem(&score);
+    assert_eq!(problem.trouble, Trouble::DanglingEnd { end: missing });
+    assert_eq!(
+        problem.at,
+        Located::Spanner {
+            part: 0,
+            spanner: 0
+        }
+    );
     assert!(matches!(
         Document::from_json(&saved(score)),
-        Err(DocumentError::DanglingEnd(_))
+        Err(DocumentError::Invalid(_))
     ));
+}
+
+#[test]
+fn a_problem_says_where_in_the_file_to_look() {
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].voices[0].events[1] =
+        score.parts[0].staves[0].measures[0].voices[0].events[0].clone();
+
+    // Cloning an event copies every id inside it, so the chord and its note
+    // are both repeated. The report points at each end of each pair.
+    let found = lint(&score);
+    assert_eq!(found.len(), 2, "the chord and its note: {found:?}");
+    let problem = found[0].clone();
+    let Trouble::RepeatedId { first, .. } = problem.trouble else {
+        panic!("expected a repeated id, found {:?}", problem.trouble)
+    };
+    assert_eq!(
+        pointer(&first),
+        "/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord"
+    );
+    assert_eq!(
+        pointer(&problem.at),
+        "/score/parts/0/staves/0/measures/0/voices/0/events/1/Chord"
+    );
+}
+
+#[test]
+fn every_problem_is_reported_rather_than_the_first() {
+    let mut score = imported();
+    let missing = score.mint();
+    score.parts[0].spanners[0].from = missing;
+    score.parts[0].spanners[1].to = missing;
+
+    assert_eq!(lint(&score).len(), 2);
 }
 
 #[test]
@@ -102,8 +152,8 @@ fn a_slur_ending_on_a_note_rather_than_a_chord_is_refused() {
     score.parts[0].spanners[0].from = note;
 
     assert!(matches!(
-        Document::from_json(&saved(score)),
-        Err(DocumentError::WrongEnd { .. })
+        only_problem(&score).trouble,
+        Trouble::WrongEnd { .. }
     ));
 }
 
@@ -114,8 +164,8 @@ fn two_things_answering_to_one_id_are_refused() {
     score.parts[0].id = measure;
 
     assert!(matches!(
-        Document::from_json(&saved(score)),
-        Err(DocumentError::RepeatedId(_))
+        only_problem(&score).trouble,
+        Trouble::RepeatedId { .. }
     ));
 }
 
@@ -124,10 +174,7 @@ fn something_that_was_never_given_an_id_is_refused() {
     let mut score = imported();
     score.parts[0].staves[0].measures[0].id = otofu_model::Id::UNASSIGNED;
 
-    assert!(matches!(
-        Document::from_json(&saved(score)),
-        Err(DocumentError::Unassigned)
-    ));
+    assert_eq!(only_problem(&score).trouble, Trouble::Unassigned);
 }
 
 #[test]

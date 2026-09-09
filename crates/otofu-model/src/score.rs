@@ -37,6 +37,15 @@ impl Id {
     pub fn is_assigned(self) -> bool {
         self != Self::UNASSIGNED
     }
+
+    /// The number this id is, for a report that has to name it.
+    ///
+    /// Nothing should read an id as a number to decide anything: two ids are
+    /// the same thing or they are not, and their order is only the order they
+    /// were handed out in.
+    pub fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// A clef shape.

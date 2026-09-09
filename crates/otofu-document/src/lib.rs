@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 
 mod check;
 
-pub use check::DocumentError;
+pub use check::{DocumentError, Problem, Trouble, lint, pointer};
 
 /// The format this build reads and writes.
 ///
@@ -91,7 +91,10 @@ impl Document {
             });
         }
         let mut document: Self = serde_json::from_str(json)?;
-        check::score(&document.score)?;
+        let problems = check::lint(&document.score);
+        if !problems.is_empty() {
+            return Err(DocumentError::Invalid(problems));
+        }
         // The counter is not in the file; `assign_ids` recovers it from the
         // ids that are, and mints nothing, since everything already has one.
         document.score.assign_ids();
