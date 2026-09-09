@@ -381,6 +381,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "otofu-session"
+version = "0.1.0"
+dependencies = [
+ "otofu-document",
+ "otofu-drawlist",
+ "otofu-engrave",
+ "otofu-font",
+ "otofu-model",
+ "otofu-musicxml",
+]
+
+[[package]]
 name = "pdf-writer"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

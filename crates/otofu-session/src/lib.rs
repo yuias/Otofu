@@ -1,0 +1,212 @@
+//! A document being edited.
+//!
+//! The engine is not a function from score to pages. It holds a document
+//! somebody is working on: the score, the settings it is engraved with, the
+//! pages it currently engraves to, and what it would take to undo the last
+//! thing that happened to it.
+//!
+//! # One copy of the truth
+//!
+//! The front end holds no score state at all. It sends commands and asks for
+//! pages, and every question about the music is a call rather than a read of a
+//! copy it keeps for itself. A second copy would have to be kept true through
+//! every edit and every undo, and undo is exactly where that goes wrong
+//! quietly.
+//!
+//! # What crosses, and when
+//!
+//! Every edit re-engraves the whole score. Incremental engraving is a large
+//! piece of work with a large correctness surface, and a whole score of a few
+//! hundred measures engraves inside a frame. What crosses back is not the
+//! pages: it is which page numbers now differ, so that the front end redraws
+//! those and leaves the rest alone.
+
+use otofu_document::Document;
+use otofu_drawlist::{DrawList, Page, Point};
+use otofu_engrave::hit::{self, Target};
+use otofu_engrave::metrics::Metrics;
+use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
+use otofu_font::{SmuflFont, TextMetrics};
+use otofu_model::{Command, EditError, Id, Located, Score};
+
+/// What an edit did to the pages.
+///
+/// A page is named when its geometry differs, which is not the same as the
+/// edit having happened there: a note added early on pushes everything after it
+/// along. Where the edit changed how many pages there are, every page from the
+/// first difference onwards is named, since page three is no longer the page
+/// that was page three.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changed {
+    /// How many pages the score now has, so that a caller can make or drop
+    /// whatever it draws them into.
+    pub pages: usize,
+    /// Which pages to draw again, in order.
+    pub redraw: Vec<usize>,
+}
+
+/// A score, its settings, and everything derived from them.
+pub struct Session {
+    score: Score,
+    options: EngraveOptions,
+    font: SmuflFont,
+    text: Box<dyn TextMetrics>,
+    layout: Layout,
+    drawing: DrawList,
+    /// What would undo each batch already applied, latest last.
+    undo: Vec<Vec<Command>>,
+    /// What would put back each batch already undone, latest last.
+    redo: Vec<Vec<Command>>,
+}
+
+impl Session {
+    /// Opens a document for editing, engraving it once.
+    pub fn open(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
+        let mut session = Self {
+            score: document.score,
+            options: document.options,
+            font,
+            text,
+            layout: Layout::default(),
+            drawing: DrawList::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        session.layout = session.engrave();
+        session.drawing = to_drawlist(&session.layout, &session.font);
+        session
+    }
+
+    /// The document as it would be saved.
+    pub fn document(&self) -> Document {
+        Document::new(self.score.clone(), self.options.clone())
+    }
+
+    /// The score, for reading. Editing goes through [`Session::apply`], so that
+    /// nothing changes without the pages being brought up to date with it.
+    pub fn score(&self) -> &Score {
+        &self.score
+    }
+
+    pub fn options(&self) -> &EngraveOptions {
+        &self.options
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.layout.pages.len()
+    }
+
+    /// The drawing operations for one page.
+    ///
+    /// One page at a time on request: a fifteen-page score does not serialise
+    /// fifteen pages to draw the one being looked at. The fonts the items refer
+    /// to are registered across the whole document, so [`Session::fonts`] is
+    /// asked for once rather than page by page.
+    pub fn draw(&self, page: usize) -> Option<&Page> {
+        self.drawing.pages.get(page)
+    }
+
+    /// The fonts every page's items refer to by index.
+    pub fn fonts(&self) -> &[otofu_drawlist::FontSpec] {
+        &self.drawing.fonts
+    }
+
+    /// The engraved geometry, which is what a caller wanting more than a
+    /// drawing reads: where a staff sits, where a measure begins.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// What in the score a point on a page lands on.
+    ///
+    /// `slack` widens every box by that much on all four sides, in staff
+    /// spaces. It belongs to the caller because how far a click may miss by
+    /// depends on the zoom the page is shown at: a stem is an eighth of a staff
+    /// space wide and no mouse reaches one unaided.
+    pub fn hit(&self, page: usize, point: Point, slack: f32) -> Option<Target> {
+        let page = self.layout.pages.get(page)?;
+        let metrics = Metrics::new(&self.font, self.text.as_ref());
+        let mut targets = hit::targets(page, &metrics);
+        for target in &mut targets {
+            target.rect.left -= slack;
+            target.rect.top -= slack;
+            target.rect.right += slack;
+            target.rect.bottom += slack;
+        }
+        hit::at(&targets, point).copied()
+    }
+
+    /// Where an id sits in the score, for a caller holding one from a click.
+    pub fn locate(&self, id: Id) -> Option<Located> {
+        self.score.locate(id)
+    }
+
+    /// Applies a batch of commands as one gesture, and says what to redraw.
+    ///
+    /// A refused batch changes nothing: [`Score::apply_all`] rolls back what it
+    /// had already done, so there is nothing to re-engrave and nothing to put
+    /// on the undo stack.
+    pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
+        let inverses = self.score.apply_all(commands)?;
+        self.undo.push(inverses);
+        // A new edit is a new branch: what was undone is no longer reachable.
+        self.redo.clear();
+        Ok(self.reengrave())
+    }
+
+    /// Undoes the last batch, or answers `None` where there is nothing to undo.
+    pub fn undo(&mut self) -> Option<Changed> {
+        let inverses = self.undo.pop()?;
+        // What goes on the redo stack is what applying the inverses just
+        // produced, not the commands that were originally applied. Only an
+        // inverse that came back from a successful apply is known to fit the
+        // score as it now stands.
+        let redo = self.score.apply_all(inverses).ok()?;
+        self.redo.push(redo);
+        Some(self.reengrave())
+    }
+
+    /// Redoes the last undone batch.
+    pub fn redo(&mut self) -> Option<Changed> {
+        let commands = self.redo.pop()?;
+        let inverses = self.score.apply_all(commands).ok()?;
+        self.undo.push(inverses);
+        Some(self.reengrave())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Engraves the score again at new settings.
+    ///
+    /// Not an edit: the music is untouched, so this takes no place on the undo
+    /// stack. A page size or a staff size changes nearly every page, which the
+    /// answer will say.
+    pub fn set_options(&mut self, options: EngraveOptions) -> Changed {
+        self.options = options;
+        self.reengrave()
+    }
+
+    /// Engraves again and says which pages came out different.
+    fn reengrave(&mut self) -> Changed {
+        let before = std::mem::take(&mut self.layout);
+        self.layout = self.engrave();
+        self.drawing = to_drawlist(&self.layout, &self.font);
+        Changed {
+            pages: self.layout.pages.len(),
+            redraw: (0..self.layout.pages.len().max(before.pages.len()))
+                .filter(|page| before.pages.get(*page) != self.layout.pages.get(*page))
+                .filter(|page| *page < self.layout.pages.len())
+                .collect(),
+        }
+    }
+
+    fn engrave(&self) -> Layout {
+        engrave(&self.score, &self.font, self.text.as_ref(), &self.options)
+    }
+}

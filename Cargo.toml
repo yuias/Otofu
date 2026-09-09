@@ -16,6 +16,7 @@ otofu-drawlist = { path = "crates/otofu-drawlist" }
 otofu-document = { path = "crates/otofu-document" }
 otofu-render-svg = { path = "crates/otofu-render-svg" }
 otofu-render-pdf = { path = "crates/otofu-render-pdf" }
+otofu-session = { path = "crates/otofu-session" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

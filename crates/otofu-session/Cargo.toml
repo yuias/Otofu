@@ -1,0 +1,16 @@
+[package]
+name = "otofu-session"
+description = "A document being edited: the score, its settings, the pages it engraves to, and the undo stacks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-document.workspace = true
+otofu-drawlist.workspace = true
+otofu-engrave.workspace = true
+otofu-font.workspace = true
+otofu-model.workspace = true
+
+[dev-dependencies]
+otofu-musicxml.workspace = true
