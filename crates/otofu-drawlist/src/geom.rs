@@ -6,6 +6,7 @@
 /// distance between two adjacent staff lines. The origin is the top-left corner
 /// of the page and `y` grows downwards.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Point {
     pub x: f32,
     pub y: f32,
@@ -23,6 +24,7 @@ impl Point {
 
 /// An axis-aligned rectangle in staff spaces, `y` growing downwards.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     pub left: f32,
     pub top: f32,
@@ -61,6 +63,7 @@ impl Rect {
 /// use quadratic (TrueType) or cubic (CFF) curves depending on the flavour, and
 /// converting one to the other would lose precision for no gain.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PathCommand {
     MoveTo(Point),
     LineTo(Point),
@@ -78,6 +81,7 @@ pub enum PathCommand {
 
 /// A sequence of contours.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Path {
     pub commands: Vec<PathCommand>,
 }

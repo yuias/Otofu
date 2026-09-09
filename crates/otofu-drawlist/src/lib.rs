@@ -22,6 +22,7 @@ pub const MM_PER_POINT: f32 = 25.4 / 72.0;
 
 /// Which kind of font a [`FontSpec`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FontKind {
     /// A SMuFL music font addressed by glyph codepoint.
     Smufl,
@@ -34,6 +35,7 @@ pub enum FontKind {
 /// Only the two axes a score asks for: a marking is italic, a heading may be
 /// bold, and a title is sometimes both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontStyle {
     pub italic: bool,
     pub bold: bool,
@@ -62,6 +64,7 @@ impl FontStyle {
 
 /// A font a [`DrawList`] refers to, resolved by the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontSpec {
     pub kind: FontKind,
     /// The font's family name, e.g. `Bravura`.
@@ -72,10 +75,12 @@ pub struct FontSpec {
 
 /// Index into [`DrawList::fonts`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontId(pub usize);
 
 /// How the ends of a stroked line are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LineCap {
     #[default]
     Butt,
@@ -85,6 +90,7 @@ pub enum LineCap {
 
 /// How a [`Path`] is painted.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Paint {
     Fill,
     Stroke { width: f32, cap: LineCap },
@@ -92,6 +98,7 @@ pub enum Paint {
 
 /// Horizontal alignment of a [`DrawItem::Text`] run against its origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextAlign {
     #[default]
     Start,
@@ -101,6 +108,7 @@ pub enum TextAlign {
 
 /// A music glyph placed at its SMuFL origin.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Glyph {
     pub font: FontId,
     pub codepoint: char,
@@ -113,6 +121,7 @@ pub struct Glyph {
 
 /// A straight stroked segment, used for staff lines, stems and barlines.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Line {
     pub from: Point,
     pub to: Point,
@@ -122,6 +131,7 @@ pub struct Line {
 
 /// A run of text in a non-music font.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Text {
     pub font: FontId,
     pub content: String,
@@ -133,6 +143,7 @@ pub struct Text {
 
 /// One drawing operation.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DrawItem {
     Glyph(Glyph),
     Line(Line),
@@ -161,6 +172,7 @@ impl PageSize {
 
 /// A single page of drawing operations.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Page {
     pub size: PageSize,
     /// How large one staff space is on paper. Together with the item
@@ -195,6 +207,7 @@ impl Page {
 
 /// A complete, backend-agnostic description of an engraved score.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DrawList {
     /// Fonts referenced by [`FontId`] from the pages' items.
     pub fonts: Vec<FontSpec>,

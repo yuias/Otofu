@@ -10,5 +10,7 @@ serde = { workspace = true, optional = true }
 
 [features]
 # Off by default: this crate is the drawing primitives and nothing else, and a
-# renderer that wants only those should not pay for the save format.
+# renderer that wants only those should not pay for writing them out. With it
+# on, a whole drawing list can cross a boundary: the save format needs the page
+# size, and the interface needs the items themselves.
 serde = ["dep:serde"]
