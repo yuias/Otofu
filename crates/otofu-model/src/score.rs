@@ -650,6 +650,22 @@ impl Event {
     pub fn whole_notes(&self, time: &TimeSignature) -> Beats {
         self.duration().whole_notes(time)
     }
+
+    /// Every id this event answers to: its own, its notes' and its ornaments'.
+    pub fn ids(&self) -> Vec<Id> {
+        match self {
+            Self::Chord(chord) => std::iter::once(chord.id)
+                .chain(chord.notes.iter().map(|note| note.id))
+                .chain(
+                    chord
+                        .graces
+                        .iter()
+                        .flat_map(|grace| grace.notes.iter().map(|note| note.id)),
+                )
+                .collect(),
+            Self::Rest(rest) => vec![rest.id],
+        }
+    }
 }
 
 /// A monophonic stream of events within a measure.
@@ -1139,6 +1155,23 @@ mod identity_tests {
     }
 
     #[test]
+    fn the_counter_catches_up_with_ids_it_did_not_hand_out() {
+        // A score assembled rather than built: everything already carries an
+        // id, and the counter knows nothing about them.
+        let mut assembled = one_measure(&[Step::C, Step::D]);
+        assembled.assign_ids();
+        let handed = ids(&assembled);
+        assembled.next_id = 0;
+
+        assembled.assign_ids();
+        let fresh = assembled.mint();
+        assert!(
+            !handed.contains(&fresh),
+            "an id something already answers to was handed out again"
+        );
+    }
+
+    #[test]
     fn a_deleted_id_is_never_handed_out_again() {
         let mut score = one_measure(&[Step::C, Step::D]);
         score.assign_ids();
@@ -1274,10 +1307,15 @@ impl Score {
     /// does not need a score to hand; this is what adopts them. The importer
     /// calls it before returning, and anything else that builds a score by hand
     /// should too.
+    ///
+    /// The counter also catches up with whatever it finds. A score assembled
+    /// from parts that already carry ids would otherwise hand the next one out
+    /// from wherever the counter happened to be, which is how a number
+    /// something already answers to gets handed out a second time.
     pub fn assign_ids(&mut self) {
         // Collected first because minting borrows the score, and walking it
         // mutably at the same time would not.
-        let mut next = self.next_id;
+        let mut next = self.next_id.max(self.largest_id());
         let mut mint = || {
             next += 1;
             Id(next)
@@ -1328,6 +1366,32 @@ impl Score {
             }
         }
         self.next_id = next;
+    }
+
+    /// Every id anything in the score answers to, in the order it is walked.
+    ///
+    /// Includes what is still unassigned, so that a caller checking a score it
+    /// did not build itself can see that too.
+    pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.parts.iter().flat_map(|part| {
+            std::iter::once(part.id)
+                .chain(part.spanners.iter().map(|spanner| spanner.id))
+                .chain(part.staves.iter().flat_map(|staff| {
+                    staff.measures.iter().flat_map(|measure| {
+                        std::iter::once(measure.id).chain(
+                            measure
+                                .voices
+                                .iter()
+                                .flat_map(|voice| voice.events.iter().flat_map(Event::ids)),
+                        )
+                    })
+                }))
+        })
+    }
+
+    /// The largest id anything in the score answers to.
+    fn largest_id(&self) -> u64 {
+        self.ids().map(|id| id.0).max().unwrap_or(0)
     }
 
     /// The largest measure count across parts, which is how many measures the

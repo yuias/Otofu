@@ -801,7 +801,7 @@ impl Score {
                 .iter()
                 .flat_map(|staff| &staff.measures[at].voices)
                 .flat_map(|voice| &voice.events)
-                .flat_map(event_ids)
+                .flat_map(Event::ids)
                 .collect();
             self.refuse_if_spanned(part_index, ids)?;
         }
@@ -852,12 +852,9 @@ impl Score {
         }
     }
 
-    /// Every id an event answers to: its own, its notes', and its ornaments'.
     fn event_ids(&self, at: EventAt) -> Vec<Id> {
-        event_ids(
-            &self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
-                [at.event],
-        )
+        self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events[at.event]
+            .ids()
     }
 
     fn refuse_if_spanned(&self, part: usize, ids: Vec<Id>) -> Result<(), EditError> {
@@ -872,21 +869,6 @@ impl Score {
             }
         }
         Ok(())
-    }
-}
-
-fn event_ids(event: &Event) -> Vec<Id> {
-    match event {
-        Event::Chord(chord) => std::iter::once(chord.id)
-            .chain(chord.notes.iter().map(|note| note.id))
-            .chain(
-                chord
-                    .graces
-                    .iter()
-                    .flat_map(|grace| grace.notes.iter().map(|note| note.id)),
-            )
-            .collect(),
-        Event::Rest(rest) => vec![rest.id],
     }
 }
 
