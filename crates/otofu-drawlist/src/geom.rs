@@ -47,6 +47,11 @@ impl Rect {
     pub fn height(&self) -> f32 {
         self.bottom - self.top
     }
+
+    /// Whether the rectangle holds a point, its edges included.
+    pub fn contains(&self, point: Point) -> bool {
+        (self.left..=self.right).contains(&point.x) && (self.top..=self.bottom).contains(&point.y)
+    }
 }
 
 /// A single segment of an outline or filled shape.

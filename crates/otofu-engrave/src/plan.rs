@@ -21,6 +21,7 @@ use otofu_model::{
 };
 
 use crate::beam;
+use crate::hit::{self, path_points};
 use crate::key;
 use otofu_font::TextMetrics;
 
@@ -860,7 +861,7 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
             MarkKind::Path(shape) => {
                 for command in &shape.path.commands {
                     for point in path_points(command) {
-                        cover(point, point);
+                        cover(point.y, point.y);
                     }
                 }
             }
@@ -868,20 +869,6 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
         }
     }
     (min, max)
-}
-
-fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<f32> {
-    use otofu_drawlist::PathCommand as Command;
-    match command {
-        Command::MoveTo(p) | Command::LineTo(p) => vec![p.y],
-        Command::QuadTo { control, to } => vec![control.y, to.y],
-        Command::CubicTo {
-            control1,
-            control2,
-            to,
-        } => vec![control1.y, control2.y, to.y],
-        Command::Close => Vec::new(),
-    }
 }
 
 fn new_page(options: &EngraveOptions, space_mm: f32) -> PageLayout {
@@ -4834,36 +4821,8 @@ fn dynamic_glyph(letter: char) -> Option<&'static str> {
 
 /// How far above and below its own position one mark reaches.
 fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
-    match &mark.kind {
-        MarkKind::Glyph(glyph) => {
-            let (above, below) = metrics.vertical_extent(glyph.glyph);
-            (
-                glyph.position.y + above * glyph.scale,
-                glyph.position.y + below * glyph.scale,
-            )
-        }
-        MarkKind::Line(line) => {
-            let half = line.thickness * 0.5;
-            (
-                line.from.y.min(line.to.y) - half,
-                line.from.y.max(line.to.y) + half,
-            )
-        }
-        MarkKind::Path(shape) => shape
-            .path
-            .commands
-            .iter()
-            .flat_map(path_points)
-            .fold((f32::MAX, f32::MIN), |(low, high), point| {
-                (low.min(point), high.max(point))
-            }),
-        // Letters hang below their baseline, and a lyric's descenders are
-        // what would otherwise touch the staff beneath it.
-        MarkKind::Text(text) => (
-            text.position.y - text.size,
-            text.position.y + text.size * metrics.text.descent(),
-        ),
-    }
+    let rect = hit::bounds(mark, metrics);
+    (rect.top, rect.bottom)
 }
 
 /// Joins the collected slur ends into curves.

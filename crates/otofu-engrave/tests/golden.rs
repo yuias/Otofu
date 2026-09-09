@@ -11,10 +11,11 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use otofu_drawlist::{PageSize, Point};
-use otofu_engrave::Overflow;
+use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
+use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
+use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
@@ -79,6 +80,10 @@ fn part(measures: Vec<Measure>) -> Part {
 }
 
 /// The chord at a (staff, measure, voice, event) path in a score's first part.
+fn staff_of(score: &Score, part: usize, staff: usize) -> &otofu_model::Staff {
+    &score.parts[part].staves[staff]
+}
+
 fn chord_at(score: &Score, staff: usize, measure: usize, voice: usize, event: usize) -> &Chord {
     match &score.parts[0].staves[staff].measures[measure].voices[voice].events[event] {
         Event::Chord(chord) => chord,
@@ -2719,4 +2724,80 @@ fn a_mark_names_the_thing_it_is_drawn_for() {
         first_source(&layout, MarkRole::Slur),
         Source::new(score.parts[0].spanners[0].id)
     );
+}
+
+/// The first mark with this role, anywhere on the page.
+fn first_mark(layout: &Layout, role: MarkRole) -> &Mark {
+    layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .find(|mark| mark.role() == role)
+        .unwrap_or_else(|| panic!("nothing drawn with role {role:?}"))
+}
+
+fn middle(rect: Rect) -> Point {
+    Point::new(
+        0.5 * (rect.left + rect.right),
+        0.5 * (rect.top + rect.bottom),
+    )
+}
+
+#[test]
+fn a_click_lands_on_what_it_looks_like_it_is_on() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+
+    let mut score = mixed_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let page = &layout.pages[0];
+    let found = targets(page, &metrics);
+
+    // A notehead sits on a staff line, and the stem it carries starts at its
+    // edge and is thinner than it is. Picking by how small a box is would
+    // answer the stem here; picking by what the mark is answers the note.
+    let head = middle(bounds(first_mark(&layout, MarkRole::Notehead), &metrics));
+    let hit = at(&found, head).expect("a click on a notehead lands on something");
+    assert_eq!(hit.role, MarkRole::Notehead);
+    assert_eq!(
+        hit.source,
+        Source::new(chord_at(&score, 0, 0, 0, 0).notes[0].id)
+    );
+
+    // Away from any of it, the staff itself is what is under the point.
+    let staff = &page.systems[0].staves[0];
+    let empty = Point::new(page.systems[0].right - 0.5, staff.top + 2.0);
+    let hit = at(&found, empty).expect("a click on a staff line lands on the staff");
+    assert_eq!(hit.role, MarkRole::StaffLine);
+    assert_eq!(hit.source, Source::new(staff_of(&score, 0, 0).id));
+
+    // Off the music entirely.
+    assert!(at(&found, Point::new(-10.0, -10.0)).is_none());
+    assert!(at(&[], head).is_none());
+}
+
+#[test]
+fn only_what_names_something_can_be_picked() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+
+    let mut score = grand_staff_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    for page in &layout.pages {
+        let named = Layout::page_marks(page)
+            .filter(|mark| mark.source.is_some())
+            .count();
+        let drawn = Layout::page_marks(page).count();
+        assert!(
+            named < drawn,
+            "this fixture is braced, so a systemic barline should be among its marks"
+        );
+        assert_eq!(
+            targets(page, &metrics).len(),
+            named,
+            "every mark that names something can be picked, and nothing else"
+        );
+    }
 }

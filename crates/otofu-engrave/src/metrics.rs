@@ -75,6 +75,17 @@ impl<'a> Metrics<'a> {
         self.font.anchor(glyph, anchor).map(|[x, y]| (x, -y))
     }
 
+    /// Horizontal extent of a glyph either side of its origin.
+    ///
+    /// The ink, not the advance width: a clef's shape is a good deal narrower
+    /// than the room the engraver leaves after it.
+    pub fn horizontal_extent(&self, glyph: &str) -> (f32, f32) {
+        match self.font.bbox(glyph) {
+            Some(bbox) => (bbox.sw[0], bbox.ne[0]),
+            None => (0.0, self.width(glyph)),
+        }
+    }
+
     /// Vertical extent of a glyph above and below its origin, `y` down.
     pub fn vertical_extent(&self, glyph: &str) -> (f32, f32) {
         match self.font.bbox(glyph) {

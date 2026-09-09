@@ -45,6 +45,7 @@
 //! stubs pointing at nothing.
 
 pub mod beam;
+pub mod hit;
 pub mod key;
 pub mod layout;
 pub mod metrics;
@@ -54,6 +55,7 @@ pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
 
+pub use hit::{Target, at, bounds, targets};
 pub use layout::{
     Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
     StaffLayout, SystemLayout,
