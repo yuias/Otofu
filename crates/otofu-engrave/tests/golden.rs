@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use otofu_drawlist::{PageSize, Point};
 use otofu_engrave::Overflow;
-use otofu_engrave::layout::{Mark, MarkRole, PathCommand, SystemLayout};
+use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, SystemLayout};
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, StaffStyle, SystemStyle, engrave};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
@@ -1294,16 +1294,16 @@ fn dump(layout: &Layout) -> String {
 }
 
 fn format_mark(mark: &Mark) -> String {
-    match mark {
-        Mark::Glyph(glyph) => format!(
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => format!(
             "glyph {:?} {} x={:.3} y={:.3} scale={:.3}",
             glyph.role, glyph.glyph, glyph.position.x, glyph.position.y, glyph.scale
         ),
-        Mark::Line(line) => format!(
+        MarkKind::Line(line) => format!(
             "line {:?} x1={:.3} y1={:.3} x2={:.3} y2={:.3} w={:.3}",
             line.role, line.from.x, line.from.y, line.to.x, line.to.y, line.thickness
         ),
-        Mark::Path(shape) => format!(
+        MarkKind::Path(shape) => format!(
             "path {:?} {} {}",
             shape.role,
             shape
@@ -1331,7 +1331,7 @@ fn format_mark(mark: &Mark) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
-        Mark::Text(text) => format!(
+        MarkKind::Text(text) => format!(
             "text {:?} {:?} x={:.3} y={:.3} size={:.3} align={:?}{}{}",
             text.role,
             text.content,
@@ -1467,8 +1467,8 @@ fn lyric_spanners_carry_over_a_system_break() {
     let words = |index: usize| -> Vec<&str> {
         systems[index]
             .marks()
-            .filter_map(|mark| match mark {
-                Mark::Text(text) if text.role == MarkRole::Lyric => Some(text.content.as_str()),
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Lyric => Some(text.content.as_str()),
                 _ => None,
             })
             .collect()
@@ -1476,8 +1476,10 @@ fn lyric_spanners_carry_over_a_system_break() {
     let lines = |index: usize| -> Vec<(f32, f32)> {
         systems[index]
             .marks()
-            .filter_map(|mark| match mark {
-                Mark::Line(line) if line.role == MarkRole::Lyric => Some((line.from.x, line.to.x)),
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Lyric => {
+                    Some((line.from.x, line.to.x))
+                }
                 _ => None,
             })
             .collect()
@@ -1577,8 +1579,8 @@ fn two_voices_share_one_stack_of_accidentals() {
         .iter()
         .flat_map(|page| page.systems.iter())
         .flat_map(|system| system.marks())
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.role == MarkRole::Accidental => {
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Accidental => {
                 Some((glyph.position.y, glyph.position.x))
             }
             _ => None,
@@ -1647,8 +1649,10 @@ fn a_dynamic_is_centred_on_the_note_it_marks() {
     let glyphs = |role: MarkRole| -> Vec<(f32, &'static str)> {
         marks
             .iter()
-            .filter_map(|mark| match mark {
-                Mark::Glyph(glyph) if glyph.role == role => Some((glyph.position.x, glyph.glyph)),
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == role => {
+                    Some((glyph.position.x, glyph.glyph))
+                }
                 _ => None,
             })
             .collect()
@@ -1683,8 +1687,8 @@ fn a_reopened_ending_clears_the_clef() {
     let ends = |system: &SystemLayout, vertical: bool| -> Vec<f32> {
         system
             .marks()
-            .filter_map(|mark| match mark {
-                Mark::Line(line)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line)
                     if line.role == MarkRole::Ending && (line.from.x == line.to.x) == vertical =>
                 {
                     Some(line.from.x)
@@ -1710,8 +1714,8 @@ fn a_reopened_ending_clears_the_clef() {
         .iter()
         .flat_map(|staff| staff.measures.iter())
         .flat_map(|measure| measure.marks.iter())
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph.position.x),
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph.position.x),
             _ => None,
         })
         .fold(f32::MAX, f32::min);
@@ -1734,8 +1738,8 @@ fn only_a_repeat_played_more_than_twice_is_counted() {
         .collect();
     let counts: Vec<f32> = marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Text(text) if text.content.starts_with('\u{00d7}') => Some(text.position.y),
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content.starts_with('\u{00d7}') => Some(text.position.y),
             _ => None,
         })
         .collect();
@@ -1747,8 +1751,10 @@ fn only_a_repeat_played_more_than_twice_is_counted() {
     // bracket rather than inside it.
     let bracket = marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Line(line) if line.role == MarkRole::Ending => Some(line.from.y.min(line.to.y)),
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Ending => {
+                Some(line.from.y.min(line.to.y))
+            }
             _ => None,
         })
         .fold(f32::MAX, f32::min);
@@ -1800,8 +1806,8 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
     let heads: Vec<(f32, f32)> = measure
         .marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
                 Some((glyph.position.x, glyph.scale))
             }
             _ => None,
@@ -1816,8 +1822,8 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
     let prefix = measure
         .marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
                 if matches!(
                     glyph.role,
                     MarkRole::Clef | MarkRole::KeySignature | MarkRole::TimeSignature
@@ -1831,8 +1837,8 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
     let ink = measure
         .marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.scale < 1.0 => Some(glyph.position.x),
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.scale < 1.0 => Some(glyph.position.x),
             _ => None,
         })
         .fold(f32::MAX, f32::min);
@@ -1873,8 +1879,10 @@ fn group_names_stand_outside_the_part_names_and_inside_the_margin() {
     // is what reaches back from it.
     let labels: Vec<(&str, f32, f32)> = system
         .marks()
-        .filter_map(|mark| match mark {
-            Mark::Text(text) if matches!(text.role, MarkRole::PartName | MarkRole::GroupName) => {
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text)
+                if matches!(text.role, MarkRole::PartName | MarkRole::GroupName) =>
+            {
                 let width = NominalText.width(&text.content, false, false) * text.size;
                 Some((
                     text.content.as_str(),
@@ -1947,8 +1955,8 @@ fn a_shaped_head_is_drawn_and_measured_as_itself() {
     let heads: Vec<&str> = layout.pages[0].systems[0].staves[0].measures[0]
         .marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.glyph),
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.glyph),
             _ => None,
         })
         .collect();
@@ -1975,8 +1983,10 @@ fn a_drum_sits_where_a_treble_reading_puts_it() {
         layout.pages[0].systems[0].staves[0].measures[0]
             .marks
             .iter()
-            .filter_map(|mark| match mark {
-                Mark::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.position.y),
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                    Some(glyph.position.y)
+                }
                 _ => None,
             })
             .collect()
@@ -2132,7 +2142,9 @@ fn tie_extents(layout: &Layout) -> Vec<(Point, Point)> {
     for page in &layout.pages {
         for system in &page.systems {
             for mark in system.marks() {
-                let Mark::Path(path) = mark else { continue };
+                let MarkKind::Path(path) = &mark.kind else {
+                    continue;
+                };
                 if path.role != MarkRole::Tie {
                     continue;
                 }
@@ -2240,8 +2252,8 @@ fn lowest_line(layout: &Layout) -> Vec<f32> {
             page.systems
                 .iter()
                 .flat_map(|system| system.marks())
-                .filter_map(|mark| match mark {
-                    Mark::Line(line) => Some(line.from.y.max(line.to.y)),
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) => Some(line.from.y.max(line.to.y)),
                     _ => None,
                 })
                 .fold(f32::MIN, f32::max)

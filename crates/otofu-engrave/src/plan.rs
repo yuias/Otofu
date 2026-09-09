@@ -24,8 +24,8 @@ use crate::key;
 use otofu_font::TextMetrics;
 
 use crate::layout::{
-    GlyphMark, Layout, LineMark, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout,
-    SystemLayout, TextMark,
+    GlyphMark, Layout, LineMark, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout,
+    PathMark, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
 use crate::spacing::Spacing;
@@ -838,29 +838,29 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
         max = max.max(high);
     };
     for mark in system.marks() {
-        match mark {
-            Mark::Glyph(glyph) => {
+        match &mark.kind {
+            MarkKind::Glyph(glyph) => {
                 let (above, below) = metrics.vertical_extent(glyph.glyph);
                 cover(
                     glyph.position.y + above * glyph.scale,
                     glyph.position.y + below * glyph.scale,
                 );
             }
-            Mark::Line(line) => {
+            MarkKind::Line(line) => {
                 let half = line.thickness * 0.5;
                 cover(
                     line.from.y.min(line.to.y) - half,
                     line.from.y.max(line.to.y) + half,
                 );
             }
-            Mark::Path(shape) => {
+            MarkKind::Path(shape) => {
                 for command in &shape.path.commands {
                     for point in path_points(command) {
                         cover(point, point);
                     }
                 }
             }
-            Mark::Text(text) => cover(text.position.y - text.size, text.position.y),
+            MarkKind::Text(text) => cover(text.position.y - text.size, text.position.y),
         }
     }
     (min, max)
@@ -2171,14 +2171,15 @@ fn emit_system(
             measures: Vec::new(),
         };
 
+        let mut marks = Marks::new(&mut staff.marks);
         for line in 0..STAFF_LINES {
             let y = staff_top + line as f32;
-            staff.marks.push(Mark::Line(LineMark {
+            marks.push(LineMark {
                 role: MarkRole::StaffLine,
                 from: Point::new(left, y),
                 to: Point::new(right, y),
                 thickness: metrics.staff_line,
-            }));
+            });
         }
 
         let context = StaffContext {
@@ -2215,7 +2216,7 @@ fn emit_system(
             let lowest = staff_ink(&staff, metrics, staff_top).1;
             let lyrics = std::mem::take(&mut spans.lyrics);
             emit_lyrics(
-                &mut staff.marks,
+                &mut Marks::new(&mut staff.marks),
                 metrics,
                 options,
                 &lyrics,
@@ -2303,27 +2304,30 @@ fn emit_repeat_counts(
     let ceiling = system
         .marks
         .iter()
-        .filter_map(|mark| match mark {
-            Mark::Line(line) if line.role == MarkRole::Ending => Some(line.from.y.min(line.to.y)),
-            Mark::Text(text) if text.role == MarkRole::Ending => {
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Ending => {
+                Some(line.from.y.min(line.to.y))
+            }
+            MarkKind::Text(text) if text.role == MarkRole::Ending => {
                 Some(text.position.y - ENDING_SIZE)
             }
-            Mark::Text(text) if text.role == MarkRole::MeasureNumber => {
+            MarkKind::Text(text) if text.role == MarkRole::MeasureNumber => {
                 Some(text.position.y - text.size)
             }
             _ => None,
         })
         .fold(staff_ink(staff, metrics, staff.top).0, f32::min);
 
+    let mut marks = Marks::new(&mut system.marks);
     for (index, times) in counted {
-        system.marks.push(Mark::Text(TextMark {
+        marks.push(TextMark {
             role: MarkRole::Ending,
             content: format!("\u{00d7}{times}"),
             position: Point::new(edges[index + 1], ceiling - REPEAT_COUNT_GAP),
             size: REPEAT_COUNT_SIZE,
             align: TextAlign::End,
             style: FontStyle::REGULAR,
-        }));
+        });
     }
 }
 
@@ -2478,8 +2482,9 @@ fn emit_labels(
     is_first: bool,
 ) {
     let size = options.part_names.size;
+    let mut marks = Marks::new(&mut system.marks);
     for label in plan_labels(score, staves, offsets, metrics, options, is_first).0 {
-        system.marks.push(Mark::Text(TextMark {
+        marks.push(TextMark {
             role: label.role,
             content: label.text,
             // Set on the baseline that puts the middle of its capitals on the
@@ -2488,7 +2493,7 @@ fn emit_labels(
             size,
             align: TextAlign::End,
             style: FontStyle::REGULAR,
-        }));
+        });
     }
 }
 
@@ -2566,7 +2571,7 @@ fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
 /// from it.
 #[allow(clippy::too_many_arguments)]
 fn emit_lyrics(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
@@ -2602,24 +2607,24 @@ fn emit_lyrics(
                 None => right,
             };
             if to > music_left {
-                marks.push(Mark::Line(LineMark {
+                marks.push(LineMark {
                     role: MarkRole::Lyric,
                     from: Point::new(music_left, baseline),
                     to: Point::new(to, baseline),
                     thickness: metrics.repeat_ending_line,
-                }));
+                });
             }
         }
         for (index, anchor) in sung.iter().enumerate() {
             let width = metrics.text.width(&anchor.text, false, false) * style.size;
-            marks.push(Mark::Text(TextMark {
+            marks.push(TextMark {
                 role: MarkRole::Lyric,
                 content: anchor.text.clone(),
                 position: Point::new(anchor.x - width * 0.5, baseline),
                 size: style.size,
                 align: TextAlign::Start,
                 style: FontStyle::REGULAR,
-            }));
+            });
 
             // A hyphen joins this syllable to the next of the same word; a
             // line runs from a held one to wherever the next word begins, or
@@ -2637,14 +2642,14 @@ fn emit_lyrics(
                     None => (anchor.x + width * 0.5, right),
                 };
                 if to - from > metrics.text.width("-", false, false) * style.size {
-                    marks.push(Mark::Text(TextMark {
+                    marks.push(TextMark {
                         role: MarkRole::Lyric,
                         content: "-".into(),
                         position: Point::new(0.5 * (from + to), baseline),
                         size: style.size,
                         align: TextAlign::Center,
                         style: FontStyle::REGULAR,
-                    }));
+                    });
                 }
             } else if anchor.extend {
                 let from = anchor.x + width * 0.5 + style.separation;
@@ -2653,12 +2658,12 @@ fn emit_lyrics(
                     None => right,
                 };
                 if to > from {
-                    marks.push(Mark::Line(LineMark {
+                    marks.push(LineMark {
                         role: MarkRole::Lyric,
                         from: Point::new(from, baseline),
                         to: Point::new(to, baseline),
                         thickness: metrics.repeat_ending_line,
-                    }));
+                    });
                 }
             }
         }
@@ -2720,7 +2725,7 @@ fn emit_endings(
             && let Some((from, numbers)) = open.take()
         {
             push_ending(
-                &mut system.marks,
+                &mut Marks::new(&mut system.marks),
                 metrics,
                 from,
                 edges[index + 1],
@@ -2734,7 +2739,7 @@ fn emit_endings(
     if let Some((from, numbers)) = open {
         let right = system.right;
         push_ending(
-            &mut system.marks,
+            &mut Marks::new(&mut system.marks),
             metrics,
             from,
             right,
@@ -2760,7 +2765,7 @@ fn reopens_ending(score: &Score, key: StaffKey, index: usize) -> bool {
 }
 
 fn push_ending(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     from: f32,
     to: f32,
@@ -2768,13 +2773,13 @@ fn push_ending(
     numbers: Option<Vec<u8>>,
     stop: EndingStop,
 ) {
-    let push = |marks: &mut Vec<Mark>, a: Point, b: Point| {
-        marks.push(Mark::Line(LineMark {
+    let push = |marks: &mut Marks<'_>, a: Point, b: Point| {
+        marks.push(LineMark {
             role: MarkRole::Ending,
             from: a,
             to: b,
             thickness: metrics.repeat_ending_line,
-        }));
+        });
     };
     push(marks, Point::new(from, baseline), Point::new(to, baseline));
     // The bracket turns down where the ending begins, and where it closes only
@@ -2790,7 +2795,7 @@ fn push_ending(
             .map(u8::to_string)
             .collect::<Vec<String>>()
             .join(", ");
-        marks.push(Mark::Text(TextMark {
+        marks.push(TextMark {
             role: MarkRole::Ending,
             content: format!("{content}."),
             position: Point::new(
@@ -2800,7 +2805,7 @@ fn push_ending(
             size: ENDING_SIZE,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
-        }));
+        });
     }
     if stop == EndingStop::Hooked {
         push(
@@ -2825,12 +2830,12 @@ fn emit_system_furniture(
         return;
     }
     let bottom = top + offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
-    system.marks.push(Mark::Line(LineMark {
+    Marks::new(&mut system.marks).push(LineMark {
         role: MarkRole::Barline,
         from: Point::new(system.left + metrics.thin_barline * 0.5, top),
         to: Point::new(system.left + metrics.thin_barline * 0.5, bottom),
         thickness: metrics.thin_barline,
-    }));
+    });
 
     for piece in plan_furniture(score, staves, offsets, metrics).0 {
         let (piece_top, piece_bottom) = (top + piece.top, top + piece.bottom);
@@ -2978,20 +2983,21 @@ fn brace_width(metrics: &Metrics, height: f32) -> f32 {
 /// exactly how it differs from a brace.
 fn emit_bracket(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32, bottom: f32) {
     let x = system.left - depth - metrics.bracket * 0.5;
-    system.marks.push(Mark::Line(LineMark {
+    let mut marks = Marks::new(&mut system.marks);
+    marks.push(LineMark {
         role: MarkRole::Bracket,
         from: Point::new(x, top),
         to: Point::new(x, bottom),
         thickness: metrics.bracket,
-    }));
+    });
     let left = x - metrics.bracket * 0.5;
     for (glyph, y) in [("bracketTop", top), ("bracketBottom", bottom)] {
-        system.marks.push(Mark::Glyph(GlyphMark {
+        marks.push(GlyphMark {
             role: MarkRole::Bracket,
             glyph,
             position: Point::new(left, y),
             scale: 1.0,
-        }));
+        });
     }
 }
 
@@ -3004,12 +3010,12 @@ fn emit_group_line(
     bottom: f32,
 ) {
     let x = system.left - depth - metrics.sub_bracket * 0.5;
-    system.marks.push(Mark::Line(LineMark {
+    Marks::new(&mut system.marks).push(LineMark {
         role: MarkRole::Bracket,
         from: Point::new(x, top),
         to: Point::new(x, bottom),
         thickness: metrics.sub_bracket,
-    }));
+    });
 }
 
 /// One staff high, which is the height a brace is drawn at before scaling.
@@ -3032,6 +3038,7 @@ fn emit_measure_numbers(
     if style.show == MeasureNumbers::None {
         return;
     }
+    let mut marks = Marks::new(&mut system.marks);
     for (index, plan) in plans.iter().enumerate() {
         let wanted = index == 0
             || match style.show {
@@ -3045,14 +3052,14 @@ fn emit_measure_numbers(
         // reprints, and high enough to clear it — which is what keeps a number
         // of any width off the music, since it never grows downwards.
         let x = edges[index] + if index == 0 { style.indent } else { 0.0 };
-        system.marks.push(Mark::Text(TextMark {
+        marks.push(TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
             position: Point::new(x, top - style.gap),
             size: style.size,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
-        }));
+        });
     }
 }
 
@@ -3068,13 +3075,13 @@ fn emit_brace(system: &mut SystemLayout, metrics: &Metrics, depth: f32, top: f32
     let scale = (bottom - top) / BRACE_DESIGN_HEIGHT;
     let width = bbox.ne[0] * scale;
     let x = system.left - depth - BRACE_GAP - width;
-    system.marks.push(Mark::Glyph(GlyphMark {
+    Marks::new(&mut system.marks).push(GlyphMark {
         role: MarkRole::Brace,
         glyph: "brace",
         // The glyph grows upwards from its origin, so it hangs from the bottom.
         position: Point::new(x, bottom),
         scale,
-    }));
+    });
 }
 
 /// Which curves begin and end at each thing a score names.
@@ -3188,12 +3195,12 @@ fn emit_measure(
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Clef,
             glyph,
             position: Point::new(x, staff_top + staffpos::offset(line_position)),
             scale: 1.0,
-        }));
+        });
         x += metrics.width(glyph) + PREFIX_GAP;
     }
     if attributes.key_changed {
@@ -3203,12 +3210,12 @@ fn emit_measure(
         let cancelled =
             key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key);
         for position in &cancelled {
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::KeySignature,
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(*position)),
                 scale: 1.0,
-            }));
+            });
             x += metrics.width(glyph) + 0.1;
         }
         if !cancelled.is_empty() {
@@ -3218,12 +3225,12 @@ fn emit_measure(
     if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
         for (position, accidental) in key::signature(&attributes.clef, &attributes.key) {
             let glyph = accidental.glyph_name();
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::KeySignature,
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(position)),
                 scale: 1.0,
-            }));
+            });
             x += metrics.width(glyph) + 0.1;
         }
         if !attributes.key.is_open() {
@@ -3407,19 +3414,19 @@ fn emit_multi_measure_rest(
 ) {
     let middle = staff_top + staffpos::offset(MIDDLE_POSITION);
     let (from, to) = (left, right.max(left + style.h_bar_width));
-    layout.marks.push(Mark::Line(LineMark {
+    Marks::new(&mut layout.marks).push(LineMark {
         role: MarkRole::Rest,
         from: Point::new(from, middle),
         to: Point::new(to, middle),
         thickness: metrics.h_bar,
-    }));
+    });
     for x in [from, to] {
-        layout.marks.push(Mark::Line(LineMark {
+        Marks::new(&mut layout.marks).push(LineMark {
             role: MarkRole::Rest,
             from: Point::new(x, middle - H_BAR_SERIF),
             to: Point::new(x, middle + H_BAR_SERIF),
             thickness: metrics.thick_barline,
-        }));
+        });
     }
 
     // Digits are drawn from their own centre, so the count is laid out from the
@@ -3432,12 +3439,12 @@ fn emit_multi_measure_rest(
     let width: f32 = digits.iter().map(|glyph| metrics.width(glyph)).sum();
     let mut x = 0.5 * (from + to) - width * 0.5;
     for glyph in digits {
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Rest,
             glyph,
             position: Point::new(x, staff_top - style.count_size * 0.5 - REST_COUNT_GAP),
             scale: 1.0,
-        }));
+        });
         x += metrics.width(glyph);
     }
 }
@@ -3457,12 +3464,12 @@ fn emit_time_signature(
             } else {
                 "timeSigCommon"
             };
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::TimeSignature,
                 glyph,
                 position: Point::new(x, middle),
                 scale: 1.0,
-            }));
+            });
         }
         TimeSymbol::Numeric => {
             let total = time_width(metrics, time);
@@ -3472,22 +3479,22 @@ fn emit_time_signature(
             let mut digit_x = x + 0.5 * (total - numerator);
             for (index, group) in time.groups().iter().enumerate() {
                 if index > 0 {
-                    layout.marks.push(Mark::Glyph(GlyphMark {
+                    Marks::new(&mut layout.marks).push(GlyphMark {
                         role: MarkRole::TimeSignature,
                         glyph: TIME_PLUS,
                         position: Point::new(digit_x, staff_top + 1.0),
                         scale: 1.0,
-                    }));
+                    });
                     digit_x += metrics.width(TIME_PLUS);
                 }
                 for digit in digits(*group) {
                     let glyph = time_digit_glyph(digit);
-                    layout.marks.push(Mark::Glyph(GlyphMark {
+                    Marks::new(&mut layout.marks).push(GlyphMark {
                         role: MarkRole::TimeSignature,
                         glyph,
                         position: Point::new(digit_x, staff_top + 1.0),
                         scale: 1.0,
-                    }));
+                    });
                     digit_x += metrics.width(glyph);
                 }
             }
@@ -3497,12 +3504,12 @@ fn emit_time_signature(
             let mut digit_x = x + 0.5 * (total - width);
             for digit in digits(beat_type) {
                 let glyph = time_digit_glyph(digit);
-                layout.marks.push(Mark::Glyph(GlyphMark {
+                Marks::new(&mut layout.marks).push(GlyphMark {
                     role: MarkRole::TimeSignature,
                     glyph,
                     position: Point::new(digit_x, staff_top + 3.0),
                     scale: 1.0,
-                }));
+                });
                 digit_x += metrics.width(glyph);
             }
         }
@@ -3628,12 +3635,12 @@ fn emit_chord(
     for (index, position) in positions.iter().copied().enumerate() {
         let y = staff_top + staffpos::offset(position);
         let head_x = note_x(index);
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Notehead,
             glyph,
             position: Point::new(head_x, y),
             scale: 1.0,
-        }));
+        });
         let note = &chord.notes[index];
         for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
             curves.spans.ties.push(TieAnchor {
@@ -3661,7 +3668,7 @@ fn emit_chord(
                 position
             };
             let advance = metrics.width("augmentationDot") + DOT_GAP;
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::AugmentationDot,
                 glyph: "augmentationDot",
                 position: Point::new(
@@ -3671,7 +3678,7 @@ fn emit_chord(
                     staff_top + staffpos::offset(dot_position),
                 ),
                 scale: 1.0,
-            }));
+            });
         }
     }
 
@@ -3729,12 +3736,12 @@ fn emit_chord(
     let ledger_right = dot_column;
     for ledger in ledgers {
         let y = staff_top + staffpos::offset(ledger);
-        layout.marks.push(Mark::Line(LineMark {
+        Marks::new(&mut layout.marks).push(LineMark {
             role: MarkRole::LedgerLine,
             from: Point::new(ledger_left - metrics.leger_extension, y),
             to: Point::new(ledger_right + metrics.leger_extension, y),
             thickness: metrics.leger_line,
-        }));
+        });
     }
 
     for &(index, column) in placement.accidentals {
@@ -3744,7 +3751,7 @@ fn emit_chord(
         let glyph = accidental.glyph_name();
         let step = placement.accidental_step;
         let position = positions[index];
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Accidental,
             glyph,
             position: Point::new(
@@ -3761,7 +3768,7 @@ fn emit_chord(
                 staff_top + staffpos::offset(position),
             ),
             scale: 1.0,
-        }));
+        });
     }
 
     emit_graces(layout, metrics, chord, clef, x, staff_top);
@@ -3830,7 +3837,7 @@ fn emit_graces(
             let y = staff_top + staffpos::offset(position);
             if let Some(accidental) = note.accidental {
                 let accidental_glyph = accidental.glyph_name();
-                layout.marks.push(Mark::Glyph(GlyphMark {
+                Marks::new(&mut layout.marks).push(GlyphMark {
                     role: MarkRole::Accidental,
                     glyph: accidental_glyph,
                     position: Point::new(
@@ -3838,14 +3845,14 @@ fn emit_graces(
                         y,
                     ),
                     scale: GRACE_SCALE,
-                }));
+                });
             }
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::Notehead,
                 glyph: head,
                 position: Point::new(head_x, y),
                 scale: GRACE_SCALE,
-            }));
+            });
         }
 
         let top = if beamed {
@@ -3860,32 +3867,32 @@ fn emit_graces(
             .map(|note| staffpos::note_position(clef, note))
             .min()
             .unwrap_or(0);
-        layout.marks.push(Mark::Line(LineMark {
+        Marks::new(&mut layout.marks).push(LineMark {
             role: MarkRole::Stem,
             from: Point::new(stem_x, staff_top + staffpos::offset(lowest)),
             to: Point::new(stem_x, top),
             thickness: metrics.stem * GRACE_SCALE,
-        }));
+        });
         tips.push(Point::new(stem_x, top));
 
         // A single grace carries a flag; a run of them is beamed instead, so
         // the stroke of an acciaccatura is what tells the two kinds apart.
         if !beamed && let Some(flag) = flag_glyph(grace.value, true) {
-            layout.marks.push(Mark::Glyph(GlyphMark {
+            Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::Flag,
                 glyph: flag,
                 position: Point::new(stem_x - metrics.stem * GRACE_SCALE * 0.5, top),
                 scale: GRACE_SCALE,
-            }));
+            });
         }
         if grace.slash {
             let middle = Point::new(stem_x, top + stem_length * 0.5);
-            layout.marks.push(Mark::Line(LineMark {
+            Marks::new(&mut layout.marks).push(LineMark {
                 role: MarkRole::Flag,
                 from: Point::new(middle.x - GRACE_SLASH_REACH, middle.y + GRACE_SLASH_REACH),
                 to: Point::new(middle.x + GRACE_SLASH_REACH, middle.y - GRACE_SLASH_REACH),
                 thickness: metrics.stem,
-            }));
+            });
         }
     }
 
@@ -3905,7 +3912,7 @@ fn emit_graces(
         let gap = metrics.beam_gap * GRACE_SCALE;
         for level in 0..levels {
             let y = start.y + f32::from(level) * (thickness + gap);
-            layout.marks.push(Mark::Line(LineMark {
+            Marks::new(&mut layout.marks).push(LineMark {
                 role: MarkRole::Beam,
                 from: Point::new(
                     start.x - metrics.stem * GRACE_SCALE * 0.5,
@@ -3916,7 +3923,7 @@ fn emit_graces(
                     y + thickness * 0.5,
                 ),
                 thickness,
-            }));
+            });
         }
     }
 
@@ -3927,7 +3934,7 @@ fn emit_graces(
     );
     let to = Point::new(x, from.y);
     push_curve(
-        &mut layout.marks,
+        &mut Marks::new(&mut layout.marks),
         metrics,
         MarkRole::Slur,
         from,
@@ -4005,7 +4012,7 @@ fn emit_articulations(
     }
     for articulation in &chord.articulations {
         let glyph = articulation.glyph_name(above);
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Articulation,
             glyph,
             position: Point::new(
@@ -4014,7 +4021,7 @@ fn emit_articulations(
                 staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP,
             ),
             scale: 1.0,
-        }));
+        });
         position += 2 * step;
     }
 }
@@ -4141,7 +4148,13 @@ fn emit_ties(
                 anchor.below,
             ),
         };
-        push_tie(&mut curves[anchor.staff], metrics, from, to, below);
+        push_tie(
+            &mut Marks::new(&mut curves[anchor.staff]),
+            metrics,
+            from,
+            to,
+            below,
+        );
     }
 
     // Whatever stopped without a start began on the previous system.
@@ -4151,7 +4164,13 @@ fn emit_ties(
         }
         let from = Point::new((anchor.left - TIE_STUB).max(left), anchor.y);
         let to = Point::new(anchor.left - TIE_GAP, anchor.y);
-        push_tie(&mut curves[anchor.staff], metrics, from, to, anchor.below);
+        push_tie(
+            &mut Marks::new(&mut curves[anchor.staff]),
+            metrics,
+            from,
+            to,
+            anchor.below,
+        );
     }
 }
 
@@ -4204,14 +4223,14 @@ fn place_directions(
             index.checked_sub(1).map(|before| ink[before].1),
         );
 
-        let marks = &mut system.staves[index].marks;
+        let mut marks = Marks::new(&mut system.staves[index].marks);
         for anchor in staff_anchors {
             let baseline = if anchor.below { under } else { over };
             match &anchor.kind {
                 DirectionKind::Dynamic(text) => {
-                    push_dynamic(marks, metrics, text, anchor.middle, baseline)
+                    push_dynamic(&mut marks, metrics, text, anchor.middle, baseline)
                 }
-                DirectionKind::Words { text, italic, bold } => marks.push(Mark::Text(TextMark {
+                DirectionKind::Words { text, italic, bold } => marks.push(TextMark {
                     role: MarkRole::Direction,
                     content: text.clone(),
                     position: Point::new(anchor.x, baseline),
@@ -4221,7 +4240,7 @@ fn place_directions(
                         italic: *italic,
                         bold: *bold,
                     },
-                })),
+                }),
                 // Both are drawn once, from the pairings below.
                 DirectionKind::HairpinStart { .. }
                 | DirectionKind::HairpinStop { .. }
@@ -4230,12 +4249,12 @@ fn place_directions(
                 | DirectionKind::PedalChange => {}
             }
         }
-        emit_hairpins(marks, metrics, staff_anchors, under, over, left, right);
+        emit_hairpins(&mut marks, metrics, staff_anchors, under, over, left, right);
         for below in [true, false] {
             let row = if below { under } else { over };
             let offset = pedal_offset(metrics, staff_anchors, below);
             let baseline = if below { row + offset } else { row - offset };
-            emit_pedals(marks, metrics, staff_anchors, below, baseline, right);
+            emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
         }
     }
 }
@@ -4270,7 +4289,7 @@ fn is_pedal(kind: &DirectionKind) -> bool {
 /// of the two is the source's choice, not the engraver's: they say the same
 /// thing, but a reader follows them differently.
 fn emit_pedals(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
     below: bool,
@@ -4280,7 +4299,7 @@ fn emit_pedals(
     let mut open: Option<(f32, bool)> = None;
     let mut notches: Vec<f32> = Vec::new();
     let close =
-        |marks: &mut Vec<Mark>, open: &mut Option<(f32, bool)>, to: f32, notches: &mut Vec<f32>| {
+        |marks: &mut Marks<'_>, open: &mut Option<(f32, bool)>, to: f32, notches: &mut Vec<f32>| {
             if let Some((from, line)) = open.take() {
                 push_pedal(marks, metrics, from, to, baseline, line, notches);
                 notches.clear();
@@ -4302,7 +4321,7 @@ fn emit_pedals(
 }
 
 fn push_pedal(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     from: f32,
     to: f32,
@@ -4314,12 +4333,12 @@ fn push_pedal(
         // The word sits under where the pedal goes down and the star under
         // where it comes up; nothing joins them.
         for (glyph, x) in [("keyboardPedalPed", from), ("keyboardPedalUp", to)] {
-            marks.push(Mark::Glyph(GlyphMark {
+            marks.push(GlyphMark {
                 role: MarkRole::Pedal,
                 glyph,
                 position: Point::new(x, baseline),
                 scale: 1.0,
-            }));
+            });
         }
         return;
     }
@@ -4328,12 +4347,12 @@ fn push_pedal(
     }
 
     let mut push = |a: Point, b: Point| {
-        marks.push(Mark::Line(LineMark {
+        marks.push(LineMark {
             role: MarkRole::Pedal,
             from: a,
             to: b,
             thickness: metrics.hairpin,
-        }));
+        });
     };
     // Hooks rise towards the staff at both ends, which is what makes the line
     // read as a bracket holding the passage rather than as an underline.
@@ -4387,7 +4406,7 @@ fn push_pedal(
 /// as a tie does.
 #[allow(clippy::too_many_arguments)]
 fn emit_hairpins(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
     under: f32,
@@ -4448,7 +4467,7 @@ fn emit_hairpins(
 
 /// Draws one wedge as its two lines.
 fn push_hairpin(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     shape: Hairpin,
     from: f32,
@@ -4466,12 +4485,12 @@ fn push_hairpin(
         Hairpin::Diminuendo => (end, start),
     };
     for side in [-1.0, 1.0] {
-        marks.push(Mark::Line(LineMark {
+        marks.push(LineMark {
             role: MarkRole::Hairpin,
             from: Point::new(point, centre),
             to: Point::new(open, centre + side * half),
             thickness: metrics.hairpin,
-        }));
+        });
     }
 }
 
@@ -4605,7 +4624,7 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
 ///
 /// Set rather than drawn as one glyph because a mark like `sfz` has no glyph of
 /// its own, and a source may write anything at all.
-fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, middle: f32, baseline: f32) {
+fn push_dynamic(marks: &mut Marks<'_>, metrics: &Metrics, text: &str, middle: f32, baseline: f32) {
     let width: f32 = text
         .chars()
         .filter_map(dynamic_glyph)
@@ -4613,12 +4632,12 @@ fn push_dynamic(marks: &mut Vec<Mark>, metrics: &Metrics, text: &str, middle: f3
         .sum();
     let mut cursor = middle - width * 0.5;
     for glyph in text.chars().filter_map(dynamic_glyph) {
-        marks.push(Mark::Glyph(GlyphMark {
+        marks.push(GlyphMark {
             role: MarkRole::Direction,
             glyph,
             position: Point::new(cursor, baseline),
             scale: 1.0,
-        }));
+        });
         cursor += metrics.width(glyph);
     }
 }
@@ -4661,22 +4680,22 @@ fn dynamic_glyph(letter: char) -> Option<&'static str> {
 
 /// How far above and below its own position one mark reaches.
 fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
-    match mark {
-        Mark::Glyph(glyph) => {
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => {
             let (above, below) = metrics.vertical_extent(glyph.glyph);
             (
                 glyph.position.y + above * glyph.scale,
                 glyph.position.y + below * glyph.scale,
             )
         }
-        Mark::Line(line) => {
+        MarkKind::Line(line) => {
             let half = line.thickness * 0.5;
             (
                 line.from.y.min(line.to.y) - half,
                 line.from.y.max(line.to.y) + half,
             )
         }
-        Mark::Path(shape) => shape
+        MarkKind::Path(shape) => shape
             .path
             .commands
             .iter()
@@ -4686,7 +4705,7 @@ fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
             }),
         // Letters hang below their baseline, and a lyric's descenders are
         // what would otherwise touch the staff beneath it.
-        Mark::Text(text) => (
+        MarkKind::Text(text) => (
             text.position.y - text.size,
             text.position.y + text.size * metrics.text.descent(),
         ),
@@ -4740,7 +4759,7 @@ fn emit_slurs(
         // know about it.
         let measures = &staves[anchor.staff].measures;
         push_slur(
-            &mut curves[anchor.staff],
+            &mut Marks::new(&mut curves[anchor.staff]),
             metrics,
             measures,
             from,
@@ -4759,7 +4778,7 @@ fn emit_slurs(
         let from = Point::new((to.x - SLUR_STUB).max(left), to.y);
         let measures = &staves[anchor.staff].measures;
         push_slur(
-            &mut curves[anchor.staff],
+            &mut Marks::new(&mut curves[anchor.staff]),
             metrics,
             measures,
             from,
@@ -4819,7 +4838,7 @@ fn emit_curves(
 
 /// Draws one slur, arched far enough to clear whatever it spans.
 fn push_slur(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     measures: &[MeasureLayout],
     from: Point,
@@ -4876,8 +4895,8 @@ fn slur_clearance(
 /// The point of one mark that reaches furthest towards a slur on `below`'s
 /// side, or `None` for marks a slur is allowed to touch.
 fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
-    match mark {
-        Mark::Glyph(glyph) => {
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => {
             if !matches!(
                 glyph.role,
                 MarkRole::Notehead
@@ -4897,7 +4916,7 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
         }
         // A beamed stem stops at the outer edge of its beams, so the stems
         // stand for the beams too.
-        Mark::Line(line) if matches!(line.role, MarkRole::Stem | MarkRole::LedgerLine) => {
+        MarkKind::Line(line) if matches!(line.role, MarkRole::Stem | MarkRole::LedgerLine) => {
             let y = if below {
                 line.from.y.max(line.to.y)
             } else {
@@ -4964,7 +4983,7 @@ const SLUR_SHAPE: CurveShape = CurveShape {
     most: 2.2,
 };
 
-fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, below: bool) {
+fn push_tie(marks: &mut Marks<'_>, metrics: &Metrics, from: Point, to: Point, below: bool) {
     push_curve(marks, metrics, MarkRole::Tie, from, to, below, TIE_SHAPE);
 }
 
@@ -4974,7 +4993,7 @@ fn push_tie(marks: &mut Vec<Mark>, metrics: &Metrics, from: Point, to: Point, be
 /// is two curves enclosing an area rather than a stroked line of constant
 /// width.
 fn push_curve(
-    marks: &mut Vec<Mark>,
+    marks: &mut Marks<'_>,
     metrics: &Metrics,
     role: MarkRole,
     from: Point,
@@ -4999,11 +5018,11 @@ fn push_curve(
     path.cubic_to(c1, from.y + outer, c2, to.y + outer, to.x, to.y);
     path.cubic_to(c2, to.y + inner, c1, from.y + inner, from.x, from.y);
     path.close();
-    marks.push(Mark::Path(PathMark {
+    marks.push(PathMark {
         role,
         path,
         stroke: None,
-    }));
+    });
 }
 
 /// Where a beam has fixed the far end of one chord's stem.
@@ -5193,11 +5212,11 @@ fn emit_beams(
         path.line_to(x_end, near_end + far);
         path.line_to(x_start, near_start + far);
         path.close();
-        layout.marks.push(Mark::Path(PathMark {
+        Marks::new(&mut layout.marks).push(PathMark {
             role: MarkRole::Beam,
             path,
             stroke: None,
-        }));
+        });
     }
 }
 
@@ -5237,14 +5256,14 @@ fn emit_tuplet(
     let mut digit_x = centre - number_width * 0.5;
     for digit in &digits {
         let glyph = tuplet_digit_glyph(*digit);
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::Tuplet,
             glyph,
             // The digits are drawn upwards from their origin, so centring them
             // on the bracket means dropping the origin by half their height.
             position: Point::new(digit_x, y + TUPLET_DIGIT_HEIGHT * 0.5),
             scale: 1.0,
-        }));
+        });
         digit_x += metrics.width(glyph);
     }
 
@@ -5257,12 +5276,12 @@ fn emit_tuplet(
 
     let hook = -outward * TUPLET_HOOK;
     let mut line = |from: Point, to: Point| {
-        layout.marks.push(Mark::Line(LineMark {
+        Marks::new(&mut layout.marks).push(LineMark {
             role: MarkRole::Tuplet,
             from,
             to,
             thickness: metrics.tuplet_bracket,
-        }));
+        });
     };
     line(Point::new(left, y + hook), Point::new(left, y));
     line(
@@ -5418,12 +5437,12 @@ fn emit_stem(
     };
     let (stem_x, tip_y) = (tip.x, tip.y);
 
-    layout.marks.push(Mark::Line(LineMark {
+    Marks::new(&mut layout.marks).push(LineMark {
         role: MarkRole::Stem,
         from: Point::new(stem_x, root_y),
         to: Point::new(stem_x, tip_y),
         thickness: metrics.stem,
-    }));
+    });
 
     // A beam replaces the flag it would otherwise have carried.
     if beam_tip.is_some() {
@@ -5435,12 +5454,12 @@ fn emit_stem(
     let stem_left = stem_x - metrics.stem * 0.5;
     let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
     let (ax, ay) = metrics.anchor(flag, flag_anchor).unwrap_or((0.0, 0.0));
-    layout.marks.push(Mark::Glyph(GlyphMark {
+    Marks::new(&mut layout.marks).push(GlyphMark {
         role: MarkRole::Flag,
         glyph: flag,
         position: Point::new(stem_left - ax, tip_y - ay),
         scale: 1.0,
-    }));
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5474,15 +5493,15 @@ fn emit_rest(
     } else {
         x
     };
-    layout.marks.push(Mark::Glyph(GlyphMark {
+    Marks::new(&mut layout.marks).push(GlyphMark {
         role: MarkRole::Rest,
         glyph,
         position: Point::new(position_x, y),
         scale: 1.0,
-    }));
+    });
     for dot in 0..rest.duration.dots() {
         let advance = metrics.width("augmentationDot") + DOT_GAP;
-        layout.marks.push(Mark::Glyph(GlyphMark {
+        Marks::new(&mut layout.marks).push(GlyphMark {
             role: MarkRole::AugmentationDot,
             glyph: "augmentationDot",
             position: Point::new(
@@ -5490,7 +5509,7 @@ fn emit_rest(
                 staff_top + staffpos::offset(MIDDLE_POSITION + 1),
             ),
             scale: 1.0,
-        }));
+        });
     }
 }
 
@@ -5583,20 +5602,20 @@ fn emit_barline(
         }
         let width = barline_piece_width(metrics, *piece);
         match piece {
-            BarlinePiece::Dots => layout.marks.push(Mark::Glyph(GlyphMark {
+            BarlinePiece::Dots => Marks::new(&mut layout.marks).push(GlyphMark {
                 role: MarkRole::Barline,
                 glyph: REPEAT_DOTS,
                 // The glyph is drawn for a five-line staff from its bottom
                 // line, which is where SMuFL puts a barline's origin.
                 position: Point::new(cursor, staff_top + STAFF_SPAN),
                 scale: 1.0,
-            })),
-            _ => layout.marks.push(Mark::Line(LineMark {
+            }),
+            _ => Marks::new(&mut layout.marks).push(LineMark {
                 role: MarkRole::Barline,
                 from: Point::new(cursor + width * 0.5, staff_top),
                 to: Point::new(cursor + width * 0.5, bottom),
                 thickness: width,
-            })),
+            }),
         }
         cursor += width;
     }
@@ -5613,14 +5632,14 @@ fn emit_headings(
     let style = options.heading;
     let info = &score.info;
     let mut heading = |content: &String, x: f32, y: f32, size: f32, align: TextAlign| {
-        page.marks.push(Mark::Text(TextMark {
+        Marks::new(&mut page.marks).push(TextMark {
             role: MarkRole::Heading,
             content: content.clone(),
             position: Point::new(x, y),
             size,
             align,
             style: FontStyle::REGULAR,
-        }));
+        });
     };
 
     let mut used = 0.0;
@@ -5701,14 +5720,14 @@ fn emit_copyright(
     let Some(copyright) = &score.info.copyright else {
         return 0.0;
     };
-    page.marks.push(Mark::Text(TextMark {
+    Marks::new(&mut page.marks).push(TextMark {
         role: MarkRole::Heading,
         content: copyright.clone(),
         position: Point::new(0.5 * (left + right), bottom),
         size: style.copyright_size,
         align: TextAlign::Center,
         style: FontStyle::REGULAR,
-    }));
+    });
     style.copyright_size * 2.0
 }
 

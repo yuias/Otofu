@@ -55,7 +55,8 @@ pub mod staffpos;
 pub mod tuplet;
 
 pub use layout::{
-    Layout, Mark, MarkRole, MeasureLayout, PageLayout, PathMark, StaffLayout, SystemLayout,
+    Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
+    StaffLayout, SystemLayout,
 };
 pub use paint::to_drawlist;
 pub use plan::{

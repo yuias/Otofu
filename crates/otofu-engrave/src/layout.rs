@@ -10,6 +10,7 @@
 //! `y` growing downwards, matching the drawing layer.
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, TextAlign};
+use otofu_model::Id;
 
 pub use otofu_drawlist::PathCommand;
 
@@ -88,15 +89,16 @@ pub struct PathMark {
     pub stroke: Option<f32>,
 }
 
+/// The shape a mark took on the page.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Mark {
+pub enum MarkKind {
     Glyph(GlyphMark),
     Line(LineMark),
     Path(PathMark),
     Text(TextMark),
 }
 
-impl Mark {
+impl MarkKind {
     /// What the mark represents, whichever shape it took.
     pub fn role(&self) -> MarkRole {
         match self {
@@ -105,6 +107,123 @@ impl Mark {
             Self::Path(mark) => mark.role,
             Self::Text(mark) => mark.role,
         }
+    }
+}
+
+/// What in the score a mark draws.
+///
+/// [`MarkRole`] says which aspect of that thing is on the page, so the two
+/// together name an accidental or a stem without either needing an id of its
+/// own: a mark whose role is `Accidental` and whose source is a note is the
+/// accidental of that note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Source {
+    /// What in the score this mark belongs to.
+    pub id: Id,
+    /// Which of several like things, where the id names a list rather than the
+    /// thing itself: the third dynamic on a chord, the second verse of a
+    /// lyric. Zero when the id already names what is drawn.
+    pub nth: u16,
+}
+
+impl Source {
+    /// The only one of its kind belonging to `id`.
+    pub fn new(id: Id) -> Self {
+        Self { id, nth: 0 }
+    }
+
+    /// The `nth` of several like things belonging to `id`, counted from zero.
+    pub fn nth(id: Id, nth: u16) -> Self {
+        Self { id, nth }
+    }
+}
+
+/// One thing drawn on a page, and what in the score it draws.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mark {
+    /// What in the score this draws, where the engraver knows. Absent where it
+    /// does not yet say — the field is being filled in a mark at a time.
+    pub source: Option<Source>,
+    pub kind: MarkKind,
+}
+
+impl Mark {
+    /// What the mark represents, whichever shape it took.
+    pub fn role(&self) -> MarkRole {
+        self.kind.role()
+    }
+}
+
+impl From<MarkKind> for Mark {
+    fn from(kind: MarkKind) -> Self {
+        Self { source: None, kind }
+    }
+}
+
+impl From<GlyphMark> for Mark {
+    fn from(mark: GlyphMark) -> Self {
+        MarkKind::Glyph(mark).into()
+    }
+}
+
+impl From<LineMark> for Mark {
+    fn from(mark: LineMark) -> Self {
+        MarkKind::Line(mark).into()
+    }
+}
+
+impl From<PathMark> for Mark {
+    fn from(mark: PathMark) -> Self {
+        MarkKind::Path(mark).into()
+    }
+}
+
+impl From<TextMark> for Mark {
+    fn from(mark: TextMark) -> Self {
+        MarkKind::Text(mark).into()
+    }
+}
+
+/// A list of marks being written on behalf of one thing in the score.
+///
+/// The alternative is for every push site to restate what it is drawing, which
+/// is sixty-odd chances to say nothing and no way to see that it happened. A
+/// caller names the source once and pushes a block; each mark is stamped on
+/// the way in.
+pub struct Marks<'a> {
+    into: &'a mut Vec<Mark>,
+    source: Option<Source>,
+}
+
+impl<'a> Marks<'a> {
+    /// Marks written on behalf of nothing in particular.
+    pub fn new(into: &'a mut Vec<Mark>) -> Self {
+        Self { into, source: None }
+    }
+
+    /// The same list, with everything pushed through it belonging to `source`.
+    pub fn on(&mut self, source: Source) -> Marks<'_> {
+        Marks {
+            into: self.into,
+            source: Some(source),
+        }
+    }
+
+    /// The same list and the same source, to hand to something that pushes.
+    pub fn reborrow(&mut self) -> Marks<'_> {
+        Marks {
+            into: self.into,
+            source: self.source,
+        }
+    }
+
+    /// Adds one mark, giving it this list's source unless it names its own.
+    pub fn push(&mut self, mark: impl Into<Mark>) {
+        let mut mark = mark.into();
+        if mark.source.is_none() {
+            mark.source = self.source;
+        }
+        self.into.push(mark);
     }
 }
 
@@ -185,16 +304,16 @@ impl SystemLayout {
     /// happens to contain rather than on the number of staves alone.
     pub fn translate(&mut self, dy: f32) {
         for mark in self.marks_mut() {
-            match mark {
-                Mark::Glyph(glyph) => glyph.position.y += dy,
-                Mark::Line(line) => {
+            match &mut mark.kind {
+                MarkKind::Glyph(glyph) => glyph.position.y += dy,
+                MarkKind::Line(line) => {
                     line.from.y += dy;
                     line.to.y += dy;
                 }
-                Mark::Path(shape) => {
+                MarkKind::Path(shape) => {
                     shape.path = shape.path.map_points(|point| point.translate(0.0, dy));
                 }
-                Mark::Text(text) => text.position.y += dy,
+                MarkKind::Text(text) => text.position.y += dy,
             }
         }
         for staff in &mut self.staves {

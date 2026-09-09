@@ -10,7 +10,7 @@ use otofu_drawlist::{
 };
 use otofu_font::SmuflFont;
 
-use crate::layout::{Layout, Mark, PageLayout};
+use crate::layout::{Layout, MarkKind, PageLayout};
 
 /// The family a backend should use for lyrics, titles and instructions.
 ///
@@ -57,7 +57,7 @@ fn text_styles(layout: &Layout) -> Vec<FontStyle> {
     let mut styles = vec![FontStyle::REGULAR];
     for page in &layout.pages {
         for mark in Layout::page_marks(page) {
-            if let Mark::Text(run) = mark
+            if let MarkKind::Text(run) = &mark.kind
                 && !styles.contains(&run.style)
             {
                 styles.push(run.style);
@@ -75,8 +75,8 @@ fn paint_page(
 ) -> Page {
     let mut output = Page::new(page.size, page.staff_space_mm);
     for mark in Layout::page_marks(page) {
-        match mark {
-            Mark::Glyph(glyph) => {
+        match &mark.kind {
+            MarkKind::Glyph(glyph) => {
                 let Some(codepoint) = font.codepoint(glyph.glyph) else {
                     continue;
                 };
@@ -87,13 +87,13 @@ fn paint_page(
                     scale: glyph.scale,
                 }));
             }
-            Mark::Line(line) => output.push(DrawItem::Line(Line {
+            MarkKind::Line(line) => output.push(DrawItem::Line(Line {
                 from: line.from,
                 to: line.to,
                 thickness: line.thickness,
                 cap: LineCap::Butt,
             })),
-            Mark::Path(shape) => output.push(DrawItem::Path {
+            MarkKind::Path(shape) => output.push(DrawItem::Path {
                 path: shape.path.clone(),
                 paint: match shape.stroke {
                     Some(width) => Paint::Stroke {
@@ -103,7 +103,7 @@ fn paint_page(
                     None => Paint::Fill,
                 },
             }),
-            Mark::Text(run) => output.push(DrawItem::Text(Text {
+            MarkKind::Text(run) => output.push(DrawItem::Text(Text {
                 font: styles
                     .iter()
                     .find(|(style, _)| *style == run.style)
