@@ -266,6 +266,12 @@ pub struct EndingStyle {
     pub left_open: LeftOpenEnding,
 }
 
+/// How the beams over a group of short notes are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BeamStyle {
+    pub slope: beam::BeamSlope,
+}
+
 /// Everything that controls how a score is laid out on paper.
 ///
 /// Grouped the way a reader would change them: the paper, how large the music
@@ -286,6 +292,7 @@ pub struct EngraveOptions {
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
     pub barlines: BarlineStyle,
+    pub beams: BeamStyle,
     pub endings: EndingStyle,
     pub measure_numbers: MeasureNumberStyle,
     pub heading: HeadingStyle,
@@ -3506,6 +3513,7 @@ fn emit_measure(
                 staff_top,
                 voice_index,
                 voice_count,
+                slope: options.beams.slope,
             };
             let tips = plan_beams(metrics, &beams, &groups);
 
@@ -5301,6 +5309,7 @@ struct BeamContext<'a> {
     staff_top: f32,
     voice_index: usize,
     voice_count: usize,
+    slope: beam::BeamSlope,
 }
 
 /// The geometry shared by everything a beam group draws.
@@ -5323,6 +5332,7 @@ fn beam_geometry(
         staff_top,
         voice_index,
         voice_count,
+        slope,
     } = *context;
 
     let mut highest = i32::MIN;
@@ -5382,6 +5392,7 @@ fn beam_geometry(
         stem_up,
         STEM_LENGTH,
         metrics.beam + metrics.beam_gap,
+        slope,
     );
     Some(BeamGeometry {
         stem_up,

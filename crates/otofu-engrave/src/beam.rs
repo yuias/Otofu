@@ -7,6 +7,7 @@
 
 use crate::plan::drawn_value;
 use otofu_model::{BeamAction, Beats, Event, TimeSignature, Voice};
+use serde::{Deserialize, Serialize};
 
 /// A run of consecutive events in one voice that share at least one beam.
 ///
@@ -224,6 +225,30 @@ impl BeamLine {
 /// conventions the settings work will make selectable.
 const SLOPE_RISE: f32 = 0.5;
 
+/// How far a beam slants for what the notes under it do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BeamSlope {
+    /// Half a space whichever way the notes go and however far they go, which
+    /// is what the reference does. See [`SLOPE_RISE`].
+    #[default]
+    HalfSpace,
+    /// A quarter of the distance between the outer notes, held between a
+    /// quarter of a space and a space and a half, so that a wide leap slants
+    /// further than a step does. What Otofu drew before the reference was
+    /// measured, and what a house following a published table would want.
+    ///
+    /// A slant that is not a whole number of half spaces cannot put both ends
+    /// of the beam on the staff's grid. The end the stems are measured from
+    /// lands on it and the other falls where the slant leaves it.
+    ShareOfTheRise,
+}
+
+/// The share of the outer notes' distance a slanting beam takes on under
+/// [`BeamSlope::ShareOfTheRise`], and the least and most it may come to.
+const SHARE: f32 = 0.25;
+const LEAST_SHARE: f32 = 0.25;
+const MOST_SHARE: f32 = 1.5;
+
 /// One step of the grid a beam end lands on: half a staff space.
 ///
 /// A beam sits on a line, hangs under one, or fills a space; what it never
@@ -280,7 +305,13 @@ fn turns(stems: &[Stem]) -> bool {
 /// beams stack from the outermost one back towards the notehead and it is the
 /// innermost that has to clear it. `beam_step` is the distance from one beam to
 /// the next, so a stem of `levels` beams is lengthened by `levels - 1` of them.
-pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> BeamLine {
+pub fn place(
+    stems: &[Stem],
+    stem_up: bool,
+    min_stem: f32,
+    beam_step: f32,
+    slope: BeamSlope,
+) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
         reference_y: 0.0,
@@ -293,7 +324,11 @@ pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> Be
     let limited = if rise == 0.0 || span == 0.0 || turns(stems) {
         0.0
     } else {
-        rise.signum() * SLOPE_RISE
+        rise.signum()
+            * match slope {
+                BeamSlope::HalfSpace => SLOPE_RISE,
+                BeamSlope::ShareOfTheRise => (rise.abs() * SHARE).clamp(LEAST_SHARE, MOST_SHARE),
+            }
     };
     let slope = if span == 0.0 { 0.0 } else { limited / span };
 
@@ -489,8 +524,8 @@ mod tests {
         // the beams stack to.
         let flat = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
         let deep = [stem(0.0, 0.0, 2), stem(4.0, 0.0, 2)];
-        let one = place(&flat, true, 3.5, 0.75);
-        let two = place(&deep, true, 3.5, 0.75);
+        let one = place(&flat, true, 3.5, 0.75, BeamSlope::default());
+        let two = place(&deep, true, 3.5, 0.75, BeamSlope::default());
         // A whole space rather than the beam step itself: the second beam asks
         // for three quarters more, and the group then lands on the staff grid.
         assert_eq!(one.y0 - two.y0, 1.0);
@@ -503,14 +538,15 @@ mod tests {
         let mixed = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 2), stem(4.0, 0.0, 1)];
         let shallow = [stem(0.0, 0.0, 1), stem(2.0, 0.0, 1), stem(4.0, 0.0, 1)];
         assert_eq!(
-            place(&shallow, true, 3.5, 0.75).y0 - place(&mixed, true, 3.5, 0.75).y0,
+            place(&shallow, true, 3.5, 0.75, BeamSlope::default()).y0
+                - place(&mixed, true, 3.5, 0.75, BeamSlope::default()).y0,
             1.0
         );
     }
 
     /// How far the beam rises over the group, in staff spaces.
     fn rise_of(stems: &[Stem]) -> f32 {
-        let line = place(stems, true, 3.5, 0.75);
+        let line = place(stems, true, 3.5, 0.75, BeamSlope::default());
         line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
     }
 
@@ -533,12 +569,43 @@ mod tests {
         let level = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
         // Nearer the grid line it came from than the one it goes to, so
         // rounding to whichever is closest would shorten the stem.
-        let line = place(&level, true, 3.6, 0.75);
+        let line = place(&level, true, 3.6, 0.75, BeamSlope::default());
         assert_eq!(line.y0, -4.0, "an up-stem group moves away from the notes");
-        let line = place(&level, false, 3.6, 0.75);
+        let line = place(&level, false, 3.6, 0.75, BeamSlope::default());
         assert_eq!(line.y0, 4.0, "and a down-stem group the other way");
         // A length already on the grid is left alone.
-        assert_eq!(place(&level, true, 3.5, 0.75).y0, -3.5);
+        assert_eq!(
+            place(&level, true, 3.5, 0.75, BeamSlope::default()).y0,
+            -3.5
+        );
+    }
+
+    #[test]
+    fn a_share_of_the_rise_slants_further_the_further_the_notes_go() {
+        let share = BeamSlope::ShareOfTheRise;
+        let rise = |stems: &[Stem]| {
+            let line = place(stems, true, 3.5, 0.75, share);
+            line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
+        };
+        // A second: a quarter of half a space is under the least it may be,
+        // so it comes up to that.
+        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -0.5, 1)]), -0.25);
+        // A fifth: a quarter of two spaces, which is inside the range.
+        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -2.0, 1)]), -0.5);
+        // Two octaves: a quarter of seven spaces is more than it may be, so it
+        // comes down to the most.
+        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -7.0, 1)]), -1.5);
+        // The half-space rule answers the same for both, which is the whole
+        // difference between the two.
+        let flat = BeamSlope::HalfSpace;
+        let line = place(
+            &[stem(0.0, 0.0, 1), stem(4.0, -7.0, 1)],
+            true,
+            3.5,
+            0.75,
+            flat,
+        );
+        assert_eq!(line.y_at(4.0) - line.y_at(0.0), -0.5);
     }
 
     #[test]
@@ -642,7 +709,7 @@ mod tests {
                 levels: 1,
             },
         ];
-        let line = place(&stems, true, 3.5, 0.75);
+        let line = place(&stems, true, 3.5, 0.75, BeamSlope::default());
         let rise = line.y_at(6.0) - line.y_at(0.0);
         assert_eq!(
             rise, -SLOPE_RISE,
