@@ -15,8 +15,9 @@ use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{
-    BarlineStyle, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, PageStyle, Parts,
-    RepeatPair, StaffStyle, SystemOpeningRepeat, SystemStyle, engrave,
+    BarlineStyle, BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding,
+    LyricStyle, PageStyle, Parts, RepeatPair, StaffStyle, SystemOpeningRepeat, SystemStyle,
+    engrave,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{NominalText, SmuflFont, TextMetrics};
@@ -1445,6 +1446,46 @@ fn lyrics_engrave_as_expected() {
 fn lyric_spanners_engrave_as_expected() {
     let font = font_or_skip!();
     check("lyric_spanners", &broken_song_score(), &font);
+}
+
+/// The other house's answer to the same break: the line carrying the rest of
+/// the word opens with a hyphen of its own.
+#[test]
+fn a_broken_word_is_hyphenated_at_both_ends_where_the_settings_ask() {
+    let font = font_or_skip!();
+    let defaults = options();
+    let both = EngraveOptions {
+        lyrics: LyricStyle {
+            broken_word: BrokenWordHyphen::BothEnds,
+            ..defaults.lyrics
+        },
+        ..options()
+    };
+    let words = |options: &EngraveOptions, system: usize| -> Vec<String> {
+        engrave(&broken_song_score(), &font, &NominalText, options)
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .nth(system)
+            .expect("the fixture must reach this system")
+            .marks()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Lyric => Some(text.content.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // The system that holds the first half is untouched: it hyphenates either
+    // way, and the setting only reaches the line that carries the rest.
+    assert_eq!(words(&both, 0), words(&defaults, 0));
+    assert_eq!(
+        words(&defaults, 1).first().map(String::as_str),
+        Some("long")
+    );
+    assert_eq!(
+        words(&both, 1).iter().take(2).cloned().collect::<Vec<_>>(),
+        ["-".to_string(), "long".to_string()]
+    );
 }
 
 /// The golden pins where the spanners land; this pins what they mean, since a

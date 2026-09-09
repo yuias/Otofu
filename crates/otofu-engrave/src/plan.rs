@@ -346,6 +346,17 @@ impl Default for RestStyle {
     }
 }
 
+/// Where a word broken by a system break is hyphenated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BrokenWordHyphen {
+    /// At the end of the line holding the first half, and nowhere else. The
+    /// next line opens with the rest of the word alone.
+    #[default]
+    LineEndOnly,
+    /// At both ends, so the line carrying the rest opens with one as well.
+    BothEnds,
+}
+
 /// The words sung under a staff.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
@@ -357,6 +368,7 @@ pub struct LyricStyle {
     pub verse_gap: f32,
     /// Smallest gap between two syllables of different words.
     pub separation: f32,
+    pub broken_word: BrokenWordHyphen,
 }
 
 impl Default for LyricStyle {
@@ -366,6 +378,7 @@ impl Default for LyricStyle {
             gap: 2.4,
             verse_gap: 2.6,
             separation: 0.6,
+            broken_word: BrokenWordHyphen::default(),
         }
     }
 }
@@ -2580,7 +2593,16 @@ fn staff_id(score: &Score, key: StaffKey) -> Id {
     score.parts[key.part].staves[key.staff].id
 }
 
-fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Source)> {
+/// What a verse carries into a system from the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    /// A syllable held over the notes that follow it, drawn as a line.
+    Held,
+    /// A word the system break fell inside, whose rest opens this system.
+    Broken,
+}
+
+fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Carried, Source)> {
     let Some(staff) = score
         .parts
         .get(key.part)
@@ -2588,7 +2610,7 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Source)
     else {
         return Vec::new();
     };
-    let mut last: Vec<(u8, bool, Source)> = Vec::new();
+    let mut last: Vec<(u8, Option<Carried>, Source)> = Vec::new();
     let lyrics = staff
         .measures
         .iter()
@@ -2605,17 +2627,25 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Source)
         // on it should reach even though that syllable is on an earlier
         // system.
         let source = Source::nth(chord, index as u16);
+        // A held syllable and a broken word are the two ways a verse reaches
+        // past its own system, and a syllable is at most one of them.
+        let carried = if lyric.extend {
+            Some(Carried::Held)
+        } else if matches!(lyric.syllabic, Syllabic::Begin | Syllabic::Middle) {
+            Some(Carried::Broken)
+        } else {
+            None
+        };
         match last.iter_mut().find(|(verse, _, _)| *verse == lyric.number) {
-            Some(entry) => *entry = (lyric.number, lyric.extend, source),
-            None => last.push((lyric.number, lyric.extend, source)),
+            Some(entry) => *entry = (lyric.number, carried, source),
+            None => last.push((lyric.number, carried, source)),
         }
     }
-    let mut held: Vec<(u8, Source)> = last
+    let mut held: Vec<(u8, Carried, Source)> = last
         .into_iter()
-        .filter(|(_, extend, _)| *extend)
-        .map(|(verse, _, source)| (verse, source))
+        .filter_map(|(verse, carried, source)| Some((verse, carried?, source)))
         .collect();
-    held.sort_unstable_by_key(|(verse, _)| *verse);
+    held.sort_unstable_by_key(|(verse, _, _)| *verse);
     held
 }
 
@@ -2650,7 +2680,7 @@ fn emit_lyrics(
     metrics: &Metrics,
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
-    carried: &[(u8, Source)],
+    carried: &[(u8, Carried, Source)],
     lowest: f32,
     music_left: f32,
     right: f32,
@@ -2664,7 +2694,7 @@ fn emit_lyrics(
         let mut seen: Vec<u8> = anchors
             .iter()
             .map(|anchor| anchor.verse)
-            .chain(carried.iter().map(|(verse, _)| *verse))
+            .chain(carried.iter().map(|(verse, _, _)| *verse))
             .collect();
         seen.sort_unstable();
         seen.dedup();
@@ -2676,18 +2706,43 @@ fn emit_lyrics(
             .iter()
             .filter(|anchor| anchor.verse == *verse)
             .collect();
-        if let Some((_, held)) = carried.iter().find(|(number, _)| number == verse) {
-            let to = match sung.first() {
-                Some(first) => first.x - half(first) - style.separation,
-                None => right,
-            };
-            if to > music_left {
-                marks.on(*held).push(LineMark {
-                    role: MarkRole::Lyric,
-                    from: Point::new(music_left, baseline),
-                    to: Point::new(to, baseline),
-                    thickness: metrics.repeat_ending_line,
-                });
+        if let Some((_, carried, source)) = carried.iter().find(|(number, _, _)| number == verse) {
+            match carried {
+                Carried::Held => {
+                    let to = match sung.first() {
+                        Some(first) => first.x - half(first) - style.separation,
+                        None => right,
+                    };
+                    if to > music_left {
+                        marks.on(*source).push(LineMark {
+                            role: MarkRole::Lyric,
+                            from: Point::new(music_left, baseline),
+                            to: Point::new(to, baseline),
+                            thickness: metrics.repeat_ending_line,
+                        });
+                    }
+                }
+                // The other half of the hyphen the previous system drew, for
+                // the houses that write it at both ends of the break.
+                Carried::Broken if style.broken_word == BrokenWordHyphen::BothEnds => {
+                    // Tight against the syllable rather than centred in what
+                    // room is left: the first syllable of a system stands over
+                    // the first notehead, and there is rarely any.
+                    if let Some(first) = sung.first() {
+                        marks.on(*source).push(TextMark {
+                            role: MarkRole::Lyric,
+                            content: "-".into(),
+                            position: Point::new(
+                                first.x - half(first) - style.separation * 0.5,
+                                baseline,
+                            ),
+                            size: style.size,
+                            align: TextAlign::End,
+                            style: FontStyle::REGULAR,
+                        });
+                    }
+                }
+                Carried::Broken => {}
             }
         }
         for (index, anchor) in sung.iter().enumerate() {
@@ -2709,10 +2764,10 @@ fn emit_lyrics(
             let runs_on = matches!(anchor.syllabic, Syllabic::Begin | Syllabic::Middle);
             if runs_on {
                 // A word split by a system break is hyphenated on the system
-                // that holds its first half, and the next opens with the
-                // syllable alone. Repeating the hyphen at the start of the
-                // next line is an equally common house style; this is the
-                // default, not the only reading.
+                // that holds its first half. Whether the next line opens with
+                // one too is `LyricStyle::broken_word`, and it is drawn from
+                // there rather than from here, since this system has already
+                // ended by then.
                 let (from, to) = match next {
                     Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
                     None => (anchor.x + width * 0.5, right),
