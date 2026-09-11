@@ -24,6 +24,12 @@ enum Command {
     Render(RenderArgs),
     /// Report what Otofu reads from a MusicXML file, without engraving it.
     Inspect(InspectArgs),
+    /// Read a MusicXML file and write it as an Otofu document.
+    ///
+    /// The document is what the engine opens: the score and the settings it is
+    /// engraved with, in one file. `render` engraves a MusicXML file and
+    /// forgets it; this is how one becomes something that can be edited.
+    Save(SaveArgs),
     /// Report everything structurally wrong with a saved document.
     ///
     /// Exits with a failure when anything is wrong, so a script can lean on
@@ -67,6 +73,17 @@ struct RenderArgs {
 #[derive(Debug, Args)]
 struct InspectArgs {
     input: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct SaveArgs {
+    /// MusicXML file to read.
+    input: PathBuf,
+    /// Where to write the document.
+    #[arg(short, long)]
+    output: PathBuf,
+    #[command(flatten)]
+    layout: LayoutArgs,
 }
 
 #[derive(Debug, Args)]
@@ -167,6 +184,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Render(args) => render(args),
         Command::Inspect(args) => inspect(args),
+        Command::Save(args) => save(args),
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
     }
@@ -250,41 +268,7 @@ fn render(args: RenderArgs) -> Result<()> {
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
 
-    let defaults = EngraveOptions::default();
-    let options = EngraveOptions {
-        page: PageStyle {
-            size: match args.layout.landscape {
-                true => args.layout.paper.size().landscape(),
-                false => args.layout.paper.size(),
-            },
-            overflow: if args.layout.no_shrink {
-                otofu_engrave::Overflow::Allow
-            } else {
-                defaults.page.overflow
-            },
-            margins: match args.layout.margin {
-                Some(margin) => otofu_engrave::Margins {
-                    top: margin,
-                    right: margin,
-                    bottom: margin,
-                    left: margin,
-                },
-                None => defaults.page.margins,
-            },
-        },
-        staff: StaffStyle {
-            space_mm: args.layout.staff_size.unwrap_or(defaults.staff.space_mm),
-        },
-        system: SystemStyle {
-            per_page: match args.layout.systems_per_page {
-                Some(limit) => SystemsPerPage::AtMost(limit),
-                None => defaults.system.per_page,
-            },
-            justify_last: args.layout.justify_last,
-            ..defaults.system
-        },
-        ..defaults
-    };
+    let options = layout_options(&args.layout);
 
     // The fonts are gathered before the score is engraved: how wide a part
     // name sets decides how far the first system is indented, so the engraver
@@ -327,6 +311,59 @@ fn render(args: RenderArgs) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// The settings the layout flags ask for, which a render and a save both need.
+fn layout_options(args: &LayoutArgs) -> EngraveOptions {
+    let defaults = EngraveOptions::default();
+    EngraveOptions {
+        page: PageStyle {
+            size: match args.landscape {
+                true => args.paper.size().landscape(),
+                false => args.paper.size(),
+            },
+            overflow: if args.no_shrink {
+                otofu_engrave::Overflow::Allow
+            } else {
+                defaults.page.overflow
+            },
+            margins: match args.margin {
+                Some(margin) => otofu_engrave::Margins {
+                    top: margin,
+                    right: margin,
+                    bottom: margin,
+                    left: margin,
+                },
+                None => defaults.page.margins,
+            },
+        },
+        staff: StaffStyle {
+            space_mm: args.staff_size.unwrap_or(defaults.staff.space_mm),
+        },
+        system: SystemStyle {
+            per_page: match args.systems_per_page {
+                Some(limit) => SystemsPerPage::AtMost(limit),
+                None => defaults.system.per_page,
+            },
+            justify_last: args.justify_last,
+            ..defaults.system
+        },
+        ..defaults
+    }
+}
+
+fn save(args: SaveArgs) -> Result<()> {
+    let score = otofu_musicxml::read_file(&args.input)
+        .with_context(|| format!("failed to read {}", args.input.display()))?;
+    let document = Document::new(score, layout_options(&args.layout));
+    std::fs::write(&args.output, document.to_json())
+        .with_context(|| format!("failed to write {}", args.output.display()))?;
+    println!(
+        "{} ({} measures)",
+        args.output.display(),
+        document.score.measure_count()
+    );
     Ok(())
 }
 

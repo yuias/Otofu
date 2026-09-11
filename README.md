@@ -47,6 +47,10 @@ shell: JSON in, a call, JSON out. The front end fetches the font files and hands
 the bytes over at startup, so nothing inside the engine is asynchronous and
 nothing calls back out of it.
 
+It opens a document rather than a MusicXML file, which is what
+`cargo run -p otofu-cli -- save score.musicxml -o score.otofu` writes: the score
+and the settings it is engraved with, in one file.
+
 It holds the document being edited and the front end holds no score state at
 all. Commands go in and the answer is which page numbers now differ, so that
 only those are drawn again. A click goes the other way: a point on a page comes
