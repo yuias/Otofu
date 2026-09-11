@@ -215,38 +215,6 @@ impl Default for MeasureNumberStyle {
     }
 }
 
-/// How a repeat closing where the next one opens is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum RepeatPair {
-    /// One barline for the pair: dots, thin, thick, thin, dots, with the two
-    /// repeats sharing the thick line between them.
-    #[default]
-    Shared,
-    /// The closing repeat in full and then the opening one in full, so that
-    /// two thick lines stand side by side.
-    Apart,
-}
-
-/// Where a repeat opening a system stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SystemOpeningRepeat {
-    /// After the clef and key the system reprints. They say how the music is
-    /// read and the sign says where reading it begins again, so the sign comes
-    /// second.
-    #[default]
-    AfterClefAndKey,
-    /// At the system's own left edge, in front of them, where every repeat
-    /// that does not open a system stands.
-    AtTheEdge,
-}
-
-/// How the lines that divide the music are drawn, where houses differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct BarlineStyle {
-    pub repeat_pair: RepeatPair,
-    pub system_opening: SystemOpeningRepeat,
-}
-
 /// How an ending the source leaves open is finished.
 ///
 /// A last-time bar is written open, because there is nothing after it to
@@ -291,7 +259,6 @@ pub struct EngraveOptions {
     pub system: SystemStyle,
     /// Horizontal spacing of the notes inside a measure.
     pub spacing: Spacing,
-    pub barlines: BarlineStyle,
     pub beams: BeamStyle,
     pub endings: EndingStyle,
     pub measure_numbers: MeasureNumberStyle,
@@ -1470,7 +1437,7 @@ fn plan_measure(
     let right = key.map_or(BarlineForm::Plain(Barline::Regular), |key| {
         right_barline_form(score, key, index + span - 1, false)
     });
-    let opening = left.map_or(0.0, |form| barline_width(metrics, form, options.barlines));
+    let opening = left.map_or(0.0, |form| barline_width(metrics, form));
     let absorbed = key.is_some_and(|key| index > 0 && closes_repeat(score, key, index - 1));
 
     MeasurePlan {
@@ -1483,12 +1450,12 @@ fn plan_measure(
         // Standing after the clef and key rather than in front of them, the
         // sign needs the padding that separates it from the music as well.
         prefix_at_system_start: prefix_at_system_start
-            + match (opening > 0.0, options.barlines.system_opening) {
-                (false, _) => 0.0,
-                (true, SystemOpeningRepeat::AtTheEdge) => opening,
-                (true, SystemOpeningRepeat::AfterClefAndKey) => opening + MEASURE_START_PADDING,
+            + if opening > 0.0 {
+                opening + MEASURE_START_PADDING
+            } else {
+                0.0
             },
-        suffix: (barline_width(metrics, right, options.barlines) - MEASURE_END_PADDING).max(0.0),
+        suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
     }
 }
 
@@ -3354,23 +3321,21 @@ fn emit_measure(
     );
 
     // A repeat that does not open a system stands at the measure's own edge.
-    // One that does waits for the clef and key unless the settings say
-    // otherwise, since they say how the music is read and the sign only says
-    // where reading it begins again.
+    // One that does waits for the clef and key, since they say how the music is
+    // read and the sign only says where reading it begins again.
     let opening = left_barline_form(score, key, score_index, at_system_start);
-    let at_edge =
-        !at_system_start || options.barlines.system_opening == SystemOpeningRepeat::AtTheEdge;
+    let at_edge = !at_system_start;
     let mut x = left + MEASURE_START_PADDING;
     if let Some(form) = opening.filter(|_| at_edge) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
-            Barlines::new(metrics, options),
+            metrics,
             form,
             left,
             TextAlign::Start,
             (staff_top, context.barline_bottom),
         );
-        x += barline_width(metrics, form, options.barlines);
+        x += barline_width(metrics, form);
     }
     if at_system_start || attributes.clef_changed {
         let glyph = attributes.clef.shape.glyph_name();
@@ -3433,13 +3398,13 @@ fn emit_measure(
     if let Some(form) = opening.filter(|_| !at_edge) {
         emit_barline(
             &mut Marks::of(&mut layout.marks, furniture),
-            Barlines::new(metrics, options),
+            metrics,
             form,
             x,
             TextAlign::Start,
             (staff_top, context.barline_bottom),
         );
-        x += barline_width(metrics, form, options.barlines) + MEASURE_START_PADDING;
+        x += barline_width(metrics, form) + MEASURE_START_PADDING;
     }
 
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);
@@ -3603,7 +3568,7 @@ fn emit_measure(
 
     emit_barline(
         &mut Marks::of(&mut layout.marks, furniture),
-        Barlines::new(metrics, options),
+        metrics,
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end),
         right,
         TextAlign::End,
@@ -5791,13 +5756,12 @@ enum BarlinePiece {
 }
 
 /// A barline's parts, in the order they are drawn from left to right.
-fn barline_pieces(form: BarlineForm, style: BarlineStyle) -> &'static [BarlinePiece] {
+fn barline_pieces(form: BarlineForm) -> &'static [BarlinePiece] {
     use BarlinePiece::{Dots, Thick, Thin};
     match form {
-        BarlineForm::BackToBack => match style.repeat_pair {
-            RepeatPair::Shared => &[Dots, Thin, Thick, Thin, Dots],
-            RepeatPair::Apart => &[Dots, Thin, Thick, Thick, Thin, Dots],
-        },
+        // The pair shares the thick line between them rather than standing one
+        // full repeat after the other.
+        BarlineForm::BackToBack => &[Dots, Thin, Thick, Thin, Dots],
         BarlineForm::Plain(barline) => match barline {
             Barline::None => &[],
             Barline::Regular => &[Thin],
@@ -5829,25 +5793,8 @@ fn barline_piece_gap(metrics: &Metrics, before: BarlinePiece, after: BarlinePiec
     }
 }
 
-/// The font's barline measurements and the house's rules for them, which every
-/// barline needs together and nothing needs one of.
-#[derive(Clone, Copy)]
-struct Barlines<'a, 'f> {
-    metrics: &'a Metrics<'f>,
-    style: BarlineStyle,
-}
-
-impl<'a, 'f> Barlines<'a, 'f> {
-    fn new(metrics: &'a Metrics<'f>, options: &EngraveOptions) -> Self {
-        Self {
-            metrics,
-            style: options.barlines,
-        }
-    }
-}
-
-fn barline_width(metrics: &Metrics, form: BarlineForm, style: BarlineStyle) -> f32 {
-    let pieces = barline_pieces(form, style);
+fn barline_width(metrics: &Metrics, form: BarlineForm) -> f32 {
+    let pieces = barline_pieces(form);
     let mut width = 0.0;
     for (index, piece) in pieces.iter().enumerate() {
         if index > 0 {
@@ -5862,17 +5809,16 @@ fn barline_width(metrics: &Metrics, form: BarlineForm, style: BarlineStyle) -> f
 /// and leftwards from it at the right edge.
 fn emit_barline(
     marks: &mut Marks<'_>,
-    bars: Barlines<'_, '_>,
+    metrics: &Metrics,
     form: BarlineForm,
     x: f32,
     align: TextAlign,
     vertical: (f32, f32),
 ) {
-    let (metrics, style) = (bars.metrics, bars.style);
     let (staff_top, bottom) = vertical;
-    let pieces = barline_pieces(form, style);
+    let pieces = barline_pieces(form);
     let mut cursor = match align {
-        TextAlign::End => x - barline_width(metrics, form, style),
+        TextAlign::End => x - barline_width(metrics, form),
         _ => x,
     };
     for (index, piece) in pieces.iter().enumerate() {
