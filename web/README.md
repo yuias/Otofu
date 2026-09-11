@@ -33,6 +33,12 @@ uses, so one rule covers all four kinds of item — and a note the document
 colours takes the selection's colour while it is selected, which is what a
 highlight should do.
 
+With a note selected, `s`, `f` and `n` set an accidental and backspace clears
+it; ctrl-Z and ctrl-shift-Z undo and redo. An edit answers with which pages now
+differ, and only those are asked for again. What a click landed on is put to
+the engine rather than guessed from the role: a click on an accidental and a
+click on the notehead both name the note, and only the engine knows that.
+
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
 registers each as a `FontFace` and sizes a run by the first face's cap height.
