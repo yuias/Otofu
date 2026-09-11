@@ -6,51 +6,105 @@ import init, { Otofu } from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
 import metadata from '../../../assets/fonts/bravura_metadata.json?url';
 import glyphnames from '../../../assets/fonts/glyphnames.json?url';
+import serifRegular from '../../../assets/fonts/SourceSerif4-Regular.otf?url';
+import serifBold from '../../../assets/fonts/SourceSerif4-Bold.otf?url';
+import serifItalic from '../../../assets/fonts/SourceSerif4-It.otf?url';
+import serifBoldItalic from '../../../assets/fonts/SourceSerif4-BoldIt.otf?url';
+import japanese from '../../../assets/fonts/SourceHanSerifJP-Regular.otf?url';
+import type { TextFace } from './drawlist';
 
 export { Otofu };
 
-export type Assets = {
-  font: Uint8Array;
+// The same pairing the command line falls back to, in the order it puts them:
+// a serif, upright regular first, then the Japanese face designed alongside it
+// so that a line mixing the two scripts holds together. Fallback runs down the
+// list, so the order is the fallback order.
+const TEXT_FONTS = [serifRegular, serifBold, serifItalic, serifBoldItalic, japanese];
+
+type Loaded = {
+  music: Uint8Array;
   metadata: string;
   glyphnames: string;
+  text: Uint8Array[];
 };
 
-let started: Promise<Assets> | null = null;
+let started: Promise<Loaded> | null = null;
 
-/// Loads the engine and the font it engraves with, once.
-///
-/// The same file is also registered with the browser, since the page draws a
-/// glyph as text in that font rather than as an outline the engine sent.
-export function ready(): Promise<Assets> {
+function ready(): Promise<Loaded> {
   if (!started) {
     started = load();
   }
   return started;
 }
 
-async function load(): Promise<Assets> {
-  const [, font, metadataText, glyphnamesText] = await Promise.all([
-    init(),
-    fetch(bravura).then((response) => response.arrayBuffer()),
-    fetch(metadata).then((response) => response.text()),
-    fetch(glyphnames).then((response) => response.text()),
-    registerFont(),
-  ]);
-  return {
-    font: new Uint8Array(font),
-    metadata: metadataText,
-    glyphnames: glyphnamesText,
-  };
+async function bytes(url: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  return new Uint8Array(await response.arrayBuffer());
 }
 
-async function registerFont(): Promise<void> {
-  const face = new FontFace('Bravura', `url(${bravura})`);
+async function load(): Promise<Loaded> {
+  const [music, metadataText, glyphnamesText, text] = await Promise.all([
+    init().then(() => bytes(bravura)),
+    fetch(metadata).then((response) => response.text()),
+    fetch(glyphnames).then((response) => response.text()),
+    Promise.all(TEXT_FONTS.map(bytes)),
+    // The music glyphs are drawn as text in Bravura, so the browser needs the
+    // same file the engine measures from.
+    register('Bravura', 400, false, bravura),
+  ]);
+  return { music, metadata: metadataText, glyphnames: glyphnamesText, text };
+}
+
+async function register(
+  family: string,
+  weight: number,
+  italic: boolean,
+  url: string,
+): Promise<void> {
+  const face = new FontFace(family, `url(${url})`, {
+    weight: `${weight}`,
+    style: italic ? 'italic' : 'normal',
+  });
   await face.load();
   document.fonts.add(face);
 }
 
+export type Opened = {
+  engine: Otofu;
+  /// What to set a text item in, as a CSS font-family list.
+  family: string;
+  /// The cap height the engraver sized every text item against.
+  capHeight: number;
+};
+
 /// Opens a saved document, the file `otofu save` writes.
-export async function open(document: string): Promise<Otofu> {
-  const assets = await ready();
-  return new Otofu(document, assets.font, assets.metadata, assets.glyphnames);
+export async function open(document: string): Promise<Opened> {
+  const loaded = await ready();
+  const engine = new Otofu(
+    document,
+    loaded.music,
+    loaded.metadata,
+    loaded.glyphnames,
+    loaded.text,
+  );
+  const faces: TextFace[] = JSON.parse(engine.textFonts());
+
+  // The engine passes over a file it cannot parse, so the faces it reports
+  // line up with the files handed over only when every one of them read. When
+  // they do not, nothing is registered and the text falls back to the reader's
+  // own serif, which is the wrong face but the right size.
+  if (faces.length === loaded.text.length) {
+    await Promise.all(
+      faces.map((face, index) =>
+        register(face.family, face.weight, face.italic, TEXT_FONTS[index]),
+      ),
+    );
+  }
+
+  const families = [...new Set(faces.map((face) => face.family))];
+  return {
+    engine,
+    family: [...families.map((name) => `"${name}"`), 'serif'].join(', '),
+    capHeight: faces[0]?.cap_height ?? 0.7,
+  };
 }

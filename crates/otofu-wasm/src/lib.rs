@@ -19,21 +19,62 @@
 //!
 //! The front end fetches the font files and hands the bytes over at startup,
 //! so there is no callback into the engine and nothing asynchronous inside it.
-//! Text is measured by [`NominalText`] for now: real text metrics need the text
-//! font's own bytes, and which fonts ship is a packaging decision nobody has
-//! taken.
+//! Text is measured against the faces it hands over, and a document opened
+//! with none falls back to [`NominalText`] rather than refusing: a score whose
+//! only text is a title still engraves, merely approximately.
+//!
+//! The browser draws the text itself, in the same files, so it has to be told
+//! what they turned out to be. That is [`Otofu::text_fonts`]: the family names
+//! to register and the cap height the sizes in the drawing list were measured
+//! against.
 
 use otofu_document::Document;
 use otofu_drawlist::Point;
-use otofu_font::{NominalText, SmuflFont};
+use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Command, Id};
 use otofu_session::Session;
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 /// A document being edited, held by the engine.
 #[wasm_bindgen]
 pub struct Otofu {
     session: Session,
+    text: Vec<TextFace>,
+}
+
+/// One text face the engine was opened with, as the browser needs it.
+///
+/// The drawing list names a text font as the generic `serif`, because the two
+/// native backends resolve it against the faces they hold. A browser cannot:
+/// `serif` there is whatever the reader's system supplies, which is not the
+/// face the widths were measured from. So the faces are named.
+#[derive(Serialize)]
+struct TextFace {
+    family: String,
+    /// On the usual 100-to-900 scale, which is what a `FontFace` descriptor
+    /// wants.
+    weight: u16,
+    italic: bool,
+    /// How tall a capital stands, as a fraction of one em.
+    ///
+    /// A text item's `size` is a cap height, so this is what turns it into a
+    /// font size. Only the first face's is consulted, by this crate and by
+    /// both native backends alike: a run is set at the size the first face's
+    /// cap height makes the height asked for, whichever face ends up covering
+    /// a given character.
+    cap_height: f32,
+}
+
+impl TextFace {
+    fn of(font: &TextFont) -> Self {
+        Self {
+            family: font.family().to_owned(),
+            weight: font.weight(),
+            italic: font.is_italic(),
+            cap_height: font.cap_height(),
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -42,13 +83,18 @@ impl Otofu {
     ///
     /// `document` is the JSON a save produced. The three font arguments are the
     /// bytes of the music font and the text of its two metadata files, fetched
-    /// by the front end.
+    /// by the front end. `text_fonts` is the faces anything written rather than
+    /// engraved is set in, in the order they should be fallen back through; a
+    /// file that will not parse is passed over rather than refused, since a
+    /// score sets perfectly well without the face that was going to cover one
+    /// character of it.
     #[wasm_bindgen(constructor)]
     pub fn new(
         document: &str,
         font: Vec<u8>,
         metadata: &str,
         glyphnames: &str,
+        text_fonts: Vec<js_sys::Uint8Array>,
     ) -> Result<Otofu, JsError> {
         let document = Document::from_json(document).map_err(refused)?;
         let font = SmuflFont::from_parts(
@@ -59,9 +105,25 @@ impl Otofu {
             "glyphnames.json",
         )
         .map_err(refused)?;
+
+        let mut library = FontLibrary::new();
+        for bytes in text_fonts {
+            if let Ok(face) = TextFont::from_bytes(bytes.to_vec()) {
+                library.insert_text(face);
+            }
+        }
+        let text = library.text().iter().map(TextFace::of).collect();
         Ok(Self {
-            session: Session::open(document, font, Box::new(NominalText)),
+            session: Session::open(document, font, Box::new(library)),
+            text,
         })
+    }
+
+    /// The text faces the document was opened with, for the browser to
+    /// register and to set the written text in.
+    #[wasm_bindgen(js_name = textFonts)]
+    pub fn text_fonts(&self) -> Result<String, JsError> {
+        written(&self.text)
     }
 
     /// The document as it would be saved.

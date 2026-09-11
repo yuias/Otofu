@@ -3,7 +3,6 @@
     cap,
     colour,
     pathData,
-    NOMINAL_CAP_RATIO,
     SMUFL_EM,
     type DrawItem,
     type FontSpec,
@@ -13,11 +12,19 @@
   let {
     page,
     fonts,
+    family,
+    capHeight,
     zoom = 4,
     onpick,
   }: {
     page: Page;
     fonts: FontSpec[];
+    /// What written text is set in, as a CSS font-family list.
+    family: string;
+    /// Cap height of the face the engraver measured against, as a fraction of
+    /// one em. A text item's size is a cap height, so this is what turns it
+    /// into a font size.
+    capHeight: number;
     zoom?: number;
     onpick?: (x: number, y: number) => void;
   } = $props();
@@ -29,8 +36,14 @@
 
   const anchor = { Start: 'start', Center: 'middle', End: 'end' } as const;
 
-  function family(index: number): string {
-    return fonts[index]?.family ?? 'serif';
+  // The drawing list names a text font as the generic `serif`, which the two
+  // native backends resolve against the faces they hold. In a browser that
+  // word would reach the DOM and be answered by whatever the reader's system
+  // supplies, which is not the face the widths were measured from.
+  function face(index: number): string {
+    const font = fonts[index];
+    if (!font) return family;
+    return font.kind === 'Text' ? family : font.family;
   }
 
   function click(event: MouseEvent) {
@@ -71,7 +84,7 @@
         x={item.Glyph.origin.x}
         y={item.Glyph.origin.y}
         fill={colour(item.Glyph.ink)}
-        font-family={family(item.Glyph.font)}
+        font-family={face(item.Glyph.font)}
         font-size={SMUFL_EM * item.Glyph.scale}
       >{item.Glyph.codepoint}</text>
     {:else if 'Text' in item}
@@ -79,8 +92,10 @@
         x={item.Text.origin.x}
         y={item.Text.origin.y}
         fill={colour(item.Text.ink)}
-        font-family={family(item.Text.font)}
-        font-size={item.Text.size / NOMINAL_CAP_RATIO}
+        font-family={face(item.Text.font)}
+        font-size={item.Text.size / capHeight}
+        font-style={fonts[item.Text.font]?.style.italic ? 'italic' : 'normal'}
+        font-weight={fonts[item.Text.font]?.style.bold ? 'bold' : 'normal'}
         text-anchor={anchor[item.Text.align]}
       >{item.Text.content}</text>
     {:else if 'Path' in item}

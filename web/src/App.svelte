@@ -5,6 +5,8 @@
 
   let engine: Otofu | null = $state(null);
   let fonts: FontSpec[] = $state([]);
+  let family = $state('serif');
+  let capHeight = $state(0.7);
   let page: Page | null = $state(null);
   let index = $state(0);
   let pages = $state(0);
@@ -16,7 +18,10 @@
     if (!file) return;
     status = `Opening ${file.name}…`;
     try {
-      engine = await open(await file.text());
+      const opened = await open(await file.text());
+      engine = opened.engine;
+      family = opened.family;
+      capHeight = opened.capHeight;
       fonts = JSON.parse(engine.fonts());
       pages = engine.pageCount();
       show(0);
@@ -63,7 +68,7 @@
 
 <main>
   {#if page}
-    <PageView {page} {fonts} {zoom} onpick={pickAt} />
+    <PageView {page} {fonts} {family} {capHeight} {zoom} onpick={pickAt} />
   {/if}
 </main>
 

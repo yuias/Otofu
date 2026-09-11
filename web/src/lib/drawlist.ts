@@ -79,7 +79,14 @@ export function pathData(commands: PathCommand[]): string {
 /// One em of a SMuFL font is four staff spaces, by the specification.
 export const SMUFL_EM = 4;
 
-/// Cap height as a fraction of the em, used to turn a text item's cap-height
-/// size into a font size. A guess until the browser measures the real font:
-/// the engraver set the item from the metrics of a face the page may not have.
-export const NOMINAL_CAP_RATIO = 0.7;
+/// A text face the engine was opened with, as `Otofu.textFonts` reports it.
+///
+/// Only the first face's cap height is consulted, here and in both native
+/// backends: a run is set at the size that face's capitals make the height
+/// asked for, whichever face ends up covering a given character.
+export type TextFace = {
+  family: string;
+  weight: number;
+  italic: boolean;
+  cap_height: number;
+};

@@ -25,5 +25,10 @@ without antialiasing, since a staff line under a device pixel wide greys out
 otherwise. A click is answered by the engine rather than by the DOM, which
 would hand back whatever is drawn on top.
 
-Text is set at a guessed cap-height ratio until the browser measures the font
-it is actually drawn in.
+Written text is set in the same faces the engine measured it with: the bytes go
+in at startup, the engine reports what they turned out to be, and the page
+registers each as a `FontFace` and sizes a run by the first face's cap height.
+The drawing list calls a text font `serif`, which the two native backends
+resolve against the faces they hold; in a browser that word would be answered
+by whatever the reader's system supplies, so the page substitutes the reported
+families before it reaches the DOM.
