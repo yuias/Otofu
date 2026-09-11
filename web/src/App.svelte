@@ -1,7 +1,7 @@
 <script lang="ts">
   import PageView from './components/PageView.svelte';
   import { open, type Otofu } from './lib/engine';
-  import type { FontSpec, Page } from './lib/drawlist';
+  import { key, type FontSpec, type Hit, type Page } from './lib/drawlist';
 
   let engine: Otofu | null = $state(null);
   let fonts: FontSpec[] = $state([]);
@@ -11,6 +11,8 @@
   let index = $state(0);
   let pages = $state(0);
   let zoom = $state(4);
+  // A selection is view state, so it lives here rather than in the engine.
+  let selected: Set<string> = $state(new Set());
   let status = $state('Open a document written by `otofu save`.');
 
   async function pick(event: Event) {
@@ -24,6 +26,7 @@
       capHeight = opened.capHeight;
       fonts = JSON.parse(engine.fonts());
       pages = engine.pageCount();
+      selected = new Set();
       show(0);
       status = `${file.name}, ${pages} page${pages === 1 ? '' : 's'}`;
     } catch (error) {
@@ -47,8 +50,18 @@
   // known: three screen pixels, whatever the page is drawn at.
   function pickAt(x: number, y: number) {
     if (!engine) return;
-    const hit = engine.hit(index, x, y, 3 / zoom);
-    status = hit ? `hit ${JSON.parse(hit).role}` : 'nothing there';
+    const answer = engine.hit(index, x, y, 3 / zoom);
+    if (!answer) {
+      selected = new Set();
+      status = 'nothing there';
+      return;
+    }
+    const hit: Hit = JSON.parse(answer);
+    const source = key(hit.source);
+    // Every piece of ink drawn for that one thing carries the same source, so
+    // one rule colours all of them and nothing is drawn again.
+    selected = source ? new Set([source]) : new Set();
+    status = hit.role;
   }
 </script>
 
@@ -68,7 +81,7 @@
 
 <main>
   {#if page}
-    <PageView {page} {fonts} {family} {capHeight} {zoom} onpick={pickAt} />
+    <PageView {page} {fonts} {family} {capHeight} {selected} {zoom} onpick={pickAt} />
   {/if}
 </main>
 

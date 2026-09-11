@@ -37,14 +37,26 @@ export type DrawItem =
       };
     };
 
+/// What in the score an item draws. Absent where nothing in the score answers
+/// for it, which is the barline drawn because a system has more than one staff.
+export type Source = { id: number; nth: number };
+
+export type Item = { source: Source | null; draw: DrawItem };
+
 export type Page = {
   size: { width_mm: number; height_mm: number };
   staff_space_mm: number;
-  items: DrawItem[];
+  items: Item[];
 };
 
 /// What a click landed on, as `Otofu.hit` answers.
-export type Hit = { source: unknown; role: string };
+export type Hit = { source: Source; role: string };
+
+/// How a source is written into the page, so that every piece of ink drawn for
+/// one piece of music can be found again without asking the engine.
+export function key(source: Source | null): string | undefined {
+  return source ? `${source.id}.${source.nth}` : undefined;
+}
 
 export function colour(ink: Ink): string {
   return ink === 'Black' ? '#000000' : `rgb(${ink.Rgb.r},${ink.Rgb.g},${ink.Rgb.b})`;

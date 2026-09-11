@@ -25,6 +25,12 @@ without antialiasing, since a staff line under a device pixel wide greys out
 otherwise. A click is answered by the engine rather than by the DOM, which
 would hand back whatever is drawn on top.
 
+Every element carries what it draws, so once the engine says what was clicked,
+colouring it is a class on the elements already there: no call, and nothing
+drawn again. A selection is view state and lives here rather than in the
+engine. Every shape takes its ink from `color`, whichever of fill and stroke it
+uses, so one rule covers all four kinds of item.
+
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
 registers each as a `FontFace` and sizes a run by the first face's cap height.

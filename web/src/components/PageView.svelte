@@ -2,9 +2,9 @@
   import {
     cap,
     colour,
+    key,
     pathData,
     SMUFL_EM,
-    type DrawItem,
     type FontSpec,
     type Page,
   } from '../lib/drawlist';
@@ -14,6 +14,7 @@
     fonts,
     family,
     capHeight,
+    selected = new Set<string>(),
     zoom = 4,
     onpick,
   }: {
@@ -25,6 +26,8 @@
     /// one em. A text item's size is a cap height, so this is what turns it
     /// into a font size.
     capHeight: number;
+    /// Which sources are drawn as selected, by `key`.
+    selected?: Set<string>;
     zoom?: number;
     onpick?: (x: number, y: number) => void;
   } = $props();
@@ -33,6 +36,13 @@
   // in them and the zoom is how many screen pixels one of them takes.
   const width = $derived(page.size.width_mm / page.staff_space_mm);
   const height = $derived(page.size.height_mm / page.staff_space_mm);
+
+  // Every shape takes its ink from `color`, whichever of fill and stroke it
+  // happens to use, so marking one selected is a class and nothing else: no
+  // geometry is worked out again and no element is replaced.
+  function picked(source: string | undefined): boolean {
+    return source !== undefined && selected.has(source);
+  }
 
   const anchor = { Start: 'start', Center: 'middle', End: 'end' } as const;
 
@@ -66,45 +76,62 @@
 >
   <rect width={width} height={height} fill="#ffffff" />
   {#each page.items as item (item)}
-    {#if 'Line' in item}
+    {@const source = key(item.source)}
+    {#if 'Line' in item.draw}
       <!-- Straight strokes are not antialiased: a staff line under one device
            pixel wide greys out instead of staying a line. -->
       <line
-        x1={item.Line.from.x}
-        y1={item.Line.from.y}
-        x2={item.Line.to.x}
-        y2={item.Line.to.y}
-        stroke={colour(item.Line.ink)}
-        stroke-width={item.Line.thickness}
-        stroke-linecap={cap(item.Line.cap)}
+        data-source={source}
+        class:picked={picked(source)}
+        x1={item.draw.Line.from.x}
+        y1={item.draw.Line.from.y}
+        x2={item.draw.Line.to.x}
+        y2={item.draw.Line.to.y}
+        color={colour(item.draw.Line.ink)}
+        stroke="currentColor"
+        stroke-width={item.draw.Line.thickness}
+        stroke-linecap={cap(item.draw.Line.cap)}
         shape-rendering="crispEdges"
       />
-    {:else if 'Glyph' in item}
+    {:else if 'Glyph' in item.draw}
       <text
-        x={item.Glyph.origin.x}
-        y={item.Glyph.origin.y}
-        fill={colour(item.Glyph.ink)}
-        font-family={face(item.Glyph.font)}
-        font-size={SMUFL_EM * item.Glyph.scale}
-      >{item.Glyph.codepoint}</text>
-    {:else if 'Text' in item}
+        data-source={source}
+        class:picked={picked(source)}
+        x={item.draw.Glyph.origin.x}
+        y={item.draw.Glyph.origin.y}
+        color={colour(item.draw.Glyph.ink)}
+        fill="currentColor"
+        font-family={face(item.draw.Glyph.font)}
+        font-size={SMUFL_EM * item.draw.Glyph.scale}
+      >{item.draw.Glyph.codepoint}</text>
+    {:else if 'Text' in item.draw}
       <text
-        x={item.Text.origin.x}
-        y={item.Text.origin.y}
-        fill={colour(item.Text.ink)}
-        font-family={face(item.Text.font)}
-        font-size={item.Text.size / capHeight}
-        font-style={fonts[item.Text.font]?.style.italic ? 'italic' : 'normal'}
-        font-weight={fonts[item.Text.font]?.style.bold ? 'bold' : 'normal'}
-        text-anchor={anchor[item.Text.align]}
-      >{item.Text.content}</text>
-    {:else if 'Path' in item}
+        data-source={source}
+        class:picked={picked(source)}
+        x={item.draw.Text.origin.x}
+        y={item.draw.Text.origin.y}
+        color={colour(item.draw.Text.ink)}
+        fill="currentColor"
+        font-family={face(item.draw.Text.font)}
+        font-size={item.draw.Text.size / capHeight}
+        font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
+        font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
+        text-anchor={anchor[item.draw.Text.align]}
+      >{item.draw.Text.content}</text>
+    {:else if 'Path' in item.draw}
       <path
-        d={pathData(item.Path.path.commands)}
-        fill={item.Path.paint === 'Fill' ? colour(item.Path.ink) : 'none'}
-        stroke={item.Path.paint === 'Fill' ? 'none' : colour(item.Path.ink)}
-        stroke-width={item.Path.paint === 'Fill' ? undefined : item.Path.paint.Stroke.width}
-        stroke-linecap={item.Path.paint === 'Fill' ? undefined : cap(item.Path.paint.Stroke.cap)}
+        data-source={source}
+        class:picked={picked(source)}
+        d={pathData(item.draw.Path.path.commands)}
+        color={colour(item.draw.Path.ink)}
+        fill={item.draw.Path.paint === 'Fill' ? 'currentColor' : 'none'}
+        stroke={item.draw.Path.paint === 'Fill' ? 'none' : 'currentColor'}
+        stroke-width={item.draw.Path.paint === 'Fill'
+          ? undefined
+          : item.draw.Path.paint.Stroke.width}
+        stroke-linecap={item.draw.Path.paint === 'Fill'
+          ? undefined
+          : cap(item.draw.Path.paint.Stroke.cap)}
       />
     {/if}
   {/each}
@@ -114,5 +141,9 @@
   svg {
     display: block;
     box-shadow: 0 1px 6px rgb(0 0 0 / 0.25);
+  }
+
+  .picked {
+    color: #1a6fd4;
   }
 </style>
