@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds the engine for the browser and writes the JavaScript bindings.
 #
-# The output lands in pkg/ and is not committed: it is built from the crate,
-# and a checked-in copy could only ever disagree with it. It moves under web/
-# once a front end is there to read it.
+# The output lands where the front end imports it from and is not committed: it
+# is built from the crate, and a checked-in copy could only ever disagree with
+# it.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="$root/pkg"
+out="$root/web/src/wasm"
 
 if ! rustup target list --installed | grep -qx "wasm32-unknown-unknown"; then
   echo "the wasm32-unknown-unknown target is not installed." >&2
