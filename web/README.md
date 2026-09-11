@@ -29,7 +29,9 @@ Every element carries what it draws, so once the engine says what was clicked,
 colouring it is a class on the elements already there: no call, and nothing
 drawn again. A selection is view state and lives here rather than in the
 engine. Every shape takes its ink from `color`, whichever of fill and stroke it
-uses, so one rule covers all four kinds of item.
+uses, so one rule covers all four kinds of item — and a note the document
+colours takes the selection's colour while it is selected, which is what a
+highlight should do.
 
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
