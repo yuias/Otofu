@@ -15,26 +15,18 @@ if ! rustup target list --installed | grep -qx "wasm32-unknown-unknown"; then
   exit 1
 fi
 
-# The CLI writes the bindings the crate's attributes describe, so its version
-# has to match the wasm-bindgen the crate was compiled against.
-want="$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' "$root/Cargo.lock")"
-if ! command -v wasm-bindgen >/dev/null 2>&1; then
-  echo "wasm-bindgen is not on the path." >&2
-  echo "  cargo install -f wasm-bindgen-cli --version $want" >&2
-  exit 1
-fi
-have="$(wasm-bindgen --version | awk '{print $2}')"
-if [ "$have" != "$want" ]; then
-  echo "wasm-bindgen $have is on the path, but the crate is built against $want." >&2
-  echo "  cargo install -f wasm-bindgen-cli --version $want" >&2
+# wasm-pack carries the matching wasm-bindgen with it, so the bindings cannot
+# fall out of step with the crate they were generated from.
+if ! command -v wasm-pack >/dev/null 2>&1; then
+  echo "wasm-pack is not on the path." >&2
+  echo "  cargo install wasm-pack" >&2
   exit 1
 fi
 
-cargo build -p otofu-wasm --target wasm32-unknown-unknown --release
-wasm-bindgen \
+wasm-pack build "$root/crates/otofu-wasm" \
   --target web \
   --out-dir "$out" \
   --out-name otofu \
-  "$root/target/wasm32-unknown-unknown/release/otofu_wasm.wasm"
+  "$@"
 
 echo "wrote $out"

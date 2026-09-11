@@ -38,6 +38,10 @@ music.
 ./scripts/build-wasm.sh
 ```
 
+It needs the `wasm32-unknown-unknown` target and `wasm-pack`, which carries the
+matching `wasm-bindgen` with it so the bindings cannot fall out of step with the
+crate. The script says what to run for either and installs nothing itself.
+
 The engine compiles to WebAssembly and is driven from JavaScript through a thin
 shell: JSON in, a call, JSON out. The front end fetches the font files and hands
 the bytes over at startup, so nothing inside the engine is asynchronous and
