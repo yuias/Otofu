@@ -99,6 +99,12 @@ export async function open(document: string): Promise<Opened> {
         register(face.family, face.weight, face.italic, TEXT_FONTS[index]),
       ),
     );
+  } else {
+    console.warn(
+      `${loaded.text.length} text fonts were handed over and the engine read ` +
+        `${faces.length}; the text will be set in whatever serif this browser ` +
+        `has, at the size the engine measured.`,
+    );
   }
 
   const families = [...new Set(faces.map((face) => face.family))];
