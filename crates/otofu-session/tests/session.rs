@@ -452,7 +452,7 @@ fn right_edge(session: &Session) -> f32 {
         .expect("a score engraves to at least one page")
         .items
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match &item.draw {
             otofu_drawlist::DrawItem::Line(line) => Some(line.from.x.max(line.to.x)),
             _ => None,
         })

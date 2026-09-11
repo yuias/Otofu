@@ -40,7 +40,7 @@ pub fn render_page(list: &DrawList, page: &Page, fonts: &FontLibrary) -> Result<
     let mut defs: BTreeMap<String, Path> = BTreeMap::new();
 
     for item in &page.items {
-        match item {
+        match &item.draw {
             DrawItem::Glyph(glyph) => write_glyph(&mut body, &mut defs, list, glyph, fonts)?,
             DrawItem::Line(line) => write_line(&mut body, line),
             DrawItem::Path { ink, path, paint } => write_path(&mut body, *ink, path, *paint),

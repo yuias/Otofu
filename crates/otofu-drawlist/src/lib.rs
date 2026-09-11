@@ -185,6 +185,38 @@ pub enum DrawItem {
     Text(Text),
 }
 
+/// What a drawn item stands for, as whatever produced the list names it.
+///
+/// A number and nothing else. These are drawing primitives, and what the
+/// number means is the producer's business: the engraver fills it with the
+/// score's own identity, so that a front end can find every piece of ink that
+/// belongs to one piece of music, and a backend writing a file passes it by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Source {
+    pub id: u64,
+    /// Which of several like things, where the id names a list rather than the
+    /// thing itself. Zero where the id already names what is drawn.
+    pub nth: u16,
+}
+
+/// A drawing operation and what it draws.
+///
+/// Separate from [`DrawItem`] rather than a field on each of its variants, for
+/// the reason the engraver's own marks are built the same way: a field per
+/// variant has to be named wherever one is made, and there is nothing about a
+/// straight line that makes its identity different from a glyph's.
+///
+/// The source is missing where nothing in the score answers for the item. A
+/// barline drawn because a system has more than one staff is the case: the
+/// system is not in the score, so there is nothing for it to name.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Item {
+    pub source: Option<Source>,
+    pub draw: DrawItem,
+}
+
 /// The physical size of a page, in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -226,7 +258,7 @@ pub struct Page {
     /// How large one staff space is on paper. Together with the item
     /// coordinates this fixes the physical size of everything on the page.
     pub staff_space_mm: f32,
-    pub items: Vec<DrawItem>,
+    pub items: Vec<Item>,
 }
 
 impl Page {
@@ -238,8 +270,14 @@ impl Page {
         }
     }
 
-    pub fn push(&mut self, item: DrawItem) {
-        self.items.push(item);
+    /// Adds an item that nothing in the score answers for.
+    pub fn push(&mut self, draw: DrawItem) {
+        self.items.push(Item { source: None, draw });
+    }
+
+    /// Adds an item, naming what it draws.
+    pub fn push_from(&mut self, source: Option<Source>, draw: DrawItem) {
+        self.items.push(Item { source, draw });
     }
 
     /// Converts a length in staff spaces to millimetres.

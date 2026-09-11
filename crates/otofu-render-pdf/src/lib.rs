@@ -293,7 +293,7 @@ fn collect_used_glyphs(
     let mut used: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
     for page in &list.pages {
         for item in &page.items {
-            let DrawItem::Glyph(glyph) = item else {
+            let DrawItem::Glyph(glyph) = &item.draw else {
                 continue;
             };
             let family = &font_spec(list, glyph.font)?.family;
@@ -323,7 +323,7 @@ fn collect_used_text(
     let mut used = vec![BTreeMap::new(); fonts.text().len()];
     for page in &list.pages {
         for item in &page.items {
-            let DrawItem::Text(text) = item else {
+            let DrawItem::Text(text) = &item.draw else {
                 continue;
             };
             // Resolved for its error even though the family it names is not
@@ -381,12 +381,13 @@ fn render_page(
     // order allows, without reordering anything.
     let mut in_text = false;
     for item in &page.items {
-        let wanted = item_ink(item);
+        let draw = &item.draw;
+        let wanted = item_ink(draw);
         if wanted != ink {
             ink = wanted;
             set_ink(&mut content, ink, options.colours);
         }
-        match item {
+        match draw {
             DrawItem::Glyph(glyph) => {
                 if !in_text {
                     content.begin_text();
@@ -794,5 +795,5 @@ fn has_text(list: &DrawList) -> bool {
     list.pages
         .iter()
         .flat_map(|page| &page.items)
-        .any(|item| matches!(item, DrawItem::Text(_)))
+        .any(|item| matches!(item.draw, DrawItem::Text(_)))
 }

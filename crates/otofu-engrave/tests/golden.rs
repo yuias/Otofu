@@ -2570,6 +2570,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
         .copied()
         .filter(|role| !seen.contains(role))
         .collect();
+
     assert!(
         missing.is_empty(),
         "no fixture draws these, so nothing here says what they name: {missing:?}"
@@ -2876,5 +2877,30 @@ fn only_what_names_something_can_be_picked() {
             named,
             "every mark that names something can be picked, and nothing else"
         );
+    }
+}
+
+/// What a mark says it draws has to survive being painted, or a front end
+/// holding only the drawing list cannot tell one piece of ink from another.
+#[test]
+fn a_drawn_item_carries_what_its_mark_named() {
+    let font = font_or_skip!();
+    for (name, score) in identified_scores() {
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let drawing = otofu_engrave::to_drawlist(&layout, &font);
+        for (page, painted) in layout.pages.iter().zip(&drawing.pages) {
+            // Painting keeps the order marks are walked in and drops only a
+            // glyph the font has no codepoint for, which none of these
+            // fixtures asks for.
+            let wanted: Vec<Option<u64>> = Layout::page_marks(page)
+                .map(|mark| mark.source.map(|source| source.id.number()))
+                .collect();
+            let got: Vec<Option<u64>> = painted
+                .items
+                .iter()
+                .map(|item| item.source.map(|source| source.id))
+                .collect();
+            assert_eq!(wanted, got, "the painted sources in {name} differ");
+        }
     }
 }

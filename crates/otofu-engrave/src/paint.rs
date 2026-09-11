@@ -10,7 +10,7 @@ use otofu_drawlist::{
 };
 use otofu_font::SmuflFont;
 
-use crate::layout::{Layout, MarkKind, PageLayout};
+use crate::layout::{Layout, MarkKind, PageLayout, Source};
 
 /// The family a backend should use for lyrics, titles and instructions.
 ///
@@ -75,49 +75,71 @@ fn paint_page(
 ) -> Page {
     let mut output = Page::new(page.size, page.staff_space_mm);
     for mark in Layout::page_marks(page) {
+        let source = mark.source.map(named);
         match &mark.kind {
             MarkKind::Glyph(glyph) => {
                 let Some(codepoint) = font.codepoint(glyph.glyph) else {
                     continue;
                 };
-                output.push(DrawItem::Glyph(Glyph {
-                    ink: Ink::Black,
-                    font: music,
-                    codepoint,
-                    origin: glyph.position,
-                    scale: glyph.scale,
-                }));
+                output.push_from(
+                    source,
+                    DrawItem::Glyph(Glyph {
+                        ink: Ink::Black,
+                        font: music,
+                        codepoint,
+                        origin: glyph.position,
+                        scale: glyph.scale,
+                    }),
+                );
             }
-            MarkKind::Line(line) => output.push(DrawItem::Line(Line {
-                ink: Ink::Black,
-                from: line.from,
-                to: line.to,
-                thickness: line.thickness,
-                cap: LineCap::Butt,
-            })),
-            MarkKind::Path(shape) => output.push(DrawItem::Path {
-                ink: Ink::Black,
-                path: shape.path.clone(),
-                paint: match shape.stroke {
-                    Some(width) => Paint::Stroke {
-                        width,
-                        cap: LineCap::Butt,
+            MarkKind::Line(line) => output.push_from(
+                source,
+                DrawItem::Line(Line {
+                    ink: Ink::Black,
+                    from: line.from,
+                    to: line.to,
+                    thickness: line.thickness,
+                    cap: LineCap::Butt,
+                }),
+            ),
+            MarkKind::Path(shape) => output.push_from(
+                source,
+                DrawItem::Path {
+                    ink: Ink::Black,
+                    path: shape.path.clone(),
+                    paint: match shape.stroke {
+                        Some(width) => Paint::Stroke {
+                            width,
+                            cap: LineCap::Butt,
+                        },
+                        None => Paint::Fill,
                     },
-                    None => Paint::Fill,
                 },
-            }),
-            MarkKind::Text(run) => output.push(DrawItem::Text(Text {
-                ink: Ink::Black,
-                font: styles
-                    .iter()
-                    .find(|(style, _)| *style == run.style)
-                    .map_or(FontId(0), |(_, id)| *id),
-                content: run.content.clone(),
-                origin: run.position,
-                size: run.size,
-                align: run.align,
-            })),
+            ),
+            MarkKind::Text(run) => output.push_from(
+                source,
+                DrawItem::Text(Text {
+                    ink: Ink::Black,
+                    font: styles
+                        .iter()
+                        .find(|(style, _)| *style == run.style)
+                        .map_or(FontId(0), |(_, id)| *id),
+                    content: run.content.clone(),
+                    origin: run.position,
+                    size: run.size,
+                    align: run.align,
+                }),
+            ),
         }
     }
     output
+}
+
+/// The drawing list holds a number, and only the engraver knows it is the
+/// score's own identity.
+fn named(source: Source) -> otofu_drawlist::Source {
+    otofu_drawlist::Source {
+        id: source.id.number(),
+        nth: source.nth,
+    }
 }
