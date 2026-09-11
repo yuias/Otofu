@@ -5,7 +5,7 @@ use otofu_drawlist::Point;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
-use otofu_font::{NominalText, SmuflFont};
+use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{Accidental, Beats, Clef, Command, Event, Id, Key, Pitch, Score, Step};
 use otofu_session::Session;
 
@@ -364,4 +364,97 @@ fn a_point_in_an_empty_measure_falls_in_one_gap_the_measure_long() {
         "half way across read as {}",
         spot.across
     );
+}
+
+/// A text font from the asset directory, if there is one there.
+///
+/// Text fonts are not shipped, so a machine that has run `fetch-assets.sh` has
+/// them and one that has not does not.
+fn text_font() -> Option<TextFont> {
+    let assets = otofu_font::assets_dir()?;
+    otofu_font::text_fonts_in(&assets)
+        .into_iter()
+        .find(|font| !font.is_italic() && !font.is_bold() && font.family() != "Bravura")
+}
+
+/// Two notes under two long words, which is a measure whose width is decided
+/// by the text rather than by the music: neighbouring syllables have to stand
+/// clear of each other, so how wide they set is how wide the bar gets.
+fn sung() -> Score {
+    otofu_musicxml::parse_score(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Music</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note>
+        <pitch><step>C</step><octave>4</octave></pitch>
+        <duration>1</duration><voice>1</voice><type>quarter</type>
+        <lyric><syllabic>single</syllabic><text>incomprehensibility</text></lyric>
+      </note>
+      <note>
+        <pitch><step>D</step><octave>4</octave></pitch>
+        <duration>1</duration><voice>1</voice><type>quarter</type>
+        <lyric><syllabic>single</syllabic><text>incomprehensibility</text></lyric>
+      </note>
+    </measure>
+  </part>
+</score-partwise>"#,
+    )
+    .expect("the score should be readable")
+}
+
+/// A session measures text with whatever it was opened with, and what that
+/// answers reaches the page.
+///
+/// `NominalText` gives every character half its cap height. A real face is
+/// wider than that once the width is put in cap heights, since a capital
+/// stands at about two thirds of an em. So the bar sets wider, and the staff
+/// lines of a final system nothing stretches reach further right.
+#[test]
+fn text_is_measured_by_the_font_the_session_was_opened_with() {
+    let font = font_or_skip!();
+    let Some(text) = text_font() else {
+        eprintln!("skipping: no text font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    let mut library = FontLibrary::new();
+    library.insert_text(text);
+
+    let guessed = Session::open(
+        Document::new(sung(), EngraveOptions::default()),
+        font,
+        Box::new(NominalText),
+    );
+    let measured = Session::open(
+        Document::new(sung(), EngraveOptions::default()),
+        font_or_skip!(),
+        Box::new(library),
+    );
+
+    assert!(
+        right_edge(&measured) > right_edge(&guessed),
+        "a real face sets the syllables wider than the guess: {} against {}",
+        right_edge(&measured),
+        right_edge(&guessed)
+    );
+}
+
+/// How far right the ink on the first page reaches.
+fn right_edge(session: &Session) -> f32 {
+    session
+        .draw(0)
+        .expect("a score engraves to at least one page")
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            otofu_drawlist::DrawItem::Line(line) => Some(line.from.x.max(line.to.x)),
+            _ => None,
+        })
+        .fold(f32::MIN, f32::max)
 }
