@@ -37,10 +37,12 @@
   }
 
   // A click goes to the engine rather than to whatever the DOM has on top: a
-  // slur drawn over a note would otherwise answer for the note.
+  // slur drawn over a note would otherwise answer for the note. The boxes the
+  // engine keeps are ink, so the padding is added here, where the zoom is
+  // known: three screen pixels, whatever the page is drawn at.
   function pickAt(x: number, y: number) {
     if (!engine) return;
-    const hit = engine.hit(index, x, y, 0.3);
+    const hit = engine.hit(index, x, y, 3 / zoom);
     status = hit ? `hit ${JSON.parse(hit).role}` : 'nothing there';
   }
 </script>
