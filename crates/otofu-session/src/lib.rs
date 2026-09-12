@@ -22,7 +22,7 @@
 //! those and leaves the rest alone.
 
 use otofu_document::Document;
-use otofu_drawlist::{DrawList, Page, Point};
+use otofu_drawlist::{DrawList, Page, Point, Rect};
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
@@ -30,8 +30,8 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, EditError, EventAt, Id, Key, Located, Note, NotePlacement,
-    NoteheadShape, Pitch, Score, Step, TimeSignature, VoiceRef,
+    Accidental, Beats, Clef, Command, Duration, EditError, Event, EventAt, Id, Key, Located, Note,
+    NotePlacement, NoteheadShape, Pitch, Score, StemDirection, Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -62,11 +62,20 @@ pub enum Reading {
     /// A note of a chord, or one of its graces: an id naming a note answers
     /// the note rather than the chord around it.
     Note {
+        /// The chord it is one of, which is what a stem or a duration is set
+        /// on. Nothing for a grace note: a group of graces has no id of its
+        /// own, and the chord it hangs off is not the thing that was clicked.
+        chord: Option<Id>,
         placement: NotePlacement,
         /// What is printed beside it, which is independent of the pitch's own
         /// alteration: a note can sound sharp with nothing written.
         accidental: Option<Accidental>,
         head: NoteheadShape,
+    },
+    /// The chord itself, which is what a click on a stem or a beam names.
+    Chord {
+        duration: Duration,
+        stem: StemDirection,
     },
 }
 
@@ -179,6 +188,30 @@ impl Session {
         hit::at(&targets, point).copied()
     }
 
+    /// Everything on a page drawn wholly inside a box, which is what a marquee
+    /// selects.
+    ///
+    /// Contained rather than touched. A staff line, a beam and a slur run the
+    /// width of a system, so a box that merely meets what it crosses would
+    /// gather the staff whatever was dragged over. No slack either: a box is
+    /// dragged out and seen while it is dragged, so what it covers is not
+    /// something the user can miss by.
+    pub fn within(&self, page: usize, box_: Rect) -> Vec<Target> {
+        let Some(page) = self.layout.pages.get(page) else {
+            return Vec::new();
+        };
+        let metrics = Metrics::new(&self.font, self.text.as_ref());
+        hit::targets(page, &metrics)
+            .into_iter()
+            .filter(|target| {
+                target.rect.left >= box_.left
+                    && target.rect.right <= box_.right
+                    && target.rect.top >= box_.top
+                    && target.rect.bottom <= box_.bottom
+            })
+            .collect()
+    }
+
     /// Where in the music a point on a page falls, with nothing drawn there.
     ///
     /// The other half of a click: [`Session::hit`] answers what was landed on,
@@ -216,12 +249,39 @@ impl Session {
     /// and not what it is. Answers `None` for a kind nothing reads yet, since
     /// the variants are added as the interface asks for them.
     pub fn read(&self, id: Id) -> Option<Reading> {
-        let note = self.score.note(id)?;
-        Some(Reading::Note {
-            placement: note.placement,
-            accidental: note.accidental,
-            head: note.head,
-        })
+        match self.score.locate(id)? {
+            Located::Note { event, .. } => {
+                let note = self.score.note(id)?;
+                let Event::Chord(chord) = self.score.event(event)? else {
+                    return None;
+                };
+                Some(Reading::Note {
+                    chord: Some(chord.id),
+                    placement: note.placement,
+                    accidental: note.accidental,
+                    head: note.head,
+                })
+            }
+            Located::GraceNote { .. } => {
+                let note = self.score.note(id)?;
+                Some(Reading::Note {
+                    chord: None,
+                    placement: note.placement,
+                    accidental: note.accidental,
+                    head: note.head,
+                })
+            }
+            Located::Chord(at) => {
+                let Event::Chord(chord) = self.score.event(at)? else {
+                    return None;
+                };
+                Some(Reading::Chord {
+                    duration: chord.duration,
+                    stem: chord.stem,
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Where a note lands when it is moved `steps` lines and spaces, upwards

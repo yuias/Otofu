@@ -207,11 +207,11 @@ impl Score {
     /// nothing to do with a refusal that names a kind.
     pub fn note(&self, id: Id) -> Option<&Note> {
         match self.locate(id)? {
-            Located::Note { event, note } => match self.at(event) {
+            Located::Note { event, note } => match self.event(event)? {
                 Event::Chord(chord) => chord.notes.get(note),
                 Event::Rest(_) => None,
             },
-            Located::GraceNote { event, grace, note } => match self.at(event) {
+            Located::GraceNote { event, grace, note } => match self.event(event)? {
                 Event::Chord(chord) => chord.graces.get(grace)?.notes.get(note),
                 Event::Rest(_) => None,
             },
@@ -219,8 +219,19 @@ impl Score {
         }
     }
 
-    fn at(&self, at: EventAt) -> &Event {
-        &self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events[at.event]
+    /// The event standing at a position, for a caller holding one from
+    /// [`Score::locate`].
+    pub fn event(&self, at: EventAt) -> Option<&Event> {
+        self.parts
+            .get(at.part)?
+            .staves
+            .get(at.staff)?
+            .measures
+            .get(at.measure)?
+            .voices
+            .get(at.voice)?
+            .events
+            .get(at.event)
     }
 }
 

@@ -1,13 +1,15 @@
 //! Editing a held document, and what each edit says to draw again.
 
 use otofu_document::Document;
-use otofu_drawlist::Point;
+use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::MarkRole;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Event, Id, Key, NotePlacement, Pitch, Score, Step, VoiceRef,
+    Accidental, Beats, Clef, Command, Duration, Event, Id, Key, NotePlacement, NoteValue, Pitch,
+    Score, StemDirection, Step, VoiceRef,
 };
 use otofu_session::{Insertion, Reading, Session};
 
@@ -371,11 +373,93 @@ fn a_note_reads_back_as_what_it_is() {
     assert_eq!(
         session.read(note),
         Some(Reading::Note {
+            chord: Some(chord_of(&session, note)),
             placement,
             accidental: Some(Accidental::Sharp),
             head: Default::default(),
         })
     );
+}
+
+#[test]
+fn a_chord_reads_back_as_what_a_stem_is_set_from() {
+    let font = font_or_skip!();
+    let score = imported();
+    let note = first_note(&score);
+    let session = opened(score, font);
+    let chord = chord_of(&session, note);
+
+    // A click on a stem or a beam names the chord, and a chord is a thing to
+    // edit rather than merely a thing a note sits in.
+    assert_eq!(
+        session.read(chord),
+        Some(Reading::Chord {
+            duration: Duration::new(NoteValue::Quarter),
+            stem: StemDirection::default(),
+        })
+    );
+}
+
+#[test]
+fn a_box_gathers_only_what_it_holds_whole() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let columns = &staff.measures[0].columns;
+
+    // A box around the first two notes and nothing else. The staff lines run
+    // the width of the system and the slur runs over both notes, so a box that
+    // merely met what it crossed would gather them too.
+    let around = Rect::new(
+        columns[0].x - 1.0,
+        staff.top - 3.0,
+        0.5 * (columns[1].x + columns[2].x),
+        staff.top + 8.0,
+    );
+    let gathered = session.within(0, around);
+    assert!(
+        gathered
+            .iter()
+            .all(|target| target.role != MarkRole::StaffLine),
+        "a staff line was gathered by a box narrower than it"
+    );
+
+    let noteheads: Vec<Id> = gathered
+        .iter()
+        .filter(|target| target.role == MarkRole::Notehead)
+        .map(|target| target.source.id)
+        .collect();
+    let first_two: Vec<Id> = notes_on(session.score())[..2].to_vec();
+    assert_eq!(noteheads, first_two);
+}
+
+#[test]
+fn a_box_off_the_page_gathers_nothing() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    assert!(
+        session
+            .within(0, Rect::new(-20.0, -20.0, -10.0, -10.0))
+            .is_empty()
+    );
+    // A page the score does not have answers the same way rather than refusing.
+    assert!(
+        session
+            .within(9, Rect::new(0.0, 0.0, 100.0, 100.0))
+            .is_empty()
+    );
+}
+
+/// Every note of the first measure, in the order they are written.
+fn notes_on(score: &Score) -> Vec<Id> {
+    score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.notes[0].id),
+            Event::Rest(_) => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -460,9 +544,13 @@ fn a_grace_note_steps_like_any_other() {
     let session = opened(score, font);
 
     // B4 in no sharps or flats, so the step above it is C5.
+    // A group of graces has no id of its own, so there is no chord to name:
+    // the one it hangs off is not what was clicked, and setting its stem or
+    // its duration would edit the wrong thing.
     assert_eq!(
         session.read(grace),
         Some(Reading::Note {
+            chord: None,
             placement: NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
             accidental: None,
             head: Default::default(),
