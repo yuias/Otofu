@@ -1,6 +1,6 @@
 <script lang="ts">
   import PageView from './components/PageView.svelte';
-  import { open, type Otofu } from './lib/engine';
+  import { blank, open, type Otofu } from './lib/engine';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     accidentalFor,
@@ -17,6 +17,7 @@
     type Command,
     type Duration,
     type Insertion,
+    type NewDocument,
     type NotePlacement,
     type NoteValue,
     type Reading,
@@ -57,7 +58,54 @@
   // wants, and what a single-voice score wants everywhere.
   let voice: number | '' = $state('');
   const VOICES = [1, 2, 3, 4];
-  let status = $state('Open a document written by `otofu save`.');
+  let status = $state('File › New, or open a document written by `otofu save`.');
+
+  // Which menu is dropped down, or nothing. A native menu bar is one bar with
+  // one open menu at a time, so this is a name rather than a flag each.
+  let menu: 'file' | 'edit' | '' = $state('');
+  let opening: HTMLInputElement | null = $state(null);
+  let asking: HTMLDialogElement | null = $state(null);
+  // What the new-document dialog is showing. Held apart from the settings the
+  // engine takes so that cancelling leaves nothing behind, and so that the two
+  // halves of a time signature can be edited one at a time.
+  let wanted = $state({
+    instrument: 'Piano' as NewDocument['instrument'],
+    fifths: 0,
+    beats: 4,
+    unit: 4,
+    measures: 8,
+    paper: 'A4',
+    landscape: false,
+  });
+
+  /// The papers worth offering, in millimetres upright.
+  const PAPERS: Record<string, [number, number]> = {
+    A4: [210, 297],
+    A5: [148, 210],
+    'JIS B4': [257, 364],
+    'JIS B5': [182, 257],
+    Letter: [215.9, 279.4],
+  };
+
+  /// Key signatures by how many sharps they carry, flats counting negative.
+  /// Named by the major key, which is what a person picking one has in mind.
+  const KEYS: [number, string][] = [
+    [-7, 'C♭ major'],
+    [-6, 'G♭ major'],
+    [-5, 'D♭ major'],
+    [-4, 'A♭ major'],
+    [-3, 'E♭ major'],
+    [-2, 'B♭ major'],
+    [-1, 'F major'],
+    [0, 'C major'],
+    [1, 'G major'],
+    [2, 'D major'],
+    [3, 'A major'],
+    [4, 'E major'],
+    [5, 'B major'],
+    [6, 'F♯ major'],
+    [7, 'C♯ major'],
+  ];
 
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
@@ -77,25 +125,68 @@
   }
 
   async function choose(event: Event) {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0];
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
     if (!file) return;
     status = `Opening ${file.name}…`;
+    await began(await file.text(), file.name);
+    // Cleared so that opening the same file twice in a row still fires.
+    input.value = '';
+  }
+
+  /// Opens a document, however it was come by: read off disk, or just made.
+  /// One path, so the fonts are handed over in one place.
+  async function began(document: string, name: string) {
     try {
-      const started = await open(await file.text());
+      const started = await open(document);
       engine = started.engine;
       family = started.family;
       capHeight = started.capHeight;
-      opened = file.name;
+      opened = name;
       fonts = JSON.parse(engine.fonts());
       pages = engine.pageCount();
       picks = [];
+      index = 0;
       show(0);
-      status = `${file.name}, ${pages} page${pages === 1 ? '' : 's'}`;
+      undoable = false;
+      redoable = false;
+      status = `${name}, ${pages} page${pages === 1 ? '' : 's'}`;
     } catch (error) {
       engine = null;
       page = null;
       status = `${error}`;
     }
+  }
+
+  /// Makes the document the dialog describes and opens it.
+  async function create() {
+    const [width, height] = PAPERS[wanted.paper] ?? PAPERS.A4;
+    const settings: NewDocument = {
+      instrument: wanted.instrument,
+      fifths: wanted.fifths,
+      time: [wanted.beats, wanted.unit],
+      measures: wanted.measures,
+      page: wanted.landscape
+        ? { width_mm: height, height_mm: width }
+        : { width_mm: width, height_mm: height },
+    };
+    asking?.close();
+    entering = '';
+    try {
+      await began(await blank(settings), 'untitled.otofu');
+    } catch (error) {
+      status = `${error}`;
+    }
+  }
+
+  function opens(which: 'file' | 'edit') {
+    menu = menu === which ? '' : which;
+  }
+
+  /// Runs a menu item and puts the menu away, which is what a menu does.
+  function chose(run: () => void) {
+    menu = '';
+    run();
   }
 
   function show(wanted: number) {
@@ -309,6 +400,13 @@
   }
 
   function typed(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      menu = '';
+      return;
+    }
+    // A dialog takes the whole window, and a dropped-down menu is waiting for
+    // a click; neither is a moment to edit the music behind it.
+    if (asking?.open || menu) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls in
     // the header: an arrow over the entry menu would otherwise change the
@@ -432,9 +530,103 @@
 </script>
 
 <svelte:window onkeydown={typed} />
+<svelte:body onclickcapture={(event) => {
+  // A click anywhere but on the menu bar puts an open menu away, which is
+  // what every menu bar does and what a click on the music has to do before
+  // it reaches the music.
+  if (menu && !(event.target as HTMLElement | null)?.closest('.menubar')) menu = '';
+}} />
+
+<!-- Hidden, because a file input cannot be styled into a menu item; the
+     menu clicks it. -->
+<input
+  bind:this={opening}
+  class="hidden"
+  type="file"
+  accept=".otofu,.json"
+  onchange={choose}
+/>
+
+<nav class="menubar">
+  <div class="menu">
+    <button class="title" class:open={menu === 'file'} onclick={() => opens('file')}>File</button>
+    {#if menu === 'file'}
+      <ul>
+        <li><button onclick={() => chose(() => asking?.showModal())}>New…</button></li>
+        <li><button onclick={() => chose(() => opening?.click())}>Open…</button></li>
+        <li>
+          <button disabled={!engine} onclick={() => chose(save)}>Save a copy</button>
+        </li>
+      </ul>
+    {/if}
+  </div>
+  <div class="menu">
+    <button class="title" class:open={menu === 'edit'} onclick={() => opens('edit')}>Edit</button>
+    {#if menu === 'edit'}
+      <ul>
+        <li><button disabled={!undoable} onclick={() => chose(undo)}>Undo</button></li>
+        <li><button disabled={!redoable} onclick={() => chose(redo)}>Redo</button></li>
+      </ul>
+    {/if}
+  </div>
+  <span class="opened">{engine ? opened : ''}</span>
+</nav>
+
+<dialog bind:this={asking} onclose={() => (menu = '')}>
+  <form method="dialog" onsubmit={(event) => { event.preventDefault(); create(); }}>
+    <h2>A new score</h2>
+    <label>
+      staves
+      <select bind:value={wanted.instrument}>
+        <option value="Piano">piano, two staves braced</option>
+        <option value="Treble">one staff, treble</option>
+        <option value="Bass">one staff, bass</option>
+      </select>
+    </label>
+    <label>
+      key
+      <select bind:value={wanted.fifths}>
+        {#each KEYS as [fifths, name] (fifths)}
+          <option value={fifths}>{name}</option>
+        {/each}
+      </select>
+    </label>
+    <label>
+      time
+      <span class="time">
+        <input type="number" min="1" max="32" bind:value={wanted.beats} />
+        /
+        <input type="number" min="1" max="64" bind:value={wanted.unit} />
+      </span>
+    </label>
+    <label>
+      measures
+      <input type="number" min="1" max="999" bind:value={wanted.measures} />
+    </label>
+    <label>
+      paper
+      <select bind:value={wanted.paper}>
+        {#each Object.keys(PAPERS) as paper (paper)}
+          <option value={paper}>{paper}</option>
+        {/each}
+      </select>
+    </label>
+    <label class="tick">
+      <input type="checkbox" bind:checked={wanted.landscape} />
+      turned on its side
+    </label>
+    <p class="note">
+      The bars come out empty rather than holding a rest, because a bar of
+      nothing is what a new note goes into.
+    </p>
+    <menu>
+      <button type="button" onclick={() => asking?.close()}>Cancel</button>
+      <button type="submit">Create</button>
+    </menu>
+  </form>
+</dialog>
 
 <header>
-  <input type="file" accept=".otofu,.json" onchange={choose} />
   {#if pages > 1}
     <button onclick={() => show(index - 1)} disabled={index === 0}>‹</button>
     <span>{index + 1} / {pages}</span>
@@ -466,7 +658,6 @@
   {/if}
   <button onclick={undo} disabled={!undoable}>undo</button>
   <button onclick={redo} disabled={!redoable}>redo</button>
-  <button onclick={save} disabled={!engine}>save</button>
   <span class="status">{status}</span>
   {#if entering}
     <span class="hint">a click puts a {entering.toLowerCase()} note in</span>
@@ -498,6 +689,127 @@
 </main>
 
 <style>
+  .hidden {
+    display: none;
+  }
+
+  .menubar {
+    display: flex;
+    align-items: stretch;
+    gap: 0.25rem;
+    padding: 0 0.5rem;
+    border-bottom: 1px solid #ddd;
+    background: #f6f6f6;
+  }
+
+  .menu {
+    position: relative;
+  }
+
+  .menubar .title {
+    border: none;
+    background: none;
+    padding: 0.35rem 0.7rem;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .menubar .title:hover,
+  .menubar .title.open {
+    background: #e2e8f2;
+  }
+
+  .menubar ul {
+    position: absolute;
+    left: 0;
+    top: 100%;
+    z-index: 2;
+    margin: 0;
+    padding: 0.25rem 0;
+    list-style: none;
+    min-width: 11rem;
+    background: #fff;
+    border: 1px solid #ccc;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
+  }
+
+  .menubar li button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: none;
+    padding: 0.35rem 1rem;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .menubar li button:hover:enabled {
+    background: #e2e8f2;
+  }
+
+  .menubar li button:disabled {
+    color: #aaa;
+    cursor: default;
+  }
+
+  .opened {
+    margin-left: auto;
+    align-self: center;
+    color: #666;
+  }
+
+  dialog {
+    border: 1px solid #bbb;
+    border-radius: 4px;
+    padding: 1.25rem 1.5rem;
+    min-width: 22rem;
+  }
+
+  dialog h2 {
+    margin: 0 0 1rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+  }
+
+  dialog form > label {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 0.6rem;
+  }
+
+  dialog form > label.tick {
+    justify-content: flex-start;
+    gap: 0.4rem;
+  }
+
+  dialog .time {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  dialog input[type='number'] {
+    width: 4.5rem;
+  }
+
+  dialog .note {
+    margin: 1rem 0;
+    max-width: 22rem;
+    color: #777;
+    font-size: 0.85rem;
+  }
+
+  dialog menu {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+  }
+
   header {
     display: flex;
     gap: 0.75rem;

@@ -85,6 +85,16 @@ export type Command =
   | { SetDuration: { event: number; duration: Duration } }
   | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
+/// What a new document is made of, as `blankDocument` asks for it. The page is
+/// in millimetres, turned the way it is to be read.
+export type NewDocument = {
+  instrument: 'Piano' | 'Treble' | 'Bass';
+  fifths: number;
+  time: [number, number];
+  measures: number;
+  page: { width_mm: number; height_mm: number };
+};
+
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,
 /// so an insertion is the only way to learn them.

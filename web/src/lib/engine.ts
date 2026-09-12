@@ -2,7 +2,7 @@
 //
 // wasm-pack `--target web` produces an ESM whose default export must be
 // awaited before anything else in it can be called.
-import init, { Otofu } from '../wasm/otofu.js';
+import init, { Otofu, blankDocument } from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
 import metadata from '../../../assets/fonts/bravura_metadata.json?url';
 import glyphnames from '../../../assets/fonts/glyphnames.json?url';
@@ -12,6 +12,7 @@ import serifItalic from '../../../assets/fonts/SourceSerif4-It.otf?url';
 import serifBoldItalic from '../../../assets/fonts/SourceSerif4-BoldIt.otf?url';
 import japanese from '../../../assets/fonts/SourceHanSerifJP-Regular.otf?url';
 import type { TextFace } from './drawlist';
+import type { NewDocument } from './commands';
 
 export { Otofu };
 
@@ -76,6 +77,17 @@ export type Opened = {
   /// The cap height the engraver sized every text item against.
   capHeight: number;
 };
+
+/// An empty document to start writing in, as the text a save would have
+/// produced. Hand it to `open`, which is the only way in either way.
+///
+/// Asynchronous only because the wasm module has to be initialised before
+/// anything in it can be called, and a new document may be the first thing
+/// this page does.
+export async function blank(settings: NewDocument): Promise<string> {
+  await ready();
+  return blankDocument(JSON.stringify(settings));
+}
 
 /// Opens a saved document, the file `otofu save` writes.
 export async function open(document: string): Promise<Opened> {

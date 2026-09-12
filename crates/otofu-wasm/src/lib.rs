@@ -32,7 +32,7 @@ use otofu_document::Document;
 use otofu_drawlist::{Point, Rect};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Command, Id};
-use otofu_session::Session;
+use otofu_session::{NewDocument, Session};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -297,6 +297,18 @@ impl Otofu {
             .map(written)
             .transpose()
     }
+}
+
+/// An empty document to start writing music in, as text a save would produce.
+///
+/// Not a constructor. Making a document and opening one are the same act as
+/// far as everything downstream is concerned, so this answers the file and the
+/// caller opens it the way it opens a file off disk: one path, one place fonts
+/// are handed over.
+#[wasm_bindgen(js_name = blankDocument)]
+pub fn blank_document(settings: &str) -> Result<String, JsError> {
+    let settings: NewDocument = serde_json::from_str(settings).map_err(refused)?;
+    Ok(settings.document().to_json())
 }
 
 /// An id arriving from the front end.
