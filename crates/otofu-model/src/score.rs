@@ -1493,9 +1493,113 @@ pub struct Score {
     pub groups: Vec<PartGroup>,
 }
 
+/// What a new score is for, which is what decides its staves.
+///
+/// A convenience over [`Blank::clefs`] for the two callers that ask a person
+/// rather than a file: nobody starting a document names a clef per staff, they
+/// say what they are writing for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Instrument {
+    /// Two staves, which the engraver braces because they are one part.
+    #[default]
+    Piano,
+    Treble,
+    Bass,
+}
+
+impl Instrument {
+    pub fn clefs(self) -> Vec<Clef> {
+        match self {
+            Self::Piano => vec![Clef::TREBLE, Clef::BASS],
+            Self::Treble => vec![Clef::TREBLE],
+            Self::Bass => vec![Clef::BASS],
+        }
+    }
+}
+
+/// What a new score is made of.
+///
+/// One part, because a new document is a piece being started rather than an
+/// arrangement being assembled: parts are added afterwards, and a piano — the
+/// case this exists for — is one part with two staves, which the engraver
+/// braces for that reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Blank {
+    /// One clef per staff, top to bottom. Two of them make a piano.
+    pub clefs: Vec<Clef>,
+    pub key: Key,
+    pub time: TimeSignature,
+    /// How many measures to lay out. At least one; a score with none has
+    /// nowhere to put a note.
+    pub measures: u32,
+}
+
+impl Blank {
+    /// The staves an instrument asks for, and the usual everything else.
+    pub fn of(instrument: Instrument) -> Self {
+        Self {
+            clefs: instrument.clefs(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for Blank {
+    fn default() -> Self {
+        Self {
+            clefs: Instrument::default().clefs(),
+            key: Key::C_MAJOR,
+            time: TimeSignature::new(4, 4),
+            measures: 8,
+        }
+    }
+}
+
 impl Score {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty score to start writing in.
+    ///
+    /// The measures hold no voices at all, which is not the same as holding a
+    /// rest: a bar of nothing is what a new event goes into, and a bar of rest
+    /// is a bar already full. They print as empty measures until something is
+    /// entered, which is what they are.
+    pub fn blank(blank: &Blank) -> Self {
+        let bars = blank.measures.max(1);
+        let staff = |clef: &Clef| {
+            let measures = (1..=bars)
+                .map(|number| {
+                    let mut measure = Measure::new(number);
+                    // Only the first states them; every later bar reads what is
+                    // still in force, which is what a source writes too.
+                    if number == 1 {
+                        measure.attributes = MeasureAttributes {
+                            clef: Some(*clef),
+                            key: Some(blank.key.clone()),
+                            time: Some(blank.time.clone()),
+                        };
+                    }
+                    if number == bars {
+                        measure.right_barline = Barline::Final;
+                    }
+                    measure
+                })
+                .collect();
+            Staff::new(measures)
+        };
+
+        let mut score = Self {
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: blank.clefs.iter().map(staff).collect(),
+                ..Part::default()
+            }],
+            ..Self::default()
+        };
+        score.assign_ids();
+        score
     }
 
     /// Hands out an id no other thing in this score has had.
@@ -1665,5 +1769,35 @@ mod tests {
     fn alto_clef_puts_f3_on_the_bottom_line() {
         let bottom = Clef::ALTO.bottom_line_position();
         assert_eq!(bottom, Pitch::new(Step::F, 0, 3).diatonic_position());
+    }
+
+    #[test]
+    fn a_blank_score_is_one_part_of_empty_bars() {
+        let score = Score::blank(&Blank::default());
+        assert_eq!(score.parts.len(), 1);
+        assert_eq!(score.parts[0].staves.len(), 2);
+        for staff in &score.parts[0].staves {
+            assert_eq!(staff.measures.len(), 8);
+            assert!(staff.measures.iter().all(|bar| bar.voices.is_empty()));
+            assert_eq!(staff.measures[7].right_barline, Barline::Final);
+            // Stated once and read on afterwards, which is what a source does.
+            assert!(staff.measures[1].attributes.clef.is_none());
+        }
+        let staves = &score.parts[0].staves;
+        assert_eq!(staves[0].measures[0].attributes.clef, Some(Clef::TREBLE));
+        assert_eq!(staves[1].measures[0].attributes.clef, Some(Clef::BASS));
+        // Everything carries an id, so a click on any of it names something.
+        assert!(score.parts[0].id.is_assigned());
+        assert!(staves[0].measures[0].id.is_assigned());
+    }
+
+    #[test]
+    fn a_blank_score_has_at_least_one_bar() {
+        let score = Score::blank(&Blank {
+            clefs: vec![Clef::TREBLE],
+            measures: 0,
+            ..Blank::default()
+        });
+        assert_eq!(score.parts[0].staves[0].measures.len(), 1);
     }
 }
