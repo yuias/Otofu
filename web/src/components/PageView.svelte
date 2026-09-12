@@ -15,8 +15,11 @@
     family,
     capHeight,
     selected = new Set<string>(),
+    hovered = undefined,
     zoom = 4,
     onpick,
+    onsweep,
+    onhover,
   }: {
     page: Page;
     fonts: FontSpec[];
@@ -28,9 +31,15 @@
     capHeight: number;
     /// Which sources are drawn as selected, by `key`.
     selected?: Set<string>;
+    /// The one source drawn as under the pointer.
+    hovered?: string;
     zoom?: number;
-    onpick?: (x: number, y: number) => void;
+    onpick?: (x: number, y: number, additive: boolean) => void;
+    onsweep?: (box: Box, additive: boolean) => void;
+    onhover?: (x: number, y: number) => void;
   } = $props();
+
+  type Box = { left: number; top: number; right: number; bottom: number };
 
   // The page is laid out in staff spaces, so the viewBox is the page measured
   // in them and the zoom is how many screen pixels one of them takes.
@@ -56,14 +65,63 @@
     return font.kind === 'Text' ? family : font.family;
   }
 
-  function click(event: MouseEvent) {
-    if (!onpick) return;
+  /// How far the pointer must travel before a click becomes a sweep, in screen
+  /// pixels. A hand holding a mouse still is never quite still.
+  const SLIP = 4;
+
+  let box: Box | null = $state(null);
+  let from: { x: number; y: number } | null = null;
+  let swept = false;
+
+  function at(event: PointerEvent): { x: number; y: number } {
     const target = event.currentTarget as SVGSVGElement;
-    const box = target.getBoundingClientRect();
-    onpick(
-      ((event.clientX - box.left) / box.width) * width,
-      ((event.clientY - box.top) / box.height) * height,
-    );
+    const rect = target.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / rect.width) * width,
+      y: ((event.clientY - rect.top) / rect.height) * height,
+    };
+  }
+
+  function down(event: PointerEvent) {
+    if (event.button !== 0) return;
+    (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+    from = at(event);
+    swept = false;
+    box = null;
+  }
+
+  function moved(event: PointerEvent) {
+    const point = at(event);
+    if (!from) {
+      onhover?.(point.x, point.y);
+      return;
+    }
+    if (!swept && Math.hypot(point.x - from.x, point.y - from.y) * zoom < SLIP) return;
+    swept = true;
+    box = {
+      left: Math.min(from.x, point.x),
+      top: Math.min(from.y, point.y),
+      right: Math.max(from.x, point.x),
+      bottom: Math.max(from.y, point.y),
+    };
+  }
+
+  // A sweep and a click are one gesture told apart by how far it went, so both
+  // end here rather than one of them in a `click` that would fire after this.
+  function up(event: PointerEvent) {
+    const point = at(event);
+    if (from && swept && box) {
+      onsweep?.(box, event.shiftKey);
+    } else if (from) {
+      onpick?.(point.x, point.y, event.shiftKey);
+    }
+    from = null;
+    swept = false;
+    box = null;
+  }
+
+  function left() {
+    if (!from) onhover?.(-1, -1);
   }
 </script>
 
@@ -71,7 +129,10 @@
   viewBox="0 0 {width} {height}"
   width={width * zoom}
   height={height * zoom}
-  onclick={click}
+  onpointerdown={down}
+  onpointermove={moved}
+  onpointerup={up}
+  onpointerleave={left}
   role="presentation"
 >
   <rect width={width} height={height} fill="#ffffff" />
@@ -83,6 +144,7 @@
       <line
         data-source={source}
         class:picked={picked(source)}
+        class:under={source !== undefined && source === hovered}
         x1={item.draw.Line.from.x}
         y1={item.draw.Line.from.y}
         x2={item.draw.Line.to.x}
@@ -97,6 +159,7 @@
       <text
         data-source={source}
         class:picked={picked(source)}
+        class:under={source !== undefined && source === hovered}
         x={item.draw.Glyph.origin.x}
         y={item.draw.Glyph.origin.y}
         color={colour(item.draw.Glyph.ink)}
@@ -108,6 +171,7 @@
       <text
         data-source={source}
         class:picked={picked(source)}
+        class:under={source !== undefined && source === hovered}
         x={item.draw.Text.origin.x}
         y={item.draw.Text.origin.y}
         color={colour(item.draw.Text.ink)}
@@ -122,6 +186,7 @@
       <path
         data-source={source}
         class:picked={picked(source)}
+        class:under={source !== undefined && source === hovered}
         d={pathData(item.draw.Path.path.commands)}
         color={colour(item.draw.Path.ink)}
         fill={item.draw.Path.paint === 'Fill' ? 'currentColor' : 'none'}
@@ -135,15 +200,38 @@
       />
     {/if}
   {/each}
+  {#if box}
+    <rect
+      class="marquee"
+      x={box.left}
+      y={box.top}
+      width={box.right - box.left}
+      height={box.bottom - box.top}
+      stroke-width={1 / zoom}
+    />
+  {/if}
 </svg>
 
 <style>
   svg {
     display: block;
     box-shadow: 0 1px 6px rgb(0 0 0 / 0.25);
+    /* A sweep across the page would otherwise select the glyphs as text. */
+    user-select: none;
+    touch-action: none;
+  }
+
+  /* Selection wins over hover, so it is written after it. */
+  .under {
+    color: #7aa7dd;
   }
 
   .picked {
     color: #1a6fd4;
+  }
+
+  .marquee {
+    fill: rgb(26 111 212 / 0.08);
+    stroke: #1a6fd4;
   }
 </style>

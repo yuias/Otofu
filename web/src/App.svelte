@@ -1,7 +1,7 @@
 <script lang="ts">
   import PageView from './components/PageView.svelte';
   import { open, type Otofu } from './lib/engine';
-  import { key, type FontSpec, type Hit, type Page } from './lib/drawlist';
+  import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     accidentalFor,
     after,
@@ -21,6 +21,12 @@
     type Spot,
   } from './lib/commands';
 
+  /// One thing the selection holds: the ink it colours, the id it was read
+  /// from, what was clicked on, and what the engine says it is.
+  type Picked = { key: string; id: number; role: string; reading: Reading | null };
+
+  type Box = { left: number; top: number; right: number; bottom: number };
+
   let engine: Otofu | null = $state(null);
   let fonts: FontSpec[] = $state([]);
   let family = $state('serif');
@@ -29,17 +35,12 @@
   let index = $state(0);
   let pages = $state(0);
   let zoom = $state(4);
-  // A selection is view state, so it lives here rather than in the engine.
-  let selected: Set<string> = $state(new Set());
-  // What the selection is, which the engine is asked rather than worked out
-  // from the role: a click on an accidental and a click on the notehead both
-  // name the note, and only the engine knows that.
-  let reading: Reading | null = $state(null);
-  let note: number | null = $state(null);
-  // The chord an edit that takes one is sent to: a note names the chord it is
-  // one of, and a click on a stem or a beam names the chord itself.
-  let chord: number | null = $state(null);
-  let role = $state('');
+  let opened = $state('score.otofu');
+  // A selection is view state, so it lives here rather than in the engine. It
+  // is a list rather than a set of keys because what each entry is has to be
+  // asked of the engine, and a set would have nowhere to keep the answers.
+  let picks: Picked[] = $state([]);
+  let hovered: string | undefined = $state(undefined);
   let undoable = $state(false);
   let redoable = $state(false);
   // What a click puts in, or nothing where a click selects instead. Entering
@@ -51,18 +52,36 @@
   const ENTERABLE: NoteValue[] = ['Whole', 'Half', 'Quarter', 'Eighth', 'Sixteenth'];
   let status = $state('Open a document written by `otofu save`.');
 
-  async function pick(event: Event) {
+  // Every piece of ink drawn for one thing carries the same source, so one
+  // class colours all of them and nothing is drawn again.
+  const selected = $derived(new Set(picks.map((pick) => pick.key)));
+  const notes = $derived(
+    picks.filter((pick) => pick.reading && isNote(pick.reading)).map((pick) => pick.id),
+  );
+  // One chord however many of its notes are held: two notes of a chord are one
+  // stem and one duration, not two commands that undo separately.
+  const chords = $derived([
+    ...new Set(picks.map(chordOf).filter((id): id is number => id !== null)),
+  ]);
+
+  function chordOf(pick: Picked): number | null {
+    if (!pick.reading) return null;
+    return isNote(pick.reading) ? pick.reading.Note.chord : pick.id;
+  }
+
+  async function choose(event: Event) {
     const file = (event.currentTarget as HTMLInputElement).files?.[0];
     if (!file) return;
     status = `Opening ${file.name}…`;
     try {
-      const opened = await open(await file.text());
-      engine = opened.engine;
-      family = opened.family;
-      capHeight = opened.capHeight;
+      const started = await open(await file.text());
+      engine = started.engine;
+      family = started.family;
+      capHeight = started.capHeight;
+      opened = file.name;
       fonts = JSON.parse(engine.fonts());
       pages = engine.pageCount();
-      clearSelection();
+      picks = [];
       show(0);
       status = `${file.name}, ${pages} page${pages === 1 ? '' : 's'}`;
     } catch (error) {
@@ -80,11 +99,26 @@
     page = JSON.parse(drawn);
   }
 
+  /// What the engine says a source is, gathered with what named it.
+  function held(source: Source, role: string): Picked {
+    return {
+      key: key(source) ?? `${source.id}.${source.nth}`,
+      id: source.id,
+      role,
+      reading: readingOf(source.id),
+    };
+  }
+
+  function readingOf(id: number): Reading | null {
+    const what = engine?.read(id);
+    return what ? JSON.parse(what) : null;
+  }
+
   // A click goes to the engine rather than to whatever the DOM has on top: a
   // slur drawn over a note would otherwise answer for the note. The boxes the
   // engine keeps are ink, so the padding is added here, where the zoom is
   // known: three screen pixels, whatever the page is drawn at.
-  function pickAt(x: number, y: number) {
+  function pickAt(x: number, y: number, additive: boolean) {
     if (!engine) return;
     if (entering) {
       place(x, y, entering);
@@ -92,44 +126,77 @@
     }
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) {
-      clearSelection();
+      // A miss with shift down is a miss, not a reason to drop what is held.
+      if (!additive) picks = [];
       status = 'nothing there';
       return;
     }
     const hit: Hit = JSON.parse(answer);
-    const source = key(hit.source);
-    // Every piece of ink drawn for that one thing carries the same source, so
-    // one class colours all of them and nothing is drawn again.
-    selected = source ? new Set([source]) : new Set();
-    // The engine answers nothing for a kind it has no reading for, so this
-    // asks what was selected and what may be edited in one call.
-    const what = engine.read(hit.source.id);
-    reading = what ? JSON.parse(what) : null;
-    note = reading && isNote(reading) ? hit.source.id : null;
-    chord = reading ? (isNote(reading) ? reading.Note.chord : hit.source.id) : null;
-    role = hit.role;
+    const found = held(hit.source, hit.role);
+    if (!additive) {
+      picks = [found];
+    } else if (selected.has(found.key)) {
+      picks = picks.filter((pick) => pick.key !== found.key);
+    } else {
+      picks = [...picks, found];
+    }
     describe();
   }
 
-  function clearSelection() {
-    selected = new Set();
-    reading = null;
-    note = null;
-    chord = null;
-    role = '';
+  /// What a sweep gathered.
+  ///
+  /// Every piece of ink the box holds whole is asked about, so a box over two
+  /// chords answers their notes and the chords alike. That is what makes an
+  /// accidental and a stem both reachable from the one gesture.
+  function sweepIn(box: Box, additive: boolean) {
+    if (!engine || entering) return;
+    const gathered: Hit[] = JSON.parse(
+      engine.within(index, box.left, box.top, box.right, box.bottom),
+    );
+    const gathering = additive ? [...picks] : [];
+    const seen = new Set(gathering.map((pick) => pick.key));
+    for (const hit of gathered) {
+      const found = held(hit.source, hit.role);
+      if (seen.has(found.key)) continue;
+      seen.add(found.key);
+      gathering.push(found);
+    }
+    picks = gathering;
+    describe();
   }
 
-  /// What the status line says about the selection: what was clicked on, and
-  /// what the engine says it is.
+  // A hover is a call for every pointer move, so it is held to one a frame.
+  // Nothing is drawn again either way: the colour is a class on ink already
+  // there.
+  let pending = 0;
+  function hoverAt(x: number, y: number) {
+    if (!engine || pending) return;
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      const answer = x < 0 ? null : engine?.hit(index, x, y, 3 / zoom);
+      hovered = answer ? key((JSON.parse(answer) as Hit).source) : undefined;
+    });
+  }
+
+  /// What the status line says about the selection.
   function describe() {
-    if (!reading) {
-      status = role;
+    if (picks.length === 0) {
+      status = 'nothing there';
       return;
     }
-    const what = isNote(reading)
-      ? spelled(reading.Note.placement)
-      : `${named(reading.Chord.duration)}, stem ${reading.Chord.stem.toLowerCase()}`;
-    status = `${role} — ${what}`;
+    if (picks.length > 1) {
+      status = `${picks.length} selected`;
+      return;
+    }
+    const only = picks[0];
+    if (!only.reading) {
+      status = only.role;
+      return;
+    }
+    const what = isNote(only.reading)
+      ? spelled(only.reading.Note.placement)
+      : `${named(only.reading.Chord.duration)}, stem ${only.reading.Chord.stem.toLowerCase()}`;
+    status = `${only.role} — ${what}`;
   }
 
   /// Puts a note where the click fell.
@@ -154,7 +221,7 @@
     const at: Insertion = JSON.parse(going);
     // The engine mints the ids when the event goes in and an edit answers only
     // which pages differ, so there is nothing to select afterwards.
-    clearSelection();
+    picks = [];
     status = `${value.toLowerCase()} at ${fraction(at.onset)}`;
     edit([
       {
@@ -173,8 +240,10 @@
   }
 
   /// Sends a batch and draws again only what it says differs.
+  ///
+  /// A gesture over a selection is one batch, so one undo puts all of it back.
   function edit(commands: Command[]) {
-    if (!engine) return;
+    if (!engine || commands.length === 0) return;
     try {
       settle(JSON.parse(engine.apply(JSON.stringify(commands))));
     } catch (error) {
@@ -192,14 +261,10 @@
     }
     undoable = engine?.canUndo() ?? false;
     redoable = engine?.canRedo() ?? false;
-    // The id survives an edit and an undo alike, so the selection stands; what
-    // it now reads as does not, and an undone step has to say so.
-    const again = note ?? chord;
-    if (engine && again !== null) {
-      const what = engine.read(again);
-      reading = what ? JSON.parse(what) : null;
-      describe();
-    }
+    // The ids survive an edit and an undo alike, so the selection stands; what
+    // they now read as does not, and an undone step has to say so.
+    picks = picks.map((pick) => ({ ...pick, reading: readingOf(pick.id) }));
+    describe();
   }
 
   function undo() {
@@ -212,6 +277,22 @@
     if (changed) settle(JSON.parse(changed));
   }
 
+  /// Hands the document to the reader as a file.
+  ///
+  /// Which side writes it down is where the web build and Tauri part company:
+  /// a browser can only offer a download, and Tauri will write over the file
+  /// it opened.
+  function save() {
+    if (!engine) return;
+    const url = URL.createObjectURL(new Blob([engine.save()], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = opened;
+    link.click();
+    URL.revokeObjectURL(url);
+    status = `saved as ${opened}`;
+  }
+
   function typed(event: KeyboardEvent) {
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls in
@@ -219,75 +300,95 @@
     // option and move a note at once.
     if ((event.target as HTMLElement | null)?.closest('input, select, textarea')) return;
 
-    const undoing = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z';
-    if (undoing) {
+    const chorded = event.ctrlKey || event.metaKey;
+    if (chorded && event.key.toLowerCase() === 'z') {
       event.preventDefault();
       if (event.shiftKey) redo();
       else undo();
       return;
     }
+    if (chorded && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      save();
+      return;
+    }
 
-    if (chord !== null) {
+    if (chords.length > 0) {
       const value = valueFor(event.key);
       if (value !== undefined) {
         event.preventDefault();
-        edit([{ SetDuration: { event: chord, duration: { Written: { value } } } }]);
+        edit(
+          chords.map((chord) => ({
+            SetDuration: { event: chord, duration: { Written: { value } } },
+          })),
+        );
         return;
       }
       if (event.key === 't') {
         event.preventDefault();
-        turn(chord);
+        turn();
         return;
       }
     }
 
-    if (note === null) return;
+    if (notes.length === 0) return;
     const steps = stepsFor(event.key);
     if (steps !== 0) {
       event.preventDefault();
-      move(note, steps);
+      move(steps);
       return;
     }
-    if (event.key === 'h' && reading && isNote(reading)) {
+    if (event.key === 'h') {
       event.preventDefault();
-      edit([{ SetNotehead: { note, head: after(HEADS, reading.Note.head) } }]);
+      shape();
       return;
     }
     const accidental = accidentalFor(event.key);
     if (accidental === undefined) return;
     event.preventDefault();
-    edit([{ SetAccidental: { note, accidental } }]);
+    edit(notes.map((note) => ({ SetAccidental: { note, accidental } })));
   }
 
-  /// Takes a chord's stem round to the next direction. Which one it is on now
-  /// is the engine's to say, since a note selection reads the note.
-  function turn(chord: number) {
-    const what = engine?.read(chord);
-    if (!what) return;
-    const held: Reading = JSON.parse(what);
-    if (isNote(held)) return;
-    edit([{ SetStem: { chord, stem: after(STEMS, held.Chord.stem) } }]);
+  /// Moves every selected note by lines and spaces. Where each lands is the
+  /// engine's to spell, since the key in force may have been set several
+  /// measures back and two notes may stand under different ones.
+  function move(steps: number) {
+    const commands: Command[] = [];
+    for (const note of notes) {
+      const placement = engine?.stepped(note, steps);
+      if (!placement) continue;
+      // What is printed beside a note does not follow it: a written sharp on a
+      // note now a step higher spells something nobody asked for. Both go in
+      // one batch, so one undo puts the note back where it was and unprinted.
+      commands.push({ SetPlacement: { note, placement: JSON.parse(placement) } });
+      commands.push({ SetAccidental: { note, accidental: null } });
+    }
+    edit(commands);
   }
 
-  /// Moves a note by lines and spaces. Where it lands is the engine's to
-  /// spell, since the key in force may have been set several measures back.
-  function move(note: number, steps: number) {
-    const placement = engine?.stepped(note, steps);
-    if (!placement) return;
-    // What is printed beside a note does not follow it: a written sharp on a
-    // note now a step higher spells something nobody asked for. Both go in one
-    // batch, so one undo puts the note back where it was and unprinted.
-    edit([
-      { SetPlacement: { note, placement: JSON.parse(placement) } },
-      { SetAccidental: { note, accidental: null } },
-    ]);
+  /// Takes every selected chord's stem round to the next direction, all to the
+  /// one the first of them leaves. Cycling each from its own would scatter a
+  /// selection rather than settle it.
+  function turn() {
+    const first = readingOf(chords[0]);
+    if (!first || isNote(first)) return;
+    const stem = after(STEMS, first.Chord.stem);
+    edit(chords.map((chord) => ({ SetStem: { chord, stem } })));
+  }
+
+  /// The same, for the notehead every selected note takes.
+  function shape() {
+    const first = readingOf(notes[0]);
+    if (!first || !isNote(first)) return;
+    const head = after(HEADS, first.Note.head);
+    edit(notes.map((note) => ({ SetNotehead: { note, head } })));
   }
 </script>
 
 <svelte:window onkeydown={typed} />
 
 <header>
-  <input type="file" accept=".otofu,.json" onchange={pick} />
+  <input type="file" accept=".otofu,.json" onchange={choose} />
   {#if pages > 1}
     <button onclick={() => show(index - 1)} disabled={index === 0}>‹</button>
     <span>{index + 1} / {pages}</span>
@@ -299,7 +400,7 @@
   </label>
   <label>
     enter
-    <select bind:value={entering} onchange={clearSelection}>
+    <select bind:value={entering} onchange={() => (picks = [])}>
       <option value="">off</option>
       {#each ENTERABLE as value (value)}
         <option {value}>{value.toLowerCase()}</option>
@@ -308,22 +409,34 @@
   </label>
   <button onclick={undo} disabled={!undoable}>undo</button>
   <button onclick={redo} disabled={!redoable}>redo</button>
+  <button onclick={save} disabled={!engine}>save</button>
   <span class="status">{status}</span>
   {#if entering}
     <span class="hint">a click puts a {entering.toLowerCase()} note in</span>
-  {:else if note !== null}
+  {:else if notes.length > 0}
     <span class="hint">
       ↑ ↓ move it; s, f, n an accidental; h a notehead; t a stem; 1 2 4 8 a
       duration
     </span>
-  {:else if chord !== null}
+  {:else if chords.length > 0}
     <span class="hint">t turns the stem; 1 2 4 8 set the duration</span>
   {/if}
 </header>
 
 <main>
   {#if page}
-    <PageView {page} {fonts} {family} {capHeight} {selected} {zoom} onpick={pickAt} />
+    <PageView
+      {page}
+      {fonts}
+      {family}
+      {capHeight}
+      {selected}
+      {hovered}
+      {zoom}
+      onpick={pickAt}
+      onsweep={sweepIn}
+      onhover={hoverAt}
+    />
   {/if}
 </main>
 
