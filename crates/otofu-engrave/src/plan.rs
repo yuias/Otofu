@@ -2487,16 +2487,13 @@ fn plan_labels(
         })
         .collect();
 
-    for level in (0..=named
-        .iter()
-        .map(|item| nesting(&named, item.0))
-        .max()
-        .unwrap_or(0))
-        .rev()
-    {
+    let levels: Vec<usize> = (0..named.len()).map(|at| nesting(&named, at)).collect();
+    for level in (0..=levels.iter().copied().max().unwrap_or(0)).rev() {
         let at_level: Vec<&(&PartGroup, usize, usize)> = named
             .iter()
-            .filter(|(group, _, _)| nesting(&named, group) == level)
+            .zip(&levels)
+            .filter(|(_, held)| **held == level)
+            .map(|(item, _)| item)
             .collect();
         let out = at_level
             .iter()
@@ -3044,16 +3041,13 @@ fn plan_furniture(
         })
         .collect();
 
-    for level in (0..=drawn
-        .iter()
-        .map(|item| nesting(&drawn, item.0))
-        .max()
-        .unwrap_or(0))
-        .rev()
-    {
+    let levels: Vec<usize> = (0..drawn.len()).map(|at| nesting(&drawn, at)).collect();
+    for level in (0..=levels.iter().copied().max().unwrap_or(0)).rev() {
         let at_level: Vec<&(&PartGroup, usize, usize)> = drawn
             .iter()
-            .filter(|(group, _, _)| nesting(&drawn, group) == level)
+            .zip(&levels)
+            .filter(|(_, held)| **held == level)
+            .map(|(item, _)| item)
             .collect();
         let depth = at_level
             .iter()
@@ -3081,12 +3075,22 @@ fn plan_furniture(
     (pieces, reach)
 }
 
-/// How many drawn groups enclose this one.
-fn nesting(drawn: &[(&PartGroup, usize, usize)], group: &PartGroup) -> usize {
+/// How many drawn groups enclose the one at `at`.
+///
+/// Two groups over the identical run of parts — a bracket and a barline-only
+/// group, which an exporter does write separately — enclose each other by
+/// range alone, so the tie is broken by the order the score declares them in:
+/// the one written first is the outer one, which is how a source that nests
+/// them says so.
+fn nesting(drawn: &[(&PartGroup, usize, usize)], at: usize) -> usize {
+    let (group, _, _) = drawn[at];
     drawn
         .iter()
-        .filter(|(other, _, _)| {
-            other.first <= group.first && group.end <= other.end && other.len() > group.len()
+        .enumerate()
+        .filter(|(index, (other, _, _))| {
+            other.first <= group.first
+                && group.end <= other.end
+                && (other.len() > group.len() || (other.len() == group.len() && *index < at))
         })
         .count()
 }

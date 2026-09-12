@@ -1056,6 +1056,61 @@ fn grouped_score() -> Score {
     }
 }
 
+/// Two named groups over the identical run of parts, which an exporter does
+/// write separately: a bracketed family and a barline-only group inside it.
+///
+/// Neither encloses the other by range, so the order the score declares them
+/// in is what says which is the outer one. Without that the two share a
+/// column and a vertical middle, and their names are written over each other.
+fn twinned_group_score() -> Score {
+    let named = |id: &str, name: &str, abbreviation: &str| {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(2, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::G, 4, NoteValue::Half));
+        measure.voices.push(voice);
+        Part {
+            source_id: id.into(),
+            name: Some(name.into()),
+            abbreviation: Some(abbreviation.into()),
+            staves: vec![Staff::new(vec![measure])],
+            ..Part::default()
+        }
+    };
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            named("P1", "Violin I", "Vln. I"),
+            named("P2", "Violin II", "Vln. II"),
+        ],
+        groups: vec![
+            // Declared first, so it is the outer one.
+            PartGroup {
+                first: 0,
+                end: 2,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Strings".into()),
+                abbreviation: Some("Str.".into()),
+                ..PartGroup::default()
+            },
+            PartGroup {
+                first: 0,
+                end: 2,
+                symbol: GroupSymbol::Line,
+                name: Some("Divisi".into()),
+                abbreviation: Some("Div.".into()),
+                barline: true,
+                ..PartGroup::default()
+            },
+        ],
+        ..Score::default()
+    }
+}
+
 /// A voice that enters partway through the measure, its hole held open by
 /// rests that are not printed.
 fn spacer_score() -> Score {
@@ -1530,6 +1585,14 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+/// Two groups over the identical run of parts nest by the order the score
+/// declares them in, since neither range encloses the other.
+#[test]
+fn twinned_groups_nest_by_the_order_they_are_written() {
+    let font = font_or_skip!();
+    check("twinned_groups", &twinned_group_score(), &font);
 }
 
 /// A hairpin is drawn where it opened, so its closing mark belongs on that
