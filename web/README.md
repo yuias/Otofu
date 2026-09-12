@@ -50,8 +50,13 @@ differ, and only those are asked for again.
 The **enter** menu switches to putting notes in. A click then asks where on the
 staff the point fell rather than what is drawn there, and the note goes in at
 the nearest moment a new event can start at — which is a boundary between the
-events already in the voice, since a voice stores no onsets. **save** hands the
-document back as a file under the name it was opened with.
+events already in the voice, since a voice stores no onsets. On a percussion
+staff, where there is no pitch to spell, the answer is an unpitched note at the
+position clicked. The **voice** menu beside it says which voice the note joins,
+and defaults to the bar's own so a single-voice score never has to answer. What
+was just entered comes back selected, so a run of notes can be stepped or
+respelled without clicking each one again. **save** hands the document back as a
+file under the name it was opened with.
 
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
