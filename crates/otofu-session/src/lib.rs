@@ -30,8 +30,9 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Duration, EditError, Event, EventAt, Id, Key, Located, Note,
-    NotePlacement, NoteheadShape, Pitch, Score, StemDirection, Step, TimeSignature, VoiceRef,
+    Accidental, Beats, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key,
+    Located, Note, NotePlacement, NoteheadShape, Pitch, Score, StemDirection, Step, TimeSignature,
+    VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -221,21 +222,35 @@ impl Session {
         place::spot(self.layout.pages.get(page)?, point)
     }
 
-    /// The pitch a spot spells, under the clef and the key in force there.
+    /// What a note put at a spot is written as, under the clef and the key in
+    /// force there.
     ///
-    /// The written pitch, which is what was clicked on and what the model
-    /// stores. A transposing part sounds something else.
+    /// A pitched staff spells the written pitch, which is what was clicked on
+    /// and what the model stores. A transposing part sounds something else.
     ///
     /// Both are facts about the score rather than about the page: a clef set
     /// three measures earlier is still the clef, and a note written on the F
     /// line in G major sounds F sharp with nothing printed beside it. Answers
     /// `None` where the spot names no staff of this score.
-    pub fn pitch_at(&self, spot: Spot) -> Option<Pitch> {
+    ///
+    /// A percussion staff has no pitch to spell, so the answer is the position
+    /// itself, written the way an unpitched note is written: a step and an
+    /// octave read against a treble clef.
+    pub fn placement_at(&self, spot: Spot) -> Option<NotePlacement> {
         let force = self.in_force(spot.part, spot.staff, spot.measure)?;
-        Some(spell(
+        if force.clef.shape == ClefShape::Percussion {
+            let diatonic = spot.position + Clef::TREBLE.bottom_line_position();
+            return Some(NotePlacement::Unpitched {
+                display: Some((
+                    Step::from_diatonic_index(diatonic),
+                    diatonic.div_euclid(7) as i8,
+                )),
+            });
+        }
+        Some(NotePlacement::Pitched(spell(
             spot.position + force.clef.bottom_line_position(),
             &force.key,
-        ))
+        )))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.

@@ -328,14 +328,41 @@ fn a_spot_spells_its_pitch_under_the_key_in_force() {
     let top = spot_of(&session, x, staff.top);
     assert_eq!(top.position, otofu_engrave::staffpos::TOP_POSITION);
     assert_eq!(
-        session.pitch_at(top),
-        Some(Pitch::new(Step::F, 1, 5)),
+        session.placement_at(top),
+        Some(NotePlacement::Pitched(Pitch::new(Step::F, 1, 5))),
         "the signature was not applied"
     );
 
     // The middle line is B4, which one sharp leaves alone.
     let middle = spot_of(&session, x, staff.top + 2.0);
-    assert_eq!(session.pitch_at(middle), Some(Pitch::new(Step::B, 0, 4)));
+    assert_eq!(
+        session.placement_at(middle),
+        Some(NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)))
+    );
+}
+
+#[test]
+fn a_spot_on_a_percussion_staff_spells_no_pitch() {
+    let font = font_or_skip!();
+    let session = opened(
+        fixture(include_str!(
+            "../../otofu-musicxml/tests/fixtures/percussion.musicxml"
+        )),
+        font,
+    );
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let x = staff.measures[0].columns[0].x;
+
+    // The middle line, which is where an unpitched note with nothing said
+    // about its position is drawn, so the position round-trips.
+    let middle = spot_of(&session, x, staff.top + 2.0);
+    assert_eq!(middle.position, MIDDLE_POSITION);
+    assert_eq!(
+        session.placement_at(middle),
+        Some(NotePlacement::Unpitched {
+            display: Some((Step::B, 4))
+        })
+    );
 }
 
 /// The score behind another fixture, for the two placements the slurred one

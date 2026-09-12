@@ -16,6 +16,7 @@
     type Changed,
     type Command,
     type Insertion,
+    type NotePlacement,
     type NoteValue,
     type Reading,
     type Spot,
@@ -212,7 +213,7 @@
       return;
     }
     const spot: Spot = JSON.parse(found);
-    const written = engine.pitchAt(JSON.stringify(spot));
+    const written = engine.placementAt(JSON.stringify(spot));
     const going = engine.insertion(JSON.stringify(spot));
     if (!written || !going) {
       status = 'nothing there';
@@ -231,7 +232,7 @@
           event: {
             Chord: {
               duration: { Written: { value } },
-              notes: [{ placement: { Pitched: JSON.parse(written) } }],
+              notes: [{ placement: JSON.parse(written) as NotePlacement }],
             },
           },
         },

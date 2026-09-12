@@ -248,12 +248,13 @@ impl Otofu {
             .transpose()
     }
 
-    /// The pitch a spot spells, under the clef and the key in force there.
-    #[wasm_bindgen(js_name = pitchAt)]
-    pub fn pitch_at(&self, spot: &str) -> Result<Option<String>, JsError> {
+    /// What a note put at a spot is written as, under the clef and the key in
+    /// force there. A percussion staff answers an unpitched placement.
+    #[wasm_bindgen(js_name = placementAt)]
+    pub fn placement_at(&self, spot: &str) -> Result<Option<String>, JsError> {
         let spot = serde_json::from_str(spot).map_err(refused)?;
         self.session
-            .pitch_at(spot)
+            .placement_at(spot)
             .as_ref()
             .map(written)
             .transpose()
