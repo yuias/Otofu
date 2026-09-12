@@ -30,8 +30,8 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Clef, Command, EditError, EventAt, Id, Key, Located, Note, NotePlacement,
-    NoteheadShape, Pitch, Score, Step,
+    Accidental, Beats, Clef, Command, EditError, EventAt, Id, Key, Located, Note, NotePlacement,
+    NoteheadShape, Pitch, Score, Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,24 @@ pub enum Reading {
         accidental: Option<Accidental>,
         head: NoteheadShape,
     },
+}
+
+/// Where a new event goes, in the terms [`Command::InsertEvent`] takes.
+///
+/// A voice is a bare sequence of events and the model keeps no onsets, so the
+/// only moments a new event can start at are the boundaries between the ones
+/// already there. The duration being entered decides what goes in and never
+/// where: putting a note on the fourth beat of an empty bar means filling the
+/// first three with rests, which is a different piece of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insertion {
+    pub voice: VoiceRef,
+    /// The event the new one follows, or nothing where it goes at the front of
+    /// the voice.
+    pub after: Option<Id>,
+    /// The moment it will start at, which is the boundary nearest the point
+    /// rather than the moment the point named.
+    pub onset: Beats,
 }
 
 /// A score, its settings, and everything derived from them.
@@ -180,8 +198,11 @@ impl Session {
     /// line in G major sounds F sharp with nothing printed beside it. Answers
     /// `None` where the spot names no staff of this score.
     pub fn pitch_at(&self, spot: Spot) -> Option<Pitch> {
-        let (clef, key) = self.in_force(spot.part, spot.staff, spot.measure)?;
-        Some(spell(spot.position + clef.bottom_line_position(), &key))
+        let force = self.in_force(spot.part, spot.staff, spot.measure)?;
+        Some(spell(
+            spot.position + force.clef.bottom_line_position(),
+            &force.key,
+        ))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.
@@ -219,7 +240,7 @@ impl Session {
         let diatonic = staffpos::diatonic(note) + steps;
         match note.placement {
             NotePlacement::Pitched(_) => {
-                let (_, key) = self.in_force(at.part, at.staff, at.measure)?;
+                let key = self.in_force(at.part, at.staff, at.measure)?.key;
                 Some(NotePlacement::Pitched(spell(diatonic, &key)))
             }
             // An unpitched note is written as a step and an octave read
@@ -243,21 +264,77 @@ impl Session {
         Some((self.score.note(id)?, at))
     }
 
-    /// The clef and the key a measure is read under, which is whatever was
-    /// last written at or before it.
-    fn in_force(&self, part: usize, staff: usize, measure: usize) -> Option<(Clef, Key)> {
-        let staff = self.score.parts.get(part)?.staves.get(staff)?;
-        let mut clef = Clef::TREBLE;
-        let mut key = Key::C_MAJOR;
-        for written in staff.measures.iter().take(measure + 1) {
-            if let Some(written) = written.attributes.clef {
-                clef = written;
-            }
-            if let Some(written) = &written.attributes.key {
-                key = written.clone();
+    /// Where a new event goes to start at a spot, in the terms
+    /// [`Command::InsertEvent`] takes.
+    ///
+    /// The point names a moment and the voice has boundaries; this answers the
+    /// boundary nearest the moment, and which event that is after. What goes in
+    /// is the caller's, and how long it is does not change where it lands.
+    pub fn insertion(&self, spot: Spot) -> Option<Insertion> {
+        let measure = self
+            .score
+            .parts
+            .get(spot.part)?
+            .staves
+            .get(spot.staff)?
+            .measures
+            .get(spot.measure)?;
+        let time = self.in_force(spot.part, spot.staff, spot.measure)?.time;
+
+        // The measure's first voice. One whose only voice is numbered two is
+        // that voice rather than a new first one, and one with no voices at all
+        // is voice one, which is the bar a new score is made of.
+        let voice = measure.voices.first();
+        let number = voice.map_or(1, |voice| voice.number);
+
+        // Where the point fell, as a length. `across` is a fraction of the
+        // gap's width and not of its duration, so this is an estimate: it
+        // decides which boundary is nearest and answers nothing else.
+        let before = as_length(spot.before);
+        let wanted = before + spot.across as f64 * (as_length(spot.after) - before);
+
+        let mut boundary = Beats::default();
+        // A tie goes to the earlier boundary, since the comparison is strict.
+        let mut nearest = (wanted.abs(), None, boundary);
+        for event in voice.map_or(&[][..], |voice| &voice.events) {
+            boundary += event.whole_notes(&time);
+            let gap = (as_length(boundary) - wanted).abs();
+            if gap < nearest.0 {
+                nearest = (gap, Some(event.id()), boundary);
             }
         }
-        Some((clef, key))
+
+        Some(Insertion {
+            voice: VoiceRef {
+                measure: measure.id,
+                number,
+            },
+            after: nearest.1,
+            onset: nearest.2,
+        })
+    }
+
+    /// What a measure is read under, which is whatever was last written at or
+    /// before it.
+    fn in_force(&self, part: usize, staff: usize, measure: usize) -> Option<InForce> {
+        let staff = self.score.parts.get(part)?.staves.get(staff)?;
+        let mut force = InForce {
+            clef: Clef::TREBLE,
+            key: Key::C_MAJOR,
+            time: TimeSignature::new(4, 4),
+        };
+        for written in staff.measures.iter().take(measure + 1) {
+            if let Some(written) = written.attributes.clef {
+                force.clef = written;
+            }
+            if let Some(written) = &written.attributes.key {
+                force.key = written.clone();
+            }
+            if let Some(written) = &written.attributes.time {
+                force.time = written.clone();
+            }
+        }
+        Some(force)
     }
 
     /// Applies a batch of commands as one gesture, and says what to redraw.
@@ -337,4 +414,20 @@ impl Session {
 fn spell(diatonic: i32, key: &Key) -> Pitch {
     let step = Step::from_diatonic_index(diatonic);
     Pitch::new(step, key.alteration(step), diatonic.div_euclid(7) as i8)
+}
+
+/// The clef, key and metre a measure is read under, gathered in one walk
+/// because every caller wanting one has to make the same one.
+struct InForce {
+    clef: Clef,
+    key: Key,
+    time: TimeSignature,
+}
+
+/// A length as a number, for comparing one against another.
+///
+/// Onsets themselves stay exact; this is only ever used to decide which of two
+/// boundaries a point is nearer.
+fn as_length(beats: Beats) -> f64 {
+    *beats.numer() as f64 / *beats.denom() as f64
 }

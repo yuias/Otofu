@@ -7,9 +7,9 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Event, Id, Key, NotePlacement, Pitch, Score, Step,
+    Accidental, Beats, Clef, Command, Event, Id, Key, NotePlacement, Pitch, Score, Step, VoiceRef,
 };
-use otofu_session::{Reading, Session};
+use otofu_session::{Insertion, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -504,6 +504,123 @@ fn a_point_in_an_empty_measure_falls_in_one_gap_the_measure_long() {
         "half way across read as {}",
         spot.across
     );
+}
+
+/// The whole notes a fraction of a whole note stands for.
+fn beats(numerator: i64, denominator: i64) -> Beats {
+    Beats::new(numerator, denominator)
+}
+
+#[test]
+fn an_empty_bar_takes_a_new_event_at_its_front() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    // The bar a new score is made of: no voice at all, so there is nowhere in
+    // it for a new event but the front.
+    score.parts[0].staves[0].measures[0].voices.clear();
+    let measure = score.parts[0].staves[0].measures[0].id;
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+
+    let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
+    assert_eq!(
+        session.insertion(spot),
+        Some(Insertion {
+            voice: VoiceRef { measure, number: 1 },
+            after: None,
+            onset: Beats::default(),
+        })
+    );
+}
+
+#[test]
+fn a_bar_whose_voice_is_numbered_two_is_that_voice() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    // A source is free to number its only voice anything at all, and a new
+    // event of that measure belongs to the voice that is there.
+    score.parts[0].staves[0].measures[0].voices[0].number = 2;
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let spot = spot_of(&session, staff.measures[0].columns[0].x, staff.top + 2.0);
+
+    assert_eq!(session.insertion(spot).map(|at| at.voice.number), Some(2));
+}
+
+#[test]
+fn a_point_lands_on_the_boundary_nearest_it() {
+    let font = font_or_skip!();
+    let score = imported();
+    let first = first_note(&score);
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let columns = &staff.measures[0].columns;
+    let (start, second) = (columns[0].x, columns[1].x);
+
+    // Just past the first note is still the first note's own moment, which is
+    // the front of the voice.
+    let early = spot_of(&session, start + 0.1 * (second - start), staff.top + 2.0);
+    assert_eq!(
+        session.insertion(early).map(|at| (at.after, at.onset)),
+        Some((None, Beats::default()))
+    );
+
+    // A little to the left of the second note means the second note, which is
+    // the whole reason a spot answers a gap rather than a beat.
+    let late = spot_of(&session, start + 0.9 * (second - start), staff.top + 2.0);
+    assert_eq!(
+        session.insertion(late).map(|at| (at.after, at.onset)),
+        Some((Some(chord_of(&session, first)), beats(1, 4)))
+    );
+}
+
+#[test]
+fn a_point_past_the_last_note_lands_at_the_end_of_the_voice() {
+    let font = font_or_skip!();
+    let score = imported();
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let last = bar.columns.last().expect("the bar has notes in it").x;
+
+    let spot = spot_of(&session, last + 0.95 * (bar.right - last), staff.top + 2.0);
+    let at = session.insertion(spot).expect("the point is on the staff");
+    // Four quarters, so the end of the voice is one whole note in.
+    assert_eq!(at.onset, beats(1, 1));
+    assert_eq!(
+        at.after,
+        last_note_on(&session, 0).map(|note| chord_of(&session, note))
+    );
+}
+
+#[test]
+fn a_spot_naming_no_staff_takes_nothing() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let mut spot = spot_of(
+        &session,
+        session.layout().pages[0].systems[0].staves[0].measures[0].columns[0].x,
+        session.layout().pages[0].systems[0].staves[0].top,
+    );
+    spot.part = 9;
+
+    assert_eq!(session.insertion(spot), None);
+}
+
+/// The chord a note belongs to, which is what an insertion names rather than
+/// the note itself.
+fn chord_of(session: &Session, note: Id) -> Id {
+    let Some(otofu_model::Located::Note { event, .. }) = session.locate(note) else {
+        panic!("that id should name a note");
+    };
+    match &session.score().parts[event.part].staves[event.staff].measures[event.measure].voices
+        [event.voice]
+        .events[event.event]
+    {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(rest) => rest.id,
+    }
 }
 
 /// A text font from the asset directory, if there is one there.

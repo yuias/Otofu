@@ -9,8 +9,11 @@ use otofu_drawlist::Page;
 use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Command, Id, NotePlacement, Pitch, Score, Step};
-use otofu_session::{Changed, Reading, Session};
+use otofu_model::{
+    Accidental, Beats, Command, Duration, Event, Id, NotePlacement, NoteValue, Pitch, Score, Step,
+    VoiceRef,
+};
+use otofu_session::{Changed, Insertion, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -120,6 +123,52 @@ fn a_placement_crosses_out_and_back_in_unchanged() {
         serde_json::to_string(&command).expect("writable"),
         format!(r#"{{"SetPlacement":{{"note":0,"placement":{json}}}}}"#)
     );
+}
+
+#[test]
+fn where_a_new_event_goes_crosses_whole() {
+    let insertion = Insertion {
+        voice: VoiceRef {
+            measure: Id::UNASSIGNED,
+            number: 2,
+        },
+        after: None,
+        onset: Beats::new(3, 4),
+    };
+    let json = serde_json::to_string(&insertion).expect("writable");
+    // A length crosses as its two halves, exact both ways: a third of a bar is
+    // not a number a front end could round-trip.
+    assert_eq!(
+        json,
+        r#"{"voice":{"measure":0,"number":2},"after":null,"onset":[3,4]}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Insertion>(&json).expect("readable"),
+        insertion
+    );
+}
+
+/// The front end builds the event it inserts, so the fields it may leave out
+/// are as much a contract as the ones it must write.
+#[test]
+fn a_new_chord_needs_only_a_duration_and_a_note() {
+    let json = r#"{"InsertEvent":{"voice":{"measure":1,"number":1},"after":null,"event":{"Chord":{"duration":{"Written":{"value":"Quarter"}},"notes":[{"placement":{"Pitched":{"step":"C","octave":5}}}]}}}}"#;
+    let Command::InsertEvent { event, .. } =
+        serde_json::from_str::<Command>(json).expect("readable")
+    else {
+        panic!("that is an insertion");
+    };
+    let Event::Chord(chord) = event else {
+        panic!("that is a chord");
+    };
+    assert_eq!(chord.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(chord.notes.len(), 1);
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::C, 0, 5))
+    );
+    // No id was written, and the score mints one when the event goes in.
+    assert!(!chord.id.is_assigned());
 }
 
 #[test]
