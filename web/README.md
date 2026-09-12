@@ -45,7 +45,10 @@ With something selected: the arrow keys move a note by a line or a space, `s`,
 `t` the stem, and a digit sets the duration the way a musician names it, by
 what the value divides a whole note into: 1, 2, 4, 8, then 6 for a sixteenth
 and 3 for a thirty-second, since a keystroke is one digit and those are two.
-`.` dots the chord, or takes the dot off one already dotted. Every
+`.` dots the chord, or takes the dot off one already dotted. A grace note names
+the group of ornaments it is one of rather than the chord they hang off, since
+the group is what carries the value and the stem a reader sees; a digit sets
+that value, and a grace takes no dot. Every
 one of them goes as a single batch over the whole selection, so ctrl-Z puts the
 gesture back rather than one command of it. An edit answers with which pages now
 differ, and only those are asked for again.

@@ -754,12 +754,9 @@ impl Event {
         match self {
             Self::Chord(chord) => std::iter::once(chord.id)
                 .chain(chord.notes.iter().map(|note| note.id))
-                .chain(
-                    chord
-                        .graces
-                        .iter()
-                        .flat_map(|grace| grace.notes.iter().map(|note| note.id)),
-                )
+                .chain(chord.graces.iter().flat_map(|grace| {
+                    std::iter::once(grace.id).chain(grace.notes.iter().map(|note| note.id))
+                }))
                 .collect(),
             Self::Rest(rest) => vec![rest.id],
         }
@@ -907,8 +904,14 @@ impl Staff {
 /// disagree about whether to write it, so it is drawn either way — which also
 /// keeps a slur that a source did write from being left with no event to hang
 /// on once its grace is folded in here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Grace {
+    /// A group of graces is one thing to a reader: one stem, one flag, one
+    /// beam across them, and one value for all of them. Naming it is what lets
+    /// a click on any of it reach the group rather than only the note under
+    /// the pointer.
+    #[serde(default)]
+    pub id: Id,
     pub notes: Vec<Note>,
     /// Decides the flag or the beam. Not a [`Duration`]: a grace note takes no
     /// dots, joins no tuplet, and occupies no time to be asked for.
@@ -921,6 +924,7 @@ pub struct Grace {
 impl Grace {
     pub fn single(pitch: Pitch, value: NoteValue) -> Self {
         Self {
+            id: Id::UNASSIGNED,
             notes: vec![Note::new(pitch)],
             value,
             slash: false,
@@ -1211,6 +1215,10 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.directions == b.directions
     && a.lyrics == b.lyrics
     && a.graces == b.graces);
+
+eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
+    && a.value == b.value
+    && a.slash == b.slash);
 
 eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.visible == b.visible
@@ -1660,6 +1668,9 @@ impl Score {
                                         }
                                     }
                                     for grace in &mut chord.graces {
+                                        if !grace.id.is_assigned() {
+                                            grace.id = mint();
+                                        }
                                         for note in &mut grace.notes {
                                             if !note.id.is_assigned() {
                                                 note.id = mint();

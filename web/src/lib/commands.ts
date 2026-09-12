@@ -83,6 +83,7 @@ export type Command =
   | { SetNotehead: { note: number; head: NoteheadShape } }
   | { SetStem: { chord: number; stem: StemDirection } }
   | { SetDuration: { event: number; duration: Duration } }
+  | { SetGraceValue: { grace: number; value: NoteValue } }
   | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
 /// What a new document is made of, as `blankDocument` asks for it. The page is
@@ -108,15 +109,27 @@ export type Reading =
       Note: {
         /// The chord it is one of, and nothing for a grace note.
         chord: number | null;
+        /// The group of ornaments it is one of, and nothing for an ordinary
+        /// note. Exactly one of this and `chord` is answered.
+        grace: number | null;
         placement: NotePlacement;
         accidental: Accidental | null;
         head: NoteheadShape;
       };
     }
-  | { Chord: { duration: Duration; stem: StemDirection } };
+  | { Chord: { duration: Duration; stem: StemDirection } }
+  | { Grace: { value: NoteValue; slash: boolean } };
 
 export function isNote(reading: Reading): reading is Extract<Reading, { Note: unknown }> {
   return 'Note' in reading;
+}
+
+export function isChord(reading: Reading): reading is Extract<Reading, { Chord: unknown }> {
+  return 'Chord' in reading;
+}
+
+export function isGrace(reading: Reading): reading is Extract<Reading, { Grace: unknown }> {
+  return 'Grace' in reading;
 }
 
 /// The accidental a keystroke asks for, or `undefined` where it asks for none

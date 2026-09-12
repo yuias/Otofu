@@ -199,6 +199,10 @@ fn set_id(score: &mut Score, at: Located, id: Id) {
             Event::Chord(chord) => chord.notes[note].id = id,
             Event::Rest(_) => unreachable!("found as a chord's note"),
         },
+        Located::Grace { event: at, grace } => match event_at(score, at) {
+            Event::Chord(chord) => chord.graces[grace].id = id,
+            Event::Rest(_) => unreachable!("found as a group of graces"),
+        },
         Located::GraceNote {
             event: at,
             grace,

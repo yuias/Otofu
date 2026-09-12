@@ -6,6 +6,8 @@
     accidentalFor,
     after,
     fraction,
+    isChord,
+    isGrace,
     isNote,
     named,
     spelled,
@@ -118,10 +120,25 @@
   const chords = $derived([
     ...new Set(picks.map(chordOf).filter((id): id is number => id !== null)),
   ]);
+  // The same rule for a group of ornaments, which is a separate list because
+  // its value is set by a different command: a grace takes no dots and joins
+  // no tuplet, so what it has is a value rather than a duration.
+  const graces = $derived([
+    ...new Set(picks.map(graceOf).filter((id): id is number => id !== null)),
+  ]);
 
   function chordOf(pick: Picked): number | null {
-    if (!pick.reading) return null;
+    if (!pick.reading || isGrace(pick.reading)) return null;
     return isNote(pick.reading) ? pick.reading.Note.chord : pick.id;
+  }
+
+  /// The group of ornaments a pick belongs to, or is. A grace note names its
+  /// group rather than the chord it hangs off, because the group is what
+  /// carries the value and the stem.
+  function graceOf(pick: Picked): number | null {
+    if (!pick.reading) return null;
+    if (isGrace(pick.reading)) return pick.id;
+    return isNote(pick.reading) ? pick.reading.Note.grace : null;
   }
 
   async function choose(event: Event) {
@@ -291,9 +308,15 @@
       status = only.role;
       return;
     }
-    const what = isNote(only.reading)
-      ? spelled(only.reading.Note.placement)
-      : `${named(only.reading.Chord.duration)}, stem ${only.reading.Chord.stem.toLowerCase()}`;
+    let what: string;
+    if (isNote(only.reading)) {
+      what = spelled(only.reading.Note.placement);
+    } else if (isGrace(only.reading)) {
+      const grace = only.reading.Grace;
+      what = `${grace.value.toLowerCase()}${grace.slash ? ', slashed' : ''}`;
+    } else {
+      what = `${named(only.reading.Chord.duration)}, stem ${only.reading.Chord.stem.toLowerCase()}`;
+    }
     status = `${only.role} — ${what}`;
   }
 
@@ -426,17 +449,21 @@
       return;
     }
 
-    if (chords.length > 0) {
+    if (chords.length > 0 || graces.length > 0) {
       const value = valueFor(event.key);
       if (value !== undefined) {
         event.preventDefault();
-        edit(
-          chords.map((chord) => ({
+        edit([
+          ...chords.map((chord) => ({
             SetDuration: { event: chord, duration: { Written: { value } } },
           })),
-        );
+          ...graces.map((grace) => ({ SetGraceValue: { grace, value } })),
+        ]);
         return;
       }
+    }
+
+    if (chords.length > 0) {
       if (event.key === 't') {
         event.preventDefault();
         turn();
@@ -492,12 +519,14 @@
   /// common case cost two presses.
   function dot() {
     const first = readingOf(chords[0]);
-    if (!first || isNote(first) || !written(first.Chord.duration)) return;
-    const dots = written(first.Chord.duration)?.dots ? 0 : 1;
+    if (!first || !isChord(first)) return;
+    const was = written(first.Chord.duration);
+    if (!was) return;
+    const dots = was.dots ? 0 : 1;
     const commands: Command[] = [];
     for (const chord of chords) {
       const what = readingOf(chord);
-      if (!what || isNote(what)) continue;
+      if (!what || !isChord(what)) continue;
       // A whole-measure rest and a captured length have no value to dot.
       const value = written(what.Chord.duration);
       if (!value) continue;
@@ -515,7 +544,7 @@
   /// selection rather than settle it.
   function turn() {
     const first = readingOf(chords[0]);
-    if (!first || isNote(first)) return;
+    if (!first || !isChord(first)) return;
     const stem = after(STEMS, first.Chord.stem);
     edit(chords.map((chord) => ({ SetStem: { chord, stem } })));
   }
@@ -668,6 +697,8 @@
     </span>
   {:else if chords.length > 0}
     <span class="hint">t turns the stem; 1 2 4 8 6 3 set the duration; . dots it</span>
+  {:else if graces.length > 0}
+    <span class="hint">1 2 4 8 6 3 set the value; a grace takes no dot</span>
   {/if}
 </header>
 

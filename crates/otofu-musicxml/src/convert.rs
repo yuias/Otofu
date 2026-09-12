@@ -390,6 +390,7 @@ impl<'a> PartReader<'a> {
                     }
                     None => {
                         waiting.push(Grace {
+                            id: Id::UNASSIGNED,
                             notes: vec![note.clone()],
                             value: element
                                 .child_text("type")

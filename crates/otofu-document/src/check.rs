@@ -181,6 +181,7 @@ pub fn pointer(at: &Located) -> String {
         Located::Chord(at) => event(at, "Chord"),
         Located::Rest(at) => event(at, "Rest"),
         Located::Note { event: at, note } => format!("{}/notes/{note}", event(at, "Chord")),
+        Located::Grace { event: at, grace } => format!("{}/graces/{grace}", event(at, "Chord")),
         Located::GraceNote {
             event: at,
             grace,
@@ -236,6 +237,11 @@ fn places(score: &Score) -> Vec<(Id, Located, bool)> {
                                     ));
                                 }
                                 for (grace, held) in chord.graces.iter().enumerate() {
+                                    places.push((
+                                        held.id,
+                                        Located::Grace { event: at, grace },
+                                        false,
+                                    ));
                                     for (note, held) in held.notes.iter().enumerate() {
                                         places.push((
                                             held.id,

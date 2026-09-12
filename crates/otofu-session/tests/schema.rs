@@ -126,6 +126,7 @@ fn a_new_document_is_one_the_engine_will_open() {
 fn what_a_note_is_crosses_as_the_model_names_it() {
     let reading = Reading::Note {
         chord: Some(Id::UNASSIGNED),
+        grace: None,
         placement: NotePlacement::Pitched(Pitch::new(Step::F, 1, 5)),
         accidental: Some(Accidental::Sharp),
         head: Default::default(),
@@ -133,7 +134,7 @@ fn what_a_note_is_crosses_as_the_model_names_it() {
     let json = serde_json::to_string(&reading).expect("a reading is writable");
     assert_eq!(
         json,
-        r#"{"Note":{"chord":0,"placement":{"Pitched":{"step":"F","alter_quarters":2,"octave":5}},"accidental":"Sharp","head":"Normal"}}"#
+        r#"{"Note":{"chord":0,"grace":null,"placement":{"Pitched":{"step":"F","alter_quarters":2,"octave":5}},"accidental":"Sharp","head":"Normal"}}"#
     );
     assert_eq!(
         serde_json::from_str::<Reading>(&json).expect("and readable"),

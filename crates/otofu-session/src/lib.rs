@@ -31,8 +31,8 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Beats, Blank, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Id,
-    Instrument, Key, Located, Note, NotePlacement, NoteheadShape, Pitch, Score, StemDirection,
-    Step, TimeSignature, VoiceRef,
+    Instrument, Key, Located, Note, NotePlacement, NoteValue, NoteheadShape, Pitch, Score,
+    StemDirection, Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -125,9 +125,13 @@ pub enum Reading {
     /// the note rather than the chord around it.
     Note {
         /// The chord it is one of, which is what a stem or a duration is set
-        /// on. Nothing for a grace note: a group of graces has no id of its
-        /// own, and the chord it hangs off is not the thing that was clicked.
+        /// on. Nothing for a grace note, which hangs off a chord rather than
+        /// being one of it: the group is what carries its value, and that is
+        /// `grace`.
         chord: Option<Id>,
+        /// The group of ornaments it is one of, or nothing for an ordinary
+        /// note. Exactly one of this and `chord` is answered.
+        grace: Option<Id>,
         placement: NotePlacement,
         /// What is printed beside it, which is independent of the pitch's own
         /// alteration: a note can sound sharp with nothing written.
@@ -138,6 +142,13 @@ pub enum Reading {
     Chord {
         duration: Duration,
         stem: StemDirection,
+    },
+    /// A group of ornaments, which a reader sees as one thing: one stem, one
+    /// flag, one value however many notes are crushed in.
+    Grace {
+        value: NoteValue,
+        /// The stroke through the stem of an acciaccatura.
+        slash: bool,
     },
 }
 
@@ -333,18 +344,33 @@ impl Session {
                 };
                 Some(Reading::Note {
                     chord: Some(chord.id),
+                    grace: None,
                     placement: note.placement,
                     accidental: note.accidental,
                     head: note.head,
                 })
             }
-            Located::GraceNote { .. } => {
+            Located::GraceNote { event, grace, .. } => {
                 let note = self.score.note(id)?;
+                let Event::Chord(chord) = self.score.event(event)? else {
+                    return None;
+                };
                 Some(Reading::Note {
                     chord: None,
+                    grace: Some(chord.graces.get(grace)?.id),
                     placement: note.placement,
                     accidental: note.accidental,
                     head: note.head,
+                })
+            }
+            Located::Grace { event, grace } => {
+                let Event::Chord(chord) = self.score.event(event)? else {
+                    return None;
+                };
+                let held = chord.graces.get(grace)?;
+                Some(Reading::Grace {
+                    value: held.value,
+                    slash: held.slash,
                 })
             }
             Located::Chord(at) => {

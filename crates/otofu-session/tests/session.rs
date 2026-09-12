@@ -401,6 +401,7 @@ fn a_note_reads_back_as_what_it_is() {
         session.read(note),
         Some(Reading::Note {
             chord: Some(chord_of(&session, note)),
+            grace: None,
             placement,
             accidental: Some(Accidental::Sharp),
             head: Default::default(),
@@ -564,25 +565,34 @@ fn a_grace_note_steps_like_any_other() {
     let score = fixture(include_str!(
         "../../otofu-musicxml/tests/fixtures/grace_notes.musicxml"
     ));
-    let grace = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
-        Event::Chord(chord) => chord.graces[0].notes[0].id,
+    let (group, grace) = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => (chord.graces[0].id, chord.graces[0].notes[0].id),
         Event::Rest(_) => panic!("the fixture should open on a chord"),
     };
     let session = opened(score, font);
 
-    // B4 in no sharps or flats, so the step above it is C5.
-    // A group of graces has no id of its own, so there is no chord to name:
-    // the one it hangs off is not what was clicked, and setting its stem or
-    // its duration would edit the wrong thing.
+    // A grace note names the group it is one of rather than a chord: the chord
+    // it hangs off is not what was clicked, and the group is what carries the
+    // value and the stem a reader sees.
     assert_eq!(
         session.read(grace),
         Some(Reading::Note {
             chord: None,
+            grace: Some(group),
             placement: NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
             accidental: None,
             head: Default::default(),
         })
     );
+    assert_eq!(
+        session.read(group),
+        Some(Reading::Grace {
+            value: NoteValue::Eighth,
+            // An acciaccatura, which is what the fixture opens with.
+            slash: true,
+        })
+    );
+    // B4 in no sharps or flats, so the step above it is C5.
     assert_eq!(
         session.stepped(grace, 1),
         Some(NotePlacement::Pitched(Pitch::new(Step::C, 0, 5)))

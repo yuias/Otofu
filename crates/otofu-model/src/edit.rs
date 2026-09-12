@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use std::mem;
 
-use crate::duration::{Duration, NoteheadShape};
+use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
     Articulation, Barline, BeamAction, Chord, Direction, EndingStop, Event, Grace, Id, Lyric,
@@ -67,6 +67,12 @@ pub enum Located {
         event: EventAt,
         note: usize,
     },
+    /// One of a chord's ornaments: the group, not a note of it. One stem, one
+    /// flag and one value belong to the group.
+    Grace {
+        event: EventAt,
+        grace: usize,
+    },
     /// A note of one of a chord's ornaments.
     GraceNote {
         event: EventAt,
@@ -91,6 +97,7 @@ impl Located {
             Self::Chord(_) => "a chord",
             Self::Rest(_) => "a rest",
             Self::Note { .. } => "a note",
+            Self::Grace { .. } => "a group of grace notes",
             Self::GraceNote { .. } => "a grace note",
             Self::Spanner { .. } => "a tie or a slur",
         }
@@ -250,6 +257,9 @@ fn locate_in_event(event: &Event, id: Id, at: EventAt) -> Option<Located> {
                 return Some(Located::Note { event: at, note });
             }
             chord.graces.iter().enumerate().find_map(|(grace, notes)| {
+                if notes.id == id {
+                    return Some(Located::Grace { event: at, grace });
+                }
                 let note = notes.notes.iter().position(|note| note.id == id)?;
                 Some(Located::GraceNote {
                     event: at,
@@ -340,6 +350,13 @@ pub enum Command {
     SetDuration {
         event: Id,
         duration: Duration,
+    },
+    /// A grace note takes no dots, joins no tuplet and occupies no time, so
+    /// what it has is a value rather than a [`Duration`] — which is why this
+    /// is not `SetDuration`.
+    SetGraceValue {
+        grace: Id,
+        value: NoteValue,
     },
     SetPlacement {
         note: Id,
@@ -498,6 +515,10 @@ impl Score {
                     duration: was,
                 })
             }
+            Command::SetGraceValue { grace, value } => Ok(Command::SetGraceValue {
+                grace,
+                value: mem::replace(&mut self.grace_mut(grace)?.value, value),
+            }),
             Command::SetPlacement { note, placement } => Ok(Command::SetPlacement {
                 note,
                 placement: mem::replace(&mut self.note_mut(note)?.placement, placement),
@@ -690,6 +711,16 @@ impl Score {
             Located::Chord(at) => match self.at_mut(at) {
                 Event::Chord(chord) => Ok(chord),
                 Event::Rest(_) => unreachable!("located as a chord"),
+            },
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn grace_mut(&mut self, id: Id) -> Result<&mut Grace, EditError> {
+        match self.found(id)? {
+            Located::Grace { event, grace } => match self.at_mut(event) {
+                Event::Chord(chord) => Ok(&mut chord.graces[grace]),
+                Event::Rest(_) => unreachable!("located inside a chord"),
             },
             found => Err(EditError::WrongKind { id, found }),
         }
