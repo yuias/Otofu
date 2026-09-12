@@ -22,17 +22,17 @@
 //! those and leaves the rest alone.
 
 use otofu_document::Document;
-use otofu_drawlist::{DrawList, Page, Point, Rect};
+use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
-use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Id, Key,
-    Located, Note, NotePlacement, NoteheadShape, Pitch, Score, StemDirection, Step, TimeSignature,
-    VoiceRef,
+    Accidental, Beats, Blank, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Id,
+    Instrument, Key, Located, Note, NotePlacement, NoteheadShape, Pitch, Score, StemDirection,
+    Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +58,59 @@ pub struct Changed {
     /// holds; nothing is named for an edit that inserted nothing, which
     /// includes undoing an insertion.
     pub added: Vec<Id>,
+}
+
+/// What a new document is made of, as the interface asks for one.
+///
+/// Deliberately not [`Blank`] itself. A person starting a document says what
+/// they are writing for and how the paper is turned, and neither is a list of
+/// clefs or an [`EngraveOptions`]; this is the shape of the question, and
+/// [`NewDocument::document`] is the answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewDocument {
+    pub instrument: Instrument,
+    /// The key signature, as the number of sharps or a negative number of
+    /// flats.
+    pub fifths: i8,
+    /// The time signature, as it is printed: four over four is `[4, 4]`.
+    pub time: (u8, u8),
+    pub measures: u32,
+    pub page: PageSize,
+}
+
+impl Default for NewDocument {
+    fn default() -> Self {
+        Self {
+            instrument: Instrument::default(),
+            fifths: 0,
+            time: (4, 4),
+            measures: 8,
+            page: PageSize::A4,
+        }
+    }
+}
+
+impl NewDocument {
+    /// The document these settings describe, ready to open or to save.
+    pub fn document(&self) -> Document {
+        let score = Score::blank(&Blank {
+            key: Key::Fifths(self.fifths),
+            time: TimeSignature::new(self.time.0.max(1), self.time.1.max(1)),
+            measures: self.measures,
+            ..Blank::of(self.instrument)
+        });
+        let defaults = EngraveOptions::default();
+        Document::new(
+            score,
+            EngraveOptions {
+                page: PageStyle {
+                    size: self.page,
+                    ..defaults.page
+                },
+                ..defaults
+            },
+        )
+    }
 }
 
 /// What an [`Id`] turned out to be.

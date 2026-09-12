@@ -10,10 +10,10 @@ use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Beats, Command, Duration, Event, Id, NotePlacement, NoteValue, Pitch, Score, Step,
-    VoiceRef,
+    Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
+    Score, Step, VoiceRef,
 };
-use otofu_session::{Changed, Insertion, Reading, Session};
+use otofu_session::{Changed, Insertion, NewDocument, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -85,6 +85,41 @@ fn what_changed_crosses_both_ways() {
         serde_json::from_str::<Changed>(&json).expect("readable"),
         changed
     );
+}
+
+#[test]
+fn what_a_new_document_asks_for_crosses_both_ways() {
+    let settings = NewDocument::default();
+    let json = serde_json::to_string(&settings).expect("writable");
+    assert_eq!(
+        json,
+        r#"{"instrument":"Piano","fifths":0,"time":[4,4],"measures":8,"page":{"width_mm":210.0,"height_mm":297.0}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<NewDocument>(&json).expect("readable"),
+        settings
+    );
+}
+
+#[test]
+fn a_new_document_is_one_the_engine_will_open() {
+    let font = font_or_skip!();
+    let document = NewDocument {
+        instrument: Instrument::Treble,
+        fifths: -2,
+        time: (6, 8),
+        measures: 3,
+        ..NewDocument::default()
+    }
+    .document();
+    // Round-tripped through the file, since that is how the front end takes
+    // it: made here, saved, and opened by the same path a file off disk is.
+    let written = document.to_json();
+    let read = Document::from_json(&written).expect("a new document is a readable one");
+    let session = Session::open(read, font, Box::new(NominalText));
+    assert_eq!(session.page_count(), 1);
+    assert_eq!(session.score().parts[0].staves.len(), 1);
+    assert_eq!(session.score().measure_count(), 3);
 }
 
 #[test]
