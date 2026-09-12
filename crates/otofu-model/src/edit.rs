@@ -132,6 +132,11 @@ impl std::fmt::Display for EditError {
                 to.number()
             ),
             Self::OutOfRange(at) => write!(out, "position {at} is past the end"),
+            // Counted from one, since it is read by whoever wrote the batch
+            // rather than by whatever indexes it.
+            Self::InBatch { index, cause } => {
+                write!(out, "command {} of the batch: {cause}", index + 1)
+            }
         }
     }
 }
@@ -453,6 +458,12 @@ pub enum EditError {
     CrossesParts { from: Id, to: Id },
     /// A position past the end of what it indexes.
     OutOfRange(usize),
+    /// Which command of a batch was refused, and what was wrong with it.
+    ///
+    /// A batch is one gesture and a gesture over a selection is as long as the
+    /// selection, so a refusal that names only an id leaves a caller to work
+    /// out which of twenty commands carried it.
+    InBatch { index: usize, cause: Box<EditError> },
 }
 
 impl Score {
@@ -642,12 +653,16 @@ impl Score {
             match self.apply(command) {
                 Ok(inverse) => inverses.push(inverse),
                 Err(error) => {
+                    let index = inverses.len();
                     for inverse in inverses.into_iter().rev() {
                         // Undoing what was just done cannot itself fail, and if
                         // it somehow did there would be nothing left to try.
                         let _ = self.apply(inverse);
                     }
-                    return Err(error);
+                    return Err(EditError::InBatch {
+                        index,
+                        cause: Box::new(error),
+                    });
                 }
             }
         }
@@ -1448,7 +1463,14 @@ mod tests {
                 head: NoteheadShape::Cross,
             },
         ]);
-        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+        // The refusal says which of the batch it stumbled on as well as what
+        // was wrong with it: a gesture over a selection is as long as the
+        // selection, and an id alone does not say where in it to look.
+        let Err(EditError::InBatch { index, cause }) = refused else {
+            panic!("the batch should have been refused with its position");
+        };
+        assert_eq!(index, 1);
+        assert!(matches!(*cause, EditError::WrongKind { .. }));
         assert_eq!(edited, before);
     }
 
