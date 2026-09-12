@@ -353,7 +353,11 @@ impl Session {
     /// The point names a moment and the voice has boundaries; this answers the
     /// boundary nearest the moment, and which event that is after. What goes in
     /// is the caller's, and how long it is does not change where it lands.
-    pub fn insertion(&self, spot: Spot) -> Option<Insertion> {
+    ///
+    /// `voice` names which voice of the measure to put it in. A voice the
+    /// measure does not have yet is answered as an empty one, since inserting
+    /// creates it.
+    pub fn insertion(&self, spot: Spot, voice: Option<u8>) -> Option<Insertion> {
         let measure = self
             .score
             .parts
@@ -364,11 +368,15 @@ impl Session {
             .get(spot.measure)?;
         let time = self.in_force(spot.part, spot.staff, spot.measure)?.time;
 
-        // The measure's first voice. One whose only voice is numbered two is
-        // that voice rather than a new first one, and one with no voices at all
-        // is voice one, which is the bar a new score is made of.
-        let voice = measure.voices.first();
-        let number = voice.map_or(1, |voice| voice.number);
+        // Without a voice asked for, the measure's first: one whose only voice
+        // is numbered two is that voice rather than a new first one, and one
+        // with no voices at all is voice one, which is the bar a new score is
+        // made of.
+        let found = match voice {
+            Some(number) => measure.voices.iter().find(|voice| voice.number == number),
+            None => measure.voices.first(),
+        };
+        let number = found.map_or(voice.unwrap_or(1), |voice| voice.number);
 
         // Where the point fell, as a length. `across` is a fraction of the
         // gap's width and not of its duration, so this is an estimate: it
@@ -379,7 +387,7 @@ impl Session {
         let mut boundary = Beats::default();
         // A tie goes to the earlier boundary, since the comparison is strict.
         let mut nearest = (wanted.abs(), None, boundary);
-        for event in voice.map_or(&[][..], |voice| &voice.events) {
+        for event in found.map_or(&[][..], |voice| &voice.events) {
             boundary += event.whole_notes(&time);
             let gap = (as_length(boundary) - wanted).abs();
             if gap < nearest.0 {

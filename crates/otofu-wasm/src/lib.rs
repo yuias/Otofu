@@ -239,10 +239,13 @@ impl Otofu {
     /// The moment is rounded to a boundary between the events already there,
     /// which is the only place a new one can start. How long the event being
     /// entered is does not change where it lands.
-    pub fn insertion(&self, spot: &str) -> Result<Option<String>, JsError> {
+    ///
+    /// `voice` names which voice of the measure to put it in, or nothing for
+    /// the measure's first.
+    pub fn insertion(&self, spot: &str, voice: Option<u8>) -> Result<Option<String>, JsError> {
         let spot = serde_json::from_str(spot).map_err(refused)?;
         self.session
-            .insertion(spot)
+            .insertion(spot, voice)
             .as_ref()
             .map(written)
             .transpose()

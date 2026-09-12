@@ -9,7 +9,7 @@ use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Beats, Chord, Clef, Command, Duration, Event, Id, Key, Note, NotePlacement,
-    NoteValue, Pitch, Score, StemDirection, Step, VoiceRef,
+    NoteValue, Pitch, Score, StemDirection, Step, Voice, VoiceRef,
 };
 use otofu_session::{Insertion, Reading, Session};
 
@@ -640,7 +640,7 @@ fn an_empty_bar_takes_a_new_event_at_its_front() {
 
     let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
     assert_eq!(
-        session.insertion(spot),
+        session.insertion(spot, None),
         Some(Insertion {
             voice: VoiceRef { measure, number: 1 },
             after: None,
@@ -698,7 +698,58 @@ fn a_bar_whose_voice_is_numbered_two_is_that_voice() {
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let spot = spot_of(&session, staff.measures[0].columns[0].x, staff.top + 2.0);
 
-    assert_eq!(session.insertion(spot).map(|at| at.voice.number), Some(2));
+    assert_eq!(
+        session.insertion(spot, None).map(|at| at.voice.number),
+        Some(2)
+    );
+}
+
+#[test]
+fn a_new_event_goes_in_the_voice_it_is_asked_for() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    let mut second = Voice::new(2);
+    second.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 4),
+        Duration::new(NoteValue::Half),
+    )));
+    let half = second.events[0].id();
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    let session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+
+    // Past the half note, so the boundary after it is the nearest one.
+    let spot = spot_of(&session, bar.right - 1.0, staff.top + 2.0);
+    assert_eq!(
+        session
+            .insertion(spot, Some(2))
+            .map(|at| (at.voice.number, at.after)),
+        Some((2, Some(half)))
+    );
+    // Asked for a voice the measure has not got: inserting creates it, so it
+    // is answered as an empty one.
+    assert_eq!(
+        session.insertion(spot, Some(3)),
+        Some(Insertion {
+            voice: VoiceRef {
+                measure: bar_id(&session, 0),
+                number: 3,
+            },
+            after: None,
+            onset: Beats::default(),
+        })
+    );
+    // Nothing asked for is still the measure's first voice.
+    assert_eq!(
+        session.insertion(spot, None).map(|at| at.voice.number),
+        Some(1)
+    );
+}
+
+/// The id of one measure of the first staff, which a voice is named against.
+fn bar_id(session: &Session, measure: usize) -> Id {
+    session.score().parts[0].staves[0].measures[measure].id
 }
 
 #[test]
@@ -715,7 +766,9 @@ fn a_point_lands_on_the_boundary_nearest_it() {
     // the front of the voice.
     let early = spot_of(&session, start + 0.1 * (second - start), staff.top + 2.0);
     assert_eq!(
-        session.insertion(early).map(|at| (at.after, at.onset)),
+        session
+            .insertion(early, None)
+            .map(|at| (at.after, at.onset)),
         Some((None, Beats::default()))
     );
 
@@ -723,7 +776,7 @@ fn a_point_lands_on_the_boundary_nearest_it() {
     // the whole reason a spot answers a gap rather than a beat.
     let late = spot_of(&session, start + 0.9 * (second - start), staff.top + 2.0);
     assert_eq!(
-        session.insertion(late).map(|at| (at.after, at.onset)),
+        session.insertion(late, None).map(|at| (at.after, at.onset)),
         Some((Some(chord_of(&session, first)), beats(1, 4)))
     );
 }
@@ -738,7 +791,9 @@ fn a_point_past_the_last_note_lands_at_the_end_of_the_voice() {
     let last = bar.columns.last().expect("the bar has notes in it").x;
 
     let spot = spot_of(&session, last + 0.95 * (bar.right - last), staff.top + 2.0);
-    let at = session.insertion(spot).expect("the point is on the staff");
+    let at = session
+        .insertion(spot, None)
+        .expect("the point is on the staff");
     // Four quarters, so the end of the voice is one whole note in.
     assert_eq!(at.onset, beats(1, 1));
     assert_eq!(
@@ -758,7 +813,7 @@ fn a_spot_naming_no_staff_takes_nothing() {
     );
     spot.part = 9;
 
-    assert_eq!(session.insertion(spot), None);
+    assert_eq!(session.insertion(spot, None), None);
 }
 
 /// The chord a note belongs to, which is what an insertion names rather than

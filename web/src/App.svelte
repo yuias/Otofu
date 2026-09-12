@@ -51,6 +51,11 @@
   let entering: NoteValue | '' = $state('');
   // The values worth entering, which is not every value the model knows.
   const ENTERABLE: NoteValue[] = ['Whole', 'Half', 'Quarter', 'Eighth', 'Sixteenth'];
+  // Which voice a new note joins, or nothing to let the engine take the
+  // measure's own — which is what a bar whose only voice is numbered two
+  // wants, and what a single-voice score wants everywhere.
+  let voice: number | '' = $state('');
+  const VOICES = [1, 2, 3, 4];
   let status = $state('Open a document written by `otofu save`.');
 
   // Every piece of ink drawn for one thing carries the same source, so one
@@ -214,7 +219,7 @@
     }
     const spot: Spot = JSON.parse(found);
     const written = engine.placementAt(JSON.stringify(spot));
-    const going = engine.insertion(JSON.stringify(spot));
+    const going = engine.insertion(JSON.stringify(spot), voice === '' ? undefined : voice);
     if (!written || !going) {
       status = 'nothing there';
       return;
@@ -416,6 +421,17 @@
       {/each}
     </select>
   </label>
+  {#if entering}
+    <label>
+      voice
+      <select bind:value={voice}>
+        <option value="">the bar's own</option>
+        {#each VOICES as number (number)}
+          <option value={number}>{number}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
   <button onclick={undo} disabled={!undoable}>undo</button>
   <button onclick={redo} disabled={!redoable}>redo</button>
   <button onclick={save} disabled={!engine}>save</button>
