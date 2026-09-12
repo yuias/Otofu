@@ -29,7 +29,7 @@
 //! against.
 
 use otofu_document::Document;
-use otofu_drawlist::Point;
+use otofu_drawlist::{Point, Rect};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Command, Id};
 use otofu_session::Session;
@@ -211,6 +211,26 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// Everything on a page drawn wholly inside a box, which is what a marquee
+    /// selects.
+    ///
+    /// Held whole rather than merely touched: a staff line, a beam and a slur
+    /// run the width of a system, so a box that took what it met would take
+    /// the staff whatever was dragged over.
+    pub fn within(
+        &self,
+        page: usize,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    ) -> Result<String, JsError> {
+        written(
+            self.session
+                .within(page, Rect::new(left, top, right, bottom)),
+        )
     }
 
     /// Where a new event goes to start at a spot, in the terms `InsertEvent`
