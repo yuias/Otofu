@@ -232,6 +232,32 @@ impl Otofu {
             .map(written)
             .transpose()
     }
+
+    /// What an id turned out to be, for a panel showing it.
+    ///
+    /// The companion to [`Otofu::locate`], which answers where a thing sits
+    /// and not what it is. Answers nothing for a kind nothing reads yet.
+    pub fn read(&self, id: f64) -> Result<Option<String>, JsError> {
+        self.session
+            .read(read_id(id)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Where a note lands when it is moved `steps` lines and spaces, upwards
+    /// for a positive number.
+    ///
+    /// The answer goes straight back in a `SetPlacement`, unread: spelling the
+    /// new position needs the key in force there, which is a fact about the
+    /// score rather than about anything the caller holds.
+    pub fn stepped(&self, id: f64, steps: i32) -> Result<Option<String>, JsError> {
+        self.session
+            .stepped(read_id(id)?, steps)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
 }
 
 /// An id arriving from the front end.
