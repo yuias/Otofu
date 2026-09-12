@@ -4504,10 +4504,10 @@ fn is_pedal(kind: &DirectionKind) -> bool {
 /// Draws the pedal marks of one staff along a row of their own.
 ///
 /// A pedal asked for as a bracket runs from where it goes down to where it
-/// comes up, hooked upwards at both ends and notched wherever it is retaken;
-/// asked for as a sign, it is the word Ped. and the star that cancels it. Which
-/// of the two is the source's choice, not the engraver's: they say the same
-/// thing, but a reader follows them differently.
+/// comes up, hooked towards the staff at both ends and notched wherever it is
+/// retaken; asked for as a sign, it is the word Ped. and the star that cancels
+/// it. Which of the two is the source's choice, not the engraver's: they say
+/// the same thing, but a reader follows them differently.
 fn emit_pedals(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
@@ -4531,6 +4531,7 @@ fn emit_pedals(
                 from,
                 to,
                 baseline,
+                below,
                 line,
                 notches,
             );
@@ -4552,12 +4553,14 @@ fn emit_pedals(
     close(marks, &mut open, right, &mut notches);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_pedal(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     from: f32,
     to: f32,
     baseline: f32,
+    below: bool,
     line: bool,
     notches: &[f32],
 ) {
@@ -4586,16 +4589,16 @@ fn push_pedal(
             thickness: metrics.hairpin,
         });
     };
-    // Hooks rise towards the staff at both ends, which is what makes the line
-    // read as a bracket holding the passage rather than as an underline.
+    // Hooks turn towards the staff at both ends, which is what makes the line
+    // read as a bracket holding the passage rather than as an underline. Which
+    // way that is depends on the side the row sits on: a pedal above a staff
+    // hooks downwards, or the bracket would point away from the music it holds.
+    let hook = if below { -PEDAL_HOOK } else { PEDAL_HOOK };
     push(
-        Point::new(from, baseline - PEDAL_HOOK),
+        Point::new(from, baseline + hook),
         Point::new(from, baseline),
     );
-    push(
-        Point::new(to, baseline - PEDAL_HOOK),
-        Point::new(to, baseline),
-    );
+    push(Point::new(to, baseline + hook), Point::new(to, baseline));
 
     // The line is broken by a notch wherever the pedal is retaken. A notch is
     // held inside the bracket rather than dropped when it lands on an end or
@@ -4614,13 +4617,15 @@ fn push_pedal(
         if left < cursor {
             continue;
         }
+        // The notch turns the same way the hooks do, for the same reason.
+        let peak = if below { -PEDAL_NOTCH } else { PEDAL_NOTCH };
         push(Point::new(cursor, baseline), Point::new(left, baseline));
         push(
             Point::new(left, baseline),
-            Point::new(notch, baseline - PEDAL_NOTCH),
+            Point::new(notch, baseline + peak),
         );
         push(
-            Point::new(notch, baseline - PEDAL_NOTCH),
+            Point::new(notch, baseline + peak),
             Point::new(right, baseline),
         );
         cursor = right;
@@ -4808,12 +4813,12 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
         return row;
     }
     // The room a pedal row of its own takes has to be asked for here, or the
-    // staff beyond would sit on top of it. Its hooks rise from its line, so
-    // below a staff it reaches no further than the line does.
+    // staff beyond would sit on top of it. Its hooks turn back towards the
+    // staff, so the line itself is the furthest the row reaches away from the
+    // music, whichever side it is on.
     let away = pedal_offset(metrics, anchors, below);
     match (below, rising) {
-        (true, false) => row.max(away),
-        (false, true) => row.max(away + PEDAL_HOOK),
+        (true, false) | (false, true) => row.max(away),
         _ => row,
     }
 }
@@ -4846,11 +4851,12 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
                 }]
             }
             // Where a pedal shares this row its line is the baseline itself,
-            // with the hooks rising from it. Where it has a row of its own,
-            // that room is counted by the caller instead.
+            // with the hooks turning off it towards the staff — upwards from a
+            // row below the staff and downwards from one above. Where it has a
+            // row of its own, that room is counted by the caller instead.
             DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
-            | DirectionKind::PedalChange => vec![if rising { PEDAL_HOOK } else { 0.0 }],
+            | DirectionKind::PedalChange => vec![if rising == below { PEDAL_HOOK } else { 0.0 }],
         })
         .fold(0.0f32, f32::max)
 }

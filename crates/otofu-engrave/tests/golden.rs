@@ -481,6 +481,49 @@ fn direction_score() -> Score {
     }
 }
 
+/// A pedal the source asks for above the staff, which is where an organ part
+/// or a piano part with a singer under it puts one.
+///
+/// A dynamic goes above with it so that the pedal takes a row of its own
+/// rather than the dynamics' baseline, which is the case the hooks and the
+/// room reserved for them are both decided by.
+fn pedal_above_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let above = |kind: DirectionKind| Direction {
+        kind,
+        placement: Some(Placement::Above),
+    };
+    let mut voice = Voice::new(1);
+    for (step, directions) in [
+        (
+            Step::C,
+            vec![
+                above(DirectionKind::Dynamic("mf".into())),
+                above(DirectionKind::PedalDown { line: true }),
+            ],
+        ),
+        (Step::E, Vec::new()),
+        (Step::G, vec![above(DirectionKind::PedalChange)]),
+        (Step::E, vec![above(DirectionKind::PedalUp)]),
+    ] {
+        let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(NoteValue::Quarter));
+        chord.directions = directions;
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// Enough measures to break into several systems, which is the only way a
 /// measure number gets printed at all.
 fn many_measure_score() -> Score {
@@ -1427,6 +1470,14 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+/// A pedal above a staff hooks downwards, towards the music it holds. Hooking
+/// it upwards points the bracket away from everything it is about.
+#[test]
+fn a_pedal_above_a_staff_hooks_towards_it() {
+    let font = font_or_skip!();
+    check("pedal_above", &pedal_above_score(), &font);
 }
 
 #[test]
