@@ -393,6 +393,7 @@ dependencies = [
  "otofu-drawlist",
  "otofu-engrave",
  "otofu-font",
+ "otofu-model",
  "otofu-musicxml",
  "otofu-render-pdf",
  "otofu-render-svg",

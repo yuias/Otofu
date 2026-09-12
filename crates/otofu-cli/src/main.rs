@@ -10,6 +10,7 @@ use otofu_engrave::{
     EngraveOptions, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
+use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -24,6 +25,12 @@ enum Command {
     Render(RenderArgs),
     /// Report what Otofu reads from a MusicXML file, without engraving it.
     Inspect(InspectArgs),
+    /// Write an empty Otofu document to start writing music in.
+    ///
+    /// The measures hold nothing at all rather than a bar's rest, because a
+    /// bar of nothing is what a new note goes into and a bar of rest is a bar
+    /// already full.
+    New(NewArgs),
     /// Read a MusicXML file and write it as an Otofu document.
     ///
     /// The document is what the engine opens: the score and the settings it is
@@ -73,6 +80,46 @@ struct RenderArgs {
 #[derive(Debug, Args)]
 struct InspectArgs {
     input: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct NewArgs {
+    /// Where to write the document.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Which staves the one part has.
+    #[arg(long, value_enum, default_value_t = Staves::Piano)]
+    instrument: Staves,
+    /// Key signature, as the number of sharps, or a negative number of flats.
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    fifths: i8,
+    /// Time signature, written as it is printed.
+    #[arg(long, default_value = "4/4")]
+    time: String,
+    #[arg(long, default_value_t = 8)]
+    measures: u32,
+    #[command(flatten)]
+    layout: LayoutArgs,
+}
+
+/// The model's own [`Instrument`], as a type clap can derive a value parser
+/// for. Nothing but the mirror; the orphan rule is why it exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Staves {
+    /// Two staves under one brace.
+    Piano,
+    Treble,
+    Bass,
+}
+
+impl From<Staves> for Instrument {
+    fn from(staves: Staves) -> Self {
+        match staves {
+            Staves::Piano => Self::Piano,
+            Staves::Treble => Self::Treble,
+            Staves::Bass => Self::Bass,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -184,6 +231,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Render(args) => render(args),
         Command::Inspect(args) => inspect(args),
+        Command::New(args) => new(args),
         Command::Save(args) => save(args),
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
@@ -351,6 +399,37 @@ fn layout_options(args: &LayoutArgs) -> EngraveOptions {
         },
         ..defaults
     }
+}
+
+fn new(args: NewArgs) -> Result<()> {
+    let score = Score::blank(&Blank {
+        key: Key::Fifths(args.fifths),
+        time: parse_time(&args.time)?,
+        measures: args.measures,
+        ..Blank::of(args.instrument.into())
+    });
+    let document = Document::new(score, layout_options(&args.layout));
+    std::fs::write(&args.output, document.to_json())
+        .with_context(|| format!("failed to write {}", args.output.display()))?;
+    println!(
+        "{} ({} measures)",
+        args.output.display(),
+        document.score.measure_count()
+    );
+    Ok(())
+}
+
+/// A time signature written the way it is printed, `6/8`.
+fn parse_time(written: &str) -> Result<TimeSignature> {
+    let (beats, unit) = written
+        .split_once('/')
+        .with_context(|| format!("{written} is not a time signature; write it as 4/4"))?;
+    let beats = beats.trim().parse()?;
+    let unit = unit.trim().parse()?;
+    if beats == 0 || unit == 0 {
+        bail!("{written} is not a time signature; neither half of one can be zero");
+    }
+    Ok(TimeSignature::new(beats, unit))
 }
 
 fn save(args: SaveArgs) -> Result<()> {
