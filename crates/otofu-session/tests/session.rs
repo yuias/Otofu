@@ -8,9 +8,9 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key,
-    Note, NotePlacement, NoteValue, Pitch, Placement, Rest, Score, StemDirection, Step,
-    TimeSignature, Voice, VoiceRef,
+    Accidental, Beats, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
+    GroupSymbol, Id, Key, Lyric, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, StemDirection, Step, Syllabic, TimeSignature, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session};
 
@@ -855,6 +855,208 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
             .map(|entry| voice_of(&entry).number),
         Some(1)
     );
+}
+
+/// A score with one of every kind of written text in it, so that reading and
+/// rewriting each can be asked the same question.
+fn worded() -> Score {
+    let mut score = imported();
+    score.info.title = Some("Before".into());
+    score.info.composer = Some("Nobody".into());
+    score.parts[0].name = Some("Flute".into());
+    score.parts[0].abbreviation = Some("Fl.".into());
+    score.groups = vec![PartGroup {
+        first: 0,
+        end: 1,
+        symbol: GroupSymbol::Bracket,
+        name: Some("Winds".into()),
+        abbreviation: Some("Ww.".into()),
+        ..PartGroup::default()
+    }];
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("the fixture should open on a chord")
+    };
+    chord.lyrics = vec![Lyric {
+        number: 1,
+        text: "sing".into(),
+        syllabic: Syllabic::Single,
+        extend: false,
+    }];
+    chord.directions = vec![
+        Direction {
+            kind: DirectionKind::Dynamic("mf".into()),
+            placement: Some(Placement::Below),
+        },
+        Direction {
+            kind: DirectionKind::Words {
+                text: "dolce".into(),
+                italic: true,
+                bold: false,
+            },
+            placement: Some(Placement::Above),
+        },
+    ];
+    score.assign_ids();
+    score
+}
+
+/// Reads a piece of text, sets it to something else, and reads it back — then
+/// undoes and reads it back again. What every arm has to do.
+fn reworded(
+    session: &mut Session,
+    id: Id,
+    nth: u16,
+    role: MarkRole,
+    to: &str,
+) -> (String, String, String) {
+    let was = session
+        .wording(id, nth, role)
+        .unwrap_or_default()
+        .to_owned();
+    let commands = session
+        .rewording(id, nth, role, to)
+        .unwrap_or_else(|| panic!("{role:?} at {nth} should be text"));
+    session
+        .apply(commands)
+        .expect("the text should be settable");
+    let now = session
+        .wording(id, nth, role)
+        .unwrap_or_default()
+        .to_owned();
+    session.undo().expect("undoable");
+    let back = session
+        .wording(id, nth, role)
+        .unwrap_or_default()
+        .to_owned();
+    (was, now, back)
+}
+
+#[test]
+fn every_piece_of_written_text_reads_back_and_can_be_rewritten() {
+    let font = font_or_skip!();
+    let score = worded();
+    let info = score.info.id;
+    let part = score.parts[0].id;
+    let group = score.groups[0].id;
+    let chord = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    };
+    let mut session = opened(score, font);
+
+    // One id names all six credits, and the nth is which.
+    assert_eq!(
+        reworded(
+            &mut session,
+            info,
+            ScoreInfo::TITLE,
+            MarkRole::Heading,
+            "After"
+        ),
+        ("Before".into(), "After".into(), "Before".into())
+    );
+    // The rest of the block survives replacing it, which is what SetInfo does.
+    assert_eq!(
+        session.wording(info, ScoreInfo::COMPOSER, MarkRole::Heading),
+        Some("Nobody")
+    );
+
+    assert_eq!(
+        reworded(&mut session, part, Part::NAME, MarkRole::PartName, "Oboe"),
+        ("Flute".into(), "Oboe".into(), "Flute".into())
+    );
+    assert_eq!(
+        reworded(
+            &mut session,
+            part,
+            Part::ABBREVIATION,
+            MarkRole::PartName,
+            "Ob."
+        ),
+        ("Fl.".into(), "Ob.".into(), "Fl.".into())
+    );
+    // Setting one name leaves the other alone, which is the trap in a command
+    // that takes both.
+    assert_eq!(
+        session.wording(part, Part::NAME, MarkRole::PartName),
+        Some("Flute")
+    );
+
+    assert_eq!(
+        reworded(
+            &mut session,
+            group,
+            PartGroup::NAME,
+            MarkRole::GroupName,
+            "Reeds"
+        ),
+        ("Winds".into(), "Reeds".into(), "Winds".into())
+    );
+    assert_eq!(
+        reworded(&mut session, chord, 0, MarkRole::Lyric, "sung"),
+        ("sing".into(), "sung".into(), "sing".into())
+    );
+    // The words are the second direction on the chord; the first is a dynamic.
+    assert_eq!(
+        reworded(&mut session, chord, 1, MarkRole::Direction, "cantabile"),
+        ("dolce".into(), "cantabile".into(), "dolce".into())
+    );
+}
+
+#[test]
+fn what_is_not_text_a_person_wrote_reads_nothing() {
+    let font = font_or_skip!();
+    let score = worded();
+    let info = score.info.id;
+    let chord = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    };
+    let measure = score.parts[0].staves[0].measures[0].id;
+    let session = opened(score, font);
+
+    // A dynamic is drawn one glyph a letter out of the music font, so it is not
+    // a string anybody typed even though its source looks like one.
+    assert_eq!(session.wording(chord, 0, MarkRole::Direction), None);
+    // A measure number is a number.
+    assert_eq!(session.wording(measure, 0, MarkRole::MeasureNumber), None);
+    // Past the six credits.
+    assert_eq!(session.wording(info, 9, MarkRole::Heading), None);
+    // A notehead is not text at all.
+    assert_eq!(session.wording(chord, 0, MarkRole::Notehead), None);
+    assert_eq!(session.rewording(chord, 0, MarkRole::Notehead, "x"), None);
+}
+
+#[test]
+fn emptying_a_credit_takes_it_off_the_page() {
+    let font = font_or_skip!();
+    let score = worded();
+    let info = score.info.id;
+    let mut session = opened(score, font);
+    let before = session_headings(&session);
+    assert!(before > 0);
+
+    let commands = session
+        .rewording(info, ScoreInfo::TITLE, MarkRole::Heading, "")
+        .expect("a title is text");
+    session.apply(commands).expect("a title can be cleared");
+    // An empty credit is no credit: nothing is drawn for it, so there is
+    // nothing left on the page to click on either.
+    assert_eq!(
+        session.wording(info, ScoreInfo::TITLE, MarkRole::Heading),
+        None
+    );
+    assert!(session_headings(&session) < before);
+}
+
+/// How many headings a session draws, which is what says a cleared credit is
+/// gone rather than blank.
+fn session_headings(session: &Session) -> usize {
+    session.layout().pages[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Heading)
+        .count()
 }
 
 /// The id of one measure of the first staff, which a voice is named against.

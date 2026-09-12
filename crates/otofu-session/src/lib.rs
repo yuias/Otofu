@@ -24,15 +24,17 @@
 use otofu_document::Document;
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::hit::{self, Target};
+use otofu_engrave::layout::MarkRole;
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Blank, Clef, ClefShape, Command, Direction, Duration, EditError, Event,
-    EventAt, Id, Instrument, Key, Located, Note, NotePlacement, NoteValue, NoteheadShape, Pitch,
-    Rest, Score, StemDirection, Step, TimeSignature, VoiceRef,
+    Accidental, Beats, Blank, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
+    EditError, Event, EventAt, Id, Instrument, Key, Located, Lyric, Note, NotePlacement, NoteValue,
+    NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, StemDirection, Step, TimeSignature,
+    VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -389,6 +391,137 @@ impl Session {
         }
     }
 
+    /// What a piece of written text says, for a caller holding the source and
+    /// the role a click answered with.
+    ///
+    /// Not part of [`Session::read`], which takes an id alone: one id names all
+    /// six credits of a title block and every lyric of a chord, so the `nth`
+    /// beside it is half the question. The role is the other half, because a
+    /// chord numbers its lyrics and its directions in two separate lists and
+    /// the source cannot tell them apart.
+    ///
+    /// Answers `None` for anything that is not text a person wrote — a measure
+    /// number, an ending, a dynamic, which are drawn from something other than
+    /// a string.
+    pub fn wording(&self, id: Id, nth: u16, role: MarkRole) -> Option<&str> {
+        match self.written(id, nth, role)? {
+            Written::Credit(text) | Written::Label(text) => text.as_deref(),
+            Written::Sung(lyric) => Some(&lyric.text),
+            Written::Said(text) => Some(text),
+        }
+    }
+
+    /// What setting that text to something else takes.
+    ///
+    /// The commands go straight to [`Session::apply`]. Several of them replace
+    /// a whole block or list — a title block, a chord's lyrics — because that
+    /// is the shape the model offers; building the replacement is the engine's
+    /// work rather than the caller's, since only the engine holds the rest of
+    /// what goes in it.
+    ///
+    /// Empty text clears a credit or a name, which stops it being drawn at all.
+    /// A lyric and a written direction keep it: neither is optional, and a
+    /// blank syllable is a real thing to have typed.
+    pub fn rewording(&self, id: Id, nth: u16, role: MarkRole, text: &str) -> Option<Vec<Command>> {
+        let blank = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        let command = match self.written(id, nth, role)? {
+            Written::Credit(_) => {
+                let mut info = self.score.info.clone();
+                *credit_mut(&mut info, nth)? = blank(text);
+                Command::SetInfo { info }
+            }
+            Written::Label(_) => match self.score.locate(id)? {
+                Located::Part { part } => {
+                    let part = self.score.parts.get(part)?;
+                    let (mut name, mut abbreviation) =
+                        (part.name.clone(), part.abbreviation.clone());
+                    *label_mut(&mut name, &mut abbreviation, nth) = blank(text);
+                    Command::SetPartNames {
+                        part: part.id,
+                        name,
+                        abbreviation,
+                    }
+                }
+                Located::Group { group } => {
+                    let group = self.score.groups.get(group)?;
+                    let (mut name, mut abbreviation) =
+                        (group.name.clone(), group.abbreviation.clone());
+                    *label_mut(&mut name, &mut abbreviation, nth) = blank(text);
+                    Command::SetGroupNames {
+                        group: group.id,
+                        name,
+                        abbreviation,
+                    }
+                }
+                _ => return None,
+            },
+            Written::Sung(_) => {
+                let Event::Chord(chord) = self.event_of(id)? else {
+                    return None;
+                };
+                let mut lyrics = chord.lyrics.clone();
+                lyrics.get_mut(nth as usize)?.text = text.to_owned();
+                Command::SetLyrics { chord: id, lyrics }
+            }
+            Written::Said(_) => {
+                let mut directions = self.event_of(id)?.directions().to_vec();
+                let DirectionKind::Words { text: said, .. } =
+                    &mut directions.get_mut(nth as usize)?.kind
+                else {
+                    return None;
+                };
+                *said = text.to_owned();
+                Command::SetDirections {
+                    event: id,
+                    directions,
+                }
+            }
+        };
+        Some(vec![command])
+    }
+
+    /// Which piece of written text a source and a role name, if any.
+    fn written(&self, id: Id, nth: u16, role: MarkRole) -> Option<Written<'_>> {
+        match role {
+            MarkRole::Heading if self.score.info.id == id => {
+                Written::Credit(credit(&self.score.info, nth)?)
+            }
+            MarkRole::PartName | MarkRole::GroupName => match self.score.locate(id)? {
+                Located::Part { part } => {
+                    let part = self.score.parts.get(part)?;
+                    Written::Label(label(&part.name, &part.abbreviation, nth))
+                }
+                Located::Group { group } => {
+                    let group = self.score.groups.get(group)?;
+                    Written::Label(label(&group.name, &group.abbreviation, nth))
+                }
+                _ => return None,
+            },
+            MarkRole::Lyric => {
+                let Event::Chord(chord) = self.event_of(id)? else {
+                    return None;
+                };
+                Written::Sung(chord.lyrics.get(nth as usize)?)
+            }
+            MarkRole::Direction => match &self.event_of(id)?.directions().get(nth as usize)?.kind {
+                // A dynamic is drawn from the music font, one glyph a letter,
+                // so it is not a string anybody typed into the score.
+                DirectionKind::Words { text, .. } => Written::Said(text),
+                _ => return None,
+            },
+            _ => return None,
+        }
+        .into()
+    }
+
+    /// The event an id names, whichever kind it is.
+    fn event_of(&self, id: Id) -> Option<&Event> {
+        match self.score.locate(id)? {
+            Located::Chord(at) | Located::Rest(at) => self.score.event(at),
+            _ => None,
+        }
+    }
+
     /// Where a note lands when it is moved `steps` lines and spaces, upwards
     /// for a positive number.
     ///
@@ -740,6 +873,69 @@ struct InForce {
 ///
 /// Onsets themselves stay exact; this is only ever used to decide which of two
 /// boundaries a point is nearer.
+/// A piece of written text, kept apart by what setting it takes rather than by
+/// what it says.
+enum Written<'a> {
+    /// One of the six credits of a title block, which is set by replacing the
+    /// whole block.
+    Credit(&'a Option<String>),
+    /// A part's or a group's name, either the full one or the abbreviation,
+    /// which are set as a pair.
+    Label(&'a Option<String>),
+    Sung(&'a Lyric),
+    Said(&'a String),
+}
+
+/// Which credit an `nth` beside a title block's id names.
+fn credit(info: &ScoreInfo, nth: u16) -> Option<&Option<String>> {
+    Some(match nth {
+        ScoreInfo::TITLE => &info.title,
+        ScoreInfo::SUBTITLE => &info.subtitle,
+        ScoreInfo::COMPOSER => &info.composer,
+        ScoreInfo::ARRANGER => &info.arranger,
+        ScoreInfo::LYRICIST => &info.lyricist,
+        ScoreInfo::COPYRIGHT => &info.copyright,
+        _ => return None,
+    })
+}
+
+fn credit_mut(info: &mut ScoreInfo, nth: u16) -> Option<&mut Option<String>> {
+    Some(match nth {
+        ScoreInfo::TITLE => &mut info.title,
+        ScoreInfo::SUBTITLE => &mut info.subtitle,
+        ScoreInfo::COMPOSER => &mut info.composer,
+        ScoreInfo::ARRANGER => &mut info.arranger,
+        ScoreInfo::LYRICIST => &mut info.lyricist,
+        ScoreInfo::COPYRIGHT => &mut info.copyright,
+        _ => return None,
+    })
+}
+
+/// Which of a part's or a group's two names an `nth` beside its id names. The
+/// abbreviation is the only one that is not the full name, so anything else
+/// reads as the full one.
+fn label<'a>(
+    name: &'a Option<String>,
+    abbreviation: &'a Option<String>,
+    nth: u16,
+) -> &'a Option<String> {
+    match nth {
+        Part::ABBREVIATION => abbreviation,
+        _ => name,
+    }
+}
+
+fn label_mut<'a>(
+    name: &'a mut Option<String>,
+    abbreviation: &'a mut Option<String>,
+    nth: u16,
+) -> &'a mut Option<String> {
+    match nth {
+        Part::ABBREVIATION => abbreviation,
+        _ => name,
+    }
+}
+
 /// A stretch of a voice holding nothing but rests, as indices into its events
 /// and the moments it runs between.
 struct Silence {

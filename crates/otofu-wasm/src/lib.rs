@@ -30,6 +30,7 @@
 
 use otofu_document::Document;
 use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::MarkRole;
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Command, Id};
 use otofu_session::{NewDocument, Session};
@@ -291,6 +292,40 @@ impl Otofu {
             .transpose()
     }
 
+    /// What a piece of written text says, for a caller holding the source and
+    /// the role a click answered with.
+    ///
+    /// Both are needed: one id names all six credits of a title block and every
+    /// lyric of a chord, and a chord numbers its lyrics and its directions in
+    /// two separate lists that the source alone cannot tell apart. Answers
+    /// nothing for anything drawn from something other than a string — a
+    /// measure number, a dynamic.
+    pub fn wording(&self, id: f64, nth: u16, role: &str) -> Result<Option<String>, JsError> {
+        Ok(self
+            .session
+            .wording(read_id(id)?, nth, read_role(role)?)
+            .map(str::to_owned))
+    }
+
+    /// What setting that text to something else takes, as commands for `apply`.
+    ///
+    /// Empty text clears a credit or a name, which stops it being drawn at all.
+    /// A lyric and a written direction keep it.
+    #[wasm_bindgen(js_name = rewording)]
+    pub fn rewording(
+        &self,
+        id: f64,
+        nth: u16,
+        role: &str,
+        text: &str,
+    ) -> Result<Option<String>, JsError> {
+        self.session
+            .rewording(read_id(id)?, nth, read_role(role)?, text)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Where a note lands when it is moved `steps` lines and spaces, upwards
     /// for a positive number.
     ///
@@ -329,6 +364,14 @@ fn read_id(number: f64) -> Result<Id, JsError> {
         return Err(JsError::new(&format!("{number} is not an id")));
     }
     serde_json::from_str(&format!("{}", number as u64)).map_err(refused)
+}
+
+/// A mark role arriving from the front end, which got it from a click.
+///
+/// It crosses as the bare name rather than as JSON, since that is what a
+/// caller holds after reading one out of a hit.
+fn read_role(role: &str) -> Result<MarkRole, JsError> {
+    serde_json::from_str(&serde_json::to_string(role).map_err(refused)?).map_err(refused)
 }
 
 fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {
