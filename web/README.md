@@ -14,9 +14,17 @@ npm run dev
 `npm run wasm` runs the repository's build script, so the bindings always come
 from the crate rather than from a copy checked in beside them.
 
-Open a document written by `otofu save`:
+A menu bar sits above the toolbar, since making and opening a document is about
+the document rather than about the music in it. **File › New** asks what the
+score is for — piano or a single staff, the key, the metre, how many bars, the
+paper — and makes one. The bars come out empty rather than holding a rest,
+because a bar of nothing is what a new note goes into and a bar of rest is a bar
+already full. **File › Open** takes a document written by `otofu save`, and
+**File › Save a copy** hands the document back as a file under the name it was
+opened with.
 
 ```sh
+cargo run -p otofu-cli -- new -o untitled.otofu     # the same, from a terminal
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 ```
 
@@ -48,8 +56,7 @@ and 3 for a thirty-second, since a keystroke is one digit and those are two.
 `.` dots the chord, or takes the dot off one already dotted. A grace note names
 the group of ornaments it is one of rather than the chord they hang off, since
 the group is what carries the value and the stem a reader sees; a digit sets
-that value, and a grace takes no dot. Every
-one of them goes as a single batch over the whole selection, so ctrl-Z puts the
+that value, and a grace takes no dot. Every one of them goes as a single batch over the whole selection, so ctrl-Z puts the
 gesture back rather than one command of it. An edit answers with which pages now
 differ, and only those are asked for again.
 
@@ -61,8 +68,7 @@ staff, where there is no pitch to spell, the answer is an unpitched note at the
 position clicked. The **voice** menu beside it says which voice the note joins,
 and defaults to the bar's own so a single-voice score never has to answer. What
 was just entered comes back selected, so a run of notes can be stepped or
-respelled without clicking each one again. **save** hands the document back as a
-file under the name it was opened with.
+respelled without clicking each one again.
 
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
