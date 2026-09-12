@@ -13,3 +13,5 @@ serde.workspace = true
 
 [dev-dependencies]
 otofu-drawlist.workspace = true
+otofu-render-svg.workspace = true
+resvg.workspace = true

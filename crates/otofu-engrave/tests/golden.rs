@@ -16,10 +16,10 @@ use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, Syste
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, LyricStyle, PageStyle,
-    Parts, StaffStyle, SystemStyle, engrave,
+    Parts, StaffStyle, SystemStyle, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
-use otofu_font::{NominalText, SmuflFont, TextMetrics};
+use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
     EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
@@ -2903,4 +2903,94 @@ fn a_drawn_item_carries_what_its_mark_named() {
             assert_eq!(wanted, got, "the painted sources in {name} differ");
         }
     }
+}
+
+/// The page as a reader sees it, rasterised.
+///
+/// Every other golden here compares geometry, so a change that moves ink
+/// without moving a number goes through: a glyph outline converted the other
+/// way up, a path wound so it fills where it should have a hole, a stroke that
+/// ends square instead of round. None of those move a position, and all of
+/// them are visible.
+///
+/// The image is small on purpose. This is a regression check rather than a
+/// proof, and a page three hundred pixels wide still shows where ink went. It
+/// is compared byte for byte: the rasteriser is deterministic and the
+/// lockfile pins it, so a difference is either a real change or a rasteriser
+/// that was upgraded — and the second is a reason to look at the images
+/// before regolding, not a reason to compare them loosely.
+fn drawn(name: &str, score: &Score, font: &SmuflFont) {
+    let layout = engrave(score, font, &NominalText, &options());
+    let mut fonts = FontLibrary::new();
+    fonts.insert(load_font().expect("the font was loaded once already"));
+    let pages = otofu_render_svg::render(&to_drawlist(&layout, font), &fonts)
+        .expect("a page the engraver made should render");
+    let actual = rasterise(
+        pages
+            .first()
+            .expect("a score engraves to at least one page"),
+    );
+    let path = raster_path(name);
+
+    if std::env::var_os("OTOFU_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, &actual).expect("failed to write the expected image");
+        return;
+    }
+
+    let expected = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}\nrerun with OTOFU_UPDATE_GOLDEN=1 to create it",
+            path.display()
+        )
+    });
+    assert!(
+        expected == actual,
+        "the drawn page for {name} changed; open both images, then rerun with \
+         OTOFU_UPDATE_GOLDEN=1 if the change is intended"
+    );
+}
+
+/// How wide the rasterised page is drawn, in pixels.
+const RASTER_WIDTH: u32 = 300;
+
+fn rasterise(svg: &str) -> Vec<u8> {
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
+        .expect("the backend writes SVG the rasteriser reads");
+    let size = tree.size();
+    let scale = RASTER_WIDTH as f32 / size.width();
+    let height = (size.height() * scale).round().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(RASTER_WIDTH, height)
+        .expect("a page of that size fits in memory");
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap.encode_png().expect("a pixmap encodes")
+}
+
+fn raster_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.png"))
+}
+
+/// Three scores between them cover what the geometry goldens cannot see:
+/// glyph outlines, filled paths, and stroked lines of several thicknesses.
+#[test]
+fn a_grand_staff_draws_as_expected() {
+    let font = font_or_skip!();
+    drawn("grand_staff", &grand_staff_score(), &font);
+}
+
+#[test]
+fn slurs_draw_as_expected() {
+    let font = font_or_skip!();
+    drawn("slurs", &slur_score(), &font);
+}
+
+#[test]
+fn graces_draw_as_expected() {
+    let font = font_or_skip!();
+    drawn("grace_notes", &grace_score(), &font);
 }
