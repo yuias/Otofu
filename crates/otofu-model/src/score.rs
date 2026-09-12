@@ -792,6 +792,22 @@ impl Event {
         self.duration().whole_notes(time)
     }
 
+    /// The words, dynamics and pedal marks written at this event, which either
+    /// kind of event can carry.
+    pub fn directions(&self) -> &[Direction] {
+        match self {
+            Self::Chord(chord) => &chord.directions,
+            Self::Rest(rest) => &rest.directions,
+        }
+    }
+
+    pub fn directions_mut(&mut self) -> &mut Vec<Direction> {
+        match self {
+            Self::Chord(chord) => &mut chord.directions,
+            Self::Rest(rest) => &mut rest.directions,
+        }
+    }
+
     /// What the event itself answers to, which is the chord or the rest rather
     /// than anything inside it.
     pub fn id(&self) -> Id {
@@ -1622,10 +1638,9 @@ impl Score {
 
     /// An empty score to start writing in.
     ///
-    /// The measures hold no voices at all, which is not the same as holding a
-    /// rest: a bar of nothing is what a new event goes into, and a bar of rest
-    /// is a bar already full. They print as empty measures until something is
-    /// entered, which is what they are.
+    /// Each bar holds one voice resting for its whole length, which is what a
+    /// reader expects a blank score to look like and what an entered note now
+    /// takes the time of.
     pub fn blank(blank: &Blank) -> Self {
         let bars = blank.measures.max(1);
         let staff = |clef: &Clef| {
@@ -1644,6 +1659,9 @@ impl Score {
                     if number == bars {
                         measure.right_barline = Barline::Final;
                     }
+                    let mut voice = Voice::new(1);
+                    voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+                    measure.voices.push(voice);
                     measure
                 })
                 .collect();
@@ -1835,13 +1853,21 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_score_is_one_part_of_empty_bars() {
+    fn a_blank_score_is_one_part_of_silent_bars() {
         let score = Score::blank(&Blank::default());
         assert_eq!(score.parts.len(), 1);
         assert_eq!(score.parts[0].staves.len(), 2);
         for staff in &score.parts[0].staves {
             assert_eq!(staff.measures.len(), 8);
-            assert!(staff.measures.iter().all(|bar| bar.voices.is_empty()));
+            // One voice resting for the whole bar, which is what a blank score
+            // looks like and what an entered note takes the time of.
+            assert!(staff.measures.iter().all(|bar| matches!(
+                bar.voices.as_slice(),
+                [voice] if matches!(
+                    voice.events.as_slice(),
+                    [Event::Rest(rest)] if rest.duration == Duration::Measure
+                )
+            )));
             assert_eq!(staff.measures[7].right_barline, Barline::Final);
             // Stated once and read on afterwards, which is what a source does.
             assert!(staff.measures[1].attributes.clef.is_none());

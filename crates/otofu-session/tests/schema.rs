@@ -11,9 +11,9 @@ use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
-    Score, Step, VoiceRef,
+    Score, Step,
 };
-use otofu_session::{Changed, Insertion, NewDocument, Reading, Session};
+use otofu_session::{Changed, Entry, NewDocument, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -192,24 +192,21 @@ fn a_placement_crosses_out_and_back_in_unchanged() {
 
 #[test]
 fn where_a_new_event_goes_crosses_whole() {
-    let insertion = Insertion {
-        voice: VoiceRef {
-            measure: Id::UNASSIGNED,
-            number: 2,
-        },
-        after: None,
+    let entry = Entry {
         onset: Beats::new(3, 4),
+        commands: vec![Command::RemoveEvent { id: Id::UNASSIGNED }],
     };
-    let json = serde_json::to_string(&insertion).expect("writable");
+    let json = serde_json::to_string(&entry).expect("writable");
     // A length crosses as its two halves, exact both ways: a third of a bar is
-    // not a number a front end could round-trip.
+    // not a number a front end could round-trip. The commands cross as
+    // commands do, since they go straight back unread.
     assert_eq!(
         json,
-        r#"{"voice":{"measure":0,"number":2},"after":null,"onset":[3,4]}"#
+        r#"{"onset":[3,4],"commands":[{"RemoveEvent":{"id":0}}]}"#
     );
     assert_eq!(
-        serde_json::from_str::<Insertion>(&json).expect("readable"),
-        insertion
+        serde_json::from_str::<Entry>(&json).expect("readable"),
+        entry
     );
 }
 

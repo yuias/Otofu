@@ -27,12 +27,12 @@ use otofu_engrave::hit::{self, Target};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
-use otofu_engrave::{EngraveOptions, Layout, PageStyle, engrave, to_drawlist};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Blank, Clef, ClefShape, Command, Duration, EditError, Event, EventAt, Id,
-    Instrument, Key, Located, Note, NotePlacement, NoteValue, NoteheadShape, Pitch, Score,
-    StemDirection, Step, TimeSignature, VoiceRef,
+    Accidental, Beats, Blank, Clef, ClefShape, Command, Direction, Duration, EditError, Event,
+    EventAt, Id, Instrument, Key, Located, Note, NotePlacement, NoteValue, NoteheadShape, Pitch,
+    Rest, Score, StemDirection, Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -107,6 +107,14 @@ impl NewDocument {
                     size: self.page,
                     ..defaults.page
                 },
+                // Every bar of a new score rests, so consolidating would show
+                // one long bar with a count over it and no measures to put a
+                // note into. A score being written is read bar by bar; it can
+                // be turned back on when there is music to extract parts from.
+                rests: RestStyle {
+                    consolidate: false,
+                    ..defaults.rests
+                },
                 ..defaults
             },
         )
@@ -152,22 +160,17 @@ pub enum Reading {
     },
 }
 
-/// Where a new event goes, in the terms [`Command::InsertEvent`] takes.
+/// What putting an event in at a spot takes.
 ///
-/// A voice is a bare sequence of events and the model keeps no onsets, so the
-/// only moments a new event can start at are the boundaries between the ones
-/// already there. The duration being entered decides what goes in and never
-/// where: putting a note on the fourth beat of an empty bar means filling the
-/// first three with rests, which is a different piece of work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Insertion {
-    pub voice: VoiceRef,
-    /// The event the new one follows, or nothing where it goes at the front of
-    /// the voice.
-    pub after: Option<Id>,
-    /// The moment it will start at, which is the boundary nearest the point
-    /// rather than the moment the point named.
+/// One batch, so one undo takes the whole gesture back: a note entered into
+/// silence replaces the rests that were there with the rests either side of
+/// it, which is several commands and one thing the user did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Where the event ends up, in whole notes from the start of its measure.
     pub onset: Beats,
+    /// What to send to [`Session::apply`], unread.
+    pub commands: Vec<Command>,
 }
 
 /// A score, its settings, and everything derived from them.
@@ -426,17 +429,27 @@ impl Session {
         Some((self.score.note(id)?, at))
     }
 
-    /// Where a new event goes to start at a spot, in the terms
-    /// [`Command::InsertEvent`] takes.
+    /// What putting `event` in at a spot takes, as one batch.
     ///
-    /// The point names a moment and the voice has boundaries; this answers the
-    /// boundary nearest the moment, and which event that is after. What goes in
-    /// is the caller's, and how long it is does not change where it lands.
+    /// Where it lands depends on what is already there, and the two rules
+    /// differ because rests can be rewritten and notes cannot.
     ///
-    /// `voice` names which voice of the measure to put it in. A voice the
-    /// measure does not have yet is answered as an empty one, since inserting
-    /// creates it.
-    pub fn insertion(&self, spot: Spot, voice: Option<u8>) -> Option<Insertion> {
+    /// **Into silence** — a run of rests, an empty bar, or the space past the
+    /// last event of a short one — the point is rounded to the grid the
+    /// entered value sets, counted from the start of the measure. The silence
+    /// is then written again around the new event: the rests before it, the
+    /// event, the rests after it. That is what makes the fourth beat of an
+    /// empty bar reachable at all.
+    ///
+    /// **Between notes** the only moments a new event can start at are the
+    /// boundaries between the ones already there, since a voice is a bare
+    /// sequence and the model keeps no onsets. The point is rounded to the
+    /// nearest boundary, and nothing else changes.
+    ///
+    /// `voice` names which voice of the measure to put it in, or nothing for
+    /// the measure's first. A voice the measure has not got yet is an empty
+    /// one, since inserting creates it.
+    pub fn entry(&self, spot: Spot, voice: Option<u8>, event: Event) -> Option<Entry> {
         let measure = self
             .score
             .parts
@@ -455,33 +468,114 @@ impl Session {
             Some(number) => measure.voices.iter().find(|voice| voice.number == number),
             None => measure.voices.first(),
         };
-        let number = found.map_or(voice.unwrap_or(1), |voice| voice.number);
+        let at = VoiceRef {
+            measure: measure.id,
+            number: found.map_or(voice.unwrap_or(1), |voice| voice.number),
+        };
+        let events = found.map_or(&[][..], |voice| &voice.events);
 
         // Where the point fell, as a length. `across` is a fraction of the
-        // gap's width and not of its duration, so this is an estimate: it
-        // decides which boundary is nearest and answers nothing else.
+        // gap's width and not of its duration, so this is an estimate: it says
+        // which moment was meant and nothing more exact than that.
         let before = as_length(spot.before);
-        let wanted = before + spot.across as f64 * (as_length(spot.after) - before);
+        let wanted = (before + spot.across as f64 * (as_length(spot.after) - before)).max(0.0);
 
-        let mut boundary = Beats::default();
-        // A tie goes to the earlier boundary, since the comparison is strict.
-        let mut nearest = (wanted.abs(), None, boundary);
-        for event in found.map_or(&[][..], |voice| &voice.events) {
-            boundary += event.whole_notes(&time);
-            let gap = (as_length(boundary) - wanted).abs();
-            if gap < nearest.0 {
-                nearest = (gap, Some(event.id()), boundary);
-            }
+        let mut onsets = Vec::with_capacity(events.len());
+        let mut filled = Beats::default();
+        for event in events {
+            onsets.push(filled);
+            filled += event.whole_notes(&time);
         }
 
-        Some(Insertion {
-            voice: VoiceRef {
-                measure: measure.id,
-                number,
-            },
-            after: nearest.1,
-            onset: nearest.2,
-        })
+        match silence_around(events, &onsets, filled, &time, wanted) {
+            Some(run) => Some(self.write_over(at, events, run, event, &time, wanted)),
+            None => {
+                // A tie goes to the earlier boundary, since the comparison is
+                // strict.
+                let mut nearest = (wanted.abs(), None, Beats::default());
+                for (index, event) in events.iter().enumerate() {
+                    let boundary = onsets[index] + event.whole_notes(&time);
+                    let gap = (as_length(boundary) - wanted).abs();
+                    if gap < nearest.0 {
+                        nearest = (gap, Some(event.id()), boundary);
+                    }
+                }
+                Some(Entry {
+                    onset: nearest.2,
+                    commands: vec![Command::InsertEvent {
+                        voice: at,
+                        after: nearest.1,
+                        event,
+                    }],
+                })
+            }
+        }
+    }
+
+    /// Writes a stretch of silence again with an event standing in it.
+    fn write_over(
+        &self,
+        at: VoiceRef,
+        events: &[Event],
+        run: Silence,
+        event: Event,
+        time: &TimeSignature,
+        wanted: f64,
+    ) -> Entry {
+        let onset = snapped(run.from, run.to, grid(&event, time), wanted);
+        let length = event.whole_notes(time);
+
+        let mut standing: Vec<Event> = time
+            .rests(run.from, onset - run.from)
+            .into_iter()
+            .map(|duration| Event::Rest(Rest::new(duration)))
+            .collect();
+        standing.push(event);
+        let after = onset + length;
+        if after < run.to {
+            standing.extend(
+                time.rests(after, run.to - after)
+                    .into_iter()
+                    .map(|duration| Event::Rest(Rest::new(duration))),
+            );
+        }
+
+        // A dynamic under a whole-measure rest is common at a section start,
+        // and dropping it silently is the one outcome worth ruling out. It
+        // goes on whatever now stands first, which is where a reader would
+        // look for it.
+        let carried: Vec<Direction> = events[run.first..run.last]
+            .iter()
+            .flat_map(|event| event.directions().to_vec())
+            .collect();
+        if !carried.is_empty()
+            && let Some(first) = standing.first_mut()
+        {
+            let mut kept = carried;
+            kept.extend(first.directions().to_vec());
+            *first.directions_mut() = kept;
+        }
+
+        // The replacements go in before the rests they replace come out, so
+        // the voice never empties and is never rebuilt around them. They share
+        // one `after` and so go in backwards, each landing in front of the one
+        // before it.
+        let anchor = run.first.checked_sub(1).map(|index| events[index].id());
+        let mut commands: Vec<Command> = standing
+            .into_iter()
+            .rev()
+            .map(|event| Command::InsertEvent {
+                voice: at,
+                after: anchor,
+                event,
+            })
+            .collect();
+        commands.extend(
+            events[run.first..run.last]
+                .iter()
+                .map(|event| Command::RemoveEvent { id: event.id() }),
+        );
+        Entry { onset, commands }
     }
 
     /// What a measure is read under, which is whatever was last written at or
@@ -646,6 +740,97 @@ struct InForce {
 ///
 /// Onsets themselves stay exact; this is only ever used to decide which of two
 /// boundaries a point is nearer.
+/// A stretch of a voice holding nothing but rests, as indices into its events
+/// and the moments it runs between.
+struct Silence {
+    /// The first rest of the run, and one past the last. Equal where the
+    /// silence is the space past the voice's last event, which removes
+    /// nothing.
+    first: usize,
+    last: usize,
+    from: Beats,
+    to: Beats,
+}
+
+/// The run of rests a moment falls in, or nothing where it falls on a note.
+///
+/// A bar often reads as several rests in a row, and entering a note into the
+/// first of them has to answer for all of them: rewriting only the one it
+/// landed in leaves the bar longer than its metre. A rest inside a tuplet is
+/// not part of a run, because rewriting one means rewriting the tuplet.
+fn silence_around(
+    events: &[Event],
+    onsets: &[Beats],
+    filled: Beats,
+    time: &TimeSignature,
+    wanted: f64,
+) -> Option<Silence> {
+    let bar = time.measure_length();
+    let restful = |index: usize| match &events[index] {
+        Event::Rest(rest) => {
+            !rest.tuplet_start && !rest.tuplet_stop && rest.duration.tuplet().is_none()
+        }
+        Event::Chord(_) => false,
+    };
+
+    let landed = (0..events.len()).find(|index| {
+        let end = onsets[*index] + events[*index].whole_notes(time);
+        as_length(onsets[*index]) <= wanted && wanted < as_length(end)
+    });
+    let Some(landed) = landed else {
+        // Past everything written. The rest of the bar is silence nobody has
+        // written down, and an empty voice is the whole of it.
+        return (filled < bar).then_some(Silence {
+            first: events.len(),
+            last: events.len(),
+            from: filled,
+            to: bar,
+        });
+    };
+    if !restful(landed) {
+        return None;
+    }
+
+    let mut first = landed;
+    while first > 0 && restful(first - 1) {
+        first -= 1;
+    }
+    let mut last = landed + 1;
+    while last < events.len() && restful(last) {
+        last += 1;
+    }
+    Some(Silence {
+        first,
+        last,
+        from: onsets[first],
+        to: onsets[last - 1] + events[last - 1].whole_notes(time),
+    })
+}
+
+/// The grid an entered event rounds to, which is its own written value.
+///
+/// A whole-measure rest and a captured length set no grid of their own, so
+/// they fall back to the beat — the coarsest thing that is always meaningful.
+fn grid(event: &Event, time: &TimeSignature) -> Beats {
+    match event.duration().value() {
+        Some(value) => value.whole_notes(),
+        None => Beats::new(1, time.beat_type().max(1) as i64),
+    }
+}
+
+/// The grid position nearest `wanted`, kept inside `[from, to)`.
+fn snapped(from: Beats, to: Beats, step: Beats, wanted: f64) -> Beats {
+    if step <= Beats::default() {
+        return from;
+    }
+    let steps = ((wanted - as_length(from)) / as_length(step)).round() as i64;
+    let mut onset = from + step * Beats::from_integer(steps.max(0));
+    while onset >= to && onset > from {
+        onset -= step;
+    }
+    onset.max(from)
+}
+
 fn as_length(beats: Beats) -> f64 {
     *beats.numer() as f64 / *beats.denom() as f64
 }

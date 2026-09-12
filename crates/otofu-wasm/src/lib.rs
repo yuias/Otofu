@@ -233,19 +233,26 @@ impl Otofu {
         )
     }
 
-    /// Where a new event goes to start at a spot, in the terms `InsertEvent`
-    /// takes: which voice of which measure, and which event it follows.
+    /// What putting an event in at a spot takes: where it lands, and the batch
+    /// that puts it there.
     ///
-    /// The moment is rounded to a boundary between the events already there,
-    /// which is the only place a new one can start. How long the event being
-    /// entered is does not change where it lands.
+    /// Into silence the moment is rounded to the grid the entered value sets
+    /// and the rests around it are written again; between notes it is rounded
+    /// to the nearest boundary between them, since a voice keeps no onsets.
+    /// The commands go straight back to `apply`, unread and as one batch.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first.
-    pub fn insertion(&self, spot: &str, voice: Option<u8>) -> Result<Option<String>, JsError> {
+    pub fn entry(
+        &self,
+        spot: &str,
+        voice: Option<u8>,
+        event: &str,
+    ) -> Result<Option<String>, JsError> {
         let spot = serde_json::from_str(spot).map_err(refused)?;
+        let event = serde_json::from_str(event).map_err(refused)?;
         self.session
-            .insertion(spot, voice)
+            .entry(spot, voice, event)
             .as_ref()
             .map(written)
             .transpose()

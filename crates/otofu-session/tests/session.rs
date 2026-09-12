@@ -8,10 +8,11 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, Command, Duration, Event, Id, Key, Note, NotePlacement,
-    NoteValue, Pitch, Score, StemDirection, Step, Voice, VoiceRef,
+    Accidental, Beats, Chord, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key,
+    Note, NotePlacement, NoteValue, Pitch, Placement, Rest, Score, StemDirection, Step,
+    TimeSignature, Voice, VoiceRef,
 };
-use otofu_session::{Insertion, Reading, Session};
+use otofu_session::{Entry, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -638,25 +639,105 @@ fn beats(numerator: i64, denominator: i64) -> Beats {
 }
 
 #[test]
-fn an_empty_bar_takes_a_new_event_at_its_front() {
+fn an_empty_bar_takes_a_note_anywhere_in_it() {
     let font = font_or_skip!();
     let mut score = imported();
-    // The bar a new score is made of: no voice at all, so there is nowhere in
-    // it for a new event but the front.
+    // A bar with no voice at all, which is what an import leaves where a
+    // source states a multi-measure rest.
     score.parts[0].staves[0].measures[0].voices.clear();
-    let measure = score.parts[0].staves[0].measures[0].id;
-    let session = opened(score, font);
+    let mut session = opened(score, font);
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let bar = &staff.measures[0];
 
-    let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
+    // Half way between the bar's two columns, which is the third beat of four.
+    // Measured from the columns rather than from the bar's edges, since the
+    // clef and the key stand inside those.
+    let (start, end) = (bar.columns[0].x, bar.columns[1].x);
+    let spot = spot_of(&session, 0.5 * (start + end), staff.top + 2.0);
+    let entry = session
+        .entry(spot, None, quarter())
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, beats(1, 2));
+    session.apply(entry.commands).expect("the bar takes it");
+
+    // The silence either side is written as rests, so the bar comes out its
+    // metre's length rather than a quarter long.
     assert_eq!(
-        session.insertion(spot, None),
-        Some(Insertion {
-            voice: VoiceRef { measure, number: 1 },
-            after: None,
-            onset: Beats::default(),
-        })
+        written(&session, 0, 0),
+        vec![
+            Duration::new(NoteValue::Half),
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Quarter),
+        ]
+    );
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(voice.number, 1);
+    assert!(matches!(voice.events[1], Event::Chord(_)));
+    assert_eq!(
+        voice.length(&TimeSignature::new(4, 4)),
+        beats(1, 1),
+        "the bar should come out its metre's length"
+    );
+
+    // One gesture, so one undo puts the empty bar back.
+    session.undo().expect("undoable");
+    assert!(
+        session.score().parts[0].staves[0].measures[0]
+            .voices
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_note_entered_onto_rests_takes_their_time() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    // Four quarter rests, which is how an exporter often writes a silent bar.
+    let mut voice = Voice::new(1);
+    for _ in 0..4 {
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    }
+    // A dynamic under the first of them, which must not be lost.
+    let Event::Rest(first) = &mut voice.events[0] else {
+        unreachable!("a rest was just put there")
+    };
+    first.directions.push(Direction {
+        kind: DirectionKind::Dynamic("p".into()),
+        placement: Some(Placement::Below),
+    });
+    score.parts[0].staves[0].measures[0].voices = vec![voice];
+    // Built by hand, so nothing in it answers to anything yet.
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+
+    // The fourth column, which is the last beat of the bar.
+    let spot = spot_of(&session, bar.columns[3].x, staff.top + 2.0);
+    let entry = session
+        .entry(spot, None, quarter())
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, beats(3, 4));
+    session.apply(entry.commands).expect("the rests give way");
+
+    // Three beats of silence from the first beat is a half and then a quarter,
+    // and the whole run of rests gave way rather than only the one landed in.
+    assert_eq!(
+        written(&session, 0, 0),
+        vec![
+            Duration::new(NoteValue::Half),
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Quarter),
+        ]
+    );
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    assert!(matches!(voice.events[2], Event::Chord(_)));
+    assert_eq!(
+        voice.events[0].directions().len(),
+        1,
+        "the dynamic under the rests was dropped"
     );
 }
 
@@ -710,7 +791,9 @@ fn a_bar_whose_voice_is_numbered_two_is_that_voice() {
     let spot = spot_of(&session, staff.measures[0].columns[0].x, staff.top + 2.0);
 
     assert_eq!(
-        session.insertion(spot, None).map(|at| at.voice.number),
+        session
+            .entry(spot, None, quarter())
+            .map(|entry| voice_of(&entry).number),
         Some(2)
     );
 }
@@ -730,30 +813,46 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let bar = &staff.measures[0];
 
-    // Past the half note, so the boundary after it is the nearest one.
+    // Past the half note, where the voice has written nothing: the rest of the
+    // bar is silence, and the note lands on the grid its own value sets.
     let spot = spot_of(&session, bar.right - 1.0, staff.top + 2.0);
-    assert_eq!(
-        session
-            .insertion(spot, Some(2))
-            .map(|at| (at.voice.number, at.after)),
-        Some((2, Some(half)))
+    let entry = session
+        .entry(spot, Some(2), quarter())
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, beats(3, 4));
+    assert_eq!(voice_of(&entry).number, 2);
+    // Nothing to remove: the silence past the last event was never written
+    // down, so the half note is all the batch hangs off.
+    assert!(
+        entry
+            .commands
+            .iter()
+            .all(|command| !matches!(command, Command::RemoveEvent { .. }))
     );
-    // Asked for a voice the measure has not got: inserting creates it, so it
-    // is answered as an empty one.
+    assert!(entry.commands.iter().all(|command| matches!(
+        command,
+        Command::InsertEvent { after: Some(id), .. } if *id == half
+    )));
+
+    // Asked for a voice the measure has not got: inserting creates it, so the
+    // whole bar is silence and nothing is removed.
+    let entry = session
+        .entry(spot, Some(3), quarter())
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, beats(3, 4));
     assert_eq!(
-        session.insertion(spot, Some(3)),
-        Some(Insertion {
-            voice: VoiceRef {
-                measure: bar_id(&session, 0),
-                number: 3,
-            },
-            after: None,
-            onset: Beats::default(),
-        })
+        voice_of(&entry),
+        VoiceRef {
+            measure: bar_id(&session, 0),
+            number: 3,
+        }
     );
+
     // Nothing asked for is still the measure's first voice.
     assert_eq!(
-        session.insertion(spot, None).map(|at| at.voice.number),
+        session
+            .entry(spot, None, quarter())
+            .map(|entry| voice_of(&entry).number),
         Some(1)
     );
 }
@@ -761,6 +860,44 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
 /// The id of one measure of the first staff, which a voice is named against.
 fn bar_id(session: &Session, measure: usize) -> Id {
     session.score().parts[0].staves[0].measures[measure].id
+}
+
+/// A quarter note to put in, which is what most of these enter.
+fn quarter() -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(Step::B, 0, 4),
+        Duration::new(NoteValue::Quarter),
+    ))
+}
+
+/// The one command an entry between notes answers with.
+fn only_insert(entry: &Entry) -> Option<Id> {
+    match entry.commands.as_slice() {
+        [Command::InsertEvent { after, .. }] => *after,
+        other => panic!("expected one insertion, got {other:?}"),
+    }
+}
+
+/// The voice every insertion of a batch names, which is one voice by
+/// construction.
+fn voice_of(entry: &Entry) -> VoiceRef {
+    let mut named = entry.commands.iter().filter_map(|command| match command {
+        Command::InsertEvent { voice, .. } => Some(*voice),
+        _ => None,
+    });
+    let first = named.next().expect("a batch inserts something");
+    assert!(named.all(|voice| voice == first));
+    first
+}
+
+/// What each event of a measure is written as, which is what says whether the
+/// silence around an entered note came out readable.
+fn written(session: &Session, measure: usize, voice: usize) -> Vec<Duration> {
+    session.score().parts[0].staves[0].measures[measure].voices[voice]
+        .events
+        .iter()
+        .map(|event| event.duration())
+        .collect()
 }
 
 #[test]
@@ -778,8 +915,8 @@ fn a_point_lands_on_the_boundary_nearest_it() {
     let early = spot_of(&session, start + 0.1 * (second - start), staff.top + 2.0);
     assert_eq!(
         session
-            .insertion(early, None)
-            .map(|at| (at.after, at.onset)),
+            .entry(early, None, quarter())
+            .map(|entry| (only_insert(&entry), entry.onset)),
         Some((None, Beats::default()))
     );
 
@@ -787,7 +924,9 @@ fn a_point_lands_on_the_boundary_nearest_it() {
     // the whole reason a spot answers a gap rather than a beat.
     let late = spot_of(&session, start + 0.9 * (second - start), staff.top + 2.0);
     assert_eq!(
-        session.insertion(late, None).map(|at| (at.after, at.onset)),
+        session
+            .entry(late, None, quarter())
+            .map(|entry| (only_insert(&entry), entry.onset)),
         Some((Some(chord_of(&session, first)), beats(1, 4)))
     );
 }
@@ -802,13 +941,14 @@ fn a_point_past_the_last_note_lands_at_the_end_of_the_voice() {
     let last = bar.columns.last().expect("the bar has notes in it").x;
 
     let spot = spot_of(&session, last + 0.95 * (bar.right - last), staff.top + 2.0);
-    let at = session
-        .insertion(spot, None)
+    let entry = session
+        .entry(spot, None, quarter())
         .expect("the point is on the staff");
-    // Four quarters, so the end of the voice is one whole note in.
-    assert_eq!(at.onset, beats(1, 1));
+    // Four quarters fill the bar, so there is no silence past them and the
+    // point lands on the boundary at the end of the voice.
+    assert_eq!(entry.onset, beats(1, 1));
     assert_eq!(
-        at.after,
+        only_insert(&entry),
         last_note_on(&session, 0).map(|note| chord_of(&session, note))
     );
 }
@@ -824,7 +964,7 @@ fn a_spot_naming_no_staff_takes_nothing() {
     );
     spot.part = 9;
 
-    assert_eq!(session.insertion(spot, None), None);
+    assert_eq!(session.entry(spot, None, quarter()), None);
 }
 
 /// The chord a note belongs to, which is what an insertion names rather than
