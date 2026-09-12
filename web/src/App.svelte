@@ -15,6 +15,7 @@
     STEMS,
     type Changed,
     type Command,
+    type Duration,
     type Insertion,
     type NotePlacement,
     type NoteValue,
@@ -343,6 +344,11 @@
         turn();
         return;
       }
+      if (event.key === '.') {
+        event.preventDefault();
+        dot();
+        return;
+      }
     }
 
     if (notes.length === 0) return;
@@ -378,6 +384,32 @@
       commands.push({ SetAccidental: { note, accidental: null } });
     }
     edit(commands);
+  }
+
+  /// Dots every selected chord, or takes the dot off where the first of them
+  /// already has one — the same rule as the stem, for the same reason.
+  ///
+  /// One dot and no more. A double dot is rare enough that it belongs with the
+  /// panel that will set a tuplet, and a key that cycles 0, 1, 2 makes the
+  /// common case cost two presses.
+  function dot() {
+    const first = readingOf(chords[0]);
+    if (!first || isNote(first) || !written(first.Chord.duration)) return;
+    const dots = written(first.Chord.duration)?.dots ? 0 : 1;
+    const commands: Command[] = [];
+    for (const chord of chords) {
+      const what = readingOf(chord);
+      if (!what || isNote(what)) continue;
+      // A whole-measure rest and a captured length have no value to dot.
+      const value = written(what.Chord.duration);
+      if (!value) continue;
+      commands.push({ SetDuration: { event: chord, duration: { Written: { ...value, dots } } } });
+    }
+    edit(commands);
+  }
+
+  function written(duration: Duration) {
+    return typeof duration === 'object' && 'Written' in duration ? duration.Written : null;
   }
 
   /// Takes every selected chord's stem round to the next direction, all to the
@@ -440,11 +472,11 @@
     <span class="hint">a click puts a {entering.toLowerCase()} note in</span>
   {:else if notes.length > 0}
     <span class="hint">
-      ↑ ↓ move it; s, f, n an accidental; h a notehead; t a stem; 1 2 4 8 a
-      duration
+      ↑ ↓ move it; s, f, n an accidental; h a notehead; t a stem; 1 2 4 8 6 3 a
+      duration; . a dot
     </span>
   {:else if chords.length > 0}
-    <span class="hint">t turns the stem; 1 2 4 8 set the duration</span>
+    <span class="hint">t turns the stem; 1 2 4 8 6 3 set the duration; . dots it</span>
   {/if}
 </header>
 

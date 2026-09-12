@@ -85,7 +85,6 @@ export type Command =
   | { SetDuration: { event: number; duration: Duration } }
   | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
-/// What an edit did to the pages: how many there now are, and which differ.
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,
 /// so an insertion is the only way to learn them.
@@ -177,11 +176,16 @@ export function after<T>(list: readonly T[], current: T): T {
 
 /// The value a digit asks for, read as the denominator a musician would say:
 /// 4 is a quarter. Only the four worth a key of their own.
+// A musician names a value by the note it divides a whole into, so the key is
+// the denominator. Sixteen needs two digits and a keystroke is one, so the
+// last of them stands for it.
 const BY_DENOMINATOR: Record<string, NoteValue> = {
   1: 'Whole',
   2: 'Half',
   4: 'Quarter',
   8: 'Eighth',
+  6: 'Sixteenth',
+  3: 'ThirtySecond',
 };
 
 export function valueFor(key: string): NoteValue | undefined {

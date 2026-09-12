@@ -42,7 +42,10 @@ the engine too.
 
 With something selected: the arrow keys move a note by a line or a space, `s`,
 `f` and `n` set an accidental and backspace clears it, `h` cycles the notehead,
-`t` the stem, and 1, 2, 4 and 8 set the duration as a musician says it. Every
+`t` the stem, and a digit sets the duration the way a musician names it, by
+what the value divides a whole note into: 1, 2, 4, 8, then 6 for a sixteenth
+and 3 for a thirty-second, since a keystroke is one digit and those are two.
+`.` dots the chord, or takes the dot off one already dotted. Every
 one of them goes as a single batch over the whole selection, so ctrl-Z puts the
 gesture back rather than one command of it. An edit answers with which pages now
 differ, and only those are asked for again.
