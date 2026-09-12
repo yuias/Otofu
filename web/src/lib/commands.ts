@@ -69,13 +69,8 @@ export type Event = { Chord: { duration: Duration; notes: [{ placement: NotePlac
 /// this front end passes straight back are spelled out.
 export type Spot = { part: number; staff: number; measure: number; position: number };
 
-/// Where a new event goes, as `Otofu.insertion` answers: which voice of which
-/// measure, which event it follows, and the moment it will start at.
-export type Insertion = {
-  voice: { measure: number; number: number };
-  after: number | null;
-  onset: Beats;
-};
+/// Which voice of which measure an event belongs to.
+export type VoiceRef = { measure: number; number: number };
 
 export type Command =
   | { SetAccidental: { note: number; accidental: Accidental | null } }
@@ -84,7 +79,14 @@ export type Command =
   | { SetStem: { chord: number; stem: StemDirection } }
   | { SetDuration: { event: number; duration: Duration } }
   | { SetGraceValue: { grace: number; value: NoteValue } }
-  | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
+  | { RemoveEvent: { id: number } }
+  | { InsertEvent: { voice: VoiceRef; after: number | null; event: Event } };
+
+/// What putting an event in at a spot takes, as `Otofu.entry` answers: where
+/// it lands, and the batch that puts it there. The commands go straight back
+/// to `apply` unread — entering into silence rewrites the rests around the new
+/// note, which is several commands and one thing the user did.
+export type Entry = { onset: Beats; commands: Command[] };
 
 /// What a new document is made of, as `blankDocument` asks for it. The page is
 /// in millimetres, turned the way it is to be read.

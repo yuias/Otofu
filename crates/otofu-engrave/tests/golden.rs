@@ -1668,14 +1668,49 @@ fn a_pedal_above_a_staff_hooks_towards_it() {
     check("pedal_above", &pedal_above_score(), &font);
 }
 
+/// What a score looks like when it has just been started: one part of two
+/// braced staves, resting.
+///
+/// Engraved without consolidation, which is what a new document is opened
+/// with: every bar of it rests, so gathering them would show one long bar with
+/// a count over it and no measures to put a note into.
+#[test]
+fn a_blank_score_engraves_as_expected() {
+    let font = font_or_skip!();
+    let mut options = options();
+    options.rests.consolidate = false;
+    check_with(
+        "blank_score",
+        &Score::blank(&Blank::default()),
+        &font,
+        &options,
+    );
+}
+
 /// A measure holding nothing at all still stands for its metre's worth of
-/// time. Spacing it by what it contains gives it none, and a score of them —
-/// which is what a new one is — collapses into a stack of barlines in the
-/// corner of the page instead of filling it.
+/// time. Spacing it by what it contains gives it none, so it would collapse to
+/// a pair of barlines side by side — which is what an import leaves wherever a
+/// source states a multi-measure rest.
 #[test]
 fn a_measure_holding_nothing_is_still_a_measure_wide() {
     let font = font_or_skip!();
-    check("blank_score", &Score::blank(&Blank::default()), &font);
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE],
+        measures: 4,
+        ..Blank::default()
+    });
+    for measure in &mut score.parts[0].staves[0].measures {
+        measure.voices.clear();
+    }
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let bars = &layout.pages[0].systems[0].staves[0].measures;
+    // The first also carries the clef and the metre, so the later ones are
+    // what says an empty bar is a bar wide.
+    let width = bars[1].right - bars[1].left;
+    assert!(width > 8.0, "an empty bar came out {width}mm wide");
+    for bar in &bars[2..] {
+        assert!((bar.right - bar.left - width).abs() < 0.01);
+    }
 }
 
 #[test]

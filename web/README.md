@@ -17,9 +17,10 @@ from the crate rather than from a copy checked in beside them.
 A menu bar sits above the toolbar, since making and opening a document is about
 the document rather than about the music in it. **File › New** asks what the
 score is for — piano or a single staff, the key, the metre, how many bars, the
-paper — and makes one. The bars come out empty rather than holding a rest,
-because a bar of nothing is what a new note goes into and a bar of rest is a bar
-already full. **File › Open** takes a document written by `otofu save`, and
+paper — and makes one. Every bar of it rests until something is entered, and it
+is opened without rests consolidated, since gathering them would show one long
+bar with a count over it and no measures to put a note into. **File › Open**
+takes a document written by `otofu save`, and
 **File › Save a copy** hands the document back as a file under the name it was
 opened with.
 
@@ -62,10 +63,13 @@ differ, and only those are asked for again.
 
 The **enter** menu switches to putting notes in. A click then asks where on the
 staff the point fell rather than what is drawn there, and the note goes in at
-the nearest moment a new event can start at — which is a boundary between the
-events already in the voice, since a voice stores no onsets. On a percussion
-staff, where there is no pitch to spell, the answer is an unpitched note at the
-position clicked. The **voice** menu beside it says which voice the note joins,
+the moment the engine says it lands on. Where the click falls in silence — a
+run of rests, an empty bar, the space past the last note of a short one — that
+moment is rounded to the grid the entered value sets, and the silence is written
+again as rests either side of the new note; where it falls among notes it is
+rounded to the nearest boundary between them, since a voice stores no onsets and
+notes cannot be rewritten the way rests can. On a percussion staff, where there
+is no pitch to spell, the answer is an unpitched note at the position clicked. The **voice** menu beside it says which voice the note joins,
 and defaults to the bar's own so a single-voice score never has to answer. What
 was just entered comes back selected, so a run of notes can be stepped or
 respelled without clicking each one again.

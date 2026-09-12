@@ -27,9 +27,8 @@ enum Command {
     Inspect(InspectArgs),
     /// Write an empty Otofu document to start writing music in.
     ///
-    /// The measures hold nothing at all rather than a bar's rest, because a
-    /// bar of nothing is what a new note goes into and a bar of rest is a bar
-    /// already full.
+    /// Every bar of it rests. A note entered into one takes the rest's time,
+    /// and what is left of the silence is written again around it.
     New(NewArgs),
     /// Read a MusicXML file and write it as an Otofu document.
     ///

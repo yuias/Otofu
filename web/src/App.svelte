@@ -18,7 +18,9 @@
     type Changed,
     type Command,
     type Duration,
-    type Insertion,
+    type Entry,
+    // Aliased: the DOM has an `Event` too, and both are used here.
+    type Event as Sounded,
     type NewDocument,
     type NotePlacement,
     type NoteValue,
@@ -334,26 +336,30 @@
     }
     const spot: Spot = JSON.parse(found);
     const written = engine.placementAt(JSON.stringify(spot));
-    const going = engine.insertion(JSON.stringify(spot), voice === '' ? undefined : voice);
-    if (!written || !going) {
+    if (!written) {
       status = 'nothing there';
       return;
     }
-    const at: Insertion = JSON.parse(going);
-    const changed = edit([
-      {
-        InsertEvent: {
-          voice: at.voice,
-          after: at.after,
-          event: {
-            Chord: {
-              duration: { Written: { value } },
-              notes: [{ placement: JSON.parse(written) as NotePlacement }],
-            },
-          },
-        },
+    const event: Sounded = {
+      Chord: {
+        duration: { Written: { value } },
+        notes: [{ placement: JSON.parse(written) as NotePlacement }],
       },
-    ]);
+    };
+    // Where it lands and what putting it there takes are the engine's, not
+    // this end's: entering into silence rewrites the rests around the note,
+    // which is several commands and one thing the user did.
+    const going = engine.entry(
+      JSON.stringify(spot),
+      voice === '' ? undefined : voice,
+      JSON.stringify(event),
+    );
+    if (!going) {
+      status = 'nothing there';
+      return;
+    }
+    const at: Entry = JSON.parse(going);
+    const changed = edit(at.commands);
     if (!changed) return;
     // The note that just went in is what the next gesture is about, so it is
     // selected: a run of notes can be stepped or respelled without clicking
@@ -645,8 +651,8 @@
       turned on its side
     </label>
     <p class="note">
-      The bars come out empty rather than holding a rest, because a bar of
-      nothing is what a new note goes into.
+      Every bar rests until something is entered. A note put into a rest takes
+      its time, and what is left of the silence is written again around it.
     </p>
     <menu>
       <button type="button" onclick={() => asking?.close()}>Cancel</button>
