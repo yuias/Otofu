@@ -21,10 +21,11 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
-    EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
-    SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    Accidental, Articulation, Barline, Blank, Chord, Clef, ClefShape, Direction, DirectionKind,
+    Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note,
+    NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score,
+    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
+    TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -1667,6 +1668,16 @@ fn a_pedal_above_a_staff_hooks_towards_it() {
     check("pedal_above", &pedal_above_score(), &font);
 }
 
+/// A measure holding nothing at all still stands for its metre's worth of
+/// time. Spacing it by what it contains gives it none, and a score of them —
+/// which is what a new one is — collapses into a stack of barlines in the
+/// corner of the page instead of filling it.
+#[test]
+fn a_measure_holding_nothing_is_still_a_measure_wide() {
+    let font = font_or_skip!();
+    check("blank_score", &Score::blank(&Blank::default()), &font);
+}
+
 #[test]
 fn measure_numbers_engrave_as_expected() {
     let font = font_or_skip!();
@@ -2667,14 +2678,15 @@ fn a_staff_resting_through_a_pickup_does_not_widen_it() {
     );
 }
 
-/// A bar with nothing written in it still occupies a bar.
+/// A bar with nothing written in it occupies a bar, the same as a bar of rest.
 ///
-/// A measure with no voices reaches the metre fallback the same way a silent
-/// one does, but with nothing to place at the start of it, so it asks for less
-/// room than a bar of rest and more than none. Pinned because the fallback
-/// catches it vacuously and the outcome is easy to change without noticing.
+/// Both reach the metre fallback, and what they stand for is the same length
+/// of time; the rest is merely the one that prints something. Before this, an
+/// empty bar reached the fallback with nothing to place at the start of it, so
+/// it got one column, spanned nothing and came out as two barlines side by
+/// side — which is what a score being started is made of.
 #[test]
-fn an_empty_measure_asks_for_less_room_than_a_silent_one() {
+fn an_empty_measure_takes_as_much_room_as_a_silent_one() {
     let font = font_or_skip!();
     let text = NominalText;
 
@@ -2714,8 +2726,8 @@ fn an_empty_measure_asks_for_less_room_than_a_silent_one() {
     let silent = width(&score_of(vec![resting]));
     let empty = width(&score_of(Vec::new()));
     assert!(
-        empty < silent,
-        "an empty bar asked for more room than a rest: {empty} against {silent}"
+        (empty - silent).abs() < 0.01,
+        "an empty bar and a rest asked for different room: {empty} against {silent}"
     );
     assert!(empty > 0.0, "an empty bar collapsed to nothing: {empty}");
 }

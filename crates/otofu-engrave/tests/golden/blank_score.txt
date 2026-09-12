@@ -1,0 +1,56 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    line Barline x1=14.351 y1=11.429 x2=14.351 y2=28.929 w=0.160
+    glyph Brace brace x=12.658 y=28.929 scale=4.375
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=32.205
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        line Barline x1=32.125 y1=11.429 x2=32.125 y2=24.929 w=0.160
+      measure 2 left=32.205 right=43.523
+        line Barline x1=43.443 y1=11.429 x2=43.443 y2=24.929 w=0.160
+      measure 3 left=43.523 right=54.840
+        line Barline x1=54.760 y1=11.429 x2=54.760 y2=24.929 w=0.160
+      measure 4 left=54.840 right=66.158
+        line Barline x1=66.078 y1=11.429 x2=66.078 y2=24.929 w=0.160
+      measure 5 left=66.158 right=77.476
+        line Barline x1=77.396 y1=11.429 x2=77.396 y2=24.929 w=0.160
+      measure 6 left=77.476 right=88.793
+        line Barline x1=88.713 y1=11.429 x2=88.713 y2=24.929 w=0.160
+      measure 7 left=88.793 right=100.111
+        line Barline x1=100.031 y1=11.429 x2=100.031 y2=24.929 w=0.160
+      measure 8 left=100.111 right=111.429
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
+    staff part=0 index=1 top=24.929
+      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.130
+      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.130
+      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.130
+      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.130
+      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.130
+      measure 1 left=14.271 right=32.205
+        glyph Clef fClef x=14.871 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=18.607 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=18.607 y=27.929 scale=1.000
+        line Barline x1=32.125 y1=24.929 x2=32.125 y2=28.929 w=0.160
+      measure 2 left=32.205 right=43.523
+        line Barline x1=43.443 y1=24.929 x2=43.443 y2=28.929 w=0.160
+      measure 3 left=43.523 right=54.840
+        line Barline x1=54.760 y1=24.929 x2=54.760 y2=28.929 w=0.160
+      measure 4 left=54.840 right=66.158
+        line Barline x1=66.078 y1=24.929 x2=66.078 y2=28.929 w=0.160
+      measure 5 left=66.158 right=77.476
+        line Barline x1=77.396 y1=24.929 x2=77.396 y2=28.929 w=0.160
+      measure 6 left=77.476 right=88.793
+        line Barline x1=88.713 y1=24.929 x2=88.713 y2=28.929 w=0.160
+      measure 7 left=88.793 right=100.111
+        line Barline x1=100.031 y1=24.929 x2=100.031 y2=28.929 w=0.160
+      measure 8 left=100.111 right=111.429
+        line Barline x1=110.449 y1=24.929 x2=110.449 y2=28.929 w=0.160
+        line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

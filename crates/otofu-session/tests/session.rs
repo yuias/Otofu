@@ -599,15 +599,16 @@ fn a_point_in_an_empty_measure_falls_in_one_gap_the_measure_long() {
     let session = opened(score, font);
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let measure = &staff.measures[0];
-    // The bar is given a column so that it has a width, but nothing sounds at
-    // it and it is not a moment a note can be put on.
+    // The bar is given a column at each end so that it has a width, and
+    // nothing sounds at either: they are not moments a note can be put on.
+    assert_eq!(measure.columns.len(), 2);
     assert_eq!(
         measure.columns.iter().map(|column| column.onset).max(),
         Some(measure.length)
     );
 
-    let start = measure.columns[0].x;
-    let spot = spot_of(&session, 0.5 * (start + measure.right), staff.top + 2.0);
+    let (start, end) = (measure.columns[0].x, measure.columns[1].x);
+    let spot = spot_of(&session, 0.5 * (start + end), staff.top + 2.0);
     assert_eq!(
         (spot.before, spot.after),
         (Beats::default(), measure.length)

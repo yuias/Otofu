@@ -598,6 +598,9 @@ struct MeasurePlan {
     span: usize,
     number: u32,
     columns: Vec<Column>,
+    /// How long a measure of the metre in force here is, which is the only
+    /// thing left to space a measure holding nothing at all by.
+    metre: Beats,
     /// Prefix width when the measure only prints attribute changes.
     prefix_inline: f32,
     /// Prefix width when the measure opens a system and reprints clef and key.
@@ -1316,6 +1319,7 @@ fn plan_measure(
     let mut columns: Vec<Column> = Vec::new();
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
+    let mut metre = TimeSignature::new(4, 4).measure_length();
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
@@ -1328,6 +1332,7 @@ fn plan_measure(
         // A duration with no written value asks the metre how long it is, so
         // the metre travels with the measure everywhere a length is read.
         let time = &attributes[staff_index][index].time;
+        metre = time.measure_length();
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, time);
         let accidentals =
@@ -1386,6 +1391,11 @@ fn plan_measure(
         .then(|| attributes.first().map(|staff| staff[index].time.clone()))
         .flatten()
     {
+        // Both ends, because a measure's width is read from the spans between
+        // its columns and a single column spans nothing. A bar of deferred
+        // rests already has the opening one; a bar holding nothing at all has
+        // neither, and would otherwise come out as two barlines side by side.
+        merge_column(&mut columns, Beats::from_integer(0), 0.0, 0.0);
         merge_column(&mut columns, time.measure_length(), 0.0, 0.0);
     }
 
@@ -1447,6 +1457,7 @@ fn plan_measure(
         span,
         number,
         columns,
+        metre,
         prefix_inline: prefix_inline + if absorbed { 0.0 } else { opening },
         // Standing after the clef and key rather than in front of them, the
         // sign needs the padding that separates it from the music as well.
@@ -2003,6 +2014,25 @@ fn accidental_stacks(
 /// Returns the offset of every column from the start of the measure's content
 /// area, plus the total content width.
 fn column_positions(plan: &MeasurePlan, spacing: &Spacing, stretch: f32) -> (Vec<f32>, f32) {
+    eprintln!(
+        "PLAN measure {} columns={} metre={:?}",
+        plan.number,
+        plan.columns.len(),
+        plan.metre
+    );
+    if plan.columns.is_empty() {
+        // A measure with nothing in it at all, which is not silence but a
+        // hole: a source that states a multi-measure rest leaves the bars it
+        // covers this way, and a score being started is made of them. It still
+        // stands for its metre's worth of time, so it is drawn that wide
+        // rather than collapsing to a pair of barlines side by side.
+        let width = spacing.ideal_width(plan.metre) * stretch;
+        eprintln!(
+            "EMPTY measure {} metre={:?} width={width}",
+            plan.number, plan.metre
+        );
+        return (Vec::new(), width + MEASURE_END_PADDING);
+    }
     let mut positions = Vec::with_capacity(plan.columns.len());
     let mut x = 0.0f32;
     for (index, column) in plan.columns.iter().enumerate() {
