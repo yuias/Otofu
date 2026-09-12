@@ -220,11 +220,7 @@
       return;
     }
     const at: Insertion = JSON.parse(going);
-    // The engine mints the ids when the event goes in and an edit answers only
-    // which pages differ, so there is nothing to select afterwards.
-    picks = [];
-    status = `${value.toLowerCase()} at ${fraction(at.onset)}`;
-    edit([
+    const changed = edit([
       {
         InsertEvent: {
           voice: at.voice,
@@ -238,17 +234,29 @@
         },
       },
     ]);
+    if (!changed) return;
+    // The note that just went in is what the next gesture is about, so it is
+    // selected: a run of notes can be stepped or respelled without clicking
+    // each one again. Every piece of a note's ink carries the note itself,
+    // and a notehead is the first of them.
+    picks = changed.added
+      .map((id) => ({ key: `${id}.0`, id, role: 'Notehead', reading: readingOf(id) }))
+      .filter((pick) => pick.reading !== null && isNote(pick.reading));
+    status = `${value.toLowerCase()} at ${fraction(at.onset)}`;
   }
 
   /// Sends a batch and draws again only what it says differs.
   ///
   /// A gesture over a selection is one batch, so one undo puts all of it back.
-  function edit(commands: Command[]) {
-    if (!engine || commands.length === 0) return;
+  function edit(commands: Command[]): Changed | null {
+    if (!engine || commands.length === 0) return null;
     try {
-      settle(JSON.parse(engine.apply(JSON.stringify(commands))));
+      const changed: Changed = JSON.parse(engine.apply(JSON.stringify(commands)));
+      settle(changed);
+      return changed;
     } catch (error) {
       status = `${error}`;
+      return null;
     }
   }
 

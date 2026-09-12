@@ -8,8 +8,8 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Duration, Event, Id, Key, NotePlacement, NoteValue, Pitch,
-    Score, StemDirection, Step, VoiceRef,
+    Accidental, Beats, Chord, Clef, Command, Duration, Event, Id, Key, Note, NotePlacement,
+    NoteValue, Pitch, Score, StemDirection, Step, VoiceRef,
 };
 use otofu_session::{Insertion, Reading, Session};
 
@@ -647,6 +647,44 @@ fn an_empty_bar_takes_a_new_event_at_its_front() {
             onset: Beats::default(),
         })
     );
+}
+
+#[test]
+fn an_insertion_names_what_it_made() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].voices.clear();
+    let measure = score.parts[0].staves[0].measures[0].id;
+    let mut session = opened(score, font);
+
+    let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::D, 0, 5)));
+    let changed = session
+        .apply(vec![Command::InsertEvent {
+            voice: VoiceRef { measure, number: 1 },
+            after: None,
+            event: Event::Chord(chord),
+        }])
+        .expect("an empty bar takes an event");
+
+    // The chord, then the notes it holds: the ids are minted by the edit, so
+    // nothing the caller sent could have named them.
+    assert_eq!(changed.added.len(), 3, "{:?}", changed.added);
+    assert!(matches!(
+        session.read(changed.added[0]),
+        Some(Reading::Chord { .. })
+    ));
+    for note in &changed.added[1..] {
+        assert!(
+            matches!(session.read(*note), Some(Reading::Note { .. })),
+            "{note:?} should read as a note"
+        );
+    }
+
+    // Undoing takes the chord away again, so there is nothing to select.
+    assert_eq!(session.undo().expect("undoable").added, Vec::new());
+    // Redoing puts it back, and names it again.
+    assert_eq!(session.redo().expect("redoable").added, changed.added);
 }
 
 #[test]

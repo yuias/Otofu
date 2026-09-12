@@ -50,6 +50,14 @@ pub struct Changed {
     pub pages: usize,
     /// Which pages to draw again, in order.
     pub redraw: Vec<usize>,
+    /// What the edit brought into being, for a caller that wants to select
+    /// what it just entered.
+    ///
+    /// The ids are minted as the commands are applied, so nothing the caller
+    /// sent names them. Each inserted event is named, followed by the notes it
+    /// holds; nothing is named for an edit that inserted nothing, which
+    /// includes undoing an insertion.
+    pub added: Vec<Id>,
 }
 
 /// What an [`Id`] turned out to be.
@@ -419,10 +427,14 @@ impl Session {
     /// on the undo stack.
     pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
         let inverses = self.score.apply_all(commands)?;
+        let added = self.brought_about(&inverses);
         self.undo.push(inverses);
         // A new edit is a new branch: what was undone is no longer reachable.
         self.redo.clear();
-        Ok(self.reengrave())
+        Ok(Changed {
+            added,
+            ..self.reengrave()
+        })
     }
 
     /// Undoes the last batch, or answers `None` where there is nothing to undo.
@@ -433,16 +445,57 @@ impl Session {
         // inverse that came back from a successful apply is known to fit the
         // score as it now stands.
         let redo = self.score.apply_all(inverses).ok()?;
+        let added = self.brought_about(&redo);
         self.redo.push(redo);
-        Some(self.reengrave())
+        Some(Changed {
+            added,
+            ..self.reengrave()
+        })
     }
 
     /// Redoes the last undone batch.
     pub fn redo(&mut self) -> Option<Changed> {
         let commands = self.redo.pop()?;
         let inverses = self.score.apply_all(commands).ok()?;
+        let added = self.brought_about(&inverses);
         self.undo.push(inverses);
-        Some(self.reengrave())
+        Some(Changed {
+            added,
+            ..self.reengrave()
+        })
+    }
+
+    /// The ids an applied batch minted, read off the inverses it answered
+    /// with.
+    ///
+    /// An insertion inverts to the removal that undoes it, and a removal names
+    /// what it removes, so the inverses are where the new ids surface. An
+    /// inserted event is followed by the notes it holds, since entering a
+    /// chord is one command and what a caller selects afterwards is the notes.
+    fn brought_about(&self, inverses: &[Command]) -> Vec<Id> {
+        let mut added = Vec::new();
+        for inverse in inverses {
+            match inverse {
+                Command::RemoveEvent { id } => {
+                    added.push(*id);
+                    if let Some(Located::Chord(at)) = self.score.locate(*id)
+                        && let Some(Event::Chord(chord)) = self.score.event(at)
+                    {
+                        added.extend(
+                            chord
+                                .graces
+                                .iter()
+                                .flat_map(|grace| &grace.notes)
+                                .map(|note| note.id),
+                        );
+                        added.extend(chord.notes.iter().map(|note| note.id));
+                    }
+                }
+                Command::RemoveNote { id } | Command::RemoveSpanner { id } => added.push(*id),
+                _ => {}
+            }
+        }
+        added
     }
 
     pub fn can_undo(&self) -> bool {
@@ -474,6 +527,9 @@ impl Session {
                 .filter(|page| before.pages.get(*page) != self.layout.pages.get(*page))
                 .filter(|page| *page < self.layout.pages.len())
                 .collect(),
+            // Re-engraving mints nothing; the caller that applied a batch
+            // fills this in from what the batch answered with.
+            added: Vec::new(),
         }
     }
 

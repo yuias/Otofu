@@ -77,9 +77,10 @@ fn what_changed_crosses_both_ways() {
     let changed = Changed {
         pages: 3,
         redraw: vec![1, 2],
+        added: vec![Id::UNASSIGNED],
     };
     let json = serde_json::to_string(&changed).expect("writable");
-    assert_eq!(json, r#"{"pages":3,"redraw":[1,2]}"#);
+    assert_eq!(json, r#"{"pages":3,"redraw":[1,2],"added":[0]}"#);
     assert_eq!(
         serde_json::from_str::<Changed>(&json).expect("readable"),
         changed

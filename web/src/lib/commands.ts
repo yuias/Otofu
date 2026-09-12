@@ -86,7 +86,10 @@ export type Command =
   | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
 /// What an edit did to the pages: how many there now are, and which differ.
-export type Changed = { pages: number; redraw: number[] };
+/// What an edit did: how many pages there now are, which of them to draw
+/// again, and what the edit brought into being — the engine mints those ids,
+/// so an insertion is the only way to learn them.
+export type Changed = { pages: number; redraw: number[]; added: number[] };
 
 /// What an id turned out to be, as `Otofu.read` answers. The engine answers
 /// nothing at all for a kind it has no reading for, so this needs no variant
