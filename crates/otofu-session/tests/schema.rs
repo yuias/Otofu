@@ -9,8 +9,8 @@ use otofu_drawlist::Page;
 use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
-use otofu_model::{Accidental, Command, Id, Score};
-use otofu_session::{Changed, Session};
+use otofu_model::{Accidental, Command, Id, NotePlacement, Pitch, Score, Step};
+use otofu_session::{Changed, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -80,6 +80,45 @@ fn what_changed_crosses_both_ways() {
     assert_eq!(
         serde_json::from_str::<Changed>(&json).expect("readable"),
         changed
+    );
+}
+
+#[test]
+fn what_a_note_is_crosses_as_the_model_names_it() {
+    let reading = Reading::Note {
+        placement: NotePlacement::Pitched(Pitch::new(Step::F, 1, 5)),
+        accidental: Some(Accidental::Sharp),
+        head: Default::default(),
+    };
+    let json = serde_json::to_string(&reading).expect("a reading is writable");
+    assert_eq!(
+        json,
+        r#"{"Note":{"placement":{"Pitched":{"step":"F","alter_quarters":2,"octave":5}},"accidental":"Sharp","head":"Normal"}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Reading>(&json).expect("and readable"),
+        reading
+    );
+}
+
+/// What [`otofu_session::Session::stepped`] answers is what goes straight back
+/// in a command, so the two spell a placement the same way or the round trip
+/// the front end makes is not one.
+#[test]
+fn a_placement_crosses_out_and_back_in_unchanged() {
+    let placement = NotePlacement::Unpitched {
+        display: Some((Step::C, 5)),
+    };
+    let json = serde_json::to_string(&placement).expect("a placement is writable");
+    assert_eq!(json, r#"{"Unpitched":{"display":["C",5]}}"#);
+
+    let command = Command::SetPlacement {
+        note: Id::UNASSIGNED,
+        placement,
+    };
+    assert_eq!(
+        serde_json::to_string(&command).expect("writable"),
+        format!(r#"{{"SetPlacement":{{"note":0,"placement":{json}}}}}"#)
     );
 }
 

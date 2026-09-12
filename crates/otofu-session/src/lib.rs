@@ -26,9 +26,13 @@ use otofu_drawlist::{DrawList, Page, Point};
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
+use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
-use otofu_model::{Clef, Command, EditError, Id, Key, Located, Pitch, Score, Step};
+use otofu_model::{
+    Accidental, Clef, Command, EditError, EventAt, Id, Key, Located, Note, NotePlacement,
+    NoteheadShape, Pitch, Score, Step,
+};
 use serde::{Deserialize, Serialize};
 
 /// What an edit did to the pages.
@@ -45,6 +49,25 @@ pub struct Changed {
     pub pages: usize,
     /// Which pages to draw again, in order.
     pub redraw: Vec<usize>,
+}
+
+/// What an [`Id`] turned out to be.
+///
+/// [`Located`] answers where a thing sits and deliberately carries nothing of
+/// what it holds, because an edit only needs to find it. A panel showing a
+/// selected note needs the note. This is that answer, and it grows a variant
+/// at a time as the interface asks for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reading {
+    /// A note of a chord, or one of its graces: an id naming a note answers
+    /// the note rather than the chord around it.
+    Note {
+        placement: NotePlacement,
+        /// What is printed beside it, which is independent of the pitch's own
+        /// alteration: a note can sound sharp with nothing written.
+        accidental: Option<Accidental>,
+        head: NoteheadShape,
+    },
 }
 
 /// A score, its settings, and everything derived from them.
@@ -157,29 +180,84 @@ impl Session {
     /// line in G major sounds F sharp with nothing printed beside it. Answers
     /// `None` where the spot names no staff of this score.
     pub fn pitch_at(&self, spot: Spot) -> Option<Pitch> {
-        let staff = self.score.parts.get(spot.part)?.staves.get(spot.staff)?;
-        let mut clef = Clef::TREBLE;
-        let mut key = Key::C_MAJOR;
-        for measure in staff.measures.iter().take(spot.measure + 1) {
-            if let Some(written) = measure.attributes.clef {
-                clef = written;
-            }
-            if let Some(written) = &measure.attributes.key {
-                key = written.clone();
-            }
-        }
-        let diatonic = spot.position + clef.bottom_line_position();
-        let step = Step::from_diatonic_index(diatonic);
-        Some(Pitch::new(
-            step,
-            key.alteration(step),
-            diatonic.div_euclid(7) as i8,
-        ))
+        let (clef, key) = self.in_force(spot.part, spot.staff, spot.measure)?;
+        Some(spell(spot.position + clef.bottom_line_position(), &key))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.
     pub fn locate(&self, id: Id) -> Option<Located> {
         self.score.locate(id)
+    }
+
+    /// What an id turned out to be, for a caller showing it or editing from it.
+    ///
+    /// The companion to [`Session::locate`], which answers where a thing sits
+    /// and not what it is. Answers `None` for a kind nothing reads yet, since
+    /// the variants are added as the interface asks for them.
+    pub fn read(&self, id: Id) -> Option<Reading> {
+        let note = self.score.note(id)?;
+        Some(Reading::Note {
+            placement: note.placement,
+            accidental: note.accidental,
+            head: note.head,
+        })
+    }
+
+    /// Where a note lands when it is moved `steps` lines and spaces, upwards
+    /// for a positive number.
+    ///
+    /// The answer goes straight back in a [`Command::SetPlacement`]. It is the
+    /// engine's to work out rather than the caller's because spelling the new
+    /// position needs the key in force there, which is a fact about the score
+    /// several measures back.
+    ///
+    /// The clef does not come into it. A staff position is a diatonic step
+    /// counted from a line the clef decides, so moving by a number of steps
+    /// moves the same distance whatever that line is.
+    pub fn stepped(&self, note: Id, steps: i32) -> Option<NotePlacement> {
+        let (note, at) = self.note_at(note)?;
+        let diatonic = staffpos::diatonic(note) + steps;
+        match note.placement {
+            NotePlacement::Pitched(_) => {
+                let (_, key) = self.in_force(at.part, at.staff, at.measure)?;
+                Some(NotePlacement::Pitched(spell(diatonic, &key)))
+            }
+            // An unpitched note is written as a step and an octave read
+            // against a treble clef, and that is what moving it changes.
+            NotePlacement::Unpitched { .. } => Some(NotePlacement::Unpitched {
+                display: Some((
+                    Step::from_diatonic_index(diatonic),
+                    diatonic.div_euclid(7) as i8,
+                )),
+            }),
+        }
+    }
+
+    /// A note and the event it belongs to, which is what says where to read
+    /// the clef and the key from.
+    fn note_at(&self, id: Id) -> Option<(&Note, EventAt)> {
+        let at = match self.score.locate(id)? {
+            Located::Note { event, .. } | Located::GraceNote { event, .. } => event,
+            _ => return None,
+        };
+        Some((self.score.note(id)?, at))
+    }
+
+    /// The clef and the key a measure is read under, which is whatever was
+    /// last written at or before it.
+    fn in_force(&self, part: usize, staff: usize, measure: usize) -> Option<(Clef, Key)> {
+        let staff = self.score.parts.get(part)?.staves.get(staff)?;
+        let mut clef = Clef::TREBLE;
+        let mut key = Key::C_MAJOR;
+        for written in staff.measures.iter().take(measure + 1) {
+            if let Some(written) = written.attributes.clef {
+                clef = written;
+            }
+            if let Some(written) = &written.attributes.key {
+                key = written.clone();
+            }
+        }
+        Some((clef, key))
     }
 
     /// Applies a batch of commands as one gesture, and says what to redraw.
@@ -250,4 +328,13 @@ impl Session {
     fn engrave(&self) -> Layout {
         engrave(&self.score, &self.font, self.text.as_ref(), &self.options)
     }
+}
+
+/// The pitch a place on the diatonic ladder spells under a key.
+///
+/// What is sounded, not what is printed: a note on the F line in G major
+/// sounds F sharp with no accidental beside it.
+fn spell(diatonic: i32, key: &Key) -> Pitch {
+    let step = Step::from_diatonic_index(diatonic);
+    Pitch::new(step, key.alteration(step), diatonic.div_euclid(7) as i8)
 }

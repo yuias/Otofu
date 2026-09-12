@@ -198,6 +198,30 @@ impl Score {
         }
         None
     }
+
+    /// The note an id names, whether it is a chord's own note or one of its
+    /// graces.
+    ///
+    /// Answers `None` where the id names something else, since a caller
+    /// reading a note is asking about the music rather than editing it and has
+    /// nothing to do with a refusal that names a kind.
+    pub fn note(&self, id: Id) -> Option<&Note> {
+        match self.locate(id)? {
+            Located::Note { event, note } => match self.at(event) {
+                Event::Chord(chord) => chord.notes.get(note),
+                Event::Rest(_) => None,
+            },
+            Located::GraceNote { event, grace, note } => match self.at(event) {
+                Event::Chord(chord) => chord.graces.get(grace)?.notes.get(note),
+                Event::Rest(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn at(&self, at: EventAt) -> &Event {
+        &self.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events[at.event]
+    }
 }
 
 fn locate_in_event(event: &Event, id: Id, at: EventAt) -> Option<Located> {

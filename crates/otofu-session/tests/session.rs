@@ -6,8 +6,10 @@ use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
-use otofu_model::{Accidental, Beats, Clef, Command, Event, Id, Key, Pitch, Score, Step};
-use otofu_session::Session;
+use otofu_model::{
+    Accidental, Beats, Clef, Command, Event, Id, Key, NotePlacement, Pitch, Score, Step,
+};
+use otofu_session::{Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -332,6 +334,144 @@ fn a_spot_spells_its_pitch_under_the_key_in_force() {
     // The middle line is B4, which one sharp leaves alone.
     let middle = spot_of(&session, x, staff.top + 2.0);
     assert_eq!(session.pitch_at(middle), Some(Pitch::new(Step::B, 0, 4)));
+}
+
+/// The score behind another fixture, for the two placements the slurred one
+/// has none of.
+fn fixture(source: &str) -> Score {
+    otofu_musicxml::parse_score(source).expect("the fixture should be readable")
+}
+
+/// The id of one note of one event of the first measure.
+fn note_id(score: &Score, event: usize, note: usize) -> Id {
+    match &score.parts[0].staves[0].measures[0].voices[0].events[event] {
+        Event::Chord(chord) => chord.notes[note].id,
+        Event::Rest(_) => panic!("that event should be a chord"),
+    }
+}
+
+#[test]
+fn a_note_reads_back_as_what_it_is() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    let note = first_note(&score);
+    // Something the placement does not say, so that the reading is not merely
+    // the pitch under another name.
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(0));
+    let mut session = opened(score, font);
+    session
+        .apply(vec![sharpen(note)])
+        .expect("a note takes one");
+
+    let placement = session
+        .score()
+        .note(note)
+        .expect("the id names a note")
+        .placement;
+    assert_eq!(
+        session.read(note),
+        Some(Reading::Note {
+            placement,
+            accidental: Some(Accidental::Sharp),
+            head: Default::default(),
+        })
+    );
+}
+
+#[test]
+fn an_id_that_names_no_note_reads_nothing() {
+    let font = font_or_skip!();
+    let score = imported();
+    let measure = score.parts[0].staves[0].measures[0].id;
+    let session = opened(score, font);
+
+    // A measure is drawn and so can be clicked on; it is not a note, and a
+    // caller asking for one is told so by being told nothing.
+    assert_eq!(session.read(measure), None);
+    assert_eq!(session.stepped(measure, 1), None);
+}
+
+#[test]
+fn a_note_steps_to_the_next_line_spelled_by_the_key() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    let note = first_note(&score);
+    // One sharp, so the step above E sounds F sharp with nothing printed.
+    score.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(1));
+    match &mut score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => {
+            chord.notes[0].placement = NotePlacement::Pitched(Pitch::new(Step::E, 0, 4))
+        }
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    }
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.stepped(note, 1),
+        Some(NotePlacement::Pitched(Pitch::new(Step::F, 1, 4)))
+    );
+    // D is untouched by one sharp, and going down crosses no octave.
+    assert_eq!(
+        session.stepped(note, -1),
+        Some(NotePlacement::Pitched(Pitch::new(Step::D, 0, 4)))
+    );
+    // Seven steps is an octave of the same letter.
+    assert_eq!(
+        session.stepped(note, 7),
+        Some(NotePlacement::Pitched(Pitch::new(Step::E, 0, 5)))
+    );
+}
+
+#[test]
+fn an_unpitched_note_steps_from_where_it_is_read() {
+    let font = font_or_skip!();
+    let score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/percussion.musicxml"
+    ));
+    // The second note says no position at all, which is read as the middle
+    // line of a treble staff. Moving it is what first writes one down.
+    let bare = note_id(&score, 1, 0);
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.stepped(bare, 1),
+        Some(NotePlacement::Unpitched {
+            display: Some((Step::C, 5))
+        })
+    );
+    assert_eq!(
+        session.stepped(bare, -2),
+        Some(NotePlacement::Unpitched {
+            display: Some((Step::G, 4))
+        })
+    );
+}
+
+#[test]
+fn a_grace_note_steps_like_any_other() {
+    let font = font_or_skip!();
+    let score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/grace_notes.musicxml"
+    ));
+    let grace = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.graces[0].notes[0].id,
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    };
+    let session = opened(score, font);
+
+    // B4 in no sharps or flats, so the step above it is C5.
+    assert_eq!(
+        session.read(grace),
+        Some(Reading::Note {
+            placement: NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
+            accidental: None,
+            head: Default::default(),
+        })
+    );
+    assert_eq!(
+        session.stepped(grace, 1),
+        Some(NotePlacement::Pitched(Pitch::new(Step::C, 0, 5)))
+    );
 }
 
 #[test]
