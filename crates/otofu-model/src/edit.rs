@@ -18,8 +18,8 @@ use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
     Articulation, Barline, BeamAction, Chord, Direction, EndingStop, Event, Grace, Id, Lyric,
-    Measure, MeasureAttributes, Note, NotePlacement, Part, Placement, Rest, Score, ScoreInfo,
-    Spanner, SpannerKind, StemDirection, Transpose, Voice,
+    Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup, Placement, Rest, Score,
+    ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -450,6 +450,14 @@ pub enum Command {
         name: Option<String>,
         abbreviation: Option<String>,
     },
+    /// Both names of a group of parts, for the reason [`Command::SetPartNames`]
+    /// takes both: they are one label written twice, and setting one without
+    /// the other leaves a system captioned two different things.
+    SetGroupNames {
+        group: Id,
+        name: Option<String>,
+        abbreviation: Option<String>,
+    },
     SetInfo {
         info: ScoreInfo,
     },
@@ -649,6 +657,18 @@ impl Score {
                     abbreviation: mem::replace(&mut target.abbreviation, abbreviation),
                 })
             }
+            Command::SetGroupNames {
+                group,
+                name,
+                abbreviation,
+            } => {
+                let target = self.group_mut(group)?;
+                Ok(Command::SetGroupNames {
+                    group,
+                    name: mem::replace(&mut target.name, name),
+                    abbreviation: mem::replace(&mut target.abbreviation, abbreviation),
+                })
+            }
             Command::SetInfo { mut info } => {
                 // The title block is the same thing before and after its words
                 // change, so its id stays with the score rather than being
@@ -764,6 +784,13 @@ impl Score {
     fn part_mut(&mut self, id: Id) -> Result<&mut Part, EditError> {
         match self.found(id)? {
             Located::Part { part } => Ok(&mut self.parts[part]),
+            found => Err(EditError::WrongKind { id, found }),
+        }
+    }
+
+    fn group_mut(&mut self, id: Id) -> Result<&mut PartGroup, EditError> {
+        match self.found(id)? {
+            Located::Group { group } => Ok(&mut self.groups[group]),
             found => Err(EditError::WrongKind { id, found }),
         }
     }
@@ -1147,6 +1174,15 @@ mod tests {
                 ],
                 ..Part::default()
             }],
+            // One group over the one part, so that a command naming a group has
+            // something to name.
+            groups: vec![PartGroup {
+                first: 0,
+                end: 1,
+                name: Some("Winds".to_owned()),
+                abbreviation: Some("Ww.".to_owned()),
+                ..PartGroup::default()
+            }],
             ..Score::default()
         };
         score.assign_ids();
@@ -1184,6 +1220,7 @@ mod tests {
     /// Ids the commands below are built from, read out of the fixture.
     struct Named {
         part: Id,
+        group: Id,
         measure: Id,
         chord: Id,
         next: Id,
@@ -1200,6 +1237,7 @@ mod tests {
                 Event::Rest(_) => unreachable!("a chord was put there"),
             },
             part: score.parts[0].id,
+            group: score.groups[0].id,
             measure: score.parts[0].staves[0].measures[0].id,
             chord: chord.id,
             note: chord.notes[0].id,
@@ -1435,6 +1473,14 @@ mod tests {
                     part: at.part,
                     name: Some("Clarinet".to_owned()),
                     abbreviation: Some("Cl.".to_owned()),
+                },
+            ),
+            (
+                "SetGroupNames",
+                Command::SetGroupNames {
+                    group: at.group,
+                    name: Some("Woodwind".to_owned()),
+                    abbreviation: Some("Wwd.".to_owned()),
                 },
             ),
             (
