@@ -74,6 +74,21 @@ and defaults to the bar's own so a single-voice score never has to answer. What
 was just entered comes back selected, so a run of notes can be stepped or
 respelled without clicking each one again.
 
+**Double-clicking a piece of written text** — a title, a credit, a lyric, a
+part name, a word over a stave — opens it for typing, in place and in the face
+it is drawn in. The engine says whether there is text there at all and what it
+says: a measure number and a dynamic are drawn from something other than a
+string, and a source alone cannot tell a chord's lyric from its words, so the
+role the click answered with goes back with it. Enter commits, escape abandons,
+and clicking away commits. Emptying a title or a name clears it, which takes it
+off the page; a lyric keeps an empty string, since a blank syllable is a real
+thing to have typed.
+
+Enter is also how an input method confirms a candidate, so the field commits on
+it only when the browser says no composition is in progress. That is the whole
+of what typing Japanese needs here: the field is an ordinary `<input>`, so the
+browser runs the input method and puts its candidate window beside the caret.
+
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
 registers each as a `FontFace` and sizes a run by the first face's cap height.

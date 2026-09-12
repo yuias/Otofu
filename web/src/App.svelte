@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import PageView from './components/PageView.svelte';
   import { blank, open, type Otofu } from './lib/engine';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
@@ -48,6 +49,26 @@
   // asked of the engine, and a set would have nowhere to keep the answers.
   let picks: Picked[] = $state([]);
   let hovered: string | undefined = $state(undefined);
+  /// The piece of text being typed into, or nothing. Held here rather than in
+  /// the engine: until it is committed it is not part of the score.
+  type Typing = {
+    id: number;
+    nth: number;
+    role: string;
+    /// The ink it stands over, which is hidden while the editor is up.
+    key: string;
+    text: string;
+    /// Where and how to draw it, taken from the ink it replaces so that the
+    /// letters do not move as they are typed. `left` is the anchor rather than
+    /// the left edge, and `shift` moves the field onto it, so a centred title
+    /// stays centred as it grows.
+    left: number;
+    top: number;
+    shift: string;
+    font: string;
+    align: string;
+  };
+  let typing: Typing | null = $state(null);
   let undoable = $state(false);
   let redoable = $state(false);
   // What a click puts in, or nothing where a click selects instead. Entering
@@ -260,6 +281,105 @@
     describe();
   }
 
+  /// Opens the text under a double-click for typing.
+  ///
+  /// The engine says whether there is text there at all and what it says: a
+  /// measure number and a dynamic are drawn from something other than a
+  /// string, and a source alone cannot tell a chord's lyric from its words.
+  function openAt(x: number, y: number) {
+    if (!engine || entering) return;
+    const answer = engine.hit(index, x, y, 3 / zoom);
+    if (!answer) return;
+    const hit: Hit = JSON.parse(answer);
+    const text = engine.wording(hit.source.id, hit.source.nth, hit.role);
+    if (text === undefined) return;
+
+    // Measured off the ink itself rather than worked out again, so the editor
+    // sits exactly where the letters were and in the same face.
+    const found = key(hit.source);
+    const drawn = [...document.querySelectorAll<SVGTextElement>(`[data-source="${found}"]`)];
+    // A lyric draws its hyphen under the same source, so the one to stand over
+    // is the one that says what the engine says.
+    const over = drawn.find((element) => element.textContent === text) ?? drawn[0];
+    if (!over) return;
+    const svg = over.ownerSVGElement;
+    if (!svg) return;
+    const sheet = svg.getBoundingClientRect();
+    const box = over.getBoundingClientRect();
+    const style = getComputedStyle(over);
+
+    // The page is drawn in staff spaces and the viewBox scales them, so a size
+    // written on the ink is in page units and the editor wants screen pixels.
+    const scale = sheet.width / (svg.viewBox.baseVal.width || 1);
+    const size = parseFloat(over.getAttribute('font-size') ?? '0') * scale;
+    // A title is centred on its own middle, so the field is anchored there too
+    // and grows either way rather than off to the right.
+    const anchor = style.textAnchor;
+    const along = anchor === 'middle' ? 0.5 : anchor === 'end' ? 1 : 0;
+
+    typing = {
+      id: hit.source.id,
+      nth: hit.source.nth,
+      role: hit.role,
+      key: found ?? '',
+      text,
+      left: box.left - sheet.left + box.width * along,
+      // The ink's box is the letters; the field's is the whole em, so it is
+      // lifted by the difference to leave the letters where they were.
+      top: box.top - sheet.top - (size - box.height) / 2,
+      shift: `translateX(${-100 * along}%)`,
+      font: `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`,
+      align: anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left',
+    };
+    picks = [];
+    status = `typing ${hit.role.toLowerCase()}`;
+    // Focused once the field exists, and selected whole: a double-click on a
+    // title means replacing it more often than adding to it. After `tick`
+    // rather than a frame, since a tab nobody is looking at paints none.
+    tick().then(() => {
+      const field = document.querySelector<HTMLInputElement>('input.typing');
+      field?.focus();
+      field?.select();
+    });
+  }
+
+  /// Puts what was typed into the score, or nothing where it is unchanged.
+  function commit() {
+    const at = typing;
+    typing = null;
+    if (!engine || !at) return;
+    if (at.text === engine.wording(at.id, at.nth, at.role)) {
+      describe();
+      return;
+    }
+    const commands = engine.rewording(at.id, at.nth, at.role, at.text);
+    if (!commands) return;
+    edit(JSON.parse(commands));
+    // Emptying a credit or a name takes it off the page, so what was selected
+    // may no longer be drawn. Nothing is held afterwards either way: the
+    // gesture was about the text, not about the ink.
+    picks = [];
+    status = at.text === '' ? 'cleared' : `"${at.text}"`;
+  }
+
+  /// A key inside the editor.
+  ///
+  /// `isComposing` is the whole of IME support here: pressing Enter to accept a
+  /// candidate is a keydown like any other, and committing on it would end the
+  /// edit half way through a word.
+  function typing_key(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      typing = null;
+      describe();
+      return;
+    }
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      commit();
+    }
+  }
+
   /// What a sweep gathered.
   ///
   /// Every piece of ink the box holds whole is asked about, so a box over two
@@ -434,8 +554,9 @@
       return;
     }
     // A dialog takes the whole window, and a dropped-down menu is waiting for
-    // a click; neither is a moment to edit the music behind it.
-    if (asking?.open || menu) return;
+    // a click; neither is a moment to edit the music behind it. Nor is an open
+    // text editor, whose own field the guard below would let some keys past.
+    if (asking?.open || menu || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls in
     // the header: an arrow over the entry menu would otherwise change the
@@ -709,20 +830,41 @@
 </header>
 
 <main>
-  {#if page}
-    <PageView
-      {page}
-      {fonts}
-      {family}
-      {capHeight}
-      {selected}
-      {hovered}
-      {zoom}
-      onpick={pickAt}
-      onsweep={sweepIn}
-      onhover={hoverAt}
-    />
-  {/if}
+  <div class="sheet">
+    {#if page}
+      <PageView
+        {page}
+        {fonts}
+        {family}
+        {capHeight}
+        {selected}
+        {hovered}
+        {zoom}
+        muted={typing?.key}
+        onpick={pickAt}
+        onsweep={sweepIn}
+        onhover={hoverAt}
+        onopen={openAt}
+      />
+    {/if}
+    {#if typing}
+      <!-- A real input, so the browser runs the IME and puts its candidate
+           window beside the caret rather than beside the page. -->
+      <input
+        bind:value={typing.text}
+        class="typing"
+        spellcheck="false"
+        size={Math.max(typing.text.length, 4)}
+        style:left="{typing.left}px"
+        style:top="{typing.top}px"
+        style:transform={typing.shift}
+        style:font={typing.font}
+        style:text-align={typing.align}
+        onkeydown={typing_key}
+        onblur={commit}
+      />
+    {/if}
+  </div>
 </main>
 
 <style>
@@ -871,5 +1013,21 @@
     display: flex;
     justify-content: center;
     padding: 1.5rem;
+  }
+
+  /* The editor is positioned against the page, so the two move together. */
+  .sheet {
+    position: relative;
+  }
+
+  .typing {
+    position: absolute;
+    margin: 0;
+    padding: 0;
+    border: none;
+    outline: 1px solid #1a6fd4;
+    background: #ffffff;
+    color: #1a6fd4;
+    line-height: 1;
   }
 </style>

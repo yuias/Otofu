@@ -16,10 +16,12 @@
     capHeight,
     selected = new Set<string>(),
     hovered = undefined,
+    muted = undefined,
     zoom = 4,
     onpick,
     onsweep,
     onhover,
+    onopen,
   }: {
     page: Page;
     fonts: FontSpec[];
@@ -33,10 +35,15 @@
     selected?: Set<string>;
     /// The one source drawn as under the pointer.
     hovered?: string;
+    /// A source not to draw at all, which is the text being typed over: the
+    /// editor stands where it was, and two copies of a title would show.
+    muted?: string;
     zoom?: number;
     onpick?: (x: number, y: number, additive: boolean) => void;
     onsweep?: (box: Box, additive: boolean) => void;
     onhover?: (x: number, y: number) => void;
+    /// A double-click, which is what opens a piece of text for typing.
+    onopen?: (x: number, y: number) => void;
   } = $props();
 
   type Box = { left: number; top: number; right: number; bottom: number };
@@ -123,6 +130,11 @@
   function left() {
     if (!from) onhover?.(-1, -1);
   }
+
+  function opened(event: MouseEvent) {
+    const box = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
+    onopen?.((event.clientX - box.left) / zoom, (event.clientY - box.top) / zoom);
+  }
 </script>
 
 <svg
@@ -133,6 +145,7 @@
   onpointermove={moved}
   onpointerup={up}
   onpointerleave={left}
+  ondblclick={opened}
   role="presentation"
 >
   <rect width={width} height={height} fill="#ffffff" />
@@ -172,6 +185,7 @@
         data-source={source}
         class:picked={picked(source)}
         class:under={source !== undefined && source === hovered}
+        class:muted={source !== undefined && source === muted}
         x={item.draw.Text.origin.x}
         y={item.draw.Text.origin.y}
         color={colour(item.draw.Text.ink)}
@@ -224,6 +238,11 @@
   /* Selection wins over hover, so it is written after it. */
   .under {
     color: #7aa7dd;
+  }
+
+  /* The text being typed over: the editor stands exactly where it was. */
+  .muted {
+    visibility: hidden;
   }
 
   .picked {
