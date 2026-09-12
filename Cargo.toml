@@ -27,6 +27,6 @@ rustybuzz = "0.20"
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-subsetter = "0.2"
+subsetter = { version = "0.2", default-features = false }
 thiserror = "2"
 ttf-parser = "0.25"
