@@ -1,0 +1,31 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig2 x=18.603 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=24.807 y=12.929 scale=1.000
+        glyph Notehead noteheadBlack x=25.867 y=12.429 scale=1.000
+        glyph Accidental accidentalSharp x=23.651 y=12.429 scale=1.000
+        glyph Accidental accidentalSharp x=22.495 y=12.929 scale=1.000
+        line Stem x1=25.927 y1=12.761 x2=25.927 y2=8.929 w=0.120
+        glyph Notehead noteheadBlack x=46.163 y=11.929 scale=1.000
+        line Stem x1=47.283 y1=11.761 x2=47.283 y2=8.429 w=0.120
+        glyph Notehead noteheadBlack x=67.518 y=11.429 scale=1.000
+        line Stem x1=68.638 y1=11.261 x2=68.638 y2=7.929 w=0.120
+        glyph Notehead noteheadBlack x=88.873 y=10.929 scale=1.000
+        line Stem x1=89.993 y1=10.761 x2=89.993 y2=7.429 w=0.120
+        path Beam fill M25.867,8.930 L47.343,8.427 L47.343,8.927 L25.867,9.430 Z
+        path Beam fill M68.578,7.930 L90.053,7.427 L90.053,7.927 L68.578,8.430 Z
+        glyph Notehead noteheadHalf x=24.807 y=16.929 scale=1.000
+        line LedgerLine x1=24.407 y1=16.429 x2=26.387 y2=16.429 w=0.160
+        glyph Accidental accidentalFlat x=23.743 y=16.929 scale=1.000
+        line Stem x1=24.867 y1=17.097 x2=24.867 y2=20.429 w=0.120
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

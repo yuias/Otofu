@@ -24,7 +24,7 @@ use otofu_model::{
     Accidental, Articulation, Barline, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
     EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note, NotePlacement,
     NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
-    SpannerKind, Staff, Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -352,6 +352,52 @@ fn two_voice_score() -> Score {
         .events
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
     lower.events.push(note(Step::C, 4, NoteValue::Quarter));
+    measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// A chord that asks for a stem the beam over it will not give it.
+///
+/// Two voices share the staff, so the accidentals of a chord holding a second
+/// are inset to clear the notehead that sits across the stem — and which side
+/// that is depends on the direction the chord ends up with rather than the one
+/// it asked for. The upper voice's beam commits the run to stems up whatever
+/// the chord under it wrote down.
+fn beamed_override_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(2, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut upper = Voice::new(1);
+    // A second, with an accidental on each note so that both are stacked and
+    // the inset shows in where the stack starts.
+    let mut second = Chord::single(Pitch::new(Step::C, 1, 5), Duration::new(NoteValue::Eighth));
+    second.notes[0].accidental = Some(Accidental::Sharp);
+    second.notes.push(Note::new(Pitch::new(Step::D, 1, 5)));
+    second.notes[1].accidental = Some(Accidental::Sharp);
+    // Asked for, and the beam will overrule it.
+    second.stem = StemDirection::Down;
+    upper.events.push(Event::Chord(second));
+    upper.events.push(note(Step::E, 5, NoteValue::Eighth));
+    upper.events.push(note(Step::F, 5, NoteValue::Eighth));
+    upper.events.push(note(Step::G, 5, NoteValue::Eighth));
+    measure.voices.push(upper);
+
+    // The lower voice sounds an accidental at the same moment, so the two
+    // share one stack. An inset is a difference between the chords of a
+    // moment, so it shows nowhere until a second chord is there to differ
+    // from.
+    let mut lower = Voice::new(2);
+    let mut under = Chord::single(Pitch::new(Step::B, -1, 3), Duration::new(NoteValue::Half));
+    under.notes[0].accidental = Some(Accidental::Flat);
+    lower.events.push(Event::Chord(under));
     measure.voices.push(lower);
 
     Score {
@@ -1585,6 +1631,15 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+/// A beam settles the direction for every chord under it, so the accidentals
+/// of one that asked for the other direction are inset to clear the notehead
+/// the beam's direction puts across the stem, not the one its own would have.
+#[test]
+fn a_beam_settles_where_an_overruled_chord_insets_its_accidentals() {
+    let font = font_or_skip!();
+    check("beamed_override", &beamed_override_score(), &font);
 }
 
 /// Two groups over the identical run of parts nest by the order the score

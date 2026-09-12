@@ -1330,7 +1330,8 @@ fn plan_measure(
         let time = &attributes[staff_index][index].time;
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, time);
-        let accidentals = accidental_stacks(measure, metrics, time);
+        let accidentals =
+            accidental_stacks(measure, metrics, time, &attributes[staff_index][index].clef);
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -1846,15 +1847,16 @@ impl AccidentalStacks {
 /// A chord holding a second puts one of its noteheads across the stem, and a
 /// down stem puts it on the left, so the accidentals clear that head rather
 /// than the column. Only where voices share the staff, which is the only place
-/// two origins can disagree — and it is there that the direction is settled by
-/// the voice rather than by the notes, so no beam has to be planned first.
+/// two origins can disagree.
 ///
-/// A chord that asks for a stem of its own inside a beamed group is the one
-/// case this reads wrongly: the beam overrides it and this does not, which
-/// leaves that chord's accidentals a notehead further out than they need to be.
+/// A chord beamed into a run takes the run's direction whatever it asked for,
+/// so `beamed` is consulted before the chord's own field: reading the request
+/// instead leaves the accidentals of an overruled chord a notehead further out
+/// than they need to be.
 fn accidental_extent(
     metrics: &Metrics,
     measure: &Measure,
+    beamed: &[Vec<Option<bool>>],
     voice_index: usize,
     event_index: usize,
 ) -> f32 {
@@ -1869,10 +1871,16 @@ fn accidental_extent(
     else {
         return 0.0;
     };
-    let down = matches!(
-        voice_stem(chord.stem, voice_index, count),
-        StemDirection::Down | StemDirection::None
-    );
+    let down = match beamed
+        .get(voice_index)
+        .and_then(|voice| voice.get(event_index).copied().flatten())
+    {
+        Some(up) => !up,
+        None => matches!(
+            voice_stem(chord.stem, voice_index, count),
+            StemDirection::Down | StemDirection::None
+        ),
+    };
     if down && has_seconds(chord) {
         metrics.width(chord_head(metrics, chord)) - metrics.stem
     } else {
@@ -1892,7 +1900,9 @@ fn accidental_stacks(
     measure: &Measure,
     metrics: &Metrics,
     time: &TimeSignature,
+    clef: &Clef,
 ) -> AccidentalStacks {
+    let beamed = beamed_stems(measure, time, clef);
     let mut stacks = AccidentalStacks {
         columns: measure
             .voices
@@ -1952,8 +1962,9 @@ fn accidental_stacks(
         // How far left of its own column each chord's accidentals would
         // otherwise start, and the furthest any of them reaches: the whole
         // moment measures from there.
-        let extent =
-            |voice: &usize, event: &usize| accidental_extent(metrics, measure, *voice, *event);
+        let extent = |voice: &usize, event: &usize| {
+            accidental_extent(metrics, measure, &beamed, *voice, *event)
+        };
         let origin = group
             .iter()
             .map(|(_, voice, event, _, _)| extent(voice, event))
@@ -3439,7 +3450,7 @@ fn emit_measure(
     } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, &attributes.time);
-        let accidentals = accidental_stacks(measure, metrics, &attributes.time);
+        let accidentals = accidental_stacks(measure, metrics, &attributes.time, &attributes.clef);
 
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
@@ -5339,26 +5350,7 @@ fn beam_geometry(
         slope,
     } = *context;
 
-    let mut highest = i32::MIN;
-    let mut lowest = i32::MAX;
-    for index in &group.events {
-        let Some(Event::Chord(chord)) = voice.events.get(*index) else {
-            return None;
-        };
-        for note in &chord.notes {
-            let position = staffpos::note_position(clef, note);
-            highest = highest.max(position);
-            lowest = lowest.min(position);
-        }
-    }
-    if highest == i32::MIN {
-        return None;
-    }
-
-    // The whole group commits to one direction; mixing them inside a beam is
-    // not something notation allows.
-    let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
-    let stem_up = chord_stem_up(requested, highest, lowest);
+    let stem_up = group_stem_up(voice, clef, group, voice_index, voice_count)?;
 
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
     let mut stems = Vec::with_capacity(group.events.len());
@@ -5636,6 +5628,65 @@ fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
         StemDirection::Down | StemDirection::None => false,
         StemDirection::Automatic => (MIDDLE_POSITION - lowest) > (highest - MIDDLE_POSITION),
     }
+}
+
+/// Which way a beam group's stems go.
+///
+/// The whole group commits to one direction; mixing them inside a beam is not
+/// something notation allows, so a chord's own request is overruled by the run
+/// it is beamed into. Read off the notes' staff positions and nothing else, so
+/// anything spacing a measure can ask before a beam has been planned.
+fn group_stem_up(
+    voice: &Voice,
+    clef: &Clef,
+    group: &beam::Group,
+    voice_index: usize,
+    voice_count: usize,
+) -> Option<bool> {
+    let mut highest = i32::MIN;
+    let mut lowest = i32::MAX;
+    for index in &group.events {
+        let Some(Event::Chord(chord)) = voice.events.get(*index) else {
+            return None;
+        };
+        for note in &chord.notes {
+            let position = staffpos::note_position(clef, note);
+            highest = highest.max(position);
+            lowest = lowest.min(position);
+        }
+    }
+    if highest == i32::MIN {
+        return None;
+    }
+    let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
+    Some(chord_stem_up(requested, highest, lowest))
+}
+
+/// The direction a beam settles on each event of a measure, and nothing where
+/// an event is not beamed into a run.
+///
+/// Worked out once for the measure rather than per accidental: the grouping is
+/// a walk of the whole voice, and a measure of chords would otherwise walk it
+/// once for each of them.
+fn beamed_stems(measure: &Measure, time: &TimeSignature, clef: &Clef) -> Vec<Vec<Option<bool>>> {
+    let count = measure.voices.len();
+    measure
+        .voices
+        .iter()
+        .enumerate()
+        .map(|(voice_index, voice)| {
+            let mut settled = vec![None; voice.events.len()];
+            for group in beam::groups(voice, time) {
+                let up = group_stem_up(voice, clef, &group, voice_index, count);
+                for index in &group.events {
+                    if let Some(slot) = settled.get_mut(*index) {
+                        *slot = up;
+                    }
+                }
+            }
+            settled
+        })
+        .collect()
 }
 
 /// The far end of a chord's stem.
