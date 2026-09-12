@@ -4,11 +4,15 @@
   import { key, type FontSpec, type Hit, type Page } from './lib/drawlist';
   import {
     accidentalFor,
+    fraction,
     spelled,
     stepsFor,
     type Changed,
     type Command,
+    type Insertion,
+    type NoteValue,
     type Reading,
+    type Spot,
   } from './lib/commands';
 
   let engine: Otofu | null = $state(null);
@@ -29,6 +33,12 @@
   let role = $state('');
   let undoable = $state(false);
   let redoable = $state(false);
+  // What a click puts in, or nothing where a click selects instead. Entering
+  // notes is a mode because the two gestures are the same gesture: a click on
+  // an empty space cannot both select what is not there and leave the score
+  // alone.
+  let entering: NoteValue | '' = $state('');
+  const VALUES: NoteValue[] = ['Whole', 'Half', 'Quarter', 'Eighth', 'Sixteenth'];
   let status = $state('Open a document written by `otofu save`.');
 
   async function pick(event: Event) {
@@ -66,6 +76,10 @@
   // known: three screen pixels, whatever the page is drawn at.
   function pickAt(x: number, y: number) {
     if (!engine) return;
+    if (entering) {
+      place(x, y, entering);
+      return;
+    }
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) {
       clearSelection();
@@ -97,6 +111,46 @@
   /// what the engine says it is.
   function describe() {
     status = reading ? `${role} — ${spelled(reading.Note.placement)}` : role;
+  }
+
+  /// Puts a note where the click fell.
+  ///
+  /// Nothing is hit-tested: in this mode the click is about where the point is
+  /// rather than about what is drawn there, which is the other half of what a
+  /// click means and the reason the engine answers both separately.
+  function place(x: number, y: number, value: NoteValue) {
+    if (!engine) return;
+    const found = engine.spot(index, x, y);
+    if (!found) {
+      status = 'nothing there';
+      return;
+    }
+    const spot: Spot = JSON.parse(found);
+    const written = engine.pitchAt(JSON.stringify(spot));
+    const going = engine.insertion(JSON.stringify(spot));
+    if (!written || !going) {
+      status = 'nothing there';
+      return;
+    }
+    const at: Insertion = JSON.parse(going);
+    // The engine mints the ids when the event goes in and an edit answers only
+    // which pages differ, so there is nothing to select afterwards.
+    clearSelection();
+    status = `${value.toLowerCase()} at ${fraction(at.onset)}`;
+    edit([
+      {
+        InsertEvent: {
+          voice: at.voice,
+          after: at.after,
+          event: {
+            Chord: {
+              duration: { Written: { value } },
+              notes: [{ placement: { Pitched: JSON.parse(written) } }],
+            },
+          },
+        },
+      },
+    ]);
   }
 
   /// Sends a batch and draws again only what it says differs.
@@ -188,10 +242,21 @@
     zoom
     <input type="range" min="1" max="12" step="0.5" bind:value={zoom} />
   </label>
+  <label>
+    enter
+    <select bind:value={entering}>
+      <option value="">off</option>
+      {#each VALUES as value (value)}
+        <option {value}>{value.toLowerCase()}</option>
+      {/each}
+    </select>
+  </label>
   <button onclick={undo} disabled={!undoable}>undo</button>
   <button onclick={redo} disabled={!redoable}>redo</button>
   <span class="status">{status}</span>
-  {#if note !== null}
+  {#if entering}
+    <span class="hint">a click puts a {entering.toLowerCase()} note in</span>
+  {:else if note !== null}
     <span class="hint">
       ↑ ↓ move it; s, f, n set an accidental; backspace clears it
     </span>

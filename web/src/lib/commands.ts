@@ -17,9 +17,36 @@ export type NotePlacement =
   | { Pitched: Pitch }
   | { Unpitched: { display: [Step, number] | null } };
 
+/// A length in whole notes, exact: the numerator and the denominator, since a
+/// third of a bar is not a number that survives a round trip.
+export type Beats = [number, number];
+
+/// The written values a note can be entered as. The model has longer and
+/// shorter ones; these are the ones worth a key.
+export type NoteValue = 'Whole' | 'Half' | 'Quarter' | 'Eighth' | 'Sixteenth';
+
+export type Duration = { Written: { value: NoteValue } };
+
+/// One chord of one note, which is what entering a note builds. Everything the
+/// model defaults is left out.
+export type Event = { Chord: { duration: Duration; notes: [{ placement: NotePlacement }] } };
+
+/// Where in the music a point fell, with nothing drawn there. Only the fields
+/// this front end passes straight back are spelled out.
+export type Spot = { part: number; staff: number; measure: number; position: number };
+
+/// Where a new event goes, as `Otofu.insertion` answers: which voice of which
+/// measure, which event it follows, and the moment it will start at.
+export type Insertion = {
+  voice: { measure: number; number: number };
+  after: number | null;
+  onset: Beats;
+};
+
 export type Command =
   | { SetAccidental: { note: number; accidental: Accidental | null } }
-  | { SetPlacement: { note: number; placement: NotePlacement } };
+  | { SetPlacement: { note: number; placement: NotePlacement } }
+  | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
 /// What an edit did to the pages: how many there now are, and which differ.
 export type Changed = { pages: number; redraw: number[] };
@@ -83,4 +110,9 @@ export function spelled(placement: NotePlacement): string {
   }
   const display = placement.Unpitched.display;
   return display ? `unpitched, on ${display[0]}${display[1]}` : 'unpitched';
+}
+
+/// A length as a reader would write it: 3/4, or 1 where it is a whole note.
+export function fraction([numerator, denominator]: Beats): string {
+  return denominator === 1 ? `${numerator}` : `${numerator}/${denominator}`;
 }
