@@ -284,6 +284,58 @@ impl TimeSignature {
         }
     }
 
+    /// A stretch of silence written as rests a reader can take in at a glance.
+    ///
+    /// `from` and the answer are measured from the start of a measure, in
+    /// whole notes. A rest may not start at a position finer than its own
+    /// value: a half rest belongs on the first or the third beat of four-four
+    /// and nowhere else, which is why a beat of silence from the second beat
+    /// is written as a quarter and then a half rather than as a dotted half.
+    /// That one rule produces the conventional answer for every simple metre.
+    ///
+    /// Approximate in a compound metre, where a reader expects the groups the
+    /// metre states rather than the binary grid; and a length no run of values
+    /// expresses — the remainder of a tuplet — is answered as one
+    /// [`Duration::Exact`], which is what it is.
+    pub fn rests(&self, from: Beats, length: Beats) -> Vec<Duration> {
+        let measure = self.measure_length();
+        if length <= Beats::from_integer(0) {
+            return Vec::new();
+        }
+        if from == Beats::from_integer(0) && length == measure {
+            return vec![Duration::Measure];
+        }
+        // Every written value halves the one above it, so a length or a
+        // position that is not a whole number of some power-of-two fraction is
+        // outside the grid entirely. Chopping at it produces an ever finer
+        // run of rests that never reaches the end.
+        let dyadic = |value: Beats| (*value.denom() as u64).is_power_of_two();
+        if !dyadic(from) || !dyadic(length) {
+            return vec![Duration::Exact(length)];
+        }
+
+        let mut written = Vec::new();
+        let (mut at, mut left) = (from, length);
+        while left > Beats::from_integer(0) {
+            let fits = NoteValue::ALL.into_iter().find(|value| {
+                let span = value.whole_notes();
+                span <= left && span <= measure && (at / span).is_integer()
+            });
+            match fits {
+                Some(value) => {
+                    written.push(Duration::new(value));
+                    at += value.whole_notes();
+                    left -= value.whole_notes();
+                }
+                None => {
+                    written.push(Duration::Exact(left));
+                    break;
+                }
+            }
+        }
+        written
+    }
+
     /// The numerator, in the groups it is written as; empty where there is no
     /// metre to write.
     pub fn groups(&self) -> &[u8] {
@@ -1800,6 +1852,57 @@ mod tests {
         // Everything carries an id, so a click on any of it names something.
         assert!(score.parts[0].id.is_assigned());
         assert!(staves[0].measures[0].id.is_assigned());
+    }
+
+    #[test]
+    fn silence_is_written_as_rests_a_reader_can_take_in() {
+        let four = TimeSignature::new(4, 4);
+        let value = |value| Duration::new(value);
+        // A whole bar of it is the bar's own rest, whatever the metre.
+        assert_eq!(
+            four.rests(Beats::from_integer(0), Beats::from_integer(1)),
+            vec![Duration::Measure]
+        );
+        // Three beats from the first: a half rest may start there, so it does.
+        assert_eq!(
+            four.rests(Beats::from_integer(0), Beats::new(3, 4)),
+            vec![value(NoteValue::Half), value(NoteValue::Quarter)]
+        );
+        // The same three beats from the second: a half rest may not start on
+        // the second beat, so the quarter comes first.
+        assert_eq!(
+            four.rests(Beats::new(1, 4), Beats::new(3, 4)),
+            vec![value(NoteValue::Quarter), value(NoteValue::Half)]
+        );
+        assert_eq!(
+            four.rests(Beats::new(1, 8), Beats::new(7, 8)),
+            vec![
+                value(NoteValue::Eighth),
+                value(NoteValue::Quarter),
+                value(NoteValue::Half)
+            ]
+        );
+        // Nothing longer than the bar, whatever is asked for.
+        let three = TimeSignature::new(3, 4);
+        assert_eq!(
+            three.rests(Beats::new(1, 4), Beats::new(1, 2)),
+            vec![value(NoteValue::Quarter), value(NoteValue::Quarter)]
+        );
+        assert!(
+            four.rests(Beats::from_integer(0), Beats::from_integer(0))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_length_no_run_of_values_expresses_is_written_as_it_is() {
+        // A third of a beat, which is a tuplet's remainder and not a rest any
+        // run of written values adds up to.
+        let four = TimeSignature::new(4, 4);
+        assert_eq!(
+            four.rests(Beats::from_integer(0), Beats::new(1, 12)),
+            vec![Duration::Exact(Beats::new(1, 12))]
+        );
     }
 
     #[test]
