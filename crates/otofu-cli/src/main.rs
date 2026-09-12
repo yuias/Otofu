@@ -407,7 +407,11 @@ fn new(args: NewArgs) -> Result<()> {
         measures: args.measures,
         ..Blank::of(args.instrument.into())
     });
-    let document = Document::new(score, layout_options(&args.layout));
+    let mut options = layout_options(&args.layout);
+    // Every bar of it rests, so consolidating would write one long bar with a
+    // count over it and no measures to put a note into.
+    options.rests.consolidate = false;
+    let document = Document::new(score, options);
     std::fs::write(&args.output, document.to_json())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
