@@ -524,6 +524,66 @@ fn pedal_above_score() -> Score {
     }
 }
 
+/// A hairpin whose closing mark asks for the side its opening one did not.
+///
+/// Sources do this: a placement written on one end and not the other, or
+/// written differently on each. The wedge is drawn where it opened, so a word
+/// standing above the staff should not be pushed away to make room for one
+/// that is never drawn there.
+fn crossed_hairpin_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    for (step, directions) in [
+        (
+            Step::C,
+            vec![
+                Direction {
+                    kind: DirectionKind::Words {
+                        text: "poco".into(),
+                        italic: true,
+                        bold: false,
+                    },
+                    placement: Some(Placement::Above),
+                },
+                // Opens below, where a hairpin goes unless it is told
+                // otherwise.
+                Direction {
+                    kind: DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Crescendo,
+                    },
+                    placement: None,
+                },
+            ],
+        ),
+        (Step::E, Vec::new()),
+        (Step::G, Vec::new()),
+        (
+            Step::E,
+            vec![Direction {
+                kind: DirectionKind::HairpinStop { number: 1 },
+                placement: Some(Placement::Above),
+            }],
+        ),
+    ] {
+        let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(NoteValue::Quarter));
+        chord.directions = directions;
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// Enough measures to break into several systems, which is the only way a
 /// measure number gets printed at all.
 fn many_measure_score() -> Score {
@@ -1470,6 +1530,15 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+/// A hairpin is drawn where it opened, so its closing mark belongs on that
+/// side too: reserving a row for a wedge nothing draws pushes what is really
+/// written there away from the staff for nothing.
+#[test]
+fn a_hairpin_closing_on_the_other_side_reserves_no_row_there() {
+    let font = font_or_skip!();
+    check("crossed_hairpin", &crossed_hairpin_score(), &font);
 }
 
 /// A pedal above a staff hooks downwards, towards the music it holds. Hooking

@@ -4902,12 +4902,23 @@ fn collect_directions(
     middle: f32,
 ) {
     for (index, direction) in directions.iter().enumerate() {
-        let below = match direction.placement {
+        let asked = match direction.placement {
             Some(placement) => placement == Placement::Below,
             // Dynamics sit below a staff and words above it, unless the staff
             // is sung on: then the words underneath are the singer's and
             // everything else goes above them.
             None => !curves.spans.sung && !matches!(direction.kind, DirectionKind::Words { .. }),
+        };
+        // A hairpin is drawn on the side it opened on, so its closing mark
+        // belongs there too whatever the source says: taking that mark at its
+        // word reserves room on a row nothing is ever drawn on. One closing
+        // with nothing open began on an earlier system and keeps its own side,
+        // which is the side the stub drawn for it takes.
+        let below = match direction.kind {
+            DirectionKind::HairpinStop { number } => {
+                opening_side(&curves.spans.directions, number).unwrap_or(asked)
+            }
+            _ => asked,
         };
         curves.spans.directions.push(DirectionAnchor {
             source: Source::nth(event, index as u16),
@@ -4917,6 +4928,24 @@ fn collect_directions(
             below,
         });
     }
+}
+
+/// Which side the hairpin of that number opened on, if one is still open.
+///
+/// The same pairing the wedges themselves are drawn by: by number alone, and
+/// with the latest still-open start.
+fn opening_side(anchors: &[DirectionAnchor], number: u8) -> Option<bool> {
+    let mut opened = None;
+    for anchor in anchors {
+        match anchor.kind {
+            DirectionKind::HairpinStart { number: n, .. } if n == number => {
+                opened = Some(anchor.below)
+            }
+            DirectionKind::HairpinStop { number: n } if n == number => opened = None,
+            _ => {}
+        }
+    }
+    opened
 }
 
 fn dynamic_glyph(letter: char) -> Option<&'static str> {
