@@ -21,11 +21,45 @@ export type NotePlacement =
 /// third of a bar is not a number that survives a round trip.
 export type Beats = [number, number];
 
-/// The written values a note can be entered as. The model has longer and
-/// shorter ones; these are the ones worth a key.
-export type NoteValue = 'Whole' | 'Half' | 'Quarter' | 'Eighth' | 'Sixteenth';
+/// Every written value the model knows. Only a few of them are worth a key.
+export const VALUES = [
+  'Maxima',
+  'Longa',
+  'Breve',
+  'Whole',
+  'Half',
+  'Quarter',
+  'Eighth',
+  'Sixteenth',
+  'ThirtySecond',
+  'SixtyFourth',
+  'HundredTwentyEighth',
+  'TwoHundredFiftySixth',
+] as const;
+export type NoteValue = (typeof VALUES)[number];
 
-export type Duration = { Written: { value: NoteValue } };
+/// How long an event lasts. A whole-measure rest and a captured performance
+/// both have a length and no written value, which is why this is not simply a
+/// value and some dots.
+export type Duration =
+  | { Written: { value: NoteValue; dots?: number; tuplet?: unknown } }
+  | 'Measure'
+  | { Exact: Beats };
+
+export const STEMS = ['Automatic', 'Up', 'Down', 'None'] as const;
+export type StemDirection = (typeof STEMS)[number];
+
+export const HEADS = [
+  'Normal',
+  'X',
+  'CircleX',
+  'Diamond',
+  'Triangle',
+  'Cross',
+  'Slash',
+  'Square',
+] as const;
+export type NoteheadShape = (typeof HEADS)[number];
 
 /// One chord of one note, which is what entering a note builds. Everything the
 /// model defaults is left out.
@@ -46,6 +80,9 @@ export type Insertion = {
 export type Command =
   | { SetAccidental: { note: number; accidental: Accidental | null } }
   | { SetPlacement: { note: number; placement: NotePlacement } }
+  | { SetNotehead: { note: number; head: NoteheadShape } }
+  | { SetStem: { chord: number; stem: StemDirection } }
+  | { SetDuration: { event: number; duration: Duration } }
   | { InsertEvent: { voice: Insertion['voice']; after: number | null; event: Event } };
 
 /// What an edit did to the pages: how many there now are, and which differ.
@@ -54,9 +91,21 @@ export type Changed = { pages: number; redraw: number[] };
 /// What an id turned out to be, as `Otofu.read` answers. The engine answers
 /// nothing at all for a kind it has no reading for, so this needs no variant
 /// standing for one.
-export type Reading = {
-  Note: { placement: NotePlacement; accidental: Accidental | null; head: string };
-};
+export type Reading =
+  | {
+      Note: {
+        /// The chord it is one of, and nothing for a grace note.
+        chord: number | null;
+        placement: NotePlacement;
+        accidental: Accidental | null;
+        head: NoteheadShape;
+      };
+    }
+  | { Chord: { duration: Duration; stem: StemDirection } };
+
+export function isNote(reading: Reading): reading is Extract<Reading, { Note: unknown }> {
+  return 'Note' in reading;
+}
 
 /// The accidental a keystroke asks for, or `undefined` where it asks for none
 /// of them. Null is an answer: it is the note going back to what the key says.
@@ -115,4 +164,31 @@ export function spelled(placement: NotePlacement): string {
 /// A length as a reader would write it: 3/4, or 1 where it is a whole note.
 export function fraction([numerator, denominator]: Beats): string {
   return denominator === 1 ? `${numerator}` : `${numerator}/${denominator}`;
+}
+
+/// The next entry of a list, wrapping round; the first where the current one
+/// is not in it at all.
+export function after<T>(list: readonly T[], current: T): T {
+  return list[(list.indexOf(current) + 1) % list.length];
+}
+
+/// The value a digit asks for, read as the denominator a musician would say:
+/// 4 is a quarter. Only the four worth a key of their own.
+const BY_DENOMINATOR: Record<string, NoteValue> = {
+  1: 'Whole',
+  2: 'Half',
+  4: 'Quarter',
+  8: 'Eighth',
+};
+
+export function valueFor(key: string): NoteValue | undefined {
+  return BY_DENOMINATOR[key];
+}
+
+/// A duration as a reader would say it.
+export function named(duration: Duration): string {
+  if (duration === 'Measure') return 'a whole measure';
+  if ('Exact' in duration) return `${fraction(duration.Exact)} of a whole note`;
+  const dots = '.'.repeat(duration.Written.dots ?? 0);
+  return `${duration.Written.value.toLowerCase()}${dots}`;
 }
