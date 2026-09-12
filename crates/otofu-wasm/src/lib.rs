@@ -213,6 +213,21 @@ impl Otofu {
             .transpose()
     }
 
+    /// Where a new event goes to start at a spot, in the terms `InsertEvent`
+    /// takes: which voice of which measure, and which event it follows.
+    ///
+    /// The moment is rounded to a boundary between the events already there,
+    /// which is the only place a new one can start. How long the event being
+    /// entered is does not change where it lands.
+    pub fn insertion(&self, spot: &str) -> Result<Option<String>, JsError> {
+        let spot = serde_json::from_str(spot).map_err(refused)?;
+        self.session
+            .insertion(spot)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// The pitch a spot spells, under the clef and the key in force there.
     #[wasm_bindgen(js_name = pitchAt)]
     pub fn pitch_at(&self, spot: &str) -> Result<Option<String>, JsError> {
