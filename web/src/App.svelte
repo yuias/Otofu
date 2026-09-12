@@ -4,10 +4,11 @@
   import { key, type FontSpec, type Hit, type Page } from './lib/drawlist';
   import {
     accidentalFor,
-    isNote,
+    spelled,
+    stepsFor,
     type Changed,
     type Command,
-    type Located,
+    type Reading,
   } from './lib/commands';
 
   let engine: Otofu | null = $state(null);
@@ -23,8 +24,9 @@
   // What the selection is, which the engine is asked rather than worked out
   // from the role: a click on an accidental and a click on the notehead both
   // name the note, and only the engine knows that.
-  let located: Located | null = $state(null);
+  let reading: Reading | null = $state(null);
   let note: number | null = $state(null);
+  let role = $state('');
   let undoable = $state(false);
   let redoable = $state(false);
   let status = $state('Open a document written by `otofu save`.');
@@ -75,16 +77,26 @@
     // Every piece of ink drawn for that one thing carries the same source, so
     // one class colours all of them and nothing is drawn again.
     selected = source ? new Set([source]) : new Set();
-    const where = engine.locate(hit.source.id);
-    located = where ? JSON.parse(where) : null;
-    note = isNote(located) ? hit.source.id : null;
-    status = hit.role;
+    // The engine answers nothing for a kind it has no reading for, so this
+    // asks what was selected and what may be edited in one call.
+    const what = engine.read(hit.source.id);
+    reading = what ? JSON.parse(what) : null;
+    note = reading ? hit.source.id : null;
+    role = hit.role;
+    describe();
   }
 
   function clearSelection() {
     selected = new Set();
-    located = null;
+    reading = null;
     note = null;
+    role = '';
+  }
+
+  /// What the status line says about the selection: what was clicked on, and
+  /// what the engine says it is.
+  function describe() {
+    status = reading ? `${role} — ${spelled(reading.Note.placement)}` : role;
   }
 
   /// Sends a batch and draws again only what it says differs.
@@ -107,6 +119,13 @@
     }
     undoable = engine?.canUndo() ?? false;
     redoable = engine?.canRedo() ?? false;
+    // The id survives an edit and an undo alike, so the selection stands; what
+    // it now reads as does not, and an undone step has to say so.
+    if (engine && note !== null) {
+      const what = engine.read(note);
+      reading = what ? JSON.parse(what) : null;
+      describe();
+    }
   }
 
   function undo() {
@@ -129,10 +148,30 @@
       return;
     }
     if (note === null) return;
+    const steps = stepsFor(event.key);
+    if (steps !== 0) {
+      event.preventDefault();
+      move(note, steps);
+      return;
+    }
     const accidental = accidentalFor(event.key);
     if (accidental === undefined) return;
     event.preventDefault();
     edit([{ SetAccidental: { note, accidental } }]);
+  }
+
+  /// Moves a note by lines and spaces. Where it lands is the engine's to
+  /// spell, since the key in force may have been set several measures back.
+  function move(note: number, steps: number) {
+    const placement = engine?.stepped(note, steps);
+    if (!placement) return;
+    // What is printed beside a note does not follow it: a written sharp on a
+    // note now a step higher spells something nobody asked for. Both go in one
+    // batch, so one undo puts the note back where it was and unprinted.
+    edit([
+      { SetPlacement: { note, placement: JSON.parse(placement) } },
+      { SetAccidental: { note, accidental: null } },
+    ]);
   }
 </script>
 
@@ -153,7 +192,9 @@
   <button onclick={redo} disabled={!redoable}>redo</button>
   <span class="status">{status}</span>
   {#if note !== null}
-    <span class="hint">s, f, n set an accidental; backspace clears it</span>
+    <span class="hint">
+      ↑ ↓ move it; s, f, n set an accidental; backspace clears it
+    </span>
   {/if}
 </header>
 

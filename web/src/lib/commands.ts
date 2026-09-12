@@ -6,18 +6,30 @@
 
 export type Accidental = 'DoubleFlat' | 'Flat' | 'Natural' | 'Sharp' | 'DoubleSharp';
 
-export type Command = { SetAccidental: { note: number; accidental: Accidental | null } };
+export type Step = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
+
+/// A written pitch. The alteration is in quarter-tones, so a sharp is 2.
+export type Pitch = { step: Step; alter_quarters: number; octave: number };
+
+/// What a note is, and so where it goes on a staff. A drum has no pitch and is
+/// written as a position read against a treble clef, or as nothing at all.
+export type NotePlacement =
+  | { Pitched: Pitch }
+  | { Unpitched: { display: [Step, number] | null } };
+
+export type Command =
+  | { SetAccidental: { note: number; accidental: Accidental | null } }
+  | { SetPlacement: { note: number; placement: NotePlacement } };
 
 /// What an edit did to the pages: how many there now are, and which differ.
 export type Changed = { pages: number; redraw: number[] };
 
-/// Where an id sits in the score, as `Otofu.locate` answers. Only the shapes
-/// this front end acts on are spelled out; the rest are named and passed over.
-export type Located = { Note: { event: unknown; note: number } } | Record<string, unknown>;
-
-export function isNote(located: Located | null): boolean {
-  return located !== null && 'Note' in located;
-}
+/// What an id turned out to be, as `Otofu.read` answers. The engine answers
+/// nothing at all for a kind it has no reading for, so this needs no variant
+/// standing for one.
+export type Reading = {
+  Note: { placement: NotePlacement; accidental: Accidental | null; head: string };
+};
 
 /// The accidental a keystroke asks for, or `undefined` where it asks for none
 /// of them. Null is an answer: it is the note going back to what the key says.
@@ -35,4 +47,40 @@ export function accidentalFor(key: string): Accidental | null | undefined {
     default:
       return undefined;
   }
+}
+
+/// How many lines and spaces a keystroke moves a note, upwards for a positive
+/// number, or zero where it moves it nowhere.
+export function stepsFor(key: string): number {
+  switch (key) {
+    case 'ArrowUp':
+      return 1;
+    case 'ArrowDown':
+      return -1;
+    default:
+      return 0;
+  }
+}
+
+const ALTERATIONS: Record<number, string> = {
+  [-4]: '𝄫',
+  [-2]: '♭',
+  0: '',
+  2: '♯',
+  4: '𝄪',
+};
+
+/// A placement as a reader would say it: C♯5, or where a drum sits.
+export function spelled(placement: NotePlacement): string {
+  if ('Pitched' in placement) {
+    const { step, alter_quarters, octave } = placement.Pitched;
+    // A microtone has no sign in this list, so it is said as a number of
+    // semitones rather than drawn wrongly.
+    const semitones = alter_quarters / 2;
+    const alteration =
+      ALTERATIONS[alter_quarters] ?? `${semitones > 0 ? '+' : ''}${semitones}`;
+    return `${step}${alteration}${octave}`;
+  }
+  const display = placement.Unpitched.display;
+  return display ? `unpitched, on ${display[0]}${display[1]}` : 'unpitched';
 }
