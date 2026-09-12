@@ -33,11 +33,25 @@ uses, so one rule covers all four kinds of item — and a note the document
 colours takes the selection's colour while it is selected, which is what a
 highlight should do.
 
-With a note selected, `s`, `f` and `n` set an accidental and backspace clears
-it; ctrl-Z and ctrl-shift-Z undo and redo. An edit answers with which pages now
-differ, and only those are asked for again. What a click landed on is put to
-the engine rather than guessed from the role: a click on an accidental and a
-click on the notehead both name the note, and only the engine knows that.
+A click selects, shift-click adds and takes away, and a drag sweeps a box over
+everything it holds whole. What a click landed on is put to the engine rather
+than guessed from the role: a click on an accidental and a click on the
+notehead both name the note, and only the engine knows that. The selection is a
+list rather than a set of keys, because what each entry is has to be asked of
+the engine too.
+
+With something selected: the arrow keys move a note by a line or a space, `s`,
+`f` and `n` set an accidental and backspace clears it, `h` cycles the notehead,
+`t` the stem, and 1, 2, 4 and 8 set the duration as a musician says it. Every
+one of them goes as a single batch over the whole selection, so ctrl-Z puts the
+gesture back rather than one command of it. An edit answers with which pages now
+differ, and only those are asked for again.
+
+The **enter** menu switches to putting notes in. A click then asks where on the
+staff the point fell rather than what is drawn there, and the note goes in at
+the nearest moment a new event can start at — which is a boundary between the
+events already in the voice, since a voice stores no onsets. **save** hands the
+document back as a file under the name it was opened with.
 
 Written text is set in the same faces the engine measured it with: the bytes go
 in at startup, the engine reports what they turned out to be, and the page
