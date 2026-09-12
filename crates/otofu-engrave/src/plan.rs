@@ -4030,9 +4030,10 @@ fn emit_graces(
     let mut tips: Vec<Point> = Vec::with_capacity(chord.graces.len());
 
     for (index, grace) in chord.graces.iter().enumerate() {
-        // A grace has no id of its own, so its stem, flag and stroke are named
-        // by the first of its notes.
-        let leader = grace.notes.first().map_or(chord.id, |note| note.id);
+        // The group's own id: one stem, one flag and one stroke belong to the
+        // group and not to any note of it, which is also where the value a
+        // click on one would set is kept.
+        let leader = grace.id;
         let head = grace_head(grace);
         let width = metrics.width(head) * GRACE_SCALE;
         let head_x = first + index as f32 * step;
@@ -4114,13 +4115,9 @@ fn emit_graces(
     if let (Some(start), Some(end)) = (tips.first(), tips.last())
         && beamed
     {
-        // The run is one gesture and its first note is what names it, as any
-        // other group of marks over several events is named.
-        let leader = chord
-            .graces
-            .first()
-            .and_then(|grace| grace.notes.first())
-            .map_or(chord.id, |note| note.id);
+        // The run is one gesture and the first group in it is what names it,
+        // as any other group of marks over several events is named.
+        let leader = chord.graces.first().map_or(chord.id, |grace| grace.id);
         let mut marks = marks.on(Source::new(leader));
         let levels = chord
             .graces

@@ -2949,6 +2949,32 @@ fn a_mark_names_the_thing_it_is_drawn_for() {
         Source::new(beamed.id)
     );
 
+    let mut score = grace_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    // A grace's notehead is its note, and its stem is the group's: one is
+    // drawn however many notes are crushed in, and the group is what carries
+    // the value a click on the stem would set. Gathered rather than taken
+    // first, because the principal chord draws one of each too.
+    let ornamented = chord_at(&score, 0, 0, 0, 0);
+    let sources = |role: MarkRole| -> Vec<Source> {
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.role() == role)
+            .filter_map(|mark| mark.source)
+            .collect()
+    };
+    let group = ornamented.graces[0].id;
+    let head = ornamented.graces[0].notes[0].id;
+    assert!(sources(MarkRole::Notehead).contains(&Source::new(head)));
+    assert!(
+        sources(MarkRole::Stem).contains(&Source::new(group)),
+        "a grace's stem should name the group, not one of its notes"
+    );
+    assert!(!sources(MarkRole::Stem).contains(&Source::new(head)));
+
     // `nth` is an index into the owner's own list, which is what the tests
     // below are for: the id alone cannot tell one of a chord's four directions
     // from another, and that is the half a click needs.

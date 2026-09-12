@@ -65,6 +65,33 @@ fn a_command_crosses_as_the_model_names_it() {
 }
 
 #[test]
+fn what_a_group_of_graces_is_crosses_as_the_model_names_it() {
+    let reading = Reading::Grace {
+        value: NoteValue::Eighth,
+        slash: true,
+    };
+    let json = serde_json::to_string(&reading).expect("a reading is writable");
+    assert_eq!(json, r#"{"Grace":{"value":"Eighth","slash":true}}"#);
+    assert_eq!(
+        serde_json::from_str::<Reading>(&json).expect("and readable"),
+        reading
+    );
+
+    // A grace takes no dots and joins no tuplet, so its own command carries a
+    // value and not a duration.
+    let command = Command::SetGraceValue {
+        grace: Id::UNASSIGNED,
+        value: NoteValue::Sixteenth,
+    };
+    let json = serde_json::to_string(&command).expect("a command is writable");
+    assert_eq!(json, r#"{"SetGraceValue":{"grace":0,"value":"Sixteenth"}}"#);
+    assert_eq!(
+        serde_json::from_str::<Command>(&json).expect("and readable"),
+        command
+    );
+}
+
+#[test]
 fn an_id_crosses_as_a_number() {
     // Not as a string and not as anything a JavaScript caller has to unwrap: a
     // click hands back an id and the next call takes it straight back.
