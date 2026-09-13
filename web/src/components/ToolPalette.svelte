@@ -89,7 +89,12 @@
   style:left="{placement.x}px"
   style:top="{placement.y}px"
   role="presentation"
-  onmousedown={(event) => event.preventDefault()}
+  onmousedown={(event) => {
+    // Blur what has focus first: preventing the default leaves focus where it
+    // is, and the text editor commits only on losing it.
+    (document.activeElement as HTMLElement | null)?.blur();
+    event.preventDefault();
+  }}
 >
   <div class="head">
     <Tip label={m.palette_move()} side="right">
