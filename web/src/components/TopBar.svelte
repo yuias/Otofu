@@ -52,7 +52,9 @@
 {/snippet}
 
 {#snippet item(label: string, disabled: boolean, run: () => void, keys: string[] = [])}
-  <Menubar.Item class="menu-item" {disabled} onSelect={run}>
+  <!-- Run once the menu has closed and handed focus back, so a dialog the
+       item opens is not closed again by that hand-back. -->
+  <Menubar.Item class="menu-item" {disabled} onSelect={() => setTimeout(run)}>
     <span>{label}</span>
     {#if keys.length > 0}<span class="shortcut">{keys.join(' ')}</span>{/if}
   </Menubar.Item>

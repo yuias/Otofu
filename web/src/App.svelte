@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
+  import NewScoreDialog from './components/NewScoreDialog.svelte';
   import PageView from './components/PageView.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
@@ -95,49 +96,7 @@
   let status: string = $state(m.status_start());
 
   let opening: HTMLInputElement | null = $state(null);
-  let asking: HTMLDialogElement | null = $state(null);
-  // What the new-document dialog is showing. Held apart from the settings the
-  // engine takes so that cancelling leaves nothing behind, and so that the two
-  // halves of a time signature can be edited one at a time.
-  let wanted = $state({
-    instrument: 'Piano' as NewDocument['instrument'],
-    fifths: 0,
-    beats: 4,
-    unit: 4,
-    measures: 8,
-    paper: 'A4',
-    landscape: false,
-  });
-
-  /// The papers worth offering, in millimetres upright.
-  const PAPERS: Record<string, [number, number]> = {
-    A4: [210, 297],
-    A5: [148, 210],
-    'JIS B4': [257, 364],
-    'JIS B5': [182, 257],
-    Letter: [215.9, 279.4],
-  };
-
-  /// Key signatures by how many sharps they carry, flats counting negative.
-  /// Named by the major key, which is what a person picking one has in mind.
-  const KEYS: [number, string][] = [
-    [-7, 'C♭ major'],
-    [-6, 'G♭ major'],
-    [-5, 'D♭ major'],
-    [-4, 'A♭ major'],
-    [-3, 'E♭ major'],
-    [-2, 'B♭ major'],
-    [-1, 'F major'],
-    [0, 'C major'],
-    [1, 'G major'],
-    [2, 'D major'],
-    [3, 'A major'],
-    [4, 'E major'],
-    [5, 'B major'],
-    [6, 'F♯ major'],
-    [7, 'C♯ major'],
-  ];
-
+  let creating = $state(false);
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
   const selected = $derived(new Set(picks.map((pick) => pick.key)));
@@ -235,18 +194,7 @@
   }
 
   /// Makes the document the dialog describes and opens it.
-  async function create() {
-    const [width, height] = PAPERS[wanted.paper] ?? PAPERS.A4;
-    const settings: NewDocument = {
-      instrument: wanted.instrument,
-      fifths: wanted.fifths,
-      time: [wanted.beats, wanted.unit],
-      measures: wanted.measures,
-      page: wanted.landscape
-        ? { width_mm: height, height_mm: width }
-        : { width_mm: width, height_mm: height },
-    };
-    asking?.close();
+  async function create(settings: NewDocument) {
     entering = false;
     try {
       await began(await blank(settings), 'untitled.otofu');
@@ -630,7 +578,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (asking?.open || typing) return;
+    if (creating || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -784,60 +732,6 @@
   onchange={choose}
 />
 
-<dialog bind:this={asking}>
-  <form method="dialog" onsubmit={(event) => { event.preventDefault(); create(); }}>
-    <h2>A new score</h2>
-    <label>
-      staves
-      <select bind:value={wanted.instrument}>
-        <option value="Piano">piano, two staves braced</option>
-        <option value="Treble">one staff, treble</option>
-        <option value="Bass">one staff, bass</option>
-      </select>
-    </label>
-    <label>
-      key
-      <select bind:value={wanted.fifths}>
-        {#each KEYS as [fifths, name] (fifths)}
-          <option value={fifths}>{name}</option>
-        {/each}
-      </select>
-    </label>
-    <label>
-      time
-      <span class="time">
-        <input type="number" min="1" max="32" bind:value={wanted.beats} />
-        /
-        <input type="number" min="1" max="64" bind:value={wanted.unit} />
-      </span>
-    </label>
-    <label>
-      measures
-      <input type="number" min="1" max="999" bind:value={wanted.measures} />
-    </label>
-    <label>
-      paper
-      <select bind:value={wanted.paper}>
-        {#each Object.keys(PAPERS) as paper (paper)}
-          <option value={paper}>{paper}</option>
-        {/each}
-      </select>
-    </label>
-    <label class="tick">
-      <input type="checkbox" bind:checked={wanted.landscape} />
-      turned on its side
-    </label>
-    <p class="note">
-      Every bar rests until something is entered. A note put into a rest takes
-      its time, and what is left of the silence is written again around it.
-    </p>
-    <menu>
-      <button type="button" onclick={() => asking?.close()}>Cancel</button>
-      <button type="submit">Create</button>
-    </menu>
-  </form>
-</dialog>
-
 <Tooltip.Provider delayDuration={500}>
   <div class="app">
     <TopBar
@@ -848,7 +742,7 @@
       {index}
       {pages}
       {percent}
-      onnew={() => asking?.showModal()}
+      onnew={() => (creating = true)}
       onopen={() => opening?.click()}
       onsave={save}
       onundo={undo}
@@ -907,62 +801,12 @@
     </div>
     <StatusBar {status} {hints} />
   </div>
+  <NewScoreDialog bind:open={creating} oncreate={create} />
 </Tooltip.Provider>
 
 <style>
   .hidden {
     display: none;
-  }
-
-  dialog {
-    border: 1px solid #bbb;
-    border-radius: 4px;
-    padding: 1.25rem 1.5rem;
-    min-width: 22rem;
-  }
-
-  dialog h2 {
-    margin: 0 0 1rem;
-    font-size: 1.1rem;
-    font-weight: 600;
-  }
-
-  dialog form > label {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1rem;
-    margin-bottom: 0.6rem;
-  }
-
-  dialog form > label.tick {
-    justify-content: flex-start;
-    gap: 0.4rem;
-  }
-
-  dialog .time {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
-  }
-
-  dialog input[type='number'] {
-    width: 4.5rem;
-  }
-
-  dialog .note {
-    margin: 1rem 0;
-    max-width: 22rem;
-    color: #777;
-    font-size: 0.85rem;
-  }
-
-  dialog menu {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    margin: 0;
-    padding: 0;
   }
 
   .app {
