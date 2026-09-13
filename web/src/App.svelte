@@ -71,8 +71,8 @@
     text: string;
     /// Where and how to draw it, taken from the ink it replaces so that the
     /// letters do not move as they are typed. `left` is the anchor rather than
-    /// the left edge, and `shift` moves the field onto it, so a centred title
-    /// stays centred as it grows.
+    /// the left edge and `top` the ink's middle, and `shift` moves the field
+    /// onto them, so a centred title stays centred as it grows.
     left: number;
     top: number;
     shift: string;
@@ -343,10 +343,11 @@
       key: found ?? '',
       text,
       left: box.left - sheet.left + box.width * along,
-      // The ink's box is the letters; the field's is the whole em, so it is
-      // lifted by the difference to leave the letters where they were.
-      top: box.top - sheet.top - (size - box.height) / 2,
-      shift: `translateX(${-100 * along}%)`,
+      // Centred on the ink rather than lifted by the em: an input is never
+      // shorter than its font's own line, whatever line height it is given,
+      // and that line is the box the ink was measured as.
+      top: box.top - sheet.top + box.height / 2,
+      shift: `translate(${-100 * along}%, -50%)`,
       font: `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`,
       align: anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left',
     };
