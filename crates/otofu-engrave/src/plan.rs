@@ -165,6 +165,20 @@ pub struct SystemStyle {
     /// stretched to it; one holding a single short bar reads as a mistake
     /// stretched the same way. This is where that line is drawn.
     pub justify_last_from: f32,
+    /// How a justified system's width is shared among its measures.
+    pub measure_widths: MeasureWidthMode,
+}
+
+/// How a justified system's width is shared among its measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeasureWidthMode {
+    /// One stretch factor for the whole system, so a measure's share of the
+    /// extra width grows with how much music it already holds.
+    #[default]
+    Proportional,
+    /// Every measure targets an equal width, so a measure holding a whole
+    /// note and one holding a run of thirty-seconds take the same space.
+    Equal,
 }
 
 impl Default for SystemStyle {
@@ -186,6 +200,7 @@ impl Default for SystemStyle {
             // only system or is already most of the way to full.
             justify_last: false,
             justify_last_from: 0.6,
+            measure_widths: MeasureWidthMode::Proportional,
         }
     }
 }
@@ -2144,20 +2159,10 @@ fn break_systems(
     systems
 }
 
-/// Finds the stretch factor that makes a system fill `width`.
-///
-/// The relationship between stretch and width is monotonic but not linear —
-/// columns stop stretching once their minimum is exceeded — so it is solved
-/// numerically rather than in closed form.
-fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) -> f32 {
-    let total = |stretch: f32| -> f32 {
-        plans
-            .iter()
-            .enumerate()
-            .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
-            .sum()
-    };
-
+/// Finds the stretch that makes `total`, a monotonic but not linear function
+/// of it — columns stop stretching once their minimum is exceeded — reach
+/// `width`, by search rather than in closed form.
+fn solve_stretch_for(width: f32, total: impl Fn(f32) -> f32) -> f32 {
     if total(1.0) >= width {
         return 1.0;
     }
@@ -2172,6 +2177,83 @@ fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) ->
         }
     }
     0.5 * (low + high)
+}
+
+/// Finds the stretch factor that makes a system fill `width`.
+fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) -> f32 {
+    solve_stretch_for(width, |stretch| {
+        plans
+            .iter()
+            .enumerate()
+            .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
+            .sum()
+    })
+}
+
+/// Finds the stretch factor that makes one measure fill `width`, the way
+/// `solve_stretch` does for a whole system.
+fn solve_stretch_one(
+    plan: &MeasurePlan,
+    spacing: &Spacing,
+    width: f32,
+    at_system_start: bool,
+) -> f32 {
+    solve_stretch_for(width, |stretch| {
+        measure_width(plan, spacing, stretch, at_system_start)
+    })
+}
+
+/// Splits a justified system's width equally among its measures.
+///
+/// A measure needing more than its equal share keeps its natural width, and
+/// the width it does not use is shared equally among the rest; this repeats
+/// — each round only pins measures that need more than the last round's
+/// share, so the share left for the others can only shrink — until every
+/// remaining measure fits inside its share.
+fn equal_targets(naturals: &[f32], width: f32) -> Vec<f32> {
+    let mut target = vec![None; naturals.len()];
+    let mut remaining_width = width;
+    let mut remaining_count = naturals.len();
+
+    while remaining_count > 0 {
+        let share = remaining_width / remaining_count as f32;
+        let mut pinned_any = false;
+        for (slot, &natural) in target.iter_mut().zip(naturals) {
+            if slot.is_none() && natural > share {
+                *slot = Some(natural);
+                remaining_width -= natural;
+                remaining_count -= 1;
+                pinned_any = true;
+            }
+        }
+        if !pinned_any {
+            for slot in &mut target {
+                if slot.is_none() {
+                    *slot = Some(share);
+                }
+            }
+            break;
+        }
+    }
+
+    target.into_iter().map(|slot| slot.unwrap_or(0.0)).collect()
+}
+
+/// The per-measure stretches that share a justified system's width equally
+/// among its measures.
+fn equal_stretches(plans: &[MeasurePlan], spacing: &Spacing, width: f32) -> Vec<f32> {
+    let naturals: Vec<f32> = plans
+        .iter()
+        .enumerate()
+        .map(|(index, plan)| natural_width(plan, spacing, index == 0))
+        .collect();
+    let targets = equal_targets(&naturals, width);
+    plans
+        .iter()
+        .zip(&targets)
+        .enumerate()
+        .map(|(index, (plan, &target))| solve_stretch_one(plan, spacing, target, index == 0))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2196,10 +2278,17 @@ fn emit_system(
         || is_first
         || system_natural_width(plans, &options.spacing)
             >= options.system.justify_last_from * width;
-    let stretch = if justified {
-        solve_stretch(plans, options, width)
+    let stretches: Vec<f32> = if !justified {
+        vec![1.0; plans.len()]
     } else {
-        1.0
+        match options.system.measure_widths {
+            // One factor for the whole system: unstretched, this is the same
+            // number for every measure that `solve_stretch` always returned.
+            MeasureWidthMode::Proportional => {
+                vec![solve_stretch(plans, options, width); plans.len()]
+            }
+            MeasureWidthMode::Equal => equal_stretches(plans, &options.spacing, width),
+        }
     };
 
     // Measure boundaries are shared by every staff, which is what keeps
@@ -2208,7 +2297,7 @@ fn emit_system(
     let mut x = left;
     edges.push(x);
     for (index, plan) in plans.iter().enumerate() {
-        x += measure_width(plan, &options.spacing, stretch, index == 0);
+        x += measure_width(plan, &options.spacing, stretches[index], index == 0);
         edges.push(x);
     }
     let right = *edges.last().unwrap_or(&left);
@@ -2284,7 +2373,6 @@ fn emit_system(
             staff_top,
             barline_bottom,
             options,
-            stretch,
         };
         let mut spans = Spans {
             sung: staff_is_sung(score, *key),
@@ -2299,6 +2387,7 @@ fn emit_system(
                 edges[index + 1],
                 index == 0,
                 index + 1 == plans.len(),
+                stretches[index],
                 &mut spans,
             ));
         }
@@ -3329,7 +3418,6 @@ struct StaffContext<'a> {
     /// two belong to one part.
     barline_bottom: f32,
     options: &'a EngraveOptions,
-    stretch: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3341,6 +3429,7 @@ fn emit_measure(
     right: f32,
     at_system_start: bool,
     at_system_end: bool,
+    stretch: f32,
     spans: &mut Spans,
 ) -> MeasureLayout {
     let StaffContext {
@@ -3349,7 +3438,6 @@ fn emit_measure(
         staff_index,
         staff_top,
         options,
-        stretch,
         ..
     } = *context;
 
@@ -6208,5 +6296,44 @@ mod tests {
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![false], vec![false, false]]
         );
+    }
+
+    #[test]
+    fn an_equal_share_with_nothing_crowded_splits_evenly() {
+        assert_eq!(
+            equal_targets(&[10.0, 10.0, 10.0, 10.0], 100.0),
+            vec![25.0, 25.0, 25.0, 25.0]
+        );
+    }
+
+    #[test]
+    fn a_measure_too_crowded_for_its_share_keeps_its_natural_width() {
+        // The second measure alone needs more than a quarter of the line; the
+        // other three then split what it left behind.
+        let targets = equal_targets(&[10.0, 50.0, 10.0, 10.0], 100.0);
+        assert_eq!(targets[1], 50.0, "the crowded measure keeps its width");
+        for &target in [targets[0], targets[2], targets[3]].iter() {
+            assert!(
+                (target - 50.0 / 3.0).abs() < 0.001,
+                "the rest should share what is left equally, got {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn pinning_a_measure_can_crowd_another_in_turn() {
+        // Once the 70-wide measure is pinned, the remaining three split 30
+        // between them (10 each), which crowds the 20-wide measure in turn.
+        let targets = equal_targets(&[5.0, 70.0, 20.0, 5.0], 100.0);
+        assert_eq!(targets[1], 70.0);
+        assert_eq!(targets[2], 20.0);
+        assert!((targets[0] - 5.0).abs() < 0.001);
+        assert!((targets[3] - 5.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn every_natural_width_over_the_line_leaves_each_at_its_own() {
+        let targets = equal_targets(&[60.0, 60.0], 100.0);
+        assert_eq!(targets, vec![60.0, 60.0]);
     }
 }

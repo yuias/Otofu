@@ -15,8 +15,8 @@ use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::{
-    BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, LyricStyle, PageStyle,
-    Parts, StaffStyle, SystemStyle, engrave, to_drawlist,
+    BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, LyricStyle, Margins,
+    MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemStyle, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -685,6 +685,93 @@ fn narrow_measure_score(count: u32) -> Score {
         parts: vec![part(measures)],
         ..Score::default()
     }
+}
+
+/// A measure packed with `count` notes of `value`, wide enough to be
+/// noticeably busier than a bar of one whole note.
+fn busy_measure(number: u32, first: bool, count: u32, value: NoteValue) -> Measure {
+    let mut measure = Measure::new(number);
+    if first {
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+    }
+    let mut voice = Voice::new(1);
+    for _ in 0..count {
+        voice.events.push(note(Step::B, 4, value));
+    }
+    measure.voices.push(voice);
+    measure
+}
+
+/// A measure holding nothing but one whole note, as narrow as a bar gets.
+fn sparse_measure(number: u32, first: bool) -> Measure {
+    let mut measure = Measure::new(number);
+    if first {
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+    }
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Whole));
+    measure.voices.push(voice);
+    measure
+}
+
+/// One busy bar followed by two sparse ones, all fitting on a single system:
+/// content different enough that `MeasureWidthMode::Equal` and the default
+/// proportional mode disagree on how the system's width should be shared, but
+/// not so busy that the first bar cannot fit an equal share.
+fn mixed_content_score() -> Score {
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![
+            busy_measure(1, true, 8, NoteValue::Eighth),
+            sparse_measure(2, false),
+            sparse_measure(3, false),
+        ])],
+        ..Score::default()
+    }
+}
+
+/// One very busy bar — too wide for an equal third of the system — followed
+/// by two sparse ones.
+fn crowded_mixed_content_score() -> Score {
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![
+            busy_measure(1, true, 16, NoteValue::Sixteenth),
+            sparse_measure(2, false),
+            sparse_measure(3, false),
+        ])],
+        ..Score::default()
+    }
+}
+
+/// The very busy bar alone, on a page too narrow to stretch it at all — the
+/// natural width it would keep if its share left it crowded.
+fn lone_crowded_measure_score() -> Score {
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![busy_measure(1, true, 16, NoteValue::Sixteenth)])],
+        ..Score::default()
+    }
+}
+
+/// The width a score's first measure takes with nothing to stretch it —
+/// forced by a page too narrow for even the natural width to fill.
+fn natural_width_of(score: &Score, font: &SmuflFont) -> f32 {
+    let mut opts = options();
+    opts.page.size = PageSize::new(20.0, 297.0);
+    opts.page.margins = Margins {
+        top: 20.0,
+        right: 2.0,
+        bottom: 20.0,
+        left: 2.0,
+    };
+    let layout = engrave(score, font, &NominalText, &opts);
+    let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+    measure.right - measure.left
 }
 
 /// A sung line: two verses, a word broken over two notes, and a syllable held
@@ -1818,6 +1905,77 @@ fn a_last_system_above_the_fill_fraction_stretches() {
         (last.right - expected).abs() < 0.01,
         "a mostly full last system stopped at {}, short of the line's {expected}",
         last.right
+    );
+}
+
+/// The default is one stretch for the whole system: unrelated to the measures
+/// it holds, so setting it explicitly changes nothing.
+#[test]
+fn the_default_measure_width_mode_leaves_widths_unchanged() {
+    let font = font_or_skip!();
+    let opts = options();
+    let score = mixed_content_score();
+    let default_layout = engrave(&score, &font, &NominalText, &opts);
+
+    let mut explicit = opts;
+    explicit.system.measure_widths = MeasureWidthMode::Proportional;
+    let explicit_layout = engrave(&score, &font, &NominalText, &explicit);
+
+    assert_eq!(default_layout, explicit_layout);
+}
+
+/// Under `Equal`, measures of very different content in one justified system
+/// come out the same width, unlike the default's one stretch for the system.
+#[test]
+fn equal_mode_gives_very_different_measures_the_same_width() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.measure_widths = MeasureWidthMode::Equal;
+    let score = mixed_content_score();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(layout.pages[0].systems.len(), 1, "premise: one system");
+
+    let measures = &layout.pages[0].systems[0].staves[0].measures;
+    let widths: Vec<f32> = measures.iter().map(|m| m.right - m.left).collect();
+    for pair in widths.windows(2) {
+        assert!(
+            (pair[0] - pair[1]).abs() < 0.01,
+            "measures of very different content should be equally wide, got {widths:?}"
+        );
+    }
+}
+
+/// A bar too busy for an equal share keeps its natural width, and the rest of
+/// the system's width is shared equally among what is left.
+#[test]
+fn a_crowded_measure_keeps_its_natural_width_and_the_rest_split_evenly() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.measure_widths = MeasureWidthMode::Equal;
+    let score = crowded_mixed_content_score();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(layout.pages[0].systems.len(), 1, "premise: one system");
+
+    let system = &layout.pages[0].systems[0];
+    let measures = &system.staves[0].measures;
+    let busy_width = measures[0].right - measures[0].left;
+    let sparse_widths = (
+        measures[1].right - measures[1].left,
+        measures[2].right - measures[2].left,
+    );
+
+    let natural_busy = natural_width_of(&lone_crowded_measure_score(), &font);
+    assert!(
+        natural_busy > (system.right - system.left) / 3.0,
+        "premise: the busy bar needs more than an equal third"
+    );
+    assert!(
+        (busy_width - natural_busy).abs() < 0.05,
+        "a crowded bar should keep its natural width {natural_busy}, got {busy_width}"
+    );
+    assert!(
+        (sparse_widths.0 - sparse_widths.1).abs() < 0.01,
+        "the rest should split what is left equally, got {sparse_widths:?}"
     );
 }
 

@@ -7,7 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{Document, DocumentError};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    EngraveOptions, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    EngraveOptions, MeasureWidthMode, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,
+    to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
@@ -170,6 +171,10 @@ struct LayoutArgs {
     /// Stretch the final system to the full page width like the others.
     #[arg(long)]
     justify_last: bool,
+    /// Share a justified system's width equally among its measures, rather
+    /// than stretching each in proportion to how much music it holds.
+    #[arg(long)]
+    equal_measures: bool,
     /// Turn the paper on its side.
     #[arg(long)]
     landscape: bool,
@@ -394,6 +399,11 @@ fn layout_options(args: &LayoutArgs) -> EngraveOptions {
                 None => defaults.system.per_page,
             },
             justify_last: args.justify_last,
+            measure_widths: if args.equal_measures {
+                MeasureWidthMode::Equal
+            } else {
+                MeasureWidthMode::Proportional
+            },
             ..defaults.system
         },
         ..defaults
