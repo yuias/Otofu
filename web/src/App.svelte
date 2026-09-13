@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { m } from './paraglide/messages.js';
   import PageView from './components/PageView.svelte';
   import { blank, open, type Otofu } from './lib/engine';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
@@ -83,7 +84,7 @@
   // wants, and what a single-voice score wants everywhere.
   let voice: number | '' = $state('');
   const VOICES = [1, 2, 3, 4];
-  let status = $state('File › New, or open a document written by `otofu save`.');
+  let status: string = $state(m.status_start());
 
   // Which menu is dropped down, or nothing. A native menu bar is one bar with
   // one open menu at a time, so this is a name rather than a flag each.
