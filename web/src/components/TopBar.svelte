@@ -7,6 +7,7 @@
   import { DropdownMenu, Menubar } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import { keysFor } from '../lib/shortcuts';
+  import { PAPERS, type Paper } from '../lib/paper';
   import Icon, { type IconName } from './Icon.svelte';
   import Tip from './Tip.svelte';
 
@@ -27,6 +28,8 @@
     onpage,
     onzoom,
     onzoomto,
+    paper,
+    onpaper,
   }: {
     /// The document's file name, or nothing before one is open.
     opened: string | null;
@@ -48,7 +51,16 @@
     onzoom: (direction: -1 | 1) => void;
     /// Sets the zoom to a fit, or to a percentage of the printed size.
     onzoomto: (to: Fit | number) => void;
+    /// The colour the page is shown on.
+    paper: Paper;
+    onpaper: (paper: Paper) => void;
   } = $props();
+
+  const PAPER_NAMES: Record<Paper, () => string> = {
+    neutral: m.paper_neutral,
+    warm: m.paper_warm,
+    white: m.paper_white,
+  };
 
   const PERCENTS = [50, 75, 100, 150, 200];
   const chosen = $derived(fit ?? (PERCENTS.includes(percent) ? `${percent}` : ''));
@@ -93,6 +105,32 @@
         <Menubar.Content class="menu" align="start" sideOffset={6}>
           {@render item(m.menu_undo(), !undoable, onundo, keysFor('undo'))}
           {@render item(m.menu_redo(), !redoable, onredo, keysFor('redo'))}
+        </Menubar.Content>
+      </Menubar.Portal>
+    </Menubar.Menu>
+    <Menubar.Menu>
+      <Menubar.Trigger class="menu-trigger">{m.menu_view()}</Menubar.Trigger>
+      <Menubar.Portal>
+        <Menubar.Content class="menu" align="start" sideOffset={6}>
+          <Menubar.RadioGroup
+            value={paper}
+            onValueChange={(chosen: string) => {
+              if (chosen) onpaper(chosen as Paper);
+            }}
+          >
+            <Menubar.GroupHeading class="menu-heading">{m.paper_colour()}</Menubar.GroupHeading>
+            {#each PAPERS as each (each)}
+              <Menubar.RadioItem value={each} class="menu-item">
+                {#snippet children({ checked })}
+                  <span class="swatch-row">
+                    <span class="swatch swatch-{each}"></span>
+                    {PAPER_NAMES[each]()}
+                  </span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </Menubar.RadioItem>
+            {/each}
+          </Menubar.RadioGroup>
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>

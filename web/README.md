@@ -19,7 +19,10 @@ left, and a status line along the foot. The bar holds the menus, undo and redo,
 the page and the zoom. A document opens fitted to the window's width, at most
 twice its printed size, and follows the window until the zoom is set by hand;
 the percentage opens a menu of fits and fixed sizes, where 100% is the printed
-size on a screen of the CSS reference density. The palette holds what a click on the page does — select
+size on a screen of the CSS reference density. **View › Paper colour** shows
+the page on a neutral light grey (the default), an off-white or pure white;
+this browser remembers the choice, and it changes the screen only, since a PDF
+is written on CMYK paper white. The palette holds what a click on the page does — select
 or enter, the value, the voice — and can be dragged by its dots and folded to
 the tool and value in use; this browser remembers both. Its controls do not take
 focus from a pointer press, so the letter keys still reach the score after a

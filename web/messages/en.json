@@ -123,5 +123,10 @@
   "bar_zoom": "Zoom",
   "zoom_fit_width": "Fit width",
   "zoom_fit_page": "Whole page",
-  "zoom_actual": "{percent}% (printed size)"
+  "zoom_actual": "{percent}% (printed size)",
+  "menu_view": "View",
+  "paper_colour": "Paper colour",
+  "paper_neutral": "Neutral",
+  "paper_warm": "Off-white",
+  "paper_white": "White"
 }

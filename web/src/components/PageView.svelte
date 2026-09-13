@@ -148,7 +148,7 @@
   ondblclick={opened}
   role="presentation"
 >
-  <rect width={width} height={height} fill="#ffffff" />
+  <rect class="paper" width={width} height={height} />
   {#each page.items as item (item)}
     {@const source = key(item.source)}
     {#if 'Line' in item.draw}
@@ -233,6 +233,11 @@
     /* A sweep across the page would otherwise select the glyphs as text. */
     user-select: none;
     touch-action: none;
+  }
+
+  /* A presentation attribute cannot read a custom property; a rule can. */
+  .paper {
+    fill: var(--paper);
   }
 
   /* Selection wins over hover, so it is written after it. */

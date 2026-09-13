@@ -123,5 +123,10 @@
   "bar_zoom": "表示倍率",
   "zoom_fit_width": "幅に合わせる",
   "zoom_fit_page": "ページ全体",
-  "zoom_actual": "{percent}%（実寸）"
+  "zoom_actual": "{percent}%（実寸）",
+  "menu_view": "表示",
+  "paper_colour": "用紙の色",
+  "paper_neutral": "ニュートラル",
+  "paper_warm": "オフホワイト",
+  "paper_white": "純白"
 }

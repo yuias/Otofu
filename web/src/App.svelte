@@ -8,6 +8,7 @@
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
   import { durationName, roleName, stemName, valueName } from './lib/labels';
+  import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { blank, open, type Otofu } from './lib/engine';
   import {
     actionFor,
@@ -97,6 +98,7 @@
 
   let opening: HTMLInputElement | null = $state(null);
   let creating = $state(false);
+  let paper: Paper = $state(recallPaper());
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
   const selected = $derived(new Set(picks.map((pick) => pick.key)));
@@ -796,6 +798,11 @@
       onpage={show}
       onzoom={zoomBy}
       onzoomto={zoomTo}
+      {paper}
+      onpaper={(chosen) => {
+        paper = chosen;
+        applyPaper(chosen);
+      }}
     />
     <div class="workspace">
       <main bind:this={workspace}>
@@ -895,7 +902,7 @@
     padding: 0;
     border: none;
     outline: 1px solid var(--selected);
-    background: #ffffff;
+    background: var(--paper);
     color: var(--selected);
     line-height: 1;
   }
