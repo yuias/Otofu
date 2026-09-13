@@ -229,7 +229,7 @@
 <style>
   svg {
     display: block;
-    box-shadow: 0 1px 6px rgb(0 0 0 / 0.25);
+    box-shadow: var(--page-shadow);
     /* A sweep across the page would otherwise select the glyphs as text. */
     user-select: none;
     touch-action: none;
@@ -237,7 +237,7 @@
 
   /* Selection wins over hover, so it is written after it. */
   .under {
-    color: #7aa7dd;
+    color: var(--hovered);
   }
 
   /* The text being typed over: the editor stands exactly where it was. */
@@ -246,11 +246,11 @@
   }
 
   .picked {
-    color: #1a6fd4;
+    color: var(--selected);
   }
 
   .marquee {
-    fill: rgb(26 111 212 / 0.08);
-    stroke: #1a6fd4;
+    fill: color-mix(in oklch, var(--selected) 8%, transparent);
+    stroke: var(--selected);
   }
 </style>

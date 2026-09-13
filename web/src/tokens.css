@@ -1,0 +1,107 @@
+/*
+ * Design tokens. Light is the default; dark follows the system unless a
+ * `data-theme` on the root says otherwise, so a later theme switch only has to
+ * set that attribute.
+ */
+:root {
+  color-scheme: light;
+
+  --font-ui: 'M PLUS 2 Variable', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+
+  --text-xs: 10px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 19px;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 22px;
+
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 20px;
+
+  --bar-height: 46px;
+  --status-height: 32px;
+  --control-height: 30px;
+  --tool-size: 38px;
+
+  --motion-fast: 120ms;
+  --easing: cubic-bezier(0.2, 0, 0, 1);
+
+  --work: oklch(0.925 0.005 275);
+  --dot: oklch(0.8 0.008 275);
+  --glass: oklch(0.99 0.003 275 / 0.82);
+  --surface: oklch(0.995 0.002 275);
+  --field: oklch(0.97 0.004 275);
+  --well: oklch(0.955 0.005 275);
+  --border: oklch(0.87 0.008 275 / 0.9);
+  --text: oklch(0.22 0.015 275);
+  --muted: oklch(0.52 0.015 275);
+  --faint: oklch(0.75 0.01 275);
+  --item-hover: oklch(0.93 0.012 275);
+  --accent: oklch(0.56 0.12 190);
+  --accent-strong: oklch(0.48 0.12 190);
+  --accent-soft: oklch(0.95 0.03 190);
+  --on-accent: #fff;
+  /* Selection on the page keeps its own blue, apart from the chrome's accent. */
+  --selected: oklch(0.52 0.14 255);
+  --hovered: oklch(0.7 0.09 255);
+  --scrim: oklch(0.3 0.01 275 / 0.25);
+  --page-shadow: 0 2px 6px oklch(0 0 0 / 0.06), 0 20px 50px oklch(0.3 0.02 275 / 0.16);
+  --pop-shadow: 0 10px 30px oklch(0.3 0.02 275 / 0.16), 0 1px 2px oklch(0 0 0 / 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --work: oklch(0.155 0.006 275);
+    --dot: oklch(0.27 0.008 275);
+    --glass: oklch(0.24 0.008 275 / 0.8);
+    --surface: oklch(0.23 0.008 275);
+    --field: oklch(0.2 0.006 275);
+    --well: oklch(0.27 0.008 275);
+    --border: oklch(0.36 0.01 275 / 0.8);
+    --text: oklch(0.94 0.004 275);
+    --muted: oklch(0.7 0.01 275);
+    --faint: oklch(0.46 0.008 275);
+    --item-hover: oklch(0.33 0.012 275);
+    --accent: oklch(0.72 0.11 190);
+    --accent-strong: oklch(0.8 0.1 190);
+    --accent-soft: oklch(0.3 0.04 190);
+    --on-accent: oklch(0.17 0.03 190);
+    --scrim: oklch(0 0 0 / 0.45);
+    --page-shadow: 0 20px 60px oklch(0 0 0 / 0.6);
+    --pop-shadow: 0 16px 44px oklch(0 0 0 / 0.55);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --work: oklch(0.155 0.006 275);
+  --dot: oklch(0.27 0.008 275);
+  --glass: oklch(0.24 0.008 275 / 0.8);
+  --surface: oklch(0.23 0.008 275);
+  --field: oklch(0.2 0.006 275);
+  --well: oklch(0.27 0.008 275);
+  --border: oklch(0.36 0.01 275 / 0.8);
+  --text: oklch(0.94 0.004 275);
+  --muted: oklch(0.7 0.01 275);
+  --faint: oklch(0.46 0.008 275);
+  --item-hover: oklch(0.33 0.012 275);
+  --accent: oklch(0.72 0.11 190);
+  --accent-strong: oklch(0.8 0.1 190);
+  --accent-soft: oklch(0.3 0.04 190);
+  --on-accent: oklch(0.17 0.03 190);
+  --scrim: oklch(0 0 0 / 0.45);
+  --page-shadow: 0 20px 60px oklch(0 0 0 / 0.6);
+  --pop-shadow: 0 16px 44px oklch(0 0 0 / 0.55);
+}
