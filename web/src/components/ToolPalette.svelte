@@ -1,0 +1,334 @@
+<script lang="ts">
+  import { Toolbar } from 'bits-ui';
+  import { m } from '../paraglide/messages.js';
+  import { ENTERABLE, keysFor, type Enterable } from '../lib/shortcuts';
+  import { valueName } from '../lib/labels';
+  import Icon from './Icon.svelte';
+  import Tip from './Tip.svelte';
+
+  let {
+    entering,
+    value,
+    voice,
+    onmode,
+    onvalue,
+    onvoice,
+  }: {
+    entering: boolean;
+    value: Enterable;
+    /// The voice a new note joins, or nothing for the bar's own.
+    voice: number | null;
+    onmode: (entering: boolean) => void;
+    onvalue: (value: Enterable) => void;
+    onvoice: (voice: number | null) => void;
+  } = $props();
+
+  const STORED = 'otofu.palette';
+  type Placement = { x: number; y: number; collapsed: boolean };
+
+  // Where the palette stands and whether it is folded is a convenience of this
+  // browser, so it is kept there and a failure to read it costs nothing.
+  function recall(): Placement {
+    try {
+      const kept = JSON.parse(localStorage.getItem(STORED) ?? 'null');
+      if (kept && typeof kept.x === 'number' && typeof kept.y === 'number') return kept;
+    } catch {
+      // Storage blocked or unreadable: start where the palette starts.
+    }
+    return { x: 14, y: 14, collapsed: false };
+  }
+
+  let placement: Placement = $state(recall());
+
+  function keep() {
+    try {
+      localStorage.setItem(STORED, JSON.stringify(placement));
+    } catch {
+      // Nothing to do: the palette still works, it just forgets.
+    }
+  }
+
+  let root: HTMLElement | null = $state(null);
+  let dragging: { dx: number; dy: number } | null = null;
+
+  function grab(event: PointerEvent) {
+    if (event.button !== 0 || !root) return;
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    dragging = { dx: event.clientX - placement.x, dy: event.clientY - placement.y };
+  }
+
+  function drag(event: PointerEvent) {
+    const parent = root?.offsetParent as HTMLElement | null;
+    if (!dragging || !root || !parent) return;
+    // Kept inside the workspace, so a palette dragged too far is never lost.
+    const maxX = parent.clientWidth - root.offsetWidth;
+    const maxY = parent.clientHeight - root.offsetHeight;
+    placement.x = Math.max(0, Math.min(maxX, event.clientX - dragging.dx));
+    placement.y = Math.max(0, Math.min(maxY, event.clientY - dragging.dy));
+  }
+
+  function drop() {
+    if (!dragging) return;
+    dragging = null;
+    keep();
+  }
+
+  function fold() {
+    placement.collapsed = !placement.collapsed;
+    keep();
+  }
+
+  const VOICES = [1, 2, 3, 4];
+</script>
+
+<!-- A pointer press on a control does not take focus, so after a click the
+     keys still go to the score. Keyboard users reach the palette with Tab. -->
+<div
+  bind:this={root}
+  class="palette"
+  style:left="{placement.x}px"
+  style:top="{placement.y}px"
+  role="presentation"
+  onmousedown={(event) => event.preventDefault()}
+>
+  <div class="head">
+    <Tip label={m.palette_move()} side="right">
+      {#snippet trigger(props)}
+        <span
+          {...props}
+          class="grip"
+          role="presentation"
+          onpointerdown={grab}
+          onpointermove={drag}
+          onpointerup={drop}
+          onpointercancel={drop}
+        >
+          <Icon name="grip" size={14} />
+        </span>
+      {/snippet}
+    </Tip>
+    <Tip label={placement.collapsed ? m.palette_expand() : m.palette_collapse()} side="right">
+      {#snippet trigger(props)}
+        <button
+          {...props}
+          class="fold"
+          aria-label={placement.collapsed ? m.palette_expand() : m.palette_collapse()}
+          aria-expanded={!placement.collapsed}
+          onclick={fold}
+        >
+          <Icon name={placement.collapsed ? 'unfold' : 'fold'} size={12} />
+        </button>
+      {/snippet}
+    </Tip>
+  </div>
+
+  <Toolbar.Root class="tools" orientation="vertical" aria-label={m.palette()}>
+    <Toolbar.Group
+      type="single"
+      class="group"
+      value={entering ? 'enter' : 'select'}
+      onValueChange={(chosen: string) => {
+        // A single group lets its pressed item be pressed off; a mode cannot be
+        // nothing, so that press is ignored.
+        if (chosen) onmode(chosen === 'enter');
+      }}
+    >
+      {#each [['select', m.tool_select(), keysFor('select')], ['enter', m.tool_enter(), keysFor('enter')]] as const as [mode, label, keys] (mode)}
+        {#if !placement.collapsed || (mode === 'enter') === entering}
+          <Tip {label} {keys} side="right">
+            {#snippet trigger(props)}
+              <Toolbar.GroupItem {...props} value={mode} class="tool" aria-label={label}>
+                <Icon name={mode} />
+              </Toolbar.GroupItem>
+            {/snippet}
+          </Tip>
+        {/if}
+      {/each}
+    </Toolbar.Group>
+
+    {#if !placement.collapsed}<div class="separator"></div>{/if}
+
+    <Toolbar.Group
+      type="single"
+      class="group"
+      {value}
+      onValueChange={(chosen: string) => {
+        if (chosen) onvalue(chosen as Enterable);
+      }}
+    >
+      {#each ENTERABLE as each (each)}
+        {#if !placement.collapsed || each === value}
+          <Tip label={valueName(each)} keys={keysFor(`value:${each}`)} side="right">
+            {#snippet trigger(props)}
+              <Toolbar.GroupItem {...props} value={each} class="value" aria-label={valueName(each)}>
+                <Icon name={each} size={20} />
+              </Toolbar.GroupItem>
+            {/snippet}
+          </Tip>
+        {/if}
+      {/each}
+    </Toolbar.Group>
+
+    {#if !placement.collapsed}
+      <div class="separator"></div>
+      <span class="label" class:dim={!entering}>{m.voice()}</span>
+      <Toolbar.Group
+        type="single"
+        class="group voices"
+        disabled={!entering}
+        value={voice === null ? 'auto' : `${voice}`}
+        onValueChange={(chosen: string) => {
+          if (chosen) onvoice(chosen === 'auto' ? null : Number(chosen));
+        }}
+      >
+        <Tip label={m.voice_auto_hint()} side="right">
+          {#snippet trigger(props)}
+            <Toolbar.GroupItem {...props} value="auto" class="voice">{m.voice_auto()}</Toolbar.GroupItem>
+          {/snippet}
+        </Tip>
+        {#each VOICES as number (number)}
+          <Toolbar.GroupItem
+            value={`${number}`}
+            class="voice"
+            aria-label={m.voice_number({ number })}
+          >
+            {number}
+          </Toolbar.GroupItem>
+        {/each}
+      </Toolbar.Group>
+    {/if}
+  </Toolbar.Root>
+</div>
+
+<style>
+  .palette {
+    position: absolute;
+    z-index: 3;
+    width: 50px;
+    padding: 5px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    border-radius: var(--radius-xl);
+    background: var(--glass);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    box-shadow: var(--pop-shadow);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 16px;
+    padding: 0 2px 0 3px;
+  }
+
+  .grip {
+    display: flex;
+    color: var(--faint);
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .grip:active {
+    cursor: grabbing;
+  }
+
+  .fold {
+    display: flex;
+    padding: 2px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .fold:hover {
+    background: var(--item-hover);
+  }
+
+  .palette :global(.tools),
+  .palette :global(.group) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .palette :global(.voices) {
+    gap: 1px;
+  }
+
+  .palette :global(:is(.tool, .value, .voice)) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    border: none;
+    border-radius: var(--radius-lg);
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--easing);
+  }
+
+  .palette :global(:is(.tool, .value, .voice):hover:enabled) {
+    background: var(--item-hover);
+  }
+
+  .palette :global(.tool) {
+    height: var(--tool-size);
+  }
+
+  .palette :global(.tool[data-state='on']) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .palette :global(.value) {
+    height: 36px;
+  }
+
+  .palette :global(.value[data-state='on']) {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+
+  .palette :global(.voice) {
+    height: 26px;
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    color: var(--muted);
+  }
+
+  .palette :global(.voice[data-state='on']) {
+    background: var(--item-hover);
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .palette :global(.voice:disabled) {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .separator {
+    height: 1px;
+    margin: var(--space-2) 3px;
+    background: var(--border);
+  }
+
+  .label {
+    padding: var(--space-1) 0;
+    text-align: center;
+    font-size: var(--text-xs);
+    color: var(--muted);
+  }
+
+  .label.dim {
+    opacity: 0.45;
+  }
+</style>

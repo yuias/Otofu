@@ -167,11 +167,3 @@ export function fraction([numerator, denominator]: Beats): string {
 export function after<T>(list: readonly T[], current: T): T {
   return list[(list.indexOf(current) + 1) % list.length];
 }
-
-/// A duration as a reader would say it.
-export function named(duration: Duration): string {
-  if (duration === 'Measure') return 'a whole measure';
-  if ('Exact' in duration) return `${fraction(duration.Exact)} of a whole note`;
-  const dots = '.'.repeat(duration.Written.dots ?? 0);
-  return `${duration.Written.value.toLowerCase()}${dots}`;
-}

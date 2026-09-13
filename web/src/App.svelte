@@ -1,9 +1,21 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import PageView from './components/PageView.svelte';
+  import StatusBar, { type Hint } from './components/StatusBar.svelte';
+  import ToolPalette from './components/ToolPalette.svelte';
+  import TopBar from './components/TopBar.svelte';
+  import { durationName, roleName, stemName, valueName } from './lib/labels';
   import { blank, open, type Otofu } from './lib/engine';
-  import { actionFor, valueOf, type Action } from './lib/shortcuts';
+  import {
+    actionFor,
+    keysFor,
+    valueOf,
+    ENTERABLE,
+    type Action,
+    type Enterable,
+  } from './lib/shortcuts';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
     after,
@@ -11,7 +23,6 @@
     isChord,
     isGrace,
     isNote,
-    named,
     spelled,
     HEADS,
     STEMS,
@@ -24,7 +35,6 @@
     type Event as Sounded,
     type NewDocument,
     type NotePlacement,
-    type NoteValue,
     type Reading,
     type Spot,
   } from './lib/commands';
@@ -71,23 +81,19 @@
   let typing: Typing | null = $state(null);
   let undoable = $state(false);
   let redoable = $state(false);
-  // What a click puts in, or nothing where a click selects instead. Entering
-  // notes is a mode because the two gestures are the same gesture: a click on
-  // an empty space cannot both select what is not there and leave the score
-  // alone.
-  let entering: NoteValue | '' = $state('');
-  // The values worth entering, which is not every value the model knows.
-  const ENTERABLE: NoteValue[] = ['Whole', 'Half', 'Quarter', 'Eighth', 'Sixteenth'];
+  // Whether a click puts a note in rather than selecting. Entering notes is a
+  // mode because the two gestures are the same gesture: a click on an empty
+  // space cannot both select what is not there and leave the score alone.
+  let entering = $state(false);
+  /// The value a click enters, kept while selecting so the mode comes back
+  /// where it was left.
+  let value: Enterable = $state('Quarter');
   // Which voice a new note joins, or nothing to let the engine take the
   // measure's own — which is what a bar whose only voice is numbered two
   // wants, and what a single-voice score wants everywhere.
-  let voice: number | '' = $state('');
-  const VOICES = [1, 2, 3, 4];
+  let voice: number | null = $state(null);
   let status: string = $state(m.status_start());
 
-  // Which menu is dropped down, or nothing. A native menu bar is one bar with
-  // one open menu at a time, so this is a name rather than a flag each.
-  let menu: 'file' | 'edit' | '' = $state('');
   let opening: HTMLInputElement | null = $state(null);
   let asking: HTMLDialogElement | null = $state(null);
   // What the new-document dialog is showing. Held apart from the settings the
@@ -150,6 +156,35 @@
     ...new Set(picks.map(graceOf).filter((id): id is number => id !== null)),
   ]);
 
+  const hints: Hint[] = $derived.by(() => {
+    const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
+    if (entering) {
+      return [
+        { keys: [], label: m.hint_place() },
+        values,
+        { keys: keysFor('select'), label: m.hint_leave() },
+      ];
+    }
+    const stem = { keys: keysFor('stem'), label: m.hint_stem() };
+    const dot = { keys: keysFor('dot'), label: m.hint_dot() };
+    if (notes.length > 0) {
+      return [
+        { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() },
+        {
+          keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
+          label: m.hint_accidental(),
+        },
+        { keys: keysFor('head'), label: m.hint_head() },
+        stem,
+        values,
+        dot,
+      ];
+    }
+    if (chords.length > 0) return [stem, values, dot];
+    if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }];
+    return [];
+  });
+
   function chordOf(pick: Picked): number | null {
     if (!pick.reading || isGrace(pick.reading)) return null;
     return isNote(pick.reading) ? pick.reading.Note.chord : pick.id;
@@ -168,7 +203,7 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    status = `Opening ${file.name}…`;
+    status = m.status_opening({ name: file.name });
     await began(await file.text(), file.name);
     // Cleared so that opening the same file twice in a row still fires.
     input.value = '';
@@ -188,9 +223,10 @@
       picks = [];
       index = 0;
       show(0);
+      if (page) zoom = actualSize(page);
       undoable = false;
       redoable = false;
-      status = `${name}, ${pages} page${pages === 1 ? '' : 's'}`;
+      status = m.status_opened({ name, count: pages });
     } catch (error) {
       engine = null;
       page = null;
@@ -211,7 +247,7 @@
         : { width_mm: width, height_mm: height },
     };
     asking?.close();
-    entering = '';
+    entering = false;
     try {
       await began(await blank(settings), 'untitled.otofu');
     } catch (error) {
@@ -219,14 +255,49 @@
     }
   }
 
-  function opens(which: 'file' | 'edit') {
-    menu = menu === which ? '' : which;
+  /// Pixels per staff space at which the page is its printed size on a
+  /// screen of the CSS reference density.
+  function actualSize(shown: Page): number {
+    return (shown.staff_space_mm * 96) / 25.4;
   }
 
-  /// Runs a menu item and puts the menu away, which is what a menu does.
-  function chose(run: () => void) {
-    menu = '';
-    run();
+  const percent = $derived(page ? Math.round((zoom / actualSize(page)) * 100) : 100);
+
+  /// Steps the zoom by a quarter either way, or back to the printed size.
+  function zoomBy(direction: -1 | 0 | 1) {
+    if (!page) return;
+    const actual = actualSize(page);
+    zoom =
+      direction === 0
+        ? actual
+        : Math.min(actual * 4, Math.max(actual / 4, zoom * (direction > 0 ? 1.25 : 0.8)));
+  }
+
+  /// Switches between entering and selecting. Entering starts with nothing
+  /// held, since a click is about to mean something else.
+  function mode(enter: boolean) {
+    entering = enter;
+    if (enter) {
+      picks = [];
+      announce();
+    } else {
+      describe();
+    }
+  }
+
+  function chooseValue(chosen: Enterable) {
+    value = chosen;
+    if (entering) announce();
+  }
+
+  function chooseVoice(chosen: number | null) {
+    voice = chosen;
+    if (entering) announce();
+  }
+
+  /// What the status line says while entering.
+  function announce() {
+    status = m.status_entering({ value: valueName(value), voice: voice ?? m.voice_auto() });
   }
 
   function show(wanted: number) {
@@ -259,14 +330,14 @@
   function pickAt(x: number, y: number, additive: boolean) {
     if (!engine) return;
     if (entering) {
-      place(x, y, entering);
+      place(x, y, value);
       return;
     }
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) {
       // A miss with shift down is a miss, not a reason to drop what is held.
       if (!additive) picks = [];
-      status = 'nothing there';
+      status = m.status_nothing();
       return;
     }
     const hit: Hit = JSON.parse(answer);
@@ -332,7 +403,7 @@
       align: anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left',
     };
     picks = [];
-    status = `typing ${hit.role.toLowerCase()}`;
+    status = m.status_typing({ role: roleName(hit.role) });
     // Focused once the field exists, and selected whole: a double-click on a
     // title means replacing it more often than adding to it. After `tick`
     // rather than a frame, since a tab nobody is looking at paints none.
@@ -359,7 +430,7 @@
     // may no longer be drawn. Nothing is held afterwards either way: the
     // gesture was about the text, not about the ink.
     picks = [];
-    status = at.text === '' ? 'cleared' : `"${at.text}"`;
+    status = at.text === '' ? m.status_cleared() : m.status_retyped({ text: at.text });
   }
 
   /// A key inside the editor.
@@ -418,16 +489,17 @@
   /// What the status line says about the selection.
   function describe() {
     if (picks.length === 0) {
-      status = 'nothing there';
+      status = m.status_nothing();
       return;
     }
     if (picks.length > 1) {
-      status = `${picks.length} selected`;
+      status = m.status_selected({ count: picks.length });
       return;
     }
     const only = picks[0];
+    const role = roleName(only.role);
     if (!only.reading) {
-      status = only.role;
+      status = role;
       return;
     }
     let what: string;
@@ -435,11 +507,17 @@
       what = spelled(only.reading.Note.placement);
     } else if (isGrace(only.reading)) {
       const grace = only.reading.Grace;
-      what = `${grace.value.toLowerCase()}${grace.slash ? ', slashed' : ''}`;
+      const named = valueName(grace.value);
+      what = grace.slash
+        ? m.describe_grace_slashed({ value: named })
+        : m.describe_grace({ value: named });
     } else {
-      what = `${named(only.reading.Chord.duration)}, stem ${only.reading.Chord.stem.toLowerCase()}`;
+      what = m.describe_chord({
+        duration: durationName(only.reading.Chord.duration),
+        stem: stemName(only.reading.Chord.stem),
+      });
     }
-    status = `${only.role} — ${what}`;
+    status = m.describe_pick({ role, what });
   }
 
   /// Puts a note where the click fell.
@@ -447,17 +525,17 @@
   /// Nothing is hit-tested: in this mode the click is about where the point is
   /// rather than about what is drawn there, which is the other half of what a
   /// click means and the reason the engine answers both separately.
-  function place(x: number, y: number, value: NoteValue) {
+  function place(x: number, y: number, value: Enterable) {
     if (!engine) return;
     const found = engine.spot(index, x, y);
     if (!found) {
-      status = 'nothing there';
+      status = m.status_nothing();
       return;
     }
     const spot: Spot = JSON.parse(found);
     const written = engine.placementAt(JSON.stringify(spot));
     if (!written) {
-      status = 'nothing there';
+      status = m.status_nothing();
       return;
     }
     const event: Sounded = {
@@ -471,11 +549,11 @@
     // which is several commands and one thing the user did.
     const going = engine.entry(
       JSON.stringify(spot),
-      voice === '' ? undefined : voice,
+      voice ?? undefined,
       JSON.stringify(event),
     );
     if (!going) {
-      status = 'nothing there';
+      status = m.status_nothing();
       return;
     }
     const at: Entry = JSON.parse(going);
@@ -488,7 +566,7 @@
     picks = changed.added
       .map((id) => ({ key: `${id}.0`, id, role: 'Notehead', reading: readingOf(id) }))
       .filter((pick) => pick.reading !== null && isNote(pick.reading));
-    status = `${value.toLowerCase()} at ${fraction(at.onset)}`;
+    status = m.status_entered({ value: valueName(value), onset: fraction(at.onset) });
   }
 
   /// Sends a batch and draws again only what it says differs.
@@ -545,26 +623,33 @@
     link.download = opened;
     link.click();
     URL.revokeObjectURL(url);
-    status = `saved as ${opened}`;
+    status = m.status_saved({ name: opened });
   }
 
   function typed(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      menu = '';
-      return;
-    }
-    // A dialog takes the whole window, and a dropped-down menu is waiting for
-    // a click; neither is a moment to edit the music behind it. Nor is an open
-    // text editor, whose own field the guard below would let some keys past.
-    if (asking?.open || menu || typing) return;
+    // A dialog takes the whole window; it is not a moment to edit the music
+    // behind it. Nor is an open text editor, whose own field the guard below
+    // would let some keys past.
+    if (asking?.open || typing) return;
     if (!engine) return;
-    // The window hears every key, including the ones meant for the controls in
-    // the header: an arrow over the entry menu would otherwise change the
-    // option and move a note at once.
-    if ((event.target as HTMLElement | null)?.closest('input, select, textarea')) return;
+    // The window hears every key, including the ones meant for the controls:
+    // a field and an open menu take all of them.
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('input, select, textarea, [role="menu"], [role="dialog"]')) return;
 
     const action = actionFor(event);
     if (!action) return;
+    // A toolbar with focus moves it with the arrows, and a note must not move
+    // with it. Letters still reach the score.
+    const roving = target?.closest('[role="toolbar"], [role="menubar"]');
+    if (roving && (action === 'up' || action === 'down')) return;
+
+    if (action === 'select' || action === 'enter') {
+      if (action === 'select' && !entering) return;
+      event.preventDefault();
+      mode(action === 'enter');
+      return;
+    }
     if (action === 'undo' || action === 'redo' || action === 'save') {
       event.preventDefault();
       ({ undo, redo, save })[action]();
@@ -572,6 +657,13 @@
     }
 
     const value = valueOf(action);
+    // While entering, a digit chooses what the next click puts in rather than
+    // changing the note just entered, which is still selected.
+    if (value !== undefined && entering) {
+      event.preventDefault();
+      chooseValue(value as Enterable);
+      return;
+    }
     if (value !== undefined && (chords.length > 0 || graces.length > 0)) {
       event.preventDefault();
       edit([
@@ -681,12 +773,6 @@
 </script>
 
 <svelte:window onkeydown={typed} />
-<svelte:body onclickcapture={(event) => {
-  // A click anywhere but on the menu bar puts an open menu away, which is
-  // what every menu bar does and what a click on the music has to do before
-  // it reaches the music.
-  if (menu && !(event.target as HTMLElement | null)?.closest('.menubar')) menu = '';
-}} />
 
 <!-- Hidden, because a file input cannot be styled into a menu item; the
      menu clicks it. -->
@@ -698,32 +784,7 @@
   onchange={choose}
 />
 
-<nav class="menubar">
-  <div class="menu">
-    <button class="title" class:open={menu === 'file'} onclick={() => opens('file')}>File</button>
-    {#if menu === 'file'}
-      <ul>
-        <li><button onclick={() => chose(() => asking?.showModal())}>New…</button></li>
-        <li><button onclick={() => chose(() => opening?.click())}>Open…</button></li>
-        <li>
-          <button disabled={!engine} onclick={() => chose(save)}>Save a copy</button>
-        </li>
-      </ul>
-    {/if}
-  </div>
-  <div class="menu">
-    <button class="title" class:open={menu === 'edit'} onclick={() => opens('edit')}>Edit</button>
-    {#if menu === 'edit'}
-      <ul>
-        <li><button disabled={!undoable} onclick={() => chose(undo)}>Undo</button></li>
-        <li><button disabled={!redoable} onclick={() => chose(redo)}>Redo</button></li>
-      </ul>
-    {/if}
-  </div>
-  <span class="opened">{engine ? opened : ''}</span>
-</nav>
-
-<dialog bind:this={asking} onclose={() => (menu = '')}>
+<dialog bind:this={asking}>
   <form method="dialog" onsubmit={(event) => { event.preventDefault(); create(); }}>
     <h2>A new score</h2>
     <label>
@@ -777,160 +838,80 @@
   </form>
 </dialog>
 
-<header>
-  {#if pages > 1}
-    <button onclick={() => show(index - 1)} disabled={index === 0}>‹</button>
-    <span>{index + 1} / {pages}</span>
-    <button onclick={() => show(index + 1)} disabled={index + 1 === pages}>›</button>
-  {/if}
-  <label>
-    zoom
-    <input type="range" min="1" max="12" step="0.5" bind:value={zoom} />
-  </label>
-  <label>
-    enter
-    <select bind:value={entering} onchange={() => (picks = [])}>
-      <option value="">off</option>
-      {#each ENTERABLE as value (value)}
-        <option {value}>{value.toLowerCase()}</option>
-      {/each}
-    </select>
-  </label>
-  {#if entering}
-    <label>
-      voice
-      <select bind:value={voice}>
-        <option value="">the bar's own</option>
-        {#each VOICES as number (number)}
-          <option value={number}>{number}</option>
-        {/each}
-      </select>
-    </label>
-  {/if}
-  <button onclick={undo} disabled={!undoable}>undo</button>
-  <button onclick={redo} disabled={!redoable}>redo</button>
-  <span class="status">{status}</span>
-  {#if entering}
-    <span class="hint">a click puts a {entering.toLowerCase()} note in</span>
-  {:else if notes.length > 0}
-    <span class="hint">
-      ↑ ↓ move it; s, f, n an accidental; h a notehead; t a stem; 1 2 4 8 6 3 a
-      duration; . a dot
-    </span>
-  {:else if chords.length > 0}
-    <span class="hint">t turns the stem; 1 2 4 8 6 3 set the duration; . dots it</span>
-  {:else if graces.length > 0}
-    <span class="hint">1 2 4 8 6 3 set the value; a grace takes no dot</span>
-  {/if}
-</header>
-
-<main>
-  <div class="sheet">
-    {#if page}
-      <PageView
-        {page}
-        {fonts}
-        {family}
-        {capHeight}
-        {selected}
-        {hovered}
-        {zoom}
-        muted={typing?.key}
-        onpick={pickAt}
-        onsweep={sweepIn}
-        onhover={hoverAt}
-        onopen={openAt}
-      />
-    {/if}
-    {#if typing}
-      <!-- A real input, so the browser runs the IME and puts its candidate
-           window beside the caret rather than beside the page. -->
-      <input
-        bind:value={typing.text}
-        class="typing"
-        spellcheck="false"
-        size={Math.max(typing.text.length, 4)}
-        style:left="{typing.left}px"
-        style:top="{typing.top}px"
-        style:transform={typing.shift}
-        style:font={typing.font}
-        style:text-align={typing.align}
-        onkeydown={typing_key}
-        onblur={commit}
-      />
-    {/if}
+<Tooltip.Provider delayDuration={500}>
+  <div class="app">
+    <TopBar
+      opened={engine ? opened : null}
+      ready={engine !== null}
+      {undoable}
+      {redoable}
+      {index}
+      {pages}
+      {percent}
+      onnew={() => asking?.showModal()}
+      onopen={() => opening?.click()}
+      onsave={save}
+      onundo={undo}
+      onredo={redo}
+      onpage={show}
+      onzoom={zoomBy}
+    />
+    <div class="workspace">
+      <main>
+        <div class="sheet">
+          {#if page}
+            <PageView
+              {page}
+              {fonts}
+              {family}
+              {capHeight}
+              {selected}
+              {hovered}
+              {zoom}
+              muted={typing?.key}
+              onpick={pickAt}
+              onsweep={sweepIn}
+              onhover={hoverAt}
+              onopen={openAt}
+            />
+          {/if}
+        {#if typing}
+          <!-- A real input, so the browser runs the IME and puts its candidate
+               window beside the caret rather than beside the page. -->
+          <input
+            bind:value={typing.text}
+            class="typing"
+            spellcheck="false"
+            size={Math.max(typing.text.length, 4)}
+            style:left="{typing.left}px"
+            style:top="{typing.top}px"
+            style:transform={typing.shift}
+            style:font={typing.font}
+            style:text-align={typing.align}
+            onkeydown={typing_key}
+            onblur={commit}
+          />
+        {/if}
+        </div>
+      </main>
+      {#if engine}
+        <ToolPalette
+          {entering}
+          {value}
+          {voice}
+          onmode={mode}
+          onvalue={chooseValue}
+          onvoice={chooseVoice}
+        />
+      {/if}
+    </div>
+    <StatusBar {status} {hints} />
   </div>
-</main>
+</Tooltip.Provider>
 
 <style>
   .hidden {
     display: none;
-  }
-
-  .menubar {
-    display: flex;
-    align-items: stretch;
-    gap: 0.25rem;
-    padding: 0 0.5rem;
-    border-bottom: 1px solid #ddd;
-    background: #f6f6f6;
-  }
-
-  .menu {
-    position: relative;
-  }
-
-  .menubar .title {
-    border: none;
-    background: none;
-    padding: 0.35rem 0.7rem;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .menubar .title:hover,
-  .menubar .title.open {
-    background: #e2e8f2;
-  }
-
-  .menubar ul {
-    position: absolute;
-    left: 0;
-    top: 100%;
-    z-index: 2;
-    margin: 0;
-    padding: 0.25rem 0;
-    list-style: none;
-    min-width: 11rem;
-    background: #fff;
-    border: 1px solid #ccc;
-    box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
-  }
-
-  .menubar li button {
-    display: block;
-    width: 100%;
-    text-align: left;
-    border: none;
-    background: none;
-    padding: 0.35rem 1rem;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .menubar li button:hover:enabled {
-    background: #e2e8f2;
-  }
-
-  .menubar li button:disabled {
-    color: #aaa;
-    cursor: default;
-  }
-
-  .opened {
-    margin-left: auto;
-    align-self: center;
-    color: #666;
   }
 
   dialog {
@@ -984,30 +965,30 @@
     padding: 0;
   }
 
-  header {
-    display: flex;
-    gap: 0.75rem;
-    align-items: center;
-    padding: 0.6rem 1rem;
-    border-bottom: 1px solid #ddd;
-    position: sticky;
-    top: 0;
-    background: #fff;
+  .app {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100vh;
   }
 
-  .status {
-    color: #666;
-  }
-
-  .hint {
-    color: #999;
-    margin-left: auto;
+  /* The palette floats over the page and stays put while the page scrolls. */
+  .workspace {
+    position: relative;
+    overflow: hidden;
   }
 
   main {
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
     display: flex;
     justify-content: center;
-    padding: 1.5rem;
+    align-items: flex-start;
+    padding: 28px 24px 48px;
+    background-color: var(--work);
+    background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+    background-size: 20px 20px;
+    background-attachment: local;
   }
 
   /* The editor is positioned against the page, so the two move together. */
@@ -1020,9 +1001,9 @@
     margin: 0;
     padding: 0;
     border: none;
-    outline: 1px solid #1a6fd4;
+    outline: 1px solid var(--selected);
     background: #ffffff;
-    color: #1a6fd4;
+    color: var(--selected);
     line-height: 1;
   }
 </style>

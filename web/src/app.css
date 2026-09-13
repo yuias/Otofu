@@ -22,3 +22,74 @@ button {
   font: inherit;
   color: inherit;
 }
+
+/* Menus and tooltips are portalled to the body, out of reach of a
+   component's scoped styles. */
+.menu {
+  z-index: 20;
+  min-width: 240px;
+  padding: var(--space-3);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--pop-shadow);
+  color: var(--text);
+  font-size: var(--text-md);
+  outline: none;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  height: 30px;
+  padding: 0 var(--space-4) 0 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  outline: none;
+}
+
+.menu-item[data-highlighted] {
+  background: var(--item-hover);
+}
+
+.menu-item[data-disabled] {
+  color: var(--faint);
+  cursor: default;
+}
+
+.shortcut {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.menu-item[data-disabled] .shortcut {
+  color: var(--faint);
+}
+
+.tip {
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 28px;
+  padding: 0 var(--space-3) 0 10px;
+  border-radius: var(--radius-md);
+  background: var(--text);
+  color: var(--surface);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+/* Keys on the dark tip read as outlines rather than raised caps. */
+.tip kbd {
+  background: transparent;
+  border-color: color-mix(in oklch, var(--surface) 45%, transparent);
+  color: var(--surface);
+}

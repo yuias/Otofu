@@ -1,0 +1,98 @@
+<script lang="ts" module>
+  export type IconName =
+    | 'undo'
+    | 'redo'
+    | 'left'
+    | 'right'
+    | 'minus'
+    | 'plus'
+    | 'down'
+    | 'select'
+    | 'enter'
+    | 'fold'
+    | 'unfold'
+    | 'grip'
+    | 'Whole'
+    | 'Half'
+    | 'Quarter'
+    | 'Eighth'
+    | 'Sixteenth'
+    | 'ThirtySecond';
+</script>
+
+<script lang="ts">
+  let { name, size = 18 }: { name: IconName; size?: number } = $props();
+
+  const flagged: Partial<Record<IconName, number>> = { Eighth: 1, Sixteenth: 2, ThirtySecond: 3 };
+  const flags = $derived(flagged[name] ?? 0);
+</script>
+
+<!-- Stroked on a 20-unit grid so every icon scales and recolours together. -->
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 20 20"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.5"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+>
+  {#if name === 'undo'}
+    <path d="M7 4.5 3.5 8 7 11.5" /><path d="M4 8h8.5a4 4 0 0 1 0 8H10" />
+  {:else if name === 'redo'}
+    <path d="M13 4.5 16.5 8 13 11.5" /><path d="M16 8H7.5a4 4 0 0 0 0 8H10" />
+  {:else if name === 'left'}
+    <path d="M12 5l-5 5 5 5" />
+  {:else if name === 'right'}
+    <path d="M8 5l5 5-5 5" />
+  {:else if name === 'minus'}
+    <path d="M5 10h10" />
+  {:else if name === 'plus'}
+    <path d="M5 10h10M10 5v10" />
+  {:else if name === 'down'}
+    <path d="M6 8l4 4 4-4" />
+  {:else if name === 'select'}
+    <path d="M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z" />
+  {:else if name === 'enter'}
+    <path d="M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z" /><path d="M11.6 5.7l2.7 2.7" />
+  {:else if name === 'fold'}
+    <path d="M11 5 6 10l5 5M15 5l-5 5 5 5" />
+  {:else if name === 'unfold'}
+    <path d="M5 5l5 5-5 5M9 5l5 5-5 5" />
+  {:else if name === 'grip'}
+    <g fill="currentColor" stroke="none">
+      {#each [7, 13] as y (y)}
+        {#each [5, 10, 15] as x (x)}<circle cx={x} cy={y} r="1.3" />{/each}
+      {/each}
+    </g>
+  {:else if name === 'Whole'}
+    <ellipse cx="10" cy="10" rx="4.6" ry="3.1" transform="rotate(-20 10 10)" stroke-width="1.7" />
+  {:else}
+    {#if name === 'Half'}
+      <ellipse cx="7.6" cy="14.2" rx="3.4" ry="2.4" transform="rotate(-20 7.6 14.2)" />
+    {:else}
+      <ellipse
+        cx="7.6"
+        cy="14.2"
+        rx="3.4"
+        ry="2.4"
+        transform="rotate(-20 7.6 14.2)"
+        fill="currentColor"
+        stroke="none"
+      />
+    {/if}
+    <path d="M10.7 13.3V2.8" />
+    {#each Array.from({ length: flags }, (_, i) => i) as i (i)}
+      <path d="M10.7 {2.8 + i * 3.2}c.3 2.6 4.3 3.2 4 6.6" />
+    {/each}
+  {/if}
+</svg>
+
+<style>
+  svg {
+    display: block;
+    flex-shrink: 0;
+  }
+</style>

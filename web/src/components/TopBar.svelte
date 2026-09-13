@@ -1,0 +1,199 @@
+<script lang="ts">
+  import { Menubar } from 'bits-ui';
+  import { m } from '../paraglide/messages.js';
+  import { keysFor } from '../lib/shortcuts';
+  import Icon, { type IconName } from './Icon.svelte';
+  import Tip from './Tip.svelte';
+
+  let {
+    opened,
+    ready,
+    undoable,
+    redoable,
+    index,
+    pages,
+    percent,
+    onnew,
+    onopen,
+    onsave,
+    onundo,
+    onredo,
+    onpage,
+    onzoom,
+  }: {
+    /// The document's file name, or nothing before one is open.
+    opened: string | null;
+    ready: boolean;
+    undoable: boolean;
+    redoable: boolean;
+    index: number;
+    pages: number;
+    /// The zoom against the page's printed size.
+    percent: number;
+    onnew: () => void;
+    onopen: () => void;
+    onsave: () => void;
+    onundo: () => void;
+    onredo: () => void;
+    onpage: (index: number) => void;
+    /// Steps the zoom in or out, or back to the printed size for zero.
+    onzoom: (direction: -1 | 0 | 1) => void;
+  } = $props();
+</script>
+
+{#snippet action(icon: IconName, label: string, disabled: boolean, run: () => void, keys: string[] = [])}
+  <Tip {label} {keys}>
+    {#snippet trigger(props)}
+      <button {...props} class="icon" aria-label={label} {disabled} onclick={run}>
+        <Icon name={icon} />
+      </button>
+    {/snippet}
+  </Tip>
+{/snippet}
+
+{#snippet item(label: string, disabled: boolean, run: () => void, keys: string[] = [])}
+  <Menubar.Item class="menu-item" {disabled} onSelect={run}>
+    <span>{label}</span>
+    {#if keys.length > 0}<span class="shortcut">{keys.join(' ')}</span>{/if}
+  </Menubar.Item>
+{/snippet}
+
+<div class="bar">
+  <div class="mark" aria-hidden="true"><Icon name="Eighth" size={16} /></div>
+
+  <Menubar.Root class="menubar">
+    <Menubar.Menu>
+      <Menubar.Trigger class="menu-trigger">{m.menu_file()}</Menubar.Trigger>
+      <Menubar.Portal>
+        <Menubar.Content class="menu" align="start" sideOffset={6}>
+          {@render item(m.menu_new(), false, onnew)}
+          {@render item(m.menu_open(), false, onopen)}
+          {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
+        </Menubar.Content>
+      </Menubar.Portal>
+    </Menubar.Menu>
+    <Menubar.Menu>
+      <Menubar.Trigger class="menu-trigger">{m.menu_edit()}</Menubar.Trigger>
+      <Menubar.Portal>
+        <Menubar.Content class="menu" align="start" sideOffset={6}>
+          {@render item(m.menu_undo(), !undoable, onundo, keysFor('undo'))}
+          {@render item(m.menu_redo(), !redoable, onredo, keysFor('redo'))}
+        </Menubar.Content>
+      </Menubar.Portal>
+    </Menubar.Menu>
+  </Menubar.Root>
+
+  <span class="opened">{opened ?? ''}</span>
+
+  {@render action('undo', m.bar_undo(), !undoable, onundo, keysFor('undo'))}
+  {@render action('redo', m.bar_redo(), !redoable, onredo, keysFor('redo'))}
+
+  {#if ready}
+    <div class="divider"></div>
+    {@render action('left', m.bar_previous_page(), index === 0, () => onpage(index - 1))}
+    <span class="number" aria-label={m.bar_page({ index: index + 1, count: pages })}>
+      {index + 1} / {pages}
+    </span>
+    {@render action('right', m.bar_next_page(), index + 1 >= pages, () => onpage(index + 1))}
+    <div class="divider"></div>
+    {@render action('minus', m.bar_zoom_out(), false, () => onzoom(-1))}
+    <Tip label={m.bar_actual_size()}>
+      {#snippet trigger(props)}
+        <button {...props} class="number zoom" onclick={() => onzoom(0)}>{percent}%</button>
+      {/snippet}
+    </Tip>
+    {@render action('plus', m.bar_zoom_in(), false, () => onzoom(1))}
+  {/if}
+</div>
+
+<style>
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    height: var(--bar-height);
+    padding: 0 10px 0 12px;
+    box-sizing: border-box;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mark {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin-right: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--text);
+    color: var(--surface);
+  }
+
+  .bar :global(.menubar) {
+    display: flex;
+    gap: var(--space-1);
+  }
+
+  .bar :global(.menu-trigger) {
+    height: var(--control-height);
+    padding: 0 10px;
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    cursor: pointer;
+  }
+
+  .bar :global(.menu-trigger:hover),
+  .bar :global(.menu-trigger[data-state='open']) {
+    background: var(--item-hover);
+  }
+
+  .opened {
+    flex-grow: 1;
+    text-align: center;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .icon,
+  .zoom {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--control-height);
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    cursor: pointer;
+  }
+
+  .icon {
+    width: var(--control-height);
+  }
+
+  .icon:hover:enabled,
+  .zoom:hover {
+    background: var(--item-hover);
+  }
+
+  .icon:disabled {
+    color: var(--faint);
+    cursor: default;
+  }
+
+  .number {
+    min-width: 48px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .divider {
+    width: 1px;
+    height: 20px;
+    margin: 0 var(--space-3);
+    background: var(--border);
+  }
+</style>
