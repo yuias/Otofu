@@ -3,9 +3,9 @@
   import { m } from './paraglide/messages.js';
   import PageView from './components/PageView.svelte';
   import { blank, open, type Otofu } from './lib/engine';
+  import { actionFor, valueOf, type Action } from './lib/shortcuts';
   import { key, type FontSpec, type Hit, type Page, type Source } from './lib/drawlist';
   import {
-    accidentalFor,
     after,
     fraction,
     isChord,
@@ -13,10 +13,9 @@
     isNote,
     named,
     spelled,
-    stepsFor,
-    valueFor,
     HEADS,
     STEMS,
+    type Accidental,
     type Changed,
     type Command,
     type Duration,
@@ -564,63 +563,58 @@
     // option and move a note at once.
     if ((event.target as HTMLElement | null)?.closest('input, select, textarea')) return;
 
-    const chorded = event.ctrlKey || event.metaKey;
-    if (chorded && event.key.toLowerCase() === 'z') {
+    const action = actionFor(event);
+    if (!action) return;
+    if (action === 'undo' || action === 'redo' || action === 'save') {
       event.preventDefault();
-      if (event.shiftKey) redo();
-      else undo();
-      return;
-    }
-    if (chorded && event.key.toLowerCase() === 's') {
-      event.preventDefault();
-      save();
+      ({ undo, redo, save })[action]();
       return;
     }
 
-    if (chords.length > 0 || graces.length > 0) {
-      const value = valueFor(event.key);
-      if (value !== undefined) {
-        event.preventDefault();
-        edit([
-          ...chords.map((chord) => ({
-            SetDuration: { event: chord, duration: { Written: { value } } },
-          })),
-          ...graces.map((grace) => ({ SetGraceValue: { grace, value } })),
-        ]);
-        return;
-      }
+    const value = valueOf(action);
+    if (value !== undefined && (chords.length > 0 || graces.length > 0)) {
+      event.preventDefault();
+      edit([
+        ...chords.map((chord) => ({
+          SetDuration: { event: chord, duration: { Written: { value } } },
+        })),
+        ...graces.map((grace) => ({ SetGraceValue: { grace, value } })),
+      ]);
+      return;
     }
 
-    if (chords.length > 0) {
-      if (event.key === 't') {
-        event.preventDefault();
-        turn();
-        return;
-      }
-      if (event.key === '.') {
-        event.preventDefault();
-        dot();
-        return;
-      }
+    if (chords.length > 0 && (action === 'stem' || action === 'dot')) {
+      event.preventDefault();
+      if (action === 'stem') turn();
+      else dot();
+      return;
     }
 
     if (notes.length === 0) return;
-    const steps = stepsFor(event.key);
-    if (steps !== 0) {
+    if (action === 'up' || action === 'down') {
       event.preventDefault();
-      move(steps);
+      move(action === 'up' ? 1 : -1);
       return;
     }
-    if (event.key === 'h') {
+    if (action === 'head') {
       event.preventDefault();
       shape();
       return;
     }
-    const accidental = accidentalFor(event.key);
+    const accidental = ACCIDENTALS[action];
     if (accidental === undefined) return;
     event.preventDefault();
     edit(notes.map((note) => ({ SetAccidental: { note, accidental } })));
   }
+
+  /// What each accidental action writes. Null is an answer: it is the note
+  /// going back to what the key signature says.
+  const ACCIDENTALS: Partial<Record<Action, Accidental | null>> = {
+    sharp: 'Sharp',
+    flat: 'Flat',
+    natural: 'Natural',
+    clear: null,
+  };
 
   /// Moves every selected note by lines and spaces. Where each lands is the
   /// engine's to spell, since the key in force may have been set several

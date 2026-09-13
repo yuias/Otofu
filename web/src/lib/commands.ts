@@ -134,37 +134,6 @@ export function isGrace(reading: Reading): reading is Extract<Reading, { Grace: 
   return 'Grace' in reading;
 }
 
-/// The accidental a keystroke asks for, or `undefined` where it asks for none
-/// of them. Null is an answer: it is the note going back to what the key says.
-export function accidentalFor(key: string): Accidental | null | undefined {
-  switch (key) {
-    case 's':
-      return 'Sharp';
-    case 'f':
-      return 'Flat';
-    case 'n':
-      return 'Natural';
-    case 'Backspace':
-    case 'Delete':
-      return null;
-    default:
-      return undefined;
-  }
-}
-
-/// How many lines and spaces a keystroke moves a note, upwards for a positive
-/// number, or zero where it moves it nowhere.
-export function stepsFor(key: string): number {
-  switch (key) {
-    case 'ArrowUp':
-      return 1;
-    case 'ArrowDown':
-      return -1;
-    default:
-      return 0;
-  }
-}
-
 const ALTERATIONS: Record<number, string> = {
   [-4]: '𝄫',
   [-2]: '♭',
@@ -197,24 +166,6 @@ export function fraction([numerator, denominator]: Beats): string {
 /// is not in it at all.
 export function after<T>(list: readonly T[], current: T): T {
   return list[(list.indexOf(current) + 1) % list.length];
-}
-
-/// The value a digit asks for, read as the denominator a musician would say:
-/// 4 is a quarter. Only the four worth a key of their own.
-// A musician names a value by the note it divides a whole into, so the key is
-// the denominator. Sixteen needs two digits and a keystroke is one, so the
-// last of them stands for it.
-const BY_DENOMINATOR: Record<string, NoteValue> = {
-  1: 'Whole',
-  2: 'Half',
-  4: 'Quarter',
-  8: 'Eighth',
-  6: 'Sixteenth',
-  3: 'ThirtySecond',
-};
-
-export function valueFor(key: string): NoteValue | undefined {
-  return BY_DENOMINATOR[key];
 }
 
 /// A duration as a reader would say it.
