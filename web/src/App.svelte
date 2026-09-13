@@ -826,7 +826,6 @@
     box-sizing: border-box;
     overflow: auto;
     display: flex;
-    justify-content: center;
     align-items: flex-start;
     padding: 28px 24px 48px;
     background-color: var(--work);
@@ -838,6 +837,9 @@
   /* The editor is positioned against the page, so the two move together. */
   .sheet {
     position: relative;
+    /* Centred by its margins rather than by the container, so a page wider
+       than the window overflows to the right, where it can be scrolled to. */
+    margin-inline: auto;
   }
 
   .typing {
