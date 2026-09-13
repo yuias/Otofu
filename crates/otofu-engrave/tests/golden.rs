@@ -45,6 +45,13 @@ fn options() -> EngraveOptions {
     }
 }
 
+/// The page's right margin, in staff spaces — where a fully justified
+/// system's last measure should land exactly.
+fn page_right_edge(options: &EngraveOptions) -> f32 {
+    let space = options.staff.space_mm;
+    options.page.size.width_mm / space - options.page.margins.right / space
+}
+
 fn load_font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
     match SmuflFont::load_bravura(&assets) {
@@ -644,6 +651,29 @@ fn many_measure_score() -> Score {
         }
         if number == 24 {
             measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::B, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// A score of `count` measures, each a bar of one whole note, so that every
+/// system's natural width is a predictable multiple of one bar's width.
+fn narrow_measure_score(count: u32) -> Score {
+    let mut measures = Vec::new();
+    for number in 1..=count {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
         }
         let mut voice = Voice::new(1);
         voice.events.push(note(Step::B, 4, NoteValue::Whole));
@@ -1711,6 +1741,84 @@ fn a_measure_holding_nothing_is_still_a_measure_wide() {
     for bar in &bars[2..] {
         assert!((bar.right - bar.left - width).abs() < 0.01);
     }
+}
+
+/// A score short enough to hold only one system is the whole of the page's
+/// music: leaving it at its natural width would look unfinished rather than
+/// short, so it is stretched even where `justify_last` is off.
+#[test]
+fn a_score_with_only_one_system_fills_the_line_by_default() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.justify_last = false;
+    let score = narrow_measure_score(4);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        layout.pages[0].systems.len(),
+        1,
+        "premise: the score fits in one system"
+    );
+    let right = layout.pages[0].systems[0].right;
+    let expected = page_right_edge(&opts);
+    assert!(
+        (right - expected).abs() < 0.01,
+        "the only system stopped at {right}, short of the line's {expected}"
+    );
+}
+
+/// A final system holding a single bar out of many reads as a mistake if
+/// stretched across the page, so it is left at its natural width.
+#[test]
+fn a_last_system_holding_one_short_bar_does_not_stretch() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.justify_last = false;
+    // Calibrated against this crate's own measure widths (see
+    // `measure_numbers.txt`): the first system holds 9 of these bars and
+    // every later one 10, so 20 bars leave a single bar on a third system.
+    let score = narrow_measure_score(20);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems = &layout.pages[0].systems;
+    assert_eq!(systems.len(), 3, "premise: three systems");
+    let last = systems.last().unwrap();
+    assert_eq!(
+        last.staves[0].measures.len(),
+        1,
+        "premise: the last system holds one bar"
+    );
+    let expected = page_right_edge(&opts);
+    assert!(
+        last.right < expected - 1.0,
+        "a lone short bar was stretched to {}, the line's full {expected}",
+        last.right
+    );
+}
+
+/// A final system already most of the way to full reads as engraved once
+/// stretched the rest of the way, so it is justified like any other.
+#[test]
+fn a_last_system_above_the_fill_fraction_stretches() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.justify_last = false;
+    // 9 bars on the first system, 10 on the second, leaving 7 of 10 — 70%,
+    // above the 60% default — on the third.
+    let score = narrow_measure_score(26);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems = &layout.pages[0].systems;
+    assert_eq!(systems.len(), 3, "premise: three systems");
+    let last = systems.last().unwrap();
+    assert_eq!(
+        last.staves[0].measures.len(),
+        7,
+        "premise: the last system holds seven bars"
+    );
+    let expected = page_right_edge(&opts);
+    assert!(
+        (last.right - expected).abs() < 0.01,
+        "a mostly full last system stopped at {}, short of the line's {expected}",
+        last.right
+    );
 }
 
 #[test]

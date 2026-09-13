@@ -413,3 +413,26 @@ fn a_file_written_before_a_setting_existed_still_opens() {
     let read = Document::from_json(&json).expect("a file silent about its settings");
     assert_eq!(read.options, EngraveOptions::default());
 }
+
+#[test]
+fn a_file_written_before_a_field_was_added_to_a_group_still_opens() {
+    // A field added to a settings group a file already has is as silent-safe
+    // as the whole group being missing: the file just predates it.
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let system = value
+        .pointer_mut("/options/system")
+        .expect("a document carries its system settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        system.remove("justify_last_from").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the fill fraction");
+    assert_eq!(read.options.system, EngraveOptions::default().system);
+}

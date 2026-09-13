@@ -135,6 +135,7 @@ pub enum SystemsPerPage {
 /// closer than two systems. A score that declares no families uses the one gap
 /// between instruments throughout.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SystemStyle {
     /// Between two staves of one instrument, such as a piano's grand staff.
     pub staff_gap: f32,
@@ -149,8 +150,21 @@ pub struct SystemStyle {
     /// pulling them to opposite edges.
     pub max_gap: f32,
     pub per_page: SystemsPerPage,
-    /// Whether the final system is stretched to the full width like the others.
+    /// Whether the final system is always stretched to the full width like the
+    /// others, however little of the line it holds.
+    ///
+    /// Even where this is off, a final system is still stretched where
+    /// stretching it could not read as a mistake: where it is also the only
+    /// system, or where it is already close to full — see
+    /// [`justify_last_from`](Self::justify_last_from).
     pub justify_last: bool,
+    /// How much of the line a natural-width final system must already fill,
+    /// as a fraction, before it is stretched to the full width anyway.
+    ///
+    /// A final system one bar short of the margin reads as engraved once
+    /// stretched to it; one holding a single short bar reads as a mistake
+    /// stretched the same way. This is where that line is drawn.
+    pub justify_last_from: f32,
 }
 
 impl Default for SystemStyle {
@@ -168,8 +182,10 @@ impl Default for SystemStyle {
             max_gap: 22.0,
             per_page: SystemsPerPage::Fit,
             // A short final system stretched across the page reads as a
-            // mistake, so it keeps its natural width.
+            // mistake, so it is left at its natural width unless it is the
+            // only system or is already most of the way to full.
             justify_last: false,
+            justify_last_from: 0.6,
         }
     }
 }
@@ -2049,6 +2065,15 @@ fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -
     measure_width(plan, spacing, 1.0, at_system_start)
 }
 
+/// The width a system's measures take with no stretch at all.
+fn system_natural_width(plans: &[MeasurePlan], spacing: &Spacing) -> f32 {
+    plans
+        .iter()
+        .enumerate()
+        .map(|(index, plan)| natural_width(plan, spacing, index == 0))
+        .sum()
+}
+
 /// How far each system is set in from the left margin.
 ///
 /// The first is set in whether or not anything is written beside it; the rest
@@ -2163,10 +2188,18 @@ fn emit_system(
     is_last: bool,
     is_first: bool,
 ) -> SystemLayout {
-    let stretch = if is_last && !options.system.justify_last {
-        1.0
-    } else {
+    // Every system but the last always fills the line. The last does too,
+    // unless it is short enough that stretching it would read as a mistake
+    // rather than as engraving: see `SystemStyle::justify_last_from`.
+    let justified = !is_last
+        || options.system.justify_last
+        || is_first
+        || system_natural_width(plans, &options.spacing)
+            >= options.system.justify_last_from * width;
+    let stretch = if justified {
         solve_stretch(plans, options, width)
+    } else {
+        1.0
     };
 
     // Measure boundaries are shared by every staff, which is what keeps
