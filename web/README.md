@@ -14,8 +14,27 @@ npm run dev
 `npm run wasm` runs the repository's build script, so the bindings always come
 from the crate rather than from a copy checked in beside them.
 
-A menu bar sits above the toolbar, since making and opening a document is about
-the document rather than about the music in it. **File › New** asks what the
+The window is a bar across the top, the page, a tool palette floating at its
+left, and a status line along the foot. The bar holds the menus, undo and redo,
+the page and the zoom; 100% is the page at its printed size on a screen of the
+CSS reference density. The palette holds what a click on the page does — select
+or enter, the value, the voice — and can be dragged by its dots and folded to
+the tool and value in use; this browser remembers both. Its controls do not take
+focus from a pointer press, so the letter keys still reach the score after a
+click, and Tab reaches them from the keyboard. The status line says what is
+selected and which keys act on it.
+
+Menus, the palette, tooltips and the dialog are built on
+[bits-ui](https://bits-ui.com), which supplies keyboard navigation, focus and
+ARIA and none of the look. The look is `src/tokens.css`: one set of colours,
+type, spacing and radii, with a dark set that follows the system. The interface
+is in English and Japanese; `messages/` holds the text, Paraglide compiles it
+into `src/paraglide` (which git ignores), and the language is the one stored
+under `PARAGLIDE_LOCALE` in local storage, else the browser's, else English.
+The first compile fetches the message-format plugin from jsDelivr and caches it
+under `project.inlang/`.
+
+**File › New** asks what the
 score is for — piano or a single staff, the key, the metre, how many bars, the
 paper — and makes one. Every bar of it rests until something is entered, and it
 is opened without rests consolidated, since gathering them would show one long
@@ -57,11 +76,18 @@ and 3 for a thirty-second, since a keystroke is one digit and those are two.
 `.` dots the chord, or takes the dot off one already dotted. A grace note names
 the group of ornaments it is one of rather than the chord they hang off, since
 the group is what carries the value and the stem a reader sees; a digit sets
-that value, and a grace takes no dot. Every one of them goes as a single batch over the whole selection, so ctrl-Z puts the
+that value, and a grace takes no dot. Every one of them goes as a single batch
+over the whole selection, so ctrl-Z puts the
 gesture back rather than one command of it. An edit answers with which pages now
 differ, and only those are asked for again.
 
-The **enter** menu switches to putting notes in. A click then asks where on the
+Keys are matched by the physical key rather than the character it types, so they
+work with a Japanese input method switched on, which reports every letter as
+`Process`. The bindings live in one table, `src/lib/shortcuts.ts`, which the
+menus, the tooltips and the status line read as well.
+
+The palette's **enter** tool, or `e`, switches to putting notes in, and escape
+switches back. While entering, a digit picks the value the next click enters. A click then asks where on the
 staff the point fell rather than what is drawn there, and the note goes in at
 the moment the engine says it lands on. Where the click falls in silence — a
 run of rests, an empty bar, the space past the last note of a short one — that
@@ -69,7 +95,7 @@ moment is rounded to the grid the entered value sets, and the silence is written
 again as rests either side of the new note; where it falls among notes it is
 rounded to the nearest boundary between them, since a voice stores no onsets and
 notes cannot be rewritten the way rests can. On a percussion staff, where there
-is no pitch to spell, the answer is an unpitched note at the position clicked. The **voice** menu beside it says which voice the note joins,
+is no pitch to spell, the answer is an unpitched note at the position clicked. The **voice** buttons below it say which voice the note joins,
 and defaults to the bar's own so a single-voice score never has to answer. What
 was just entered comes back selected, so a run of notes can be stepped or
 respelled without clicking each one again.
