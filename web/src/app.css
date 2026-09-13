@@ -63,6 +63,12 @@ button {
   cursor: default;
 }
 
+.menu-separator {
+  height: 1px;
+  margin: var(--space-2) var(--space-3);
+  background: var(--border);
+}
+
 .shortcut {
   font-family: var(--font-mono);
   font-size: 11px;

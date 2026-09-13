@@ -29,7 +29,6 @@
   "bar_page": "{count} ページ中 {index} ページ目",
   "bar_zoom_out": "縮小",
   "bar_zoom_in": "拡大",
-  "bar_actual_size": "実寸",
   "palette": "ツール",
   "palette_move": "ドラッグで移動",
   "palette_collapse": "折りたたむ",
@@ -120,5 +119,9 @@
   "key_sharps_4": "ホ長調",
   "key_sharps_5": "ロ長調",
   "key_sharps_6": "嬰ヘ長調",
-  "key_sharps_7": "嬰ハ長調"
+  "key_sharps_7": "嬰ハ長調",
+  "bar_zoom": "表示倍率",
+  "zoom_fit_width": "幅に合わせる",
+  "zoom_fit_page": "ページ全体",
+  "zoom_actual": "{percent}%（実寸）"
 }

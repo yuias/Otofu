@@ -12,6 +12,7 @@
     | 'fold'
     | 'unfold'
     | 'grip'
+    | 'check'
     | 'Whole'
     | 'Half'
     | 'Quarter'
@@ -61,6 +62,8 @@
     <path d="M11 5 6 10l5 5M15 5l-5 5 5 5" />
   {:else if name === 'unfold'}
     <path d="M5 5l5 5-5 5M9 5l5 5-5 5" />
+  {:else if name === 'check'}
+    <path d="M5 10.5l3 3 7-7" />
   {:else if name === 'grip'}
     <g fill="currentColor" stroke="none">
       {#each [7, 13] as y (y)}

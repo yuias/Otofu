@@ -1,5 +1,10 @@
+<script lang="ts" module>
+  /// What the zoom can follow instead of a number.
+  export type Fit = 'width' | 'page';
+</script>
+
 <script lang="ts">
-  import { Menubar } from 'bits-ui';
+  import { DropdownMenu, Menubar } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import { keysFor } from '../lib/shortcuts';
   import Icon, { type IconName } from './Icon.svelte';
@@ -13,6 +18,7 @@
     index,
     pages,
     percent,
+    fit,
     onnew,
     onopen,
     onsave,
@@ -20,6 +26,7 @@
     onredo,
     onpage,
     onzoom,
+    onzoomto,
   }: {
     /// The document's file name, or nothing before one is open.
     opened: string | null;
@@ -30,15 +37,21 @@
     pages: number;
     /// The zoom against the page's printed size.
     percent: number;
+    fit: Fit | null;
     onnew: () => void;
     onopen: () => void;
     onsave: () => void;
     onundo: () => void;
     onredo: () => void;
     onpage: (index: number) => void;
-    /// Steps the zoom in or out, or back to the printed size for zero.
-    onzoom: (direction: -1 | 0 | 1) => void;
+    /// Steps the zoom in or out.
+    onzoom: (direction: -1 | 1) => void;
+    /// Sets the zoom to a fit, or to a percentage of the printed size.
+    onzoomto: (to: Fit | number) => void;
   } = $props();
+
+  const PERCENTS = [50, 75, 100, 150, 200];
+  const chosen = $derived(fit ?? (PERCENTS.includes(percent) ? `${percent}` : ''));
 </script>
 
 {#snippet action(icon: IconName, label: string, disabled: boolean, run: () => void, keys: string[] = [])}
@@ -99,11 +112,40 @@
     {@render action('right', m.bar_next_page(), index + 1 >= pages, () => onpage(index + 1))}
     <div class="divider"></div>
     {@render action('minus', m.bar_zoom_out(), false, () => onzoom(-1))}
-    <Tip label={m.bar_actual_size()}>
-      {#snippet trigger(props)}
-        <button {...props} class="number zoom" onclick={() => onzoom(0)}>{percent}%</button>
-      {/snippet}
-    </Tip>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger class="number zoom" aria-label={m.bar_zoom()}>
+        {percent}%
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content class="menu" align="end" sideOffset={6}>
+          <DropdownMenu.RadioGroup
+            value={chosen}
+            onValueChange={(value: string) => {
+              if (value === 'width' || value === 'page') onzoomto(value);
+              else if (value) onzoomto(Number(value));
+            }}
+          >
+            {#each [['width', m.zoom_fit_width()], ['page', m.zoom_fit_page()]] as [value, label] (value)}
+              <DropdownMenu.RadioItem {value} class="menu-item">
+                {#snippet children({ checked })}
+                  <span>{label}</span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </DropdownMenu.RadioItem>
+            {/each}
+            <DropdownMenu.Separator class="menu-separator" />
+            {#each PERCENTS as each (each)}
+              <DropdownMenu.RadioItem value={`${each}`} class="menu-item">
+                {#snippet children({ checked })}
+                  <span>{each === 100 ? m.zoom_actual({ percent: each }) : `${each}%`}</span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </DropdownMenu.RadioItem>
+            {/each}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
     {@render action('plus', m.bar_zoom_in(), false, () => onzoom(1))}
   {/if}
 </div>
@@ -161,7 +203,7 @@
   }
 
   .icon,
-  .zoom {
+  .bar :global(.zoom) {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -177,7 +219,8 @@
   }
 
   .icon:hover:enabled,
-  .zoom:hover {
+  .bar :global(.zoom:hover),
+  .bar :global(.zoom[data-state='open']) {
     background: var(--item-hover);
   }
 
@@ -186,7 +229,8 @@
     cursor: default;
   }
 
-  .number {
+  .number,
+  .bar :global(.number) {
     min-width: 48px;
     text-align: center;
     font-variant-numeric: tabular-nums;

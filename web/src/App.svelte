@@ -6,7 +6,7 @@
   import PageView from './components/PageView.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
-  import TopBar from './components/TopBar.svelte';
+  import TopBar, { type Fit } from './components/TopBar.svelte';
   import { durationName, roleName, stemName, valueName } from './lib/labels';
   import { blank, open, type Otofu } from './lib/engine';
   import {
@@ -182,7 +182,7 @@
       picks = [];
       index = 0;
       show(0);
-      if (page) zoom = actualSize(page);
+      fit = 'width';
       undoable = false;
       redoable = false;
       status = m.status_opened({ name, count: pages });
@@ -211,14 +211,58 @@
 
   const percent = $derived(page ? Math.round((zoom / actualSize(page)) * 100) : 100);
 
-  /// Steps the zoom by a quarter either way, or back to the printed size.
-  function zoomBy(direction: -1 | 0 | 1) {
+  /// What the zoom follows as the window changes, or nothing where it was set
+  /// by hand. A browser cannot know the screen's real density, so "printed
+  /// size" is only nominal, and fitting is what a document opens at.
+  let fit: Fit | null = $state('width');
+  let workspace: HTMLElement | null = $state(null);
+  let room = $state({ width: 0, height: 0 });
+
+  /// The widest a fitted page is drawn, against its printed size: past this a
+  /// wide window spends its width on a page too large to read whole.
+  const FIT_MOST = 2;
+  // The padding `main` keeps around the sheet, widened on both sides by the
+  // palette's reach so a page fitted to the width does not run under it.
+  const GUTTER = { width: 160, height: 76 };
+
+  $effect(() => {
+    if (!workspace) return;
+    // Measured once now as well: an observer reports only when a frame is
+    // painted, and a tab nobody is looking at paints none.
+    room = { width: workspace.clientWidth, height: workspace.clientHeight };
+    const watching = new ResizeObserver(([entry]) => {
+      room = { width: entry.contentRect.width, height: entry.contentRect.height };
+    });
+    watching.observe(workspace);
+    return () => watching.disconnect();
+  });
+
+  $effect(() => {
+    if (!fit || !page || room.width === 0) return;
+    const across = (room.width - GUTTER.width) / (page.size.width_mm / page.staff_space_mm);
+    const down = (room.height - GUTTER.height) / (page.size.height_mm / page.staff_space_mm);
+    const wanted = fit === 'width' ? across : Math.min(across, down);
+    zoom = Math.max(actualSize(page) / 4, Math.min(actualSize(page) * FIT_MOST, wanted));
+  });
+
+  /// Steps the zoom by a quarter either way, which stops it following the
+  /// window.
+  function zoomBy(direction: -1 | 1) {
     if (!page) return;
     const actual = actualSize(page);
-    zoom =
-      direction === 0
-        ? actual
-        : Math.min(actual * 4, Math.max(actual / 4, zoom * (direction > 0 ? 1.25 : 0.8)));
+    fit = null;
+    zoom = Math.min(actual * 4, Math.max(actual / 4, zoom * (direction > 0 ? 1.25 : 0.8)));
+  }
+
+  /// Sets the zoom to a fit, or to a percentage of the printed size.
+  function zoomTo(to: Fit | number) {
+    if (!page) return;
+    if (typeof to === 'number') {
+      fit = null;
+      zoom = (actualSize(page) * to) / 100;
+    } else {
+      fit = to;
+    }
   }
 
   /// Switches between entering and selecting. Entering starts with nothing
@@ -743,6 +787,7 @@
       {index}
       {pages}
       {percent}
+      {fit}
       onnew={() => (creating = true)}
       onopen={() => opening?.click()}
       onsave={save}
@@ -750,9 +795,10 @@
       onredo={redo}
       onpage={show}
       onzoom={zoomBy}
+      onzoomto={zoomTo}
     />
     <div class="workspace">
-      <main>
+      <main bind:this={workspace}>
         <div class="sheet">
           {#if page}
             <PageView

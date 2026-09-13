@@ -29,7 +29,6 @@
   "bar_page": "Page {index} of {count}",
   "bar_zoom_out": "Zoom out",
   "bar_zoom_in": "Zoom in",
-  "bar_actual_size": "Actual size",
   "palette": "Tools",
   "palette_move": "Drag to move",
   "palette_collapse": "Collapse",
@@ -120,5 +119,9 @@
   "key_sharps_4": "E major",
   "key_sharps_5": "B major",
   "key_sharps_6": "F♯ major",
-  "key_sharps_7": "C♯ major"
+  "key_sharps_7": "C♯ major",
+  "bar_zoom": "Zoom",
+  "zoom_fit_width": "Fit width",
+  "zoom_fit_page": "Whole page",
+  "zoom_actual": "{percent}% (printed size)"
 }
