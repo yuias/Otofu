@@ -431,14 +431,25 @@ impl Default for PartNameStyle {
 
 /// The block of text standing above the first system of the first page.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HeadingStyle {
-    /// How much room the block takes, in staff spaces, whatever it holds.
+    /// How much room the block takes, in staff spaces, when what it holds fits.
     ///
     /// Reserved rather than measured: where the music starts is part of a
-    /// page's design, and a score with a long title should not begin lower
-    /// down the page than one with a short title. A page whose block is empty
-    /// keeps none of it.
+    /// page's design, and a score with a short title should not begin higher
+    /// up the page than one with a longer title. A block holding more than
+    /// fits grows by what `gap` and `clearance` ask for. A page whose block is
+    /// empty keeps none of it.
     pub height: f32,
+    /// Least distance from the block's last baseline down to the first staff
+    /// line, so a block with a subtitle and credits does not sit on the staff.
+    pub gap: f32,
+    /// Least distance from the block's last baseline down to the first
+    /// system's topmost ink, such as a tempo mark or a tuplet number.
+    ///
+    /// Measured from the baseline, so it includes the descenders of the last
+    /// line.
+    pub clearance: f32,
     /// Cap height of the title.
     pub title_size: f32,
     /// Cap height of the composer's name and whatever else is credited beside
@@ -455,6 +466,10 @@ impl Default for HeadingStyle {
             // first system of a first page and about half that on every page
             // after it.
             height: 15.0,
+            // The reference leaves about three and a half spaces between the
+            // composer's baseline and the first staff line.
+            gap: 4.0,
+            clearance: 1.5,
             title_size: 4.0,
             credit_size: 2.0,
             copyright_size: 1.4,
@@ -714,7 +729,7 @@ fn engrave_at(
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
-    let heading_height = emit_headings(score, &mut page, options, left, right, top);
+    let heading = emit_headings(score, &mut page, options, left, right, top);
     let footer_height = emit_copyright(score, &mut page, options, left, right, bottom);
 
     // Systems are engraved at the origin first: how much room one needs depends
@@ -744,6 +759,7 @@ fn engrave_at(
         .iter()
         .map(|system| system_extent(system, &metrics))
         .collect();
+    let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
 
     // Every system carries the same staves, so the distance from its first
     // staff line to its last is a constant of the score.
@@ -6059,6 +6075,34 @@ fn emit_barline(
     }
 }
 
+/// What the title block left for the music to work around.
+struct HeadingBlock {
+    /// Height of the lines set, below the top margin.
+    used: f32,
+    /// Baseline of the last line, below the top margin.
+    last_baseline: f32,
+}
+
+impl HeadingBlock {
+    /// Where the first staff line of the first page goes, below the top
+    /// margin, given how far the first system's ink reaches above that line.
+    ///
+    /// The block's set height decides it unless the lines would come too close
+    /// to the staff or to what stands above it, which pushes the music down
+    /// rather than letting a tempo mark run into the composer's name.
+    fn height_above(&self, ink_top: f32, options: &EngraveOptions) -> f32 {
+        if self.used <= 0.0 {
+            return 0.0;
+        }
+        let style = options.heading;
+        style
+            .height
+            .max(self.used)
+            .max(self.last_baseline + style.gap)
+            .max(self.last_baseline + style.clearance - ink_top)
+    }
+}
+
 fn emit_headings(
     score: &Score,
     page: &mut PageLayout,
@@ -6066,7 +6110,7 @@ fn emit_headings(
     left: f32,
     right: f32,
     top: f32,
-) -> f32 {
+) -> HeadingBlock {
     let style = options.heading;
     let info = &score.info;
     let block = info.id;
@@ -6085,6 +6129,7 @@ fn emit_headings(
         };
 
     let mut used = 0.0;
+    let mut last_baseline = 0.0;
     if let Some(title) = &info.title {
         heading(
             ScoreInfo::TITLE,
@@ -6094,6 +6139,7 @@ fn emit_headings(
             style.title_size,
             TextAlign::Center,
         );
+        last_baseline = style.title_size;
         used += style.title_size * 1.8;
     }
     if let Some(subtitle) = &info.subtitle {
@@ -6106,6 +6152,7 @@ fn emit_headings(
             size,
             TextAlign::Center,
         );
+        last_baseline = used + size;
         used += size * 1.8;
     }
     // The lyricist is credited on the left and the composer on the right, both
@@ -6134,6 +6181,7 @@ fn emit_headings(
                 TextAlign::End,
             );
         }
+        last_baseline = used + style.credit_size;
         used += style.credit_size * 2.0;
     }
     if let Some(arranger) = &info.arranger {
@@ -6145,14 +6193,12 @@ fn emit_headings(
             style.credit_size,
             TextAlign::End,
         );
+        last_baseline = used + style.credit_size;
         used += style.credit_size * 2.0;
     }
-    // The block takes its own height rather than the height of what happens to
-    // be in it, so that the music starts where the page's design says.
-    if used > 0.0 {
-        style.height.max(used)
-    } else {
-        0.0
+    HeadingBlock {
+        used,
+        last_baseline,
     }
 }
 

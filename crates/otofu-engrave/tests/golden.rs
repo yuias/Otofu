@@ -3552,6 +3552,72 @@ fn raster_path(name: &str) -> PathBuf {
         .join(format!("{name}.png"))
 }
 
+/// A title, a subtitle and a composer: a block that fills the set height on
+/// its own.
+fn full_heading() -> ScoreInfo {
+    ScoreInfo {
+        title: Some("Piano Sonata No. 14".into()),
+        subtitle: Some("Op. 27 No. 2".into()),
+        composer: Some("Ludwig van Beethoven".into()),
+        ..ScoreInfo::default()
+    }
+}
+
+/// Baseline of the heading line that says `content`.
+fn heading_baseline(layout: &Layout, content: &str) -> f32 {
+    layout.pages[0]
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == content => Some(text.position.y),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no heading says {content:?}"))
+}
+
+#[test]
+fn a_full_heading_leaves_room_above_the_first_staff() {
+    let font = font_or_skip!();
+    let opts = options();
+    let mut score = scale_score();
+    score.info = full_heading();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+
+    let composer = heading_baseline(&layout, "Ludwig van Beethoven");
+    let staff = layout.pages[0].systems[0].staves[0].top;
+    assert!(
+        staff - composer >= opts.heading.gap - 0.01,
+        "the first staff line is {} below the composer's baseline",
+        staff - composer
+    );
+}
+
+#[test]
+fn a_tempo_mark_on_the_first_system_pushes_it_below_the_heading() {
+    let font = font_or_skip!();
+    let opts = options();
+    let mut score = direction_score();
+    score.info = full_heading();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+
+    let composer = heading_baseline(&layout, "Ludwig van Beethoven");
+    let words = layout.pages[0].systems[0]
+        .marks()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "Andante" => Some(text),
+            _ => None,
+        })
+        .expect("the tempo mark is drawn");
+    let staff = layout.pages[0].systems[0].staves[0].top;
+    assert!(words.position.y < staff, "premise: the mark stands above");
+    let ink_top = words.position.y - words.size;
+    assert!(
+        ink_top - composer >= opts.heading.clearance - 0.01,
+        "the tempo mark's top is {} below the composer's baseline",
+        ink_top - composer
+    );
+}
+
 /// Three scores between them cover what the geometry goldens cannot see:
 /// glyph outlines, filled paths, and stroked lines of several thicknesses.
 #[test]
