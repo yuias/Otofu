@@ -35,7 +35,9 @@
   } = $props();
 
   const STORED = 'otofu.palette';
-  type Placement = { x: number; y: number; collapsed: boolean };
+  /// `dock` holds the palette against a side of the workspace, where it stays
+  /// as the window is resized; `x` means nothing while it is set.
+  type Placement = { x: number; y: number; collapsed: boolean; dock?: 'left' | 'right' | null };
 
   // Where the palette stands and whether it is folded is a convenience of this
   // browser, so it is kept there and a failure to read it costs nothing.
@@ -60,12 +62,23 @@
   }
 
   let root: HTMLElement | null = $state(null);
-  let dragging: { dx: number; dy: number } | null = null;
+  /// `was` is the side the palette was docked to, given back if the press on
+  /// the grip turns out not to move it.
+  let dragging: { dx: number; dy: number; moved: boolean; was: Placement['dock'] } | null = null;
+
+  /// How near a side a dropped palette has to be to dock against it, in pixels.
+  const SNAP = 24;
 
   function grab(event: PointerEvent) {
-    if (event.button !== 0 || !root) return;
+    const parent = root?.offsetParent as HTMLElement | null;
+    if (event.button !== 0 || !root || !parent) return;
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    dragging = { dx: event.clientX - placement.x, dy: event.clientY - placement.y };
+    // Measured rather than read off `x`, which a palette docked right has not
+    // kept up to date.
+    placement.x = root.getBoundingClientRect().left - parent.getBoundingClientRect().left;
+    const was = placement.dock;
+    placement.dock = null;
+    dragging = { dx: event.clientX - placement.x, dy: event.clientY - placement.y, moved: false, was };
   }
 
   function drag(event: PointerEvent) {
@@ -74,13 +87,23 @@
     // Kept inside the workspace, so a palette dragged too far is never lost.
     const maxX = parent.clientWidth - root.offsetWidth;
     const maxY = parent.clientHeight - root.offsetHeight;
+    dragging.moved = true;
     placement.x = Math.max(0, Math.min(maxX, event.clientX - dragging.dx));
     placement.y = Math.max(0, Math.min(maxY, event.clientY - dragging.dy));
   }
 
   function drop() {
-    if (!dragging) return;
+    const parent = root?.offsetParent as HTMLElement | null;
+    if (!dragging || !root || !parent) return;
+    const { moved, was } = dragging;
     dragging = null;
+    if (!moved) {
+      placement.dock = was;
+    } else if (placement.x <= SNAP) {
+      placement.dock = 'left';
+    } else if (placement.x >= parent.clientWidth - root.offsetWidth - SNAP) {
+      placement.dock = 'right';
+    }
     keep();
   }
 
@@ -105,7 +128,9 @@
 <div
   bind:this={root}
   class="palette"
-  style:left="{placement.x}px"
+  data-dock={placement.dock ?? undefined}
+  style:left={placement.dock === 'left' ? '0' : placement.dock === 'right' ? undefined : `${placement.x}px`}
+  style:right={placement.dock === 'right' ? '0' : undefined}
   style:top="{placement.y}px"
   role="presentation"
   onmousedown={(event) => {
@@ -261,6 +286,20 @@
     backdrop-filter: blur(14px);
     border: 1px solid var(--border);
     box-shadow: var(--pop-shadow);
+  }
+
+  /* Docked, the palette meets the side flush, so that side loses its corners
+     and its edge. */
+  .palette[data-dock='left'] {
+    border-left: none;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .palette[data-dock='right'] {
+    border-right: none;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
   }
 
   .head {
