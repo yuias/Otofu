@@ -445,8 +445,25 @@ fn parse_time(written: &str) -> Result<TimeSignature> {
     Ok(TimeSignature::new(beats, unit))
 }
 
+/// Reads a score from a MusicXML or a MIDI file, told apart by extension.
+///
+/// `otofu-musicxml` reads MusicXML only, so a `.mid`/`.midi` file is read
+/// through `otofu-midi` instead, with the importer's own defaults — there is
+/// no way yet for the command line to choose Tracks/Channels Become Staves or
+/// override the file's key or time signature.
+fn read_score(path: &Path) -> Result<Score> {
+    let is_midi = path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("mid") || extension.eq_ignore_ascii_case("midi")
+    });
+    if is_midi {
+        let bytes = std::fs::read(path)?;
+        return Ok(otofu_midi::import(&bytes, &otofu_midi::ImportOptions::default())?);
+    }
+    Ok(otofu_musicxml::read_file(path)?)
+}
+
 fn save(args: SaveArgs) -> Result<()> {
-    let score = otofu_musicxml::read_file(&args.input)
+    let score = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     let document = Document::new(score, layout_options(&args.layout));
     std::fs::write(&args.output, document.to_json())

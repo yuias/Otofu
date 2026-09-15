@@ -9,6 +9,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 otofu-model = { path = "crates/otofu-model" }
+otofu-midi = { path = "crates/otofu-midi" }
 otofu-musicxml = { path = "crates/otofu-musicxml" }
 otofu-quantise = { path = "crates/otofu-quantise" }
 otofu-font = { path = "crates/otofu-font" }
@@ -22,6 +23,7 @@ otofu-wasm = { path = "crates/otofu-wasm" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+midly = { version = "0.5", default-features = false, features = ["std"] }
 num-rational = { version = "0.4", default-features = false, features = ["std", "serde"] }
 pdf-writer = "0.13"
 rustybuzz = "0.20"

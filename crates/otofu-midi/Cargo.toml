@@ -1,0 +1,19 @@
+[package]
+name = "otofu-midi"
+description = "MIDI file import for Otofu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-model.workspace = true
+otofu-quantise.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+# Default features pull in rayon (native threads), which does not build for
+# wasm32-unknown-unknown and is not needed for a file this size; `std` alone
+# (which implies `alloc`) is all the parser and writer need.
+midly.workspace = true
+
+[dev-dependencies]
+otofu-document.workspace = true
