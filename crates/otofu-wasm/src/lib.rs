@@ -385,6 +385,25 @@ impl Otofu {
             .transpose()
     }
 
+    /// What moving a selection of notes to new pitches takes, as one batch
+    /// for `apply`.
+    ///
+    /// `ids` is a JSON array of note ids; anything that does not resolve to a
+    /// note is dropped. Removes first any tie broken by the move — one whose
+    /// other end is not also among `ids`, since only then do both ends still
+    /// agree in pitch after moving.
+    ///
+    /// Answers nothing where nothing would change: `steps` is zero, or no id
+    /// resolves to a note.
+    pub fn moving(&self, ids: &str, steps: i32) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .moving(&ids, steps)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// The entry next to `id` in the direction `toward` asks for: `"Next"`,
     /// `"Previous"`, `"NextMeasure"`, `"PreviousMeasure"`, `"Up"` or
     /// `"Down"`. Answers a note id — a chord's highest by staff position — or

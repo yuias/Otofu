@@ -1779,6 +1779,132 @@ fn a_tied_note_and_a_slurred_chord_take_their_curve_with_them() {
 }
 
 #[test]
+fn moving_the_first_note_of_a_tie_removes_it_and_undo_restores_it() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::C)]]);
+    let tie_from = note_id_at(&score, 0, 0, 0, 0);
+    let tie_to = note_id_at(&score, 0, 0, 1, 0);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, tie_from, tie_to));
+    score.assign_ids();
+    let before = score.clone();
+    let tie_id = score.parts[0].spanners[0].id;
+    let mut session = opened(score, font);
+
+    let commands = session.moving(&[tie_from], 1).expect("the note is movable");
+    assert_eq!(
+        commands[0],
+        Command::RemoveSpanner { id: tie_id },
+        "the broken tie comes first in the batch"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the tie no longer joins two different pitches"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn moving_the_second_note_of_a_tie_removes_it_too() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::C)]]);
+    let tie_from = note_id_at(&score, 0, 0, 0, 0);
+    let tie_to = note_id_at(&score, 0, 0, 1, 0);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, tie_from, tie_to));
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let commands = session.moving(&[tie_to], 1).expect("the note is movable");
+    session.apply(commands).expect("the batch applies");
+
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the second end joining a different pitch breaks the tie the same as the first"
+    );
+}
+
+#[test]
+fn moving_both_ends_of_a_tie_together_keeps_it() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::C)]]);
+    let tie_from = note_id_at(&score, 0, 0, 0, 0);
+    let tie_to = note_id_at(&score, 0, 0, 1, 0);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, tie_from, tie_to));
+    score.assign_ids();
+    let tie_id = score.parts[0].spanners[0].id;
+    let mut session = opened(score, font);
+
+    let commands = session
+        .moving(&[tie_from, tie_to], 2)
+        .expect("both notes are movable");
+    assert!(
+        commands
+            .iter()
+            .all(|command| !matches!(command, Command::RemoveSpanner { .. })),
+        "both ends moving the same distance still agree in pitch"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    assert_eq!(session.score().parts[0].spanners.len(), 1, "the tie stays");
+    assert_eq!(session.score().parts[0].spanners[0].id, tie_id);
+    assert_eq!(
+        session.score().note(tie_from).unwrap().placement,
+        NotePlacement::Pitched(Pitch::new(Step::E, 0, 4))
+    );
+    assert_eq!(
+        session.score().note(tie_to).unwrap().placement,
+        NotePlacement::Pitched(Pitch::new(Step::E, 0, 4)),
+        "both ends land on the same pitch as each other"
+    );
+}
+
+#[test]
+fn a_slur_on_a_moved_note_stays() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let slur_from = event_id(&score, 0, 0, 0);
+    let slur_to = event_id(&score, 0, 0, 1);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, slur_from, slur_to));
+    score.assign_ids();
+    let slur_id = score.parts[0].spanners[0].id;
+    let note = note_id_at(&score, 0, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session.moving(&[note], 1).expect("the note is movable");
+    assert!(
+        commands
+            .iter()
+            .all(|command| !matches!(command, Command::RemoveSpanner { .. })),
+        "a slur joins chords, not the note that moved"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    assert_eq!(session.score().parts[0].spanners.len(), 1, "the slur stays");
+    assert_eq!(session.score().parts[0].spanners[0].id, slur_id);
+}
+
+#[test]
+fn moving_by_no_steps_answers_nothing() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::C)]]);
+    let note = note_id_at(&score, 0, 0, 0, 0);
+    let session = opened(score, font);
+
+    assert_eq!(session.moving(&[note], 0), None);
+}
+
+#[test]
 fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
     let font = font_or_skip!();
     let mut first = quarter_at(Step::C);

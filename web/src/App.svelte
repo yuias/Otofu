@@ -1014,18 +1014,17 @@
   /// own list instead. Where each lands is the engine's to spell, since the
   /// key in force may have been set several measures back and two notes may
   /// stand under different ones.
+  ///
+  /// What is printed beside a note does not follow it: a written sharp on a
+  /// note now a step higher spells something nobody asked for, so it is
+  /// cleared. A tie on a moved note goes with it too, unless the note it is
+  /// tied to is moving the same distance in the same gesture, which keeps
+  /// both ends the same pitch as each other.
   function move(steps: number, ids: number[] = notes) {
-    const commands: Command[] = [];
-    for (const note of ids) {
-      const placement = engine?.stepped(note, steps);
-      if (!placement) continue;
-      // What is printed beside a note does not follow it: a written sharp on a
-      // note now a step higher spells something nobody asked for. Both go in
-      // one batch, so one undo puts the note back where it was and unprinted.
-      commands.push({ SetPlacement: { note, placement: JSON.parse(placement) } });
-      commands.push({ SetAccidental: { note, accidental: null } });
-    }
-    edit(commands);
+    if (!engine) return;
+    const answer = engine.moving(JSON.stringify(ids), steps);
+    if (!answer) return;
+    edit(JSON.parse(answer));
   }
 
   /// Dots every selected chord, or takes the dot off where the first of them

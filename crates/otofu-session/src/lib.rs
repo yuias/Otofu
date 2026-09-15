@@ -33,8 +33,8 @@ use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
     EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, StemDirection, Step,
-    TimeSignature, VoiceRef,
+    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
+    Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1394,6 +1394,66 @@ impl Session {
                 )),
             }),
         }
+    }
+
+    /// What moving a selection of notes to new pitches takes, as one batch of
+    /// commands.
+    ///
+    /// For every id that resolves to a note under [`Session::stepped`] —
+    /// duplicates read once, a grace note included, anything else dropped —
+    /// the batch holds the [`Command::SetPlacement`] that move answers and
+    /// the [`Command::SetAccidental`] that clears what was printed beside it,
+    /// exactly as [`Session::stepped`] is meant to be used. First in the
+    /// batch, before any of that, is a [`Command::RemoveSpanner`] for every
+    /// tie broken by the move.
+    ///
+    /// A tie holds one note into a next of the same pitch, so moving either
+    /// end to a different pitch makes it claim something no longer true and
+    /// it is removed. The one pairing spared is both ends among `notes`: they
+    /// move by the same `steps` in this same call, so they still agree with
+    /// each other's pitch even though it changed, and the tie stays true. A
+    /// slur's ends are chords rather than notes, so a note id can never match
+    /// one and the kind is still checked, to say so rather than to rely on
+    /// it.
+    ///
+    /// `None` where nothing would change: `steps` is zero, or no id resolves
+    /// to a note.
+    pub fn moving(&self, notes: &[Id], steps: i32) -> Option<Vec<Command>> {
+        if steps == 0 {
+            return None;
+        }
+        let mut placements: BTreeMap<Id, NotePlacement> = BTreeMap::new();
+        for &id in notes {
+            if let Some(placement) = self.stepped(id, steps) {
+                placements.entry(id).or_insert(placement);
+            }
+        }
+        if placements.is_empty() {
+            return None;
+        }
+
+        let mut spanner_removals = Vec::new();
+        for part in &self.score.parts {
+            for spanner in &part.spanners {
+                if spanner.kind != SpannerKind::Tie {
+                    continue;
+                }
+                if placements.contains_key(&spanner.from) != placements.contains_key(&spanner.to)
+                {
+                    spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
+                }
+            }
+        }
+
+        let mut commands = spanner_removals;
+        for (note, placement) in placements {
+            commands.push(Command::SetPlacement { note, placement });
+            commands.push(Command::SetAccidental {
+                note,
+                accidental: None,
+            });
+        }
+        Some(commands)
     }
 
     /// A note and the event it belongs to, which is what says where to read
