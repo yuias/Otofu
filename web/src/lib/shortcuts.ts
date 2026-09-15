@@ -17,6 +17,7 @@ export type Action =
   | 'natural'
   | 'deselect'
   | 'delete'
+  | 'rest'
   | 'head'
   | 'stem'
   | 'stemAuto'
@@ -48,6 +49,8 @@ const BINDINGS: Record<Action, Binding[]> = {
   // Finale's Simple Entry offers both keys for the same gesture, since a
   // laptop keyboard without a Delete key still has Backspace.
   delete: [{ code: 'Delete' }, { code: 'Backspace', shift: true }],
+  // Finale's Simple Entry key for swapping a note and a rest in place.
+  rest: [{ code: 'KeyR' }],
   // Finale reserves H for hiding a notehead, not yet implemented; left
   // unbound rather than pointed at the wrong action.
   head: [],

@@ -64,6 +64,7 @@
   "hint_value": "音価",
   "hint_dot": "付点",
   "hint_delete": "削除",
+  "hint_rest": "休符",
   "hint_grace": "装飾音に付点は付かない",
   "role_StaffLine": "五線",
   "role_Clef": "音部記号",

@@ -64,6 +64,7 @@
   "hint_value": "Duration",
   "hint_dot": "Dot",
   "hint_delete": "Delete",
+  "hint_rest": "Rest",
   "hint_grace": "A grace takes no dot",
   "role_StaffLine": "staff line",
   "role_Clef": "clef",

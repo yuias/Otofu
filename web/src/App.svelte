@@ -131,13 +131,15 @@
   const hints: Hint[] = $derived.by(() => {
     const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
     const del = { keys: keysFor('delete'), label: m.hint_delete() };
+    const rest = { keys: keysFor('rest'), label: m.hint_rest() };
     if (entering) {
       return [
         { keys: [], label: m.hint_place() },
         values,
         // Only shown once entry has left something selected: there is
-        // nothing to delete the moment a click is about where to put a note.
-        ...(picks.length > 0 ? [del] : []),
+        // nothing to delete or toggle the moment a click is about where to
+        // put a note.
+        ...(picks.length > 0 ? [del, rest] : []),
         { keys: keysFor('select'), label: m.hint_leave() },
       ];
     }
@@ -154,15 +156,17 @@
         values,
         dot,
         del,
+        rest,
       ];
     }
-    if (chords.length > 0) return [stem, values, dot, del];
+    if (chords.length > 0) return [stem, values, dot, del, rest];
     if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }, del];
     // A rest carries no reading of its own, so it falls through every check
     // above; everything else that falls through the same way — a barline, a
-    // staff line, a slur — is not a selection a deletion touches, so the key
-    // is offered only where a rest is actually among what is held.
-    if (picks.some((pick) => pick.role === 'Rest')) return [del];
+    // staff line, a slur — is not a selection a deletion or a toggle touches,
+    // so the keys are offered only where a rest is actually among what is
+    // held.
+    if (picks.some((pick) => pick.role === 'Rest')) return [del, rest];
     return [];
   });
 
@@ -689,6 +693,36 @@
     else describe();
   }
 
+  /// Swaps every selected note, chord and rest for the other kind — a chord
+  /// for a rest of the same length, a rest for a note — as one batch, so one
+  /// undo puts all of it back.
+  ///
+  /// The replacements are selected afterwards, the way `place` selects what
+  /// it just entered, so a second press of the key toggles back rather than
+  /// leaving the gesture with nothing held.
+  function restToggle() {
+    if (!engine || picks.length === 0) return;
+    const ids = [...new Set(picks.map((pick) => pick.id))];
+    const answer = engine.restToggle(JSON.stringify(ids));
+    if (!answer) return;
+    const changed = edit(JSON.parse(answer));
+    if (!changed) return;
+    picks = changed.added.flatMap((id): Picked[] => {
+      const reading = readingOf(id);
+      if (reading && isNote(reading)) {
+        return [{ key: `${id}.0`, id, role: 'Notehead', reading }];
+      }
+      // A chord's own id and its rest's answer no reading a note does; the
+      // rest's is the only one of those worth picking up again.
+      if (!reading) {
+        return [{ key: `${id}.0`, id, role: 'Rest', reading: null }];
+      }
+      return [];
+    });
+    if (entering) announce();
+    else describe();
+  }
+
   function undo() {
     const changed = engine?.undo();
     if (changed) settle(JSON.parse(changed));
@@ -765,6 +799,11 @@
     if (action === 'delete') {
       event.preventDefault();
       erase();
+      return;
+    }
+    if (action === 'rest') {
+      event.preventDefault();
+      restToggle();
       return;
     }
 
