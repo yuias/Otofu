@@ -93,7 +93,11 @@ fn is_triplet_dyadic(value: Beats) -> bool {
 
 /// The metre and start of every measure needed to reach `max_end`, repeating
 /// the map's last metre past its final entry.
-fn measures_covering(
+///
+/// `pub(crate)` rather than private: stage 2 needs the same measure layout to
+/// size its per-beat grids before any span exists for `write` itself to size
+/// them from.
+pub(crate) fn measures_covering(
     metres: &MetreMap,
     max_end: Beats,
 ) -> Result<(Vec<TimeSignature>, Vec<Beats>), QuantiseError> {
@@ -170,7 +174,9 @@ fn detect_triplet_beats<T>(
 }
 
 /// The measure whose span (as given by `starts`) contains `at`.
-fn measure_at(starts: &[Beats], at: Beats) -> usize {
+///
+/// `pub(crate)`: stage 2 places a snapped onset or end by the same rule.
+pub(crate) fn measure_at(starts: &[Beats], at: Beats) -> usize {
     starts
         .iter()
         .rposition(|start| *start <= at)

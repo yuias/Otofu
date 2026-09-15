@@ -5,20 +5,21 @@
 //! score names durations a reader can take in at a glance: rests, ties across
 //! a beat a note may not cross unsplit, and (eventually) tuplets. Quantising
 //! is the pass between the two, and it happens in two stages kept in separate
-//! modules: [`write`] lays already-timed spans onto a page, and a later
-//! `quantise` (not yet built) first snaps a performance onto a grid and hands
-//! the result to it.
+//! modules: [`write`] lays already-timed spans onto a page, and [`quantise`]
+//! first snaps a performance onto a grid and hands the result to it.
 //!
 //! `T` throughout is whatever a caller's note actually is — a pitch, a MIDI
 //! import's own note id — and is carried through untouched; nothing here
 //! looks inside it.
 
 pub mod metre;
+mod snap;
 pub mod settings;
 mod write;
 
 pub use metre::MetreMap;
 pub use settings::{Rhythm, Settings};
+pub use snap::quantise;
 pub use write::write;
 
 use std::fmt;
