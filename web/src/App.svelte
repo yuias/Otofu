@@ -3,8 +3,10 @@
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
+  import MidiImportDialog from './components/MidiImportDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
   import PageView from './components/PageView.svelte';
+  import QuantisationDialog from './components/QuantisationDialog.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
@@ -12,7 +14,8 @@
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { focusPage } from './lib/focus';
-  import { blank, importMusicXml, open, type Otofu } from './lib/engine';
+  import { blank, importMidi, importMusicXml, open, quantisationDefaults, type Otofu } from './lib/engine';
+  import { keepQuantisation, recallQuantisation } from './lib/midi';
   import {
     actionFor,
     keysFor,
@@ -38,9 +41,11 @@
     type Entry,
     // Aliased: the DOM has an `Event` too, and both are used here.
     type Event as Sounded,
+    type MidiImportChoice,
     type NewDocument,
     type NotePlacement,
     type NoteheadShape,
+    type QuantiseSettings,
     type Reading,
     type ScoreInfo,
     type Spot,
@@ -125,6 +130,16 @@
   /// The title block `FileInfoDialog` opens with, read fresh from the engine
   /// each time it is asked to open. Nothing while there is no engine to ask.
   let editingInfo: ScoreInfo | null = $state(null);
+  /// The file `choose` found to be a MIDI file, kept between opening the
+  /// Import MIDI File Options dialog on it and actually importing it once
+  /// that dialog's own OK fires.
+  let pendingMidi: File | null = $state(null);
+  let midiOpen = $state(false);
+  let quantOpen = $state(false);
+  /// The quantisation settings `QuantisationDialog` opens with, read fresh
+  /// each time it is asked to open, the same as `editingInfo`. Nothing while
+  /// nothing has fetched them from local storage or the engine yet.
+  let quantSettings: QuantiseSettings | null = $state(null);
   let paper: Paper = $state(recallPaper());
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
@@ -234,6 +249,12 @@
     input.value = '';
     if (isMusicXml(file.name)) {
       await importXml(file);
+    } else if (isMidi(file.name)) {
+      // Opens the Import MIDI File Options dialog rather than importing
+      // straight away — unlike a saved document or a MusicXML file, a MIDI
+      // file carries no notation of its own for the engine to read as is.
+      pendingMidi = file;
+      midiOpen = true;
     } else {
       status = m.status_opening({ name: file.name });
       await began(await file.text(), file.name);
@@ -246,6 +267,13 @@
     const dot = name.lastIndexOf('.');
     const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
     return extension === 'musicxml' || extension === 'xml' || extension === 'mxl';
+  }
+
+  /// Whether a file name is one `importMidi` reads.
+  function isMidi(name: string): boolean {
+    const dot = name.lastIndexOf('.');
+    const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+    return extension === 'mid' || extension === 'midi';
   }
 
   /// Imports a MusicXML file and opens the document it converts to.
@@ -270,6 +298,44 @@
     const dot = name.lastIndexOf('.');
     const base = dot > 0 ? name.slice(0, dot) : name;
     return `${base}.otofu`;
+  }
+
+  /// Imports the pending MIDI file with the options the Import MIDI File
+  /// Options dialog's OK sent, and opens the document it converts to.
+  ///
+  /// The quantisation half of those options comes from wherever the
+  /// Quantization Settings dialog last left it — local storage, or the
+  /// engine's own defaults where nothing was ever saved — rather than from
+  /// this dialog, which never shows that half itself.
+  async function importMidiFile(choice: MidiImportChoice) {
+    const file = pendingMidi;
+    pendingMidi = null;
+    if (!file) return;
+    status = m.status_opening({ name: file.name });
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const document = await importMidi(bytes, {
+        ...choice,
+        quantisation: recallQuantisation() ?? undefined,
+      });
+      await began(document, otofuName(file.name));
+    } catch (error) {
+      status = `${error}`;
+    }
+  }
+
+  /// Opens the Quantization Settings dialog on the settings last saved, or
+  /// the engine's own defaults where nothing was ever saved.
+  async function openQuantisation() {
+    quantSettings = recallQuantisation() ?? (await quantisationDefaults());
+    quantOpen = true;
+  }
+
+  /// What the Quantization Settings dialog's OK sends: the whole settings
+  /// object, saved for both dialogs' next opening and for the next MIDI file
+  /// imported.
+  function applyQuantisation(settings: QuantiseSettings) {
+    keepQuantisation(settings);
   }
 
   /// Opens a document, however it was come by: read off disk, or just made.
@@ -905,7 +971,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || typing) return;
+    if (creating || infoOpen || midiOpen || quantOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1166,7 +1232,7 @@
   bind:this={opening}
   class="hidden"
   type="file"
-  accept=".otofu,.json,.musicxml,.xml,.mxl"
+  accept=".otofu,.json,.musicxml,.xml,.mxl,.mid,.midi"
   onchange={choose}
 />
 
@@ -1200,6 +1266,7 @@
       oninfo={openInfo}
       onundo={undo}
       onredo={redo}
+      onquantisation={openQuantisation}
       onpage={show}
       onzoom={zoomBy}
       onzoomto={zoomTo}
@@ -1337,6 +1404,15 @@
   <NewScoreDialog bind:open={creating} oncreate={create} />
   {#if editingInfo}
     <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
+  {/if}
+  <MidiImportDialog bind:open={midiOpen} onimport={importMidiFile} onquant={openQuantisation} />
+  {#if quantSettings}
+    <QuantisationDialog
+      bind:open={quantOpen}
+      settings={quantSettings}
+      onsettings={applyQuantisation}
+      nested={midiOpen}
+    />
   {/if}
 </Tooltip.Provider>
 

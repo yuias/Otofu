@@ -451,6 +451,27 @@ pub fn import_music_xml(bytes: &[u8]) -> Result<String, JsError> {
     Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
 }
 
+/// A document read from a Standard MIDI File, as text a save would produce.
+///
+/// Not a constructor, for the same reason [`blank_document`] and
+/// [`import_music_xml`] are not one. `options` is the JSON an
+/// [`otofu_midi::ImportOptions`] deserialises from — the front end's Import
+/// MIDI File Options dialog, quantisation settings included.
+#[wasm_bindgen(js_name = importMidi)]
+pub fn import_midi(bytes: &[u8], options: &str) -> Result<String, JsError> {
+    let options: otofu_midi::ImportOptions = serde_json::from_str(options).map_err(refused)?;
+    let score = otofu_midi::import(bytes, &options).map_err(refused)?;
+    Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
+}
+
+/// The quantiser's own defaults, for the Quantization Settings dialog to open
+/// on before anything has been saved to local storage — kept here rather than
+/// duplicated in TypeScript, so the two never drift apart.
+#[wasm_bindgen(js_name = quantisationDefaults)]
+pub fn quantisation_defaults() -> Result<String, JsError> {
+    written(otofu_quantise::Settings::default())
+}
+
 /// An id arriving from the front end.
 ///
 /// The model hands ids out and offers no way to build one, which is what keeps

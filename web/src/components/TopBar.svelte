@@ -28,6 +28,7 @@
     oninfo,
     onundo,
     onredo,
+    onquantisation,
     onpage,
     onzoom,
     onzoomto,
@@ -51,6 +52,10 @@
     oninfo: () => void;
     onundo: () => void;
     onredo: () => void;
+    /// Opens the Quantization Settings dialog, shared with MIDI import's own
+    /// Quant Settings button — Finale's MIDI/Audio menu, named "MIDI" here
+    /// since there is no audio menu to share it with.
+    onquantisation: () => void;
     onpage: (index: number) => void;
     /// Steps the zoom in or out.
     onzoom: (direction: -1 | 1) => void;
@@ -120,6 +125,14 @@
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_undo(), !undoable, onundo, keysFor('undo'))}
           {@render item(m.menu_redo(), !redoable, onredo, keysFor('redo'))}
+        </Menubar.Content>
+      </Menubar.Portal>
+    </Menubar.Menu>
+    <Menubar.Menu>
+      <Menubar.Trigger class="menu-trigger">{m.menu_midi()}</Menubar.Trigger>
+      <Menubar.Portal>
+        <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
+          {@render item(m.menu_quantisation(), false, onquantisation)}
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>

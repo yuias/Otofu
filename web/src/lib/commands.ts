@@ -164,6 +164,54 @@ export type NewDocument = {
   page: { width_mm: number; height_mm: number };
 };
 
+/// A key signature, in the one form a MIDI import can set outright: a
+/// position on the circle of fifths, positive counting sharps.
+export type Key = { Fifths: number };
+
+/// Where a score's key signature comes from — Finale's Key Signature: Use the
+/// File's / Set choice, on the Import MIDI File Options dialog.
+export type KeyChoice = 'UseTheFiles' | { Set: Key };
+
+/// Where a score's time signature comes from — Finale's Time Signature: Use
+/// the File's / Set choice, on the same dialog. `symbol` is left out: the
+/// model defaults it.
+export type TimeChoice =
+  | 'UseTheFiles'
+  | { Set: { Measured: { groups: number[]; beat_type: number } } };
+
+/// Tracks Become Staves / Channels Become Staves.
+export type StaffLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves';
+
+/// No Tuplets / Mix Rhythms, on the Quantization Settings dialog.
+export type Rhythm = 'NoTuplets' | 'MixRhythms';
+
+/// What a user has asked the quantiser to do, named after Finale's own
+/// Quantization Settings dialog. `remove_notes_smaller_than` is in whole
+/// notes, exact, the same as `Beats` above.
+export type QuantiseSettings = {
+  smallest_note_value: NoteValue;
+  rhythm: Rhythm;
+  remove_notes_smaller_than: Beats;
+  minimize_number_of_rests: boolean;
+  soften_syncopations: boolean;
+  allow_dotted_rests_in_simple_meters: boolean;
+  allow_dotted_rests_in_compound_meters: boolean;
+};
+
+/// The Import MIDI File Options dialog's own fields — everything on it but
+/// the Quant Settings button, which edits `QuantiseSettings` separately.
+export type MidiImportChoice = {
+  layout: StaffLayout;
+  key: KeyChoice;
+  time: TimeChoice;
+};
+
+/// Everything `importMidi` takes. `quantisation` is left out where nothing
+/// was ever saved, the same as every other field [`otofu_midi::ImportOptions`]
+/// defaults on the Rust side — `JSON.stringify` drops an `undefined` field
+/// rather than sending `null`, which is what makes that work.
+export type MidiImportOptions = MidiImportChoice & { quantisation?: QuantiseSettings };
+
 /// What an edit did: how many pages there now are, which of them to draw
 /// again, and what the edit brought into being — the engine mints those ids,
 /// so an insertion is the only way to learn them.

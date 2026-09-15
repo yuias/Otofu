@@ -2,7 +2,13 @@
 //
 // wasm-pack `--target web` produces an ESM whose default export must be
 // awaited before anything else in it can be called.
-import init, { Otofu, blankDocument, importMusicXml as importMusicXmlBinding } from '../wasm/otofu.js';
+import init, {
+  Otofu,
+  blankDocument,
+  importMusicXml as importMusicXmlBinding,
+  importMidi as importMidiBinding,
+  quantisationDefaults as quantisationDefaultsBinding,
+} from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
 import metadata from '../../../assets/fonts/bravura_metadata.json?url';
 import glyphnames from '../../../assets/fonts/glyphnames.json?url';
@@ -12,7 +18,7 @@ import serifItalic from '../../../assets/fonts/SourceSerif4-It.otf?url';
 import serifBoldItalic from '../../../assets/fonts/SourceSerif4-BoldIt.otf?url';
 import japanese from '../../../assets/fonts/SourceHanSerifJP-Regular.otf?url';
 import type { TextFace } from './drawlist';
-import type { NewDocument } from './commands';
+import type { MidiImportOptions, NewDocument, QuantiseSettings } from './commands';
 
 export { Otofu };
 
@@ -95,6 +101,20 @@ export async function blank(settings: NewDocument): Promise<string> {
 export async function importMusicXml(bytes: Uint8Array): Promise<string> {
   await ready();
   return importMusicXmlBinding(bytes);
+}
+
+/// A document read from a Standard MIDI File, as the text a save would have
+/// produced. Hand it to `open`, the same as `blank`'s and `importMusicXml`'s.
+export async function importMidi(bytes: Uint8Array, options: MidiImportOptions): Promise<string> {
+  await ready();
+  return importMidiBinding(bytes, JSON.stringify(options));
+}
+
+/// The quantiser's own defaults, for the Quantization Settings dialog to open
+/// on before anything has ever been saved to local storage.
+export async function quantisationDefaults(): Promise<QuantiseSettings> {
+  await ready();
+  return JSON.parse(quantisationDefaultsBinding());
 }
 
 /// Opens a saved document, the file `otofu save` writes.
