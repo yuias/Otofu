@@ -1,6 +1,6 @@
 [package]
 name = "otofu-quantise"
-description = "Turns performed or already-timed note spans into a written score: rests, ties, splits and (later) tuplets"
+description = "Turns performed or already-timed note spans into a written score: rests, ties, splits and tuplets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 otofu-model.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

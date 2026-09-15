@@ -1,10 +1,10 @@
-//! Stage 1 `write`: the plan's worked examples, barline crossing, chord ties,
-//! error cases, and a seeded property loop.
+//! Stage 1 `write`: worked examples of the N1–N3 split rules, barline
+//! crossing, chord ties, error cases, and a seeded property loop.
 //!
-//! Only rows with no triplet and no `Soften Syncopations` are asserted, per
-//! `.claude/quantise-plan.md`: "Not binding: rest spellings, which must come
-//! from `rests` on each segment." Rests are therefore never asserted
-//! literally here — only the note pieces and their tie points are.
+//! Rest spellings are not part of what any note-split rule promises — only
+//! `TimeSignature::rests` on each segment answers for those — so, except for
+//! the handful of cases in this file that pin a rest spelling down on
+//! purpose, only the note pieces and their tie points are asserted here.
 
 use otofu_model::{Beats, Duration, NoteValue, TimeSignature, TupletRatio};
 use otofu_quantise::{
@@ -41,8 +41,8 @@ fn write_with(time: TimeSignature, spans: Vec<Span<u32>>, settings: &Settings) -
 }
 
 /// Every written event of a measure, rests included — unlike [`note_events`],
-/// for the handful of cases where the plan's worked example pins the rest
-/// spelling down too (a dotted-rest merge, a wide-synthetic-metre segment).
+/// for the handful of cases below that pin the rest spelling down too (a
+/// dotted-rest merge, a wide-synthetic-metre segment).
 fn all_events(measure: &WrittenMeasure<u32>) -> Vec<(Duration, Vec<u32>)> {
     measure
         .events
@@ -368,7 +368,7 @@ fn an_endpoint_off_the_grid_this_step_accepts_is_refused() {
         &Settings::default(),
     )
     .unwrap_err();
-    assert_eq!(error, QuantiseError::OffGrid { onset: b(1, 5) });
+    assert_eq!(error, QuantiseError::OffGrid { at: b(1, 5) });
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn a_triplet_dyadic_endpoint_in_a_compound_metre_stays_off_grid() {
         &Settings::default(),
     )
     .unwrap_err();
-    assert_eq!(error, QuantiseError::OffGrid { onset: b(1, 12) });
+    assert_eq!(error, QuantiseError::OffGrid { at: b(1, 12) });
 }
 
 // N4 — Soften Syncopations.
@@ -659,7 +659,7 @@ fn a_triplet_endpoint_is_refused_outside_a_simple_ungrouped_metre() {
         &Settings::default(),
     )
     .unwrap_err();
-    assert_eq!(error, QuantiseError::OffGrid { onset: b(1, 12) });
+    assert_eq!(error, QuantiseError::OffGrid { at: b(1, 12) });
 }
 
 // Parity with `TimeSignature::rests` for a metre with no grouping to make a
@@ -899,6 +899,243 @@ fn check_every_span_rebuilt(case: u32, spans: &[Span<u32>], result: &Quantised<u
                 result.ties.contains(&expected),
                 "case {case}: consecutive pieces of a span were not tied"
             );
+        }
+    }
+}
+
+// H2 — no panic on an endpoint finer than the shortest written value.
+
+#[test]
+fn an_endpoint_finer_than_the_shortest_written_value_is_refused_not_panicked() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(&metres, vec![note(b(0, 1), b(1, 1024), 1)], &Settings::default())
+        .unwrap_err();
+    assert_eq!(error, QuantiseError::OffGrid { at: b(1, 1024) });
+}
+
+#[test]
+fn a_rest_finer_than_the_shortest_written_value_is_refused_not_panicked() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(1, 1024), b(1, 4), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error, QuantiseError::OffGrid { at: b(1, 1024) });
+}
+
+#[test]
+fn a_span_that_would_scale_finer_than_the_shortest_value_inside_a_triplet_beat_is_refused() {
+    // 0 and 1/256 are each on the grid alone, and 1/12 flags beat one of 4/4
+    // as a triplet beat; but (1/256 - 0) scaled 3/2 is finer than any value
+    // this step ever writes.
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 256), 1), note(b(1, 12), b(1, 4), 2)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, QuantiseError::OffGrid { .. }),
+        "expected OffGrid, got {error:?}"
+    );
+}
+
+#[test]
+fn a_span_starting_finer_than_the_shortest_value_inside_a_triplet_beat_is_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(1, 256), b(1, 12), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, QuantiseError::OffGrid { .. }),
+        "expected OffGrid, got {error:?}"
+    );
+}
+
+// H3 — preconditions on `spans`.
+
+#[test]
+fn spans_out_of_order_are_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(1, 4), b(1, 2), 1), note(b(0, 1), b(1, 4), 2)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error, QuantiseError::SpansNotSorted);
+}
+
+#[test]
+fn overlapping_spans_are_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 2), 1), note(b(1, 4), b(3, 4), 2)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error, QuantiseError::OverlappingSpans);
+}
+
+#[test]
+fn two_spans_sharing_an_onset_are_refused_as_overlapping() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 4), 1), note(b(0, 1), b(1, 4), 2)],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error, QuantiseError::OverlappingSpans);
+}
+
+#[test]
+fn a_span_whose_end_is_not_after_its_onset_is_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(&metres, vec![note(b(1, 4), b(1, 4), 1)], &Settings::default()).unwrap_err();
+    assert_eq!(error, QuantiseError::EmptySpan);
+}
+
+#[test]
+fn a_span_with_no_notes_is_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let error = write(
+        &metres,
+        vec![chord(b(0, 1), b(1, 4), vec![])],
+        &Settings::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error, QuantiseError::EmptyNotes);
+}
+
+// M3 — inside a triplet beat, N1 alone governs; no alignment requirement.
+
+#[test]
+fn inside_a_triplet_beat_a_dyadic_end_needs_only_a_plain_value_not_alignment() {
+    let result = write_one(
+        TimeSignature::new(4, 4),
+        vec![note(b(0, 1), b(1, 12), 1), note(b(1, 12), b(1, 4), 2)],
+    );
+    let triplet_eighth = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    let triplet_quarter = Duration::new(NoteValue::Quarter).with_tuplet(TupletRatio::new(3, 2));
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(triplet_eighth, vec![1]), (triplet_quarter, vec![2])]
+    );
+    assert!(result.ties.is_empty(), "no split piece should need a tie");
+}
+
+// M5 — a metre with no beats, or a zero beat type, is refused rather than
+// hanging `measures_covering`.
+
+#[test]
+fn a_metre_with_no_beats_is_refused_not_hung() {
+    let metres = MetreMap::constant(TimeSignature::new(0, 4));
+    let error = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default())
+        .unwrap_err();
+    assert_eq!(error, QuantiseError::ZeroLengthMetre);
+}
+
+#[test]
+fn a_metre_with_a_zero_beat_type_is_refused() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 0));
+    let error = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default())
+        .unwrap_err();
+    assert_eq!(error, QuantiseError::ZeroLengthMetre);
+}
+
+// M6 — `MetreMap::with_measures` asks for a minimum measure count.
+
+#[test]
+fn without_with_measures_an_empty_span_list_still_answers_no_measures() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let result = write(&metres, Vec::<Span<u32>>::new(), &Settings::default()).unwrap();
+    assert!(result.measures.is_empty());
+}
+
+#[test]
+fn with_measures_pads_an_empty_span_list_with_whole_bar_rests() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4)).with_measures(3);
+    let result = write(&metres, Vec::<Span<u32>>::new(), &Settings::default()).unwrap();
+    assert_eq!(result.measures.len(), 3);
+    for measure in &result.measures {
+        assert_eq!(measure.events.len(), 1);
+        assert_eq!(measure.events[0].duration, Duration::Measure);
+        assert!(measure.events[0].notes.is_empty());
+    }
+}
+
+#[test]
+fn with_measures_pads_past_whatever_the_spans_alone_would_reach() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4)).with_measures(3);
+    let result = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default()).unwrap();
+    assert_eq!(result.measures.len(), 3);
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(Duration::new(NoteValue::Quarter), vec![1])]
+    );
+}
+
+// L1 — softening never crosses a boundary of level <= 1, such as the true
+// middle of the bar in 6/4 or 10/4.
+
+#[test]
+fn softening_never_crosses_the_middle_of_the_bar_in_six_four() {
+    let settings = Settings {
+        soften_syncopations: true,
+        ..Settings::default()
+    };
+    let result = write_with(TimeSignature::new(6, 4), vec![note(b(5, 8), b(7, 8), 1)], &settings);
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![
+            (Duration::new(NoteValue::Eighth), vec![1]),
+            (Duration::new(NoteValue::Eighth), vec![1]),
+        ]
+    );
+    let positions = note_positions(&result);
+    assert_eq!(
+        result.ties,
+        vec![(at(positions[0], 0), at(positions[1], 0))]
+    );
+}
+
+// L2 — a compound or additive rest segment is phased from the start of its
+// own beat or group, not from the bar start, so it never starts at a
+// position finer than its own written value within that unit.
+
+#[test]
+fn compound_and_additive_rests_are_phased_from_their_own_beat_or_group() {
+    for (time, unit_boundary) in [
+        (TimeSignature::new(6, 8), b(3, 8)),
+        (TimeSignature::grouped(vec![3, 2], 8), b(3, 8)),
+    ] {
+        let result = write_one(time.clone(), vec![note(b(0, 1), b(1, 16), 1)]);
+        let measure = &result.measures[0];
+        let mut position = Beats::from_integer(0);
+        for event in &measure.events {
+            let length = event.duration.whole_notes(&time);
+            if event.notes.is_empty() {
+                let unit_start = if position < unit_boundary {
+                    Beats::from_integer(0)
+                } else {
+                    unit_boundary
+                };
+                let offset = position - unit_start;
+                assert!(
+                    (offset / length).is_integer(),
+                    "{time:?}: rest at {position} (offset {offset} into its own beat or \
+                     group) starts finer than its own value {length}"
+                );
+            }
+            position += length;
         }
     }
 }

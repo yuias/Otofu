@@ -15,20 +15,49 @@ use otofu_model::{Beats, TimeSignature};
 /// are expected sorted by index and to start at 0 — [`MetreMap::new`] sorts
 /// defensively, since a caller that got the order wrong would otherwise read
 /// silently wrong metres rather than seeing the mistake.
+///
+/// `min_measures`, set through [`MetreMap::with_measures`], asks `write` and
+/// `quantise` to lay out at least that many measures even where the spans or
+/// notes given to them would reach fewer (or none at all).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetreMap {
     changes: Vec<(usize, TimeSignature)>,
+    min_measures: usize,
 }
 
 impl MetreMap {
+    /// A map from every time signature change, indexed by the measure it
+    /// starts at. Sorts `changes` by that index rather than trusting the
+    /// caller got the order right, so a mis-ordered list is read correctly
+    /// instead of producing silently wrong metres.
     pub fn new(mut changes: Vec<(usize, TimeSignature)>) -> Self {
         changes.sort_by_key(|(index, _)| *index);
-        Self { changes }
+        Self {
+            changes,
+            min_measures: 0,
+        }
     }
 
     /// A map that never changes metre.
     pub fn constant(time: TimeSignature) -> Self {
         Self::new(vec![(0, time)])
+    }
+
+    /// Asks `write` and `quantise` to lay out at least this many measures,
+    /// padded with whole-bar rests past wherever the spans or notes given to
+    /// them would otherwise reach — including an empty input, which without
+    /// this answers zero measures rather than empty ones. Lets a caller that
+    /// writes one staff at a time, such as an importer, keep every staff's
+    /// measure count equal.
+    pub fn with_measures(mut self, min_measures: usize) -> Self {
+        self.min_measures = min_measures;
+        self
+    }
+
+    /// The minimum measure count [`MetreMap::with_measures`] asked for;
+    /// zero, its default, asks for nothing beyond what the input reaches.
+    pub(crate) fn min_measures(&self) -> usize {
+        self.min_measures
     }
 
     /// The metre in force at this measure.
@@ -59,10 +88,9 @@ impl MetreMap {
 /// `write.rs` — so they are not represented here either.
 ///
 /// An additive metre (`groups().len() > 1`, such as `3+2/8`) is bounded at
-/// each group start, at level 1: the plan's boundary table also lists a
-/// level-2 case "each group in additive x/8", which duplicates the level-1
-/// group-start case rather than adding a distinct set of positions, so it is
-/// not implemented separately — see the dispatch report.
+/// each group start, at level 1. A level-2 boundary at each group's own
+/// subdivisions would duplicate these level-1 group-start positions rather
+/// than add a distinct set, so it is not implemented separately.
 ///
 /// An ungrouped metre is bounded at every beat ([`TimeSignature::beat_length`],
 /// which is already the dotted unit in a compound metre), at level 2, except
@@ -117,11 +145,10 @@ pub(crate) fn is_compound(time: &TimeSignature) -> bool {
 /// Whether a triplet beat, N4 (Soften Syncopations), or a dotted-rest merge
 /// makes sense in this metre: no additive grouping, and not already compound
 /// — a metre that already divides its beat into three has no single "beat"
-/// left for one of these rules to name uniformly. The plan states this only
-/// for triplet beats ("never in a compound metre") and N4 ("never in
-/// compound metres"); extending the same gate to additive metres, where a
-/// "beat" is a group of uneven size rather than a repeating unit, is a
-/// decision taken without asking — see the dispatch report.
+/// left for one of these rules to name uniformly. Triplet beats and N4 are
+/// each stated as never applying in a compound metre; extending the same
+/// gate to additive metres, where a "beat" is a group of uneven size rather
+/// than a repeating unit, follows the same reasoning.
 pub(crate) fn is_simple_ungrouped(time: &TimeSignature) -> bool {
     time.groups().len() <= 1 && !is_compound(time)
 }
@@ -223,6 +250,14 @@ mod tests {
     #[test]
     fn free_metre_has_no_boundaries() {
         assert!(interior_boundaries(&TimeSignature::Free).is_empty());
+    }
+
+    #[test]
+    fn with_measures_sets_the_minimum_a_constant_map_defaults_to_zero() {
+        let map = MetreMap::constant(TimeSignature::new(4, 4));
+        assert_eq!(map.min_measures(), 0);
+        let padded = map.with_measures(8);
+        assert_eq!(padded.min_measures(), 8);
     }
 
     #[test]

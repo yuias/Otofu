@@ -1,5 +1,5 @@
-//! Stage 2 `quantise`: the plan's worked examples, the Mix Rhythms boundary,
-//! gap filling, and seeded property loops.
+//! Stage 2 `quantise`: worked examples of snapping and chording, the Mix
+//! Rhythms boundary, gap filling, and seeded property loops.
 //!
 //! As in `tests/write.rs`, rest spellings are never asserted literally —
 //! only note events (via [`note_events`]) and, where a test cares about
@@ -273,6 +273,152 @@ fn a_two_bar_note_ties_across_the_barline() {
             }
         )]
     );
+}
+
+// M1 — a collapsed note end takes the step of the beat the *snapped* onset
+// landed in, not the beat the raw onset fell in, so `quantise` never returns
+// `OffGrid` on its own output.
+
+#[test]
+fn a_collapsed_note_whose_snapped_onset_moved_into_the_next_beat_never_goes_off_grid() {
+    let metres = MetreMap::new(vec![
+        (0, TimeSignature::new(4, 4)),
+        (1, TimeSignature::new(6, 8)),
+    ]);
+    let notes = vec![
+        p(b(3, 4) + b(1, 12), b(1, 24), 1),
+        p(b(3, 4) + b(2, 12), b(1, 24), 2),
+        p(b(99, 100), b(2, 100), 3),
+    ];
+    let result = quantise(&metres, notes, &Settings::default());
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+    let result = result.unwrap();
+    for measure in &result.measures {
+        let total: Beats = measure
+            .events
+            .iter()
+            .map(|event| event.duration.whole_notes(&measure.time))
+            .sum();
+        assert_eq!(total, measure.time.measure_length());
+    }
+}
+
+#[test]
+fn the_same_notes_under_a_constant_four_four_also_never_go_off_grid() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let notes = vec![
+        p(b(3, 4) + b(1, 12), b(1, 24), 1),
+        p(b(3, 4) + b(2, 12), b(1, 24), 2),
+        p(b(99, 100), b(2, 100), 3),
+    ];
+    let result = quantise(&metres, notes, &Settings::default());
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}
+
+// M2 — a chord counts as one onset, not as many onsets as it has notes, when
+// a beat's grid is chosen.
+
+#[test]
+fn a_chord_never_supplies_the_second_onset_a_triplet_reading_needs() {
+    let with_chord = quantise_one(
+        TimeSignature::new(4, 4),
+        vec![p(b(8, 100), b(1, 8), 1), p(b(8, 100), b(1, 8), 2)],
+    );
+    for measure in &with_chord.measures {
+        for event in &measure.events {
+            assert!(
+                event.duration.tuplet().is_none(),
+                "a two-note chord alone should never read its beat as a triplet"
+            );
+        }
+    }
+}
+
+// M6 — `MetreMap::with_measures` also governs `quantise`'s empty-input path,
+// since it routes through `write`.
+
+#[test]
+fn with_measures_gives_an_empty_performance_that_many_empty_bars() {
+    let metres = MetreMap::constant(TimeSignature::new(4, 4)).with_measures(4);
+    let result = quantise(&metres, Vec::<Performed<u32>>::new(), &Settings::default()).unwrap();
+    assert_eq!(result.measures.len(), 4);
+    for measure in &result.measures {
+        assert_eq!(measure.events.len(), 1);
+        assert_eq!(measure.events[0].duration, Duration::Measure);
+    }
+}
+
+/// A handful of performed notes on no particular grid, across metre changes
+/// that may land on a compound or additive metre, with onsets jittered close
+/// to a barline or beat edge — exactly where a snap can move an onset into
+/// its neighbouring beat.
+fn near_barline_case(rng: &mut Lcg, measures: i64) -> Vec<Performed<u32>> {
+    let denominators = [3, 5, 7, 12, 24, 100];
+    let count = 1 + rng.below(6);
+    let mut notes = Vec::new();
+    for id in 0..count {
+        let near_edge = rng.below(2) == 0;
+        let onset = if near_edge {
+            let edge_num = 1 + rng.below(measures as u64 * 2);
+            Beats::new(edge_num as i64, 2) + Beats::new(rng.below(20) as i64 - 10, 1000)
+        } else {
+            let onset_denom = denominators[rng.below(denominators.len() as u64) as usize];
+            Beats::new(
+                rng.below((measures * onset_denom) as u64) as i64,
+                onset_denom,
+            )
+        };
+        let onset = onset.max(Beats::from_integer(0));
+        let length_denom = denominators[rng.below(denominators.len() as u64) as usize];
+        let length = Beats::new(1 + rng.below(length_denom as u64) as i64, length_denom * 4);
+        notes.push(p(onset, length, id as u32));
+    }
+    notes
+}
+
+#[test]
+fn property_quantise_never_returns_off_grid_across_metre_changes_and_jitter_near_barlines() {
+    let metre_sequences: [&[TimeSignature]; 4] = [
+        &[TimeSignature::new(4, 4)],
+        &[TimeSignature::new(4, 4), TimeSignature::new(6, 8)],
+        &[TimeSignature::new(6, 8), TimeSignature::new(4, 4)],
+        &[
+            TimeSignature::new(3, 4),
+            TimeSignature::grouped(vec![3, 2], 8),
+            TimeSignature::new(9, 8),
+        ],
+    ];
+    let mut rng = Lcg(0xba5e_1e17_ba5e_1e17);
+
+    for case in 0..500 {
+        let sequence = metre_sequences[rng.below(metre_sequences.len() as u64) as usize];
+        let changes = sequence
+            .iter()
+            .enumerate()
+            .map(|(index, time)| (index, time.clone()))
+            .collect();
+        let metres = MetreMap::new(changes);
+        let notes = near_barline_case(&mut rng, sequence.len() as i64 + 1);
+        if notes.is_empty() {
+            continue;
+        }
+
+        let result = quantise(&metres, notes, &Settings::default());
+        assert!(result.is_ok(), "case {case}: expected Ok, got {result:?}");
+        let result = result.unwrap();
+        for measure in &result.measures {
+            let total: Beats = measure
+                .events
+                .iter()
+                .map(|event| event.duration.whole_notes(&measure.time))
+                .sum();
+            assert_eq!(
+                total,
+                measure.time.measure_length(),
+                "case {case}: a measure did not tile exactly"
+            );
+        }
+    }
 }
 
 /// A small, hand-written linear congruential generator — the PCG multiplier

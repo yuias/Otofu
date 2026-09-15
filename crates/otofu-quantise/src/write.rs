@@ -14,11 +14,17 @@ const TRIPLET: TupletRatio = TupletRatio::new(3, 2);
 
 /// Writes already-timed spans as a score.
 ///
+/// `spans` must already be sorted by `onset`, each with a non-empty `notes`
+/// and an `end` strictly after its own `onset` and no later than the next
+/// span's `onset` — see [`Span`]'s own preconditions. Violating any of these
+/// is refused with the matching [`QuantiseError`] rather than silently
+/// producing an overlong or malformed measure.
+///
 /// A span that crosses a barline is split there and tied into the next
 /// measure; within a measure, a span too long or too oddly placed to write
 /// as one note is split at the strongest boundary it crosses and the pieces
-/// are tied (rules N1–N3 and the split rule in `.claude/quantise-plan.md`),
-/// unless `settings.soften_syncopations` lets it cross an even-numbered beat
+/// are tied (the N1–N3 and split rules below), unless
+/// `settings.soften_syncopations` lets it cross an even-numbered beat
 /// instead (N4). Every note slot of a split chord is tied to the same slot
 /// of the next piece.
 ///
@@ -38,6 +44,10 @@ const TRIPLET: TupletRatio = TupletRatio::new(3, 2);
 /// triplet segment scaled 3/2 like a triplet note. An adjacent (v, v/2) pair
 /// — coarser first — is merged back into one dotted rest where the metre's
 /// dotted-rest setting allows it and the merged range still passes N1–N3.
+///
+/// An empty `spans` answers no measures at all, unless `metres` was built
+/// with [`MetreMap::with_measures`], in which case it answers that many
+/// empty (whole-bar rest) measures instead.
 pub fn write<T: Clone>(
     metres: &MetreMap,
     spans: Vec<Span<T>>,
@@ -47,8 +57,22 @@ pub fn write<T: Clone>(
         if span.onset < Beats::from_integer(0) {
             return Err(QuantiseError::NegativeOnset);
         }
+        if span.notes.is_empty() {
+            return Err(QuantiseError::EmptyNotes);
+        }
+        if span.end <= span.onset {
+            return Err(QuantiseError::EmptySpan);
+        }
     }
-    if spans.is_empty() {
+    for pair in spans.windows(2) {
+        if pair[0].onset > pair[1].onset {
+            return Err(QuantiseError::SpansNotSorted);
+        }
+        if pair[0].end > pair[1].onset {
+            return Err(QuantiseError::OverlappingSpans);
+        }
+    }
+    if spans.is_empty() && metres.min_measures() == 0 {
         return Ok(Quantised {
             measures: Vec::new(),
             ties: Vec::new(),
@@ -69,6 +93,7 @@ pub fn write<T: Clone>(
     }
 
     let triplet_beats = detect_triplet_beats(&spans, &times, &starts, &edges);
+    check_triplet_scaling(&spans, &starts, &triplet_beats)?;
 
     let pieces = split_spans(&spans, &times, &starts, &boundaries, &triplet_beats, settings);
     let (measures, positions) = assemble(&times, &pieces, &boundaries, &triplet_beats, settings);
@@ -77,22 +102,69 @@ pub fn write<T: Clone>(
     Ok(Quantised { measures, ties })
 }
 
+/// The shortest value this step ever writes as a plain note or rest
+/// ([`NoteValue::TwoHundredFiftySixth`]), as its own denominator: the bound
+/// [`is_dyadic`] and [`is_triplet_dyadic`] enforce so that nothing finer ever
+/// reaches [`duration_for`] or [`split_triplet_piece`]'s `expect`.
+const SHORTEST_DYADIC_DENOM: i64 = 256;
+
 /// A whole-note length landing on the plain half of the grid this step
-/// accepts: a denominator that is a power of two.
+/// accepts: a power-of-two denominator no finer than the shortest value this
+/// step ever writes.
 fn is_dyadic(value: Beats) -> bool {
-    (*value.denom() as u64).is_power_of_two()
+    let denom = *value.denom();
+    (denom as u64).is_power_of_two() && denom <= SHORTEST_DYADIC_DENOM
 }
 
 /// A whole-note length landing on the triplet half of the grid: a
 /// denominator of 3·2^k, the only other shape [`QuantiseError::OffGrid`]
-/// allows, and only inside a triplet beat.
+/// allows, and only inside a triplet beat — bounded the same way
+/// [`is_dyadic`] is, since a triplet piece is scaled 3/2 into that same
+/// dyadic frame before it is written, and 3/2 of anything finer than this
+/// bound would itself be unwritable.
 fn is_triplet_dyadic(value: Beats) -> bool {
     let denom = *value.denom() as u64;
-    denom.is_multiple_of(3) && (denom / 3).is_power_of_two()
+    denom.is_multiple_of(3)
+        && (denom / 3).is_power_of_two()
+        && denom <= 3 * SHORTEST_DYADIC_DENOM as u64 / 2
 }
 
-/// The metre and start of every measure needed to reach `max_end`, repeating
-/// the map's last metre past its final entry.
+/// Refuses a span endpoint that lies inside a triplet beat but would scale,
+/// relative to that beat's own start, to a piece finer than this step ever
+/// writes.
+///
+/// Bounding each endpoint on its own ([`is_dyadic`], [`is_triplet_dyadic`],
+/// used by [`check_on_grid`]) is not enough: a beat mixing a dyadic endpoint
+/// from one span with a triplet-dyadic endpoint from another can still scale
+/// to a fragment neither bound alone rules out, which is exactly what would
+/// otherwise reach [`split_triplet_piece`]'s `expect`.
+fn check_triplet_scaling<T>(
+    spans: &[Span<T>],
+    starts: &[Beats],
+    triplet_beats: &[Vec<(Beats, Beats)>],
+) -> Result<(), QuantiseError> {
+    let scale = Beats::new(3, 2);
+    for span in spans {
+        for &point in &[span.onset, span.end] {
+            let measure = measure_at(starts, point);
+            let local = point - starts[measure];
+            let box_start = triplet_beats[measure]
+                .iter()
+                .find(|&&(start, end)| start <= local && local <= end)
+                .map(|&(start, _)| start);
+            if let Some(box_start) = box_start
+                && !is_dyadic((local - box_start) * scale)
+            {
+                return Err(QuantiseError::OffGrid { at: point });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The metre and start of every measure needed to reach `max_end` (or,
+/// where [`MetreMap::with_measures`] asked for more, at least that many
+/// measures), repeating the map's last metre past its final entry.
 ///
 /// `pub(crate)` rather than private: stage 2 needs the same measure layout to
 /// size its per-beat grids before any span exists for `write` itself to size
@@ -104,10 +176,13 @@ pub(crate) fn measures_covering(
     let mut times = Vec::new();
     let mut starts = vec![Beats::from_integer(0)];
     let mut at = Beats::from_integer(0);
-    while at < max_end {
+    while at < max_end || times.len() < metres.min_measures() {
         let time = metres.at(times.len());
         if !time.is_printed() {
             return Err(QuantiseError::FreeMetre);
+        }
+        if time.beats() == 0 || time.beat_type() == 0 {
+            return Err(QuantiseError::ZeroLengthMetre);
         }
         at += time.measure_length();
         times.push(time);
@@ -136,7 +211,7 @@ fn check_on_grid(
     if is_triplet_dyadic(local) && is_simple_ungrouped(&times[measure]) && strictly_inside_a_beat {
         return Ok(());
     }
-    Err(QuantiseError::OffGrid { onset: position })
+    Err(QuantiseError::OffGrid { at: position })
 }
 
 /// Every triplet beat in every measure: a beat box, in a metre plain enough
@@ -199,7 +274,7 @@ struct Piece<T> {
 
 /// Splits every span at its barlines, then at the triplet-beat edges it
 /// crosses, then by the ordinary rules or the triplet routine as each
-/// resulting range calls for — the plan's split order.
+/// resulting range calls for, in that order.
 fn split_spans<T: Clone>(
     spans: &[Span<T>],
     times: &[TimeSignature],
@@ -279,18 +354,24 @@ fn split_at_triplet_edges(
 }
 
 /// Splits one piece known to lie inside one triplet beat: scales it 3/2 into
-/// the beat's dyadic writing frame, runs the same greedy run
-/// [`split_piece`] falls back to when nothing beat-or-stronger guides a
-/// split — N1 only, never a dotted value — and attaches the ratio.
+/// the beat's dyadic writing frame and splits it greedily into the largest
+/// plain value that fits at each step — N1 alone, never a dotted value — and
+/// attaches the ratio.
+///
+/// Uses [`triplet_greedy_split`] rather than [`greedy_split`]: a triplet box
+/// is tied on its own terms once split off from the metre, so a piece that
+/// N1 alone would allow whole must not be broken up further just because it
+/// does not start on that value's own grid the way a note reached by the
+/// ordinary beat-boundary rules must.
 fn split_triplet_piece(p: Beats, e: Beats, beat_start: Beats) -> Vec<(Beats, Beats, Duration)> {
     let scale = Beats::new(3, 2);
-    let scaled = greedy_split((p - beat_start) * scale, (e - beat_start) * scale);
+    let scaled = triplet_greedy_split((p - beat_start) * scale, (e - beat_start) * scale);
     let mut cursor = p;
     scaled
         .into_iter()
         .map(|(scaled_start, scaled_end)| {
             let value = single_value(scaled_end - scaled_start)
-                .expect("greedy_split only ever emits a plain value");
+                .expect("triplet_greedy_split only ever emits a plain value");
             let start = cursor;
             let end = start + (scaled_end - scaled_start) / scale;
             cursor = end;
@@ -299,9 +380,8 @@ fn split_triplet_piece(p: Beats, e: Beats, beat_start: Beats) -> Vec<(Beats, Bea
         .collect()
 }
 
-/// Splits one piece, local to its measure, into the pieces N1–N3 (and N4,
-/// where `settings` allows it) and the split rule allow — see
-/// `.claude/quantise-plan.md`.
+/// Splits one piece, local to its measure, into what the N1–N3 and split
+/// rules below (and N4, where `settings` allows it) allow.
 fn split_piece(
     p: Beats,
     e: Beats,
@@ -382,7 +462,10 @@ fn note_fits(
 /// even-numbered beat — an odd multiple of the beat from the bar start, since
 /// beat 1 sits at 0 — may cross that beat rather than being split and tied
 /// there. Never in a compound or additive metre, where "beat" does not name
-/// one uniform unit for "even-numbered" to count against.
+/// one uniform unit for "even-numbered" to count against, and never across a
+/// boundary stronger than an ordinary beat (level 2) — the middle of the
+/// bar, promoted to level 1 in a metre such as 6/4 or 10/4, must still split
+/// and tie even where it happens to fall on an odd-numbered beat.
 fn softens(
     p: Beats,
     e: Beats,
@@ -393,9 +476,12 @@ fn softens(
     if !settings.soften_syncopations || !is_simple_ungrouped(time) {
         return false;
     }
-    let [(b, _)] = interior[..] else {
+    let [(b, level)] = interior[..] else {
         return false;
     };
+    if level != 2 {
+        return false;
+    }
     let beat = time.beat_length();
     e - p == beat
         && p == b - beat / Beats::from_integer(2)
@@ -471,6 +557,30 @@ fn greedy_split(mut p: Beats, e: Beats) -> Vec<(Beats, Beats)> {
             // Finer than the shortest written value exists; not reachable
             // from the grid this step accepts, kept only so this cannot loop
             // forever.
+            pieces.push((p, e));
+            break;
+        };
+        let end = p + value.whole_notes();
+        pieces.push((p, end));
+        p = end;
+    }
+    pieces
+}
+
+/// Splits `[p, e)` into the largest plain value that fits the remainder at
+/// each step, with no alignment requirement: the run [`split_triplet_piece`]
+/// uses inside a triplet beat, where N1 alone governs and a piece does not
+/// answer to the metre's own beat grid the way [`greedy_split`]'s output
+/// must.
+fn triplet_greedy_split(mut p: Beats, e: Beats) -> Vec<(Beats, Beats)> {
+    let mut pieces = Vec::new();
+    while p < e {
+        let left = e - p;
+        let value = NoteValue::ALL.into_iter().find(|value| value.whole_notes() <= left);
+        let Some(value) = value else {
+            // Finer than the shortest written value exists; not reachable
+            // from the grid this step accepts (`check_triplet_scaling`
+            // refuses it), kept only so this cannot loop forever.
             pieces.push((p, e));
             break;
         };
@@ -631,8 +741,18 @@ fn push_rest_segments<T>(
             // A synthetic, far wider metre: the real one's own measure length
             // would either wrongly trigger `Duration::Measure` for a segment
             // that only looks like a whole bar, or cap a value that only the
-            // bar, not this segment, is too short for.
-            durations.extend(TimeSignature::new(8, 1).rests(Beats::from_integer(0), segment_len));
+            // bar, not this segment, is too short for. Phased from the start
+            // of the beat (compound) or group (additive) the segment begins
+            // in, not from 0, so a rest is never asked to start at a position
+            // finer than its own value would allow within that unit.
+            let unit_start = boundaries
+                .iter()
+                .map(|(pos, _)| *pos)
+                .filter(|pos| *pos <= segment_from)
+                .fold(Beats::from_integer(0), |acc, pos| acc.max(pos));
+            durations.extend(
+                TimeSignature::new(8, 1).rests(segment_from - unit_start, segment_len),
+            );
         }
     }
 

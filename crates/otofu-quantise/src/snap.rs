@@ -8,8 +8,11 @@
 //! to the bar too, exactly what `write` checks for. A triplet step is only
 //! ever chosen for a beat [`is_simple_ungrouped`] already allows one on, and
 //! a triplet-grid point is only ever produced strictly inside that same beat
-//! (see [`round_to_grid`] and the `end <= onset` fallback in [`snap_note`]) —
-//! exactly the other shape `write` accepts. No third shape is ever built.
+//! (see [`round_to_grid`] and the `end <= onset` fallback in [`snap_note`],
+//! which reads the step off the beat the *snapped* onset landed in rather
+//! than the beat the raw onset fell in, since rounding can move an onset
+//! into its neighbour) — exactly the other shape `write` accepts. No third
+//! shape is ever built.
 
 use otofu_model::{Beats, TimeSignature};
 
@@ -18,9 +21,8 @@ use crate::write::{self, measure_at, measures_covering};
 use crate::{MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, Span};
 
 /// How much better a triplet reading must fit a beat's onsets than a dyadic
-/// one before that beat is read as a triplet — taken without asking the
-/// owner as a value to tune against real performances; see
-/// `.claude/quantise-plan.md`.
+/// one before that beat is read as a triplet — a value to tune against real
+/// performances, not yet checked against any.
 const BETA: Beats = Beats::new_raw(3, 5);
 
 /// Snaps a performance onto the grid [`write`](crate::write::write) accepts,
@@ -34,9 +36,15 @@ const BETA: Beats = Beats::new_raw(3, 5);
 /// to the grid of whichever beat it falls in; notes landing on the same
 /// onset become a chord, its end the longest member's; one voice never
 /// overlaps itself; and, where [`Settings::minimize_number_of_rests`] asks
-/// for it, a short gap inside one beat, inside one measure, not starting on
-/// the measure's first beat, is closed by extending the note before it
-/// rather than written as a rest of its own.
+/// for it, a gap shorter than a beat (though it may itself cross one),
+/// inside one measure, not starting on the measure's first beat, is closed
+/// by extending the note before it rather than written as a rest of its own.
+///
+/// An empty `notes` (or one where every note is dropped as too short)
+/// answers no measures at all, unless `metres` was built with
+/// [`MetreMap::with_measures`], in which case it answers that many empty
+/// (whole-bar rest) measures instead — the same rule [`write`] follows for
+/// an empty `spans`, since this falls through to it.
 pub fn quantise<T: Clone>(
     metres: &MetreMap,
     notes: Vec<Performed<T>>,
@@ -55,10 +63,11 @@ pub fn quantise<T: Clone>(
 
     if notes.is_empty() {
         // `Span::notes` is never empty, so there is no span this step could
-        // hand `write` to stand for a bar of silence — unlike the plan's "at
-        // least one measure" proposal, an empty performance answers no
-        // measures at all, the same as `write` already answers for an empty
-        // span list.
+        // hand `write` to stand for a bar of silence: an empty performance
+        // answers no measures at all, the same as `write` already answers
+        // for an empty span list — unless `metres` was built with
+        // `MetreMap::with_measures`, in which case `write` pads to that many
+        // instead.
         return write::write(metres, Vec::new(), settings);
     }
 
@@ -128,8 +137,8 @@ struct BeatInfo {
 /// Every beat box of a measure, for grid purposes.
 ///
 /// The metre's own beat, dotted where the metre is compound — except in an
-/// additive metre, where the plan asks for the beat_type unit rather than an
-/// uneven group, so a grid never has to change shape mid-group.
+/// additive metre, where this uses the beat_type unit rather than an uneven
+/// group, so a grid never has to change shape mid-group.
 fn beat_boxes(time: &TimeSignature) -> Vec<(Beats, Beats)> {
     let step = if time.groups().len() > 1 {
         Beats::new(1, time.beat_type().max(1) as i64)
@@ -196,7 +205,7 @@ fn round_to_grid(x: Beats, origin: Beats, step: Beats) -> Beats {
 /// Every beat across every measure `times` names, each with the grid chosen
 /// for it: a dyadic step always, and a triplet step where
 /// [`Settings::rhythm`] and the metre allow one and it fits that beat's
-/// onsets better than the dyadic reading (step 4 of the plan).
+/// onsets better than the dyadic reading.
 fn build_beats<T>(
     times: &[TimeSignature],
     starts: &[Beats],
@@ -231,8 +240,15 @@ fn build_beats<T>(
 }
 
 /// The dyadic or triplet grid a beat fits better: only a beat with at least
-/// two onsets in its window and a triplet error under `BETA` times its
-/// dyadic error is read as a triplet.
+/// two *distinct* onsets in its window and a triplet error under `BETA`
+/// times its dyadic error is read as a triplet.
+///
+/// A chord's notes share one onset and must count as one, not as many as it
+/// has notes — otherwise a two-note chord alone could satisfy "at least two
+/// onsets" and a triplet error of zero would always win. Deduped by exact
+/// equality rather than by grouping onsets that merely land close together:
+/// two performed onsets close enough to differ but not equal already carry
+/// the timing information a grid choice is meant to read.
 fn choose_grid<T>(
     notes: &[Performed<T>],
     start: Beats,
@@ -244,11 +260,13 @@ fn choose_grid<T>(
         return Grid::Dyadic(s);
     };
     let half = s / Beats::from_integer(2);
-    let onsets: Vec<Beats> = notes
+    let mut onsets: Vec<Beats> = notes
         .iter()
         .map(|note| note.onset)
         .filter(|&onset| onset >= start - half && onset < end - half)
         .collect();
+    onsets.sort();
+    onsets.dedup();
     if onsets.len() < 2 {
         return Grid::Dyadic(s);
     }
@@ -285,7 +303,12 @@ struct Snapped<T> {
 
 /// Snaps one note's onset, then its end, each to the grid of the beat it
 /// falls in; a length collapsed to nothing or less by snapping is widened to
-/// one step of the onset's own beat, per the plan.
+/// one step of the beat the *snapped* onset landed in.
+///
+/// Not the beat the raw onset fell in: rounding can move an onset past its
+/// own beat's edge into the next one (or the next bar's first), and a step
+/// borrowed from the beat left behind is not guaranteed to stay on that
+/// beat's own grid — see [`QuantiseError::OffGrid`].
 fn snap_note<T: Clone>(note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
     let onset_beat = &beats[beat_at(beats, note.onset)];
     let onset = round_to_grid(note.onset, onset_beat.start, onset_beat.grid.step());
@@ -294,7 +317,8 @@ fn snap_note<T: Clone>(note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
     let end_beat = &beats[beat_at(beats, raw_end)];
     let mut end = round_to_grid(raw_end, end_beat.start, end_beat.grid.step());
     if end <= onset {
-        end = onset + onset_beat.grid.step();
+        let snapped_onset_beat = &beats[beat_at(beats, onset)];
+        end = onset + snapped_onset_beat.grid.step();
     }
 
     Snapped {
@@ -305,8 +329,8 @@ fn snap_note<T: Clone>(note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
 }
 
 /// Groups snapped notes into chords by equal onset — a stable sort keeps
-/// each chord's members in the order they were performed in — with each
-/// chord ending where its longest member does (step 6 of the plan).
+/// each chord's members in the input order they were given in — with each
+/// chord ending where its longest member does.
 fn build_spans<T: Clone>(mut snapped: Vec<Snapped<T>>) -> Vec<Span<T>> {
     snapped.sort_by_key(|note| note.onset);
     let mut spans = Vec::new();
@@ -327,7 +351,7 @@ fn build_spans<T: Clone>(mut snapped: Vec<Snapped<T>>) -> Vec<Span<T>> {
 }
 
 /// One voice never overlaps itself: a chord's end never reaches past the
-/// next chord's onset (step 7 of the plan).
+/// next chord's onset.
 fn truncate_to_next_onset<T>(spans: &mut [Span<T>]) {
     for index in 0..spans.len().saturating_sub(1) {
         let next_onset = spans[index + 1].onset;
@@ -340,7 +364,7 @@ fn truncate_to_next_onset<T>(spans: &mut [Span<T>]) {
 /// Minimize Number of Rests: closes a gap between two chords by extending
 /// the earlier one's end to the later one's onset, where the gap is shorter
 /// than a beat, does not cross a barline, and does not start on the
-/// measure's first beat (step 8 of the plan).
+/// measure's first beat.
 fn fill_short_gaps<T>(spans: &mut [Span<T>], times: &[TimeSignature], starts: &[Beats]) {
     for index in 0..spans.len().saturating_sub(1) {
         let end = spans[index].end;
@@ -381,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn a_triplet_step_matches_the_plan_s_worked_example() {
+    fn a_triplet_step_divides_a_quarter_beat_into_twelfths() {
         assert_eq!(
             triplet_step(Beats::new(1, 4), Beats::new(1, 16)),
             Some(Beats::new(1, 12))
