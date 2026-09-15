@@ -135,7 +135,6 @@
           keys: (['sharp', 'flat', 'natural'] as Action[]).flatMap(keysFor),
           label: m.hint_accidental(),
         },
-        { keys: keysFor('head'), label: m.hint_head() },
         stem,
         values,
         dot,
@@ -637,7 +636,11 @@
     // A toolbar with focus moves it with the arrows, and a note must not move
     // with it. Letters still reach the score.
     const roving = target?.closest('[role="toolbar"], [role="menubar"]');
-    if (roving && (action === 'up' || action === 'down')) return;
+    if (
+      roving &&
+      (action === 'up' || action === 'down' || action === 'octaveUp' || action === 'octaveDown')
+    )
+      return;
 
     if (action === 'select' || action === 'enter') {
       if (action === 'select' && !entering) return;
@@ -648,6 +651,13 @@
     if (action === 'undo' || action === 'redo' || action === 'save') {
       event.preventDefault();
       ({ undo, redo, save })[action]();
+      return;
+    }
+    if (action === 'deselect') {
+      event.preventDefault();
+      picks = [];
+      if (entering) announce();
+      else describe();
       return;
     }
 
@@ -670,9 +680,10 @@
       return;
     }
 
-    if (chords.length > 0 && (action === 'stem' || action === 'dot')) {
+    if (chords.length > 0 && (action === 'stem' || action === 'stemAuto' || action === 'dot')) {
       event.preventDefault();
       if (action === 'stem') turn();
+      else if (action === 'stemAuto') autoStem();
       else dot();
       return;
     }
@@ -681,6 +692,11 @@
     if (action === 'up' || action === 'down') {
       event.preventDefault();
       move(action === 'up' ? 1 : -1);
+      return;
+    }
+    if (action === 'octaveUp' || action === 'octaveDown') {
+      event.preventDefault();
+      move(action === 'octaveUp' ? 7 : -7);
       return;
     }
     if (action === 'head') {
@@ -694,17 +710,24 @@
     accidental(sign);
   }
 
-  function accidental(sign: Accidental | null) {
-    edit(notes.map((note) => ({ SetAccidental: { note, accidental: sign } })));
+  /// What each accidental key or palette button sets, or takes off where
+  /// every selected note already carries it — Finale's own toggle, so a
+  /// misplaced sharp comes off with the key that put it there rather than a
+  /// separate one.
+  function accidental(sign: Accidental) {
+    const already = notes.every((note) => {
+      const reading = readingOf(note);
+      return !!reading && isNote(reading) && reading.Note.accidental === sign;
+    });
+    edit(notes.map((note) => ({ SetAccidental: { note, accidental: already ? null : sign } })));
   }
 
-  /// What each accidental action writes. Null is an answer: it is the note
-  /// going back to what the key signature says.
-  const ACCIDENTALS: Partial<Record<Action, Accidental | null>> = {
+  /// What each accidental action sets, before `accidental()` decides whether
+  /// that means taking it off instead.
+  const ACCIDENTALS: Partial<Record<Action, Accidental>> = {
     sharp: 'Sharp',
     flat: 'Flat',
     natural: 'Natural',
-    clear: null,
   };
 
   /// Moves every selected note by lines and spaces. Where each lands is the
@@ -760,6 +783,12 @@
     if (!first || !isChord(first)) return;
     const stem = after(STEMS, first.Chord.stem);
     edit(chords.map((chord) => ({ SetStem: { chord, stem } })));
+  }
+
+  /// Sets every selected chord's stem back to automatic, rather than round to
+  /// whatever `turn()` would cycle to next.
+  function autoStem() {
+    edit(chords.map((chord) => ({ SetStem: { chord, stem: STEMS[0] } })));
   }
 
   /// The same, for the notehead every selected note takes.

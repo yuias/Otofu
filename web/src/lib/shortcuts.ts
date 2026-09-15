@@ -10,12 +10,15 @@ export type Action =
   | 'save'
   | 'up'
   | 'down'
+  | 'octaveUp'
+  | 'octaveDown'
   | 'sharp'
   | 'flat'
   | 'natural'
-  | 'clear'
+  | 'deselect'
   | 'head'
   | 'stem'
+  | 'stemAuto'
   | 'dot'
   | 'select'
   | 'enter'
@@ -33,24 +36,33 @@ const BINDINGS: Record<Action, Binding[]> = {
   save: [{ code: 'KeyS', primary: true }],
   up: [{ code: 'ArrowUp' }],
   down: [{ code: 'ArrowDown' }],
-  sharp: [{ code: 'KeyS' }],
-  flat: [{ code: 'KeyF' }],
+  octaveUp: [{ code: 'ArrowUp', shift: true }],
+  octaveDown: [{ code: 'ArrowDown', shift: true }],
+  // Finale's Simple Entry keys, matched by position: on a JIS keyboard the
+  // sharp is the key printed ^, which is where a US keyboard has =.
+  sharp: [{ code: 'Equal' }],
+  flat: [{ code: 'Minus' }],
   natural: [{ code: 'KeyN' }],
-  clear: [{ code: 'Backspace' }, { code: 'Delete' }],
-  head: [{ code: 'KeyH' }],
-  stem: [{ code: 'KeyT' }],
+  deselect: [{ code: 'Backspace' }],
+  // Finale reserves H for hiding a notehead, not yet implemented; left
+  // unbound rather than pointed at the wrong action.
+  head: [],
+  stem: [{ code: 'KeyL' }],
+  stemAuto: [{ code: 'KeyL', shift: true }],
   dot: [{ code: 'Period' }, { code: 'NumpadDecimal' }],
   select: [{ code: 'Escape' }],
   enter: [{ code: 'KeyE' }],
-  // A musician names a value by what it divides a whole note into, so the key
-  // is that number. Sixteen and thirty-two need two digits and a keystroke is
-  // one, so the last digit stands for each.
-  'value:Whole': [{ code: 'Digit1' }, { code: 'Numpad1' }],
-  'value:Half': [{ code: 'Digit2' }, { code: 'Numpad2' }],
-  'value:Quarter': [{ code: 'Digit4' }, { code: 'Numpad4' }],
-  'value:Eighth': [{ code: 'Digit8' }, { code: 'Numpad8' }],
-  'value:Sixteenth': [{ code: 'Digit6' }, { code: 'Numpad6' }],
-  'value:ThirtySecond': [{ code: 'Digit3' }, { code: 'Numpad3' }],
+  // A musician names a value by what it divides a whole note into, so the
+  // number row's key is that number; sixteen and thirty-two need two digits
+  // and a keystroke is one, so the last digit stands for each. The numpad
+  // instead follows Finale's own layout, counting down from 7 for a whole
+  // note to 2 for a thirty-second.
+  'value:Whole': [{ code: 'Digit1' }, { code: 'Numpad7' }],
+  'value:Half': [{ code: 'Digit2' }, { code: 'Numpad6' }],
+  'value:Quarter': [{ code: 'Digit4' }, { code: 'Numpad5' }],
+  'value:Eighth': [{ code: 'Digit8' }, { code: 'Numpad4' }],
+  'value:Sixteenth': [{ code: 'Digit6' }, { code: 'Numpad3' }],
+  'value:ThirtySecond': [{ code: 'Digit3' }, { code: 'Numpad2' }],
 };
 
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -85,6 +97,8 @@ const LABELS: Record<string, string> = {
   Period: '.',
   Backspace: '⌫',
   Escape: 'Esc',
+  Equal: '=',
+  Minus: '-',
 };
 
 function label(code: string): string {
