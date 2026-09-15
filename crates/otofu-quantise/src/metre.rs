@@ -114,6 +114,28 @@ pub(crate) fn is_compound(time: &TimeSignature) -> bool {
     time.groups().len() <= 1 && *time.beat_length().numer() == 3
 }
 
+/// Whether a triplet beat, N4 (Soften Syncopations), or a dotted-rest merge
+/// makes sense in this metre: no additive grouping, and not already compound
+/// — a metre that already divides its beat into three has no single "beat"
+/// left for one of these rules to name uniformly. The plan states this only
+/// for triplet beats ("never in a compound metre") and N4 ("never in
+/// compound metres"); extending the same gate to additive metres, where a
+/// "beat" is a group of uneven size rather than a repeating unit, is a
+/// decision taken without asking — see the dispatch report.
+pub(crate) fn is_simple_ungrouped(time: &TimeSignature) -> bool {
+    time.groups().len() <= 1 && !is_compound(time)
+}
+
+/// Every beat edge of a measure: the barlines and every interior boundary
+/// [`interior_boundaries`] names, regardless of level — the closed boxes
+/// triplet-beat detection and rest-visibility splitting need.
+pub(crate) fn beat_edges(time: &TimeSignature) -> Vec<Beats> {
+    let mut edges = vec![Beats::from_integer(0)];
+    edges.extend(interior_boundaries(time).into_iter().map(|(pos, _)| pos));
+    edges.push(time.measure_length());
+    edges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +196,28 @@ mod tests {
                 .iter()
                 .all(|(_, level)| *level != 1)
         );
+    }
+
+    #[test]
+    fn beat_edges_bracket_every_interior_boundary_with_the_barlines() {
+        assert_eq!(
+            beat_edges(&TimeSignature::new(4, 4)),
+            vec![
+                Beats::from_integer(0),
+                Beats::new(1, 4),
+                Beats::new(1, 2),
+                Beats::new(3, 4),
+                Beats::from_integer(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_an_ungrouped_non_compound_metre_is_simple() {
+        assert!(is_simple_ungrouped(&TimeSignature::new(4, 4)));
+        assert!(is_simple_ungrouped(&TimeSignature::new(5, 4)));
+        assert!(!is_simple_ungrouped(&TimeSignature::new(6, 8)));
+        assert!(!is_simple_ungrouped(&TimeSignature::grouped(vec![3, 2], 8)));
     }
 
     #[test]

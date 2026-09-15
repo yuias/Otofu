@@ -106,11 +106,11 @@ pub enum QuantiseError {
     FreeMetre,
     /// A span starts before the piece does.
     NegativeOnset,
-    /// An endpoint is not on the grid stage 1 accepts.
-    ///
-    /// Stage 1 does not yet write triplet beats, so this covers a genuinely
-    /// non-dyadic endpoint too — an endpoint only a triplet grid could name —
-    /// until that lands.
+    /// An endpoint is not on the grid stage 1 accepts: within a beat, its
+    /// offset from the bar start must have a denominator of 2^k, or of
+    /// 3·2^k where that beat is a triplet beat in a metre plain enough to
+    /// write one (not compound, not additive) — anything else, such as a
+    /// fifth or a seventh, is refused.
     OffGrid { onset: Beats },
 }
 

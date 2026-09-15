@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 
 /// Whether tuplets are written at all, and if so how freely.
 ///
-/// Read by stage 2 (grid selection) and by triplet-beat writing in a later
-/// step of stage 1; nothing in this step consults it.
+/// Read by stage 2 when it chooses a beat's grid. Stage 1 writes a triplet
+/// beat whenever its input spans already sit on one, whatever this says —
+/// the plan's "on grid" rule for stage 1 does not mention it, and a caller
+/// that bypasses stage 2 (a MIDI import, say) has no other way to ask for
+/// one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Rhythm {
     /// Every onset snaps to the dyadic grid; no triplet is ever chosen.
@@ -33,9 +36,10 @@ pub struct Settings {
     /// Extend a rest into the gap that follows it, where the split rules
     /// would allow, rather than writing the gap as rests of its own.
     pub minimize_number_of_rests: bool,
-    /// Let a note starting half a beat early cross into the next beat instead
-    /// of being tied at the beat boundary. Not read yet: stage 1 always
-    /// splits at that boundary until this rule lands.
+    /// Let a note starting half a beat before an even-numbered beat cross it
+    /// instead of being split and tied there (N4 in
+    /// `.claude/quantise-plan.md`). Never applies in a compound or additive
+    /// metre.
     pub soften_syncopations: bool,
     pub allow_dotted_rests_in_simple_meters: bool,
     pub allow_dotted_rests_in_compound_meters: bool,
