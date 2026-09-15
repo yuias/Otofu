@@ -44,6 +44,7 @@
     type Reading,
     type ScoreInfo,
     type Spot,
+    type StemDirection,
   } from './lib/commands';
 
   /// One thing the selection holds: the ink it colours, the id it was read
@@ -1055,14 +1056,37 @@
     return typeof duration === 'object' && 'Written' in duration ? duration.Written : null;
   }
 
-  /// Takes every selected chord's stem round to the next direction, all to the
-  /// one the first of them leaves. Cycling each from its own would scatter a
-  /// selection rather than settle it.
+  /// Flips every selected chord's stem to the direction opposite the first of
+  /// them, all to the one that first leaves. Flipping each from its own would
+  /// scatter a selection rather than settle it.
+  ///
+  /// `Automatic` names no direction of its own until the engraver draws one,
+  /// so the direction to flip away from is read off the drawn stem rather
+  /// than off the stored value.
   function turn() {
     const first = readingOf(chords[0]);
     if (!first || !isChord(first)) return;
-    const stem = after(STEMS, first.Chord.stem);
+    const stem = flipped(chords[0], first.Chord.stem);
+    if (!stem) return;
     edit(chords.map((chord) => ({ SetStem: { chord, stem } })));
+  }
+
+  /// The direction opposite the one a chord's stem shows now, or null where
+  /// there is nothing to flip: a stem drawn `None`, or `Automatic` over a
+  /// chord with no stem drawn at all (a whole note).
+  function flipped(chord: number, stem: StemDirection): StemDirection | null {
+    if (stem === 'Up') return 'Down';
+    if (stem === 'Down') return 'Up';
+    if (stem === 'None') return null;
+    // The stem and its chord's ledger lines share one source, so the vertical
+    // line among them — a ledger line runs level — is the stem to read.
+    const drawn = [
+      ...document.querySelectorAll<SVGLineElement>(`line[data-source="${chord}.0"]`),
+    ].find((line) => line.x1.baseVal.value === line.x2.baseVal.value);
+    if (!drawn) return null;
+    // The near end sits at the notehead and the far end at the tip; SVG y
+    // grows downward, so a tip above the notehead is a stem drawn up.
+    return drawn.y2.baseVal.value < drawn.y1.baseVal.value ? 'Down' : 'Up';
   }
 
   /// Sets every selected chord's stem back to automatic, rather than round to
