@@ -326,6 +326,25 @@ impl Otofu {
             .transpose()
     }
 
+    /// What deleting a selection takes, as one batch for `apply`.
+    ///
+    /// `ids` is a JSON array, in whatever mix of chords, rests, notes, grace
+    /// notes and grace groups a marquee or a click gathered; one nothing
+    /// answers to any more is dropped rather than refused. One batch, so one
+    /// undo restores everything the gesture touched — the curves that ended on
+    /// what is gone included.
+    ///
+    /// Answers nothing where the selection resolves to no change: every id
+    /// unknown, or the batch would only refill the music back to what it was.
+    pub fn deletion(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .deletion(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Where a note lands when it is moved `steps` lines and spaces, upwards
     /// for a positive number.
     ///

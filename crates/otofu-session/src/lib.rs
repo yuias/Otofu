@@ -31,12 +31,13 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Blank, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
-    EditError, Event, EventAt, Id, Instrument, Key, Located, Lyric, Note, NotePlacement, NoteValue,
-    NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, StemDirection, Step, TimeSignature,
-    VoiceRef,
+    Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
+    EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Note, NotePlacement,
+    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, StemDirection, Step,
+    TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What an edit did to the pages.
 ///
@@ -480,6 +481,487 @@ impl Session {
         Some(vec![command])
     }
 
+    /// What deleting a selection takes, as one batch of commands.
+    ///
+    /// The selection is whatever a marquee or a click gathered: chords, rests,
+    /// notes, grace notes and grace groups in any mix, an id nothing answers
+    /// to any more silently dropped rather than refused. Selecting every note
+    /// of a chord is the same as selecting the chord itself, so a caller does
+    /// not have to work that out first.
+    ///
+    /// One batch, so one undo restores everything the gesture touched: the
+    /// curves that ended on what is gone, the words and dynamics that move to
+    /// what is left, and the rests that keep every voice its length.
+    ///
+    /// A tuplet member cannot merely vanish — the ratio it belongs to still
+    /// claims its share of the bar — so it is replaced in place by a rest of
+    /// its own duration instead of being removed and slid over, unless the
+    /// whole voice around it is going too, in which case it is removed
+    /// outright with everything else: there is no bar left for its ratio to
+    /// hold a place in.
+    ///
+    /// Answers `None` where nothing in the selection still names anything, or
+    /// where carrying it out would leave the score exactly as it stood —
+    /// deleting the one whole-measure rest of an otherwise empty voice, say,
+    /// refills to the same rest it took out.
+    pub fn deletion(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        #[derive(Default)]
+        struct EventSel {
+            whole: bool,
+            notes: BTreeSet<Id>,
+            grace_whole: BTreeSet<Id>,
+            grace_notes: BTreeMap<Id, BTreeSet<Id>>,
+        }
+
+        let mut by_event: BTreeMap<EventAt, EventSel> = BTreeMap::new();
+        for &id in ids {
+            match self.score.locate(id) {
+                Some(Located::Chord(at)) | Some(Located::Rest(at)) => {
+                    by_event.entry(at).or_default().whole = true;
+                }
+                Some(Located::Note { event, .. }) => {
+                    by_event.entry(event).or_default().notes.insert(id);
+                }
+                Some(Located::Grace { event, grace }) => {
+                    if let Some(Event::Chord(chord)) = self.score.event(event)
+                        && let Some(group) = chord.graces.get(grace)
+                    {
+                        by_event.entry(event).or_default().grace_whole.insert(group.id);
+                    }
+                }
+                Some(Located::GraceNote { event, grace, .. }) => {
+                    if let Some(Event::Chord(chord)) = self.score.event(event)
+                        && let Some(group) = chord.graces.get(grace)
+                    {
+                        by_event
+                            .entry(event)
+                            .or_default()
+                            .grace_notes
+                            .entry(group.id)
+                            .or_default()
+                            .insert(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // A chord whose notes are all selected is the chord being selected;
+        // the alternative is a `RemoveNote` that would refuse for taking the
+        // last one.
+        for (at, sel) in by_event.iter_mut() {
+            if sel.whole || sel.notes.is_empty() {
+                continue;
+            }
+            if let Some(Event::Chord(chord)) = self.score.event(*at)
+                && sel.notes.len() >= chord.notes.len()
+            {
+                sel.whole = true;
+            }
+        }
+
+        let mut removed_ids: BTreeSet<Id> = BTreeSet::new();
+        let mut whole_by_voice: BTreeMap<(usize, usize, usize, usize), BTreeSet<usize>> =
+            BTreeMap::new();
+        let mut tuplet_by_voice: BTreeMap<(usize, usize, usize, usize), BTreeMap<usize, Chord>> =
+            BTreeMap::new();
+        let mut note_removals: BTreeSet<Id> = BTreeSet::new();
+        let mut grace_edits: BTreeMap<Id, Vec<Grace>> = BTreeMap::new();
+
+        for (at, sel) in &by_event {
+            let Some(event) = self.score.event(*at) else {
+                continue;
+            };
+            if sel.whole {
+                let key = (at.part, at.staff, at.measure, at.voice);
+                if is_tuplet_member(event) {
+                    match event {
+                        // Already what deleting it would produce.
+                        Event::Rest(_) => {}
+                        Event::Chord(chord) => {
+                            removed_ids.extend(event.ids());
+                            tuplet_by_voice
+                                .entry(key)
+                                .or_default()
+                                .insert(at.event, chord.clone());
+                        }
+                    }
+                } else {
+                    removed_ids.extend(event.ids());
+                    whole_by_voice.entry(key).or_default().insert(at.event);
+                }
+                continue;
+            }
+
+            for &note_id in &sel.notes {
+                note_removals.insert(note_id);
+                removed_ids.insert(note_id);
+            }
+
+            if sel.grace_whole.is_empty() && sel.grace_notes.is_empty() {
+                continue;
+            }
+            let Event::Chord(chord) = event else { continue };
+            let mut changed = false;
+            let new_graces: Vec<Grace> = chord
+                .graces
+                .iter()
+                .filter_map(|group| {
+                    if sel.grace_whole.contains(&group.id) {
+                        changed = true;
+                        removed_ids.insert(group.id);
+                        removed_ids.extend(group.notes.iter().map(|note| note.id));
+                        return None;
+                    }
+                    if let Some(doomed) = sel.grace_notes.get(&group.id) {
+                        let mut trimmed = group.clone();
+                        let before = trimmed.notes.len();
+                        trimmed.notes.retain(|note| !doomed.contains(&note.id));
+                        if trimmed.notes.len() != before {
+                            changed = true;
+                            removed_ids.extend(doomed.iter().copied());
+                        }
+                        if trimmed.notes.is_empty() {
+                            removed_ids.insert(trimmed.id);
+                            return None;
+                        }
+                        return Some(trimmed);
+                    }
+                    Some(group.clone())
+                })
+                .collect();
+            if changed {
+                grace_edits.insert(chord.id, new_graces);
+            }
+        }
+
+        // Every curve with an end among the ids just gathered goes, whatever
+        // else it takes: a slur left with one end and no other is not a
+        // curve, it is a mistake waiting to be drawn.
+        let mut spanner_removals: Vec<Command> = Vec::new();
+        for part in &self.score.parts {
+            for spanner in &part.spanners {
+                if removed_ids.contains(&spanner.from) || removed_ids.contains(&spanner.to) {
+                    spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
+                }
+            }
+        }
+
+        let mut voice_keys: BTreeSet<(usize, usize, usize, usize)> =
+            whole_by_voice.keys().copied().collect();
+        voice_keys.extend(tuplet_by_voice.keys().copied());
+        let (empty_whole, empty_tuplet) = (BTreeSet::new(), BTreeMap::new());
+
+        let mut direction_sets = Vec::new();
+        let mut refill_inserts = Vec::new();
+        let mut tuplet_inserts = Vec::new();
+        let mut removes = Vec::new();
+        for key in voice_keys {
+            let whole = whole_by_voice.get(&key).unwrap_or(&empty_whole);
+            let tuplet = tuplet_by_voice.get(&key).unwrap_or(&empty_tuplet);
+            let plan = self.plan_voice(key, whole, tuplet);
+            direction_sets.extend(plan.directions);
+            refill_inserts.extend(plan.refill);
+            tuplet_inserts.extend(plan.tuplet);
+            removes.extend(plan.removes);
+        }
+
+        let mut commands = spanner_removals;
+        commands.extend(direction_sets);
+        commands.extend(refill_inserts);
+        commands.extend(tuplet_inserts);
+        commands.extend(removes);
+        commands.extend(note_removals.into_iter().map(|id| Command::RemoveNote { id }));
+        commands.extend(
+            grace_edits
+                .into_iter()
+                .map(|(chord, graces)| Command::SetGraces { chord, graces }),
+        );
+
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What one voice loses to a batch of removals: the rests that refill it,
+    /// the directions that move off what is gone, and the removals
+    /// themselves — sorted into the phase each belongs to in the batch
+    /// [`Session::deletion`] assembles, since [`otofu_model::Score::apply_all`]
+    /// checks every command against the score as it stands.
+    ///
+    /// `whole` is the plain event indices a deletion takes out outright,
+    /// before a trailing run of plain rests it may pull in with it. `tuplet`
+    /// is the tuplet members this same deletion is replacing in place rather
+    /// than removing, each with the chord it is replacing.
+    ///
+    /// A voice where every event is in one of the two, or folded in as a
+    /// trailing rest, is emptied rather than partly rewritten: past its first
+    /// it disappears outright, and a tuplet member going that way is removed
+    /// rather than turned into a rest, since there is no bar left for its
+    /// ratio to hold a place in.
+    fn plan_voice(
+        &self,
+        key: (usize, usize, usize, usize),
+        whole: &BTreeSet<usize>,
+        tuplet: &BTreeMap<usize, Chord>,
+    ) -> VoicePlan {
+        let (part, staff, measure_index, voice_index) = key;
+        let measure = &self.score.parts[part].staves[staff].measures[measure_index];
+        let voice = &measure.voices[voice_index];
+        let events = &voice.events;
+        let time = self
+            .in_force(part, staff, measure_index)
+            .expect("a located voice sits under a metre in force")
+            .time;
+        let free = matches!(time, TimeSignature::Free);
+        let voice_len = voice.length(&time);
+        let voice_ref = VoiceRef {
+            measure: measure.id,
+            number: voice.number,
+        };
+
+        let restful = |idx: usize| match &events[idx] {
+            Event::Rest(rest) => {
+                rest.visible
+                    && !rest.tuplet_start
+                    && !rest.tuplet_stop
+                    && rest.duration.tuplet().is_none()
+            }
+            Event::Chord(_) => false,
+        };
+
+        // A trailing run of plain rests among what survives `whole` is pulled
+        // into the same rewrite, so an edit just before a silent bar's end
+        // does not leave two runs of rests where a reader expects one. A
+        // tuplet member stops the run rather than being folded through it —
+        // selected or not, it keeps its own slot in the bar.
+        let mut plain_removed = whole.clone();
+        if !free && !plain_removed.is_empty() {
+            for idx in (0..events.len()).rev() {
+                if plain_removed.contains(&idx) {
+                    continue;
+                }
+                if restful(idx) {
+                    plain_removed.insert(idx);
+                    continue;
+                }
+                break;
+            }
+        }
+
+        // Emptied is decided after that fold, with a selected tuplet member
+        // counting the same as a plain one gone: only an untouched survivor —
+        // a tuplet rest nobody asked to remove included — blocks it.
+        let all_gone =
+            (0..events.len()).all(|idx| plain_removed.contains(&idx) || tuplet.contains_key(&idx));
+        if all_gone {
+            // A voice past its first disappears outright; the first is
+            // refilled so the bar it stands in keeps its length. `Free` has
+            // no length to refill to, so it disappears the same way.
+            if voice.number != 1 || free {
+                return VoicePlan {
+                    removes: events
+                        .iter()
+                        .map(|event| Command::RemoveEvent { id: event.id() })
+                        .collect(),
+                    ..VoicePlan::default()
+                };
+            }
+            let onto_refill: Vec<Direction> = events
+                .iter()
+                .flat_map(|event| event.directions().to_vec())
+                .collect();
+            let is_spacer = events
+                .iter()
+                .all(|event| matches!(event, Event::Rest(rest) if !rest.visible));
+            let mut result: Vec<Event> = time
+                .rests(Beats::default(), voice_len)
+                .into_iter()
+                .map(|duration| Event::Rest(silence_rest(is_spacer, duration)))
+                .collect();
+            prepend_directions(&mut result, &onto_refill);
+            if result == *events {
+                return VoicePlan::default();
+            }
+            let anchor = events.last().map(|event| event.id());
+            return VoicePlan {
+                refill: result
+                    .into_iter()
+                    .rev()
+                    .map(|event| Command::InsertEvent {
+                        voice: voice_ref,
+                        after: anchor,
+                        event,
+                    })
+                    .collect(),
+                removes: events
+                    .iter()
+                    .map(|event| Command::RemoveEvent { id: event.id() })
+                    .collect(),
+                ..VoicePlan::default()
+            };
+        }
+
+        // Not every event goes: a survivor here includes a tuplet member
+        // being replaced, since it keeps its slot; only `plain_removed`
+        // frees any time to refill.
+        let survivors: Vec<usize> = (0..events.len())
+            .filter(|idx| !plain_removed.contains(idx))
+            .collect();
+
+        // Directions of a removed event move to the next surviving event.
+        // Where none follows, they go onto the first refill rest — except
+        // under `Free`, which has no refill to hold them, so they go onto the
+        // previous surviving event instead; a voice with no survivor in
+        // either direction would already have been emptied above. One that
+        // lands on a tuplet member being replaced follows it into the rest
+        // that member becomes, since a `SetDirections` on a chord this same
+        // batch is about to remove would only be thrown away.
+        let mut carried: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
+        let mut trailing: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
+        let mut onto_refill: Vec<Direction> = Vec::new();
+        for &idx in &plain_removed {
+            let directions = events[idx].directions().to_vec();
+            if directions.is_empty() {
+                continue;
+            }
+            match survivors.iter().find(|&&later| later > idx) {
+                Some(&later) => carried.entry(later).or_default().extend(directions),
+                None if free => {
+                    if let Some(&earlier) = survivors.iter().rev().find(|&&e| e < idx) {
+                        trailing.entry(earlier).or_default().extend(directions);
+                    }
+                }
+                None => onto_refill.extend(directions),
+            }
+        }
+
+        let mut tuplet_rests: BTreeMap<usize, Rest> = tuplet
+            .iter()
+            .map(|(&idx, chord)| {
+                let mut rest = Rest::new(chord.duration);
+                rest.tuplet_start = chord.tuplet_start;
+                rest.tuplet_stop = chord.tuplet_stop;
+                rest.directions = chord.directions.clone();
+                (idx, rest)
+            })
+            .collect();
+
+        // A survivor's final directions are what carried in ahead of its own,
+        // followed by what trailed in behind them.
+        let directions_for = |idx: usize, own: &[Direction]| -> Option<Vec<Direction>> {
+            let prepend = carried.get(&idx);
+            let append = trailing.get(&idx);
+            if prepend.is_none() && append.is_none() {
+                return None;
+            }
+            let mut merged = prepend.cloned().unwrap_or_default();
+            merged.extend(own.iter().cloned());
+            if let Some(append) = append {
+                merged.extend(append.iter().cloned());
+            }
+            Some(merged)
+        };
+
+        let mut direction_sets = Vec::new();
+        for &idx in &survivors {
+            if let Some(rest) = tuplet_rests.get_mut(&idx) {
+                if let Some(merged) = directions_for(idx, &rest.directions) {
+                    rest.directions = merged;
+                }
+                continue;
+            }
+            if let Some(merged) = directions_for(idx, events[idx].directions()) {
+                direction_sets.push(Command::SetDirections {
+                    event: events[idx].id(),
+                    directions: merged,
+                });
+            }
+        }
+
+        let survivors_len: Beats = survivors
+            .iter()
+            .map(|&idx| events[idx].whole_notes(&time))
+            .sum();
+        let freed_len: Beats = plain_removed
+            .iter()
+            .map(|&idx| events[idx].whole_notes(&time))
+            .sum();
+        let refill = if free {
+            Vec::new()
+        } else {
+            time.rests(survivors_len, freed_len)
+        };
+        let is_spacer = plain_removed
+            .iter()
+            .all(|&idx| matches!(&events[idx], Event::Rest(rest) if !rest.visible));
+        let mut refill_events: Vec<Event> = refill
+            .into_iter()
+            .map(|duration| Event::Rest(silence_rest(is_spacer, duration)))
+            .collect();
+        if !free {
+            prepend_directions(&mut refill_events, &onto_refill);
+        }
+
+        let mut result: Vec<Event> = Vec::with_capacity(survivors.len() + refill_events.len());
+        for &idx in &survivors {
+            if let Some(rest) = tuplet_rests.get(&idx) {
+                result.push(Event::Rest(rest.clone()));
+                continue;
+            }
+            let mut event = events[idx].clone();
+            if let Some(merged) = directions_for(idx, event.directions()) {
+                *event.directions_mut() = merged;
+            }
+            result.push(event);
+        }
+        result.extend(refill_events.iter().cloned());
+
+        if result == *events {
+            return VoicePlan::default();
+        }
+
+        let anchor = events.last().map(|event| event.id());
+        let refill_commands = refill_events
+            .into_iter()
+            .rev()
+            .map(|event| Command::InsertEvent {
+                voice: voice_ref,
+                after: anchor,
+                event,
+            })
+            .collect();
+        // Anchored to the chord each replaces rather than to the voice's own
+        // end, so a tuplet member at the tail keeps its place ahead of the
+        // refill instead of the refill landing in front of it.
+        let tuplet_commands = tuplet
+            .iter()
+            .map(|(idx, chord)| Command::InsertEvent {
+                voice: voice_ref,
+                after: Some(chord.id),
+                event: Event::Rest(
+                    tuplet_rests
+                        .remove(idx)
+                        .expect("a rest was built above for every tuplet replacement"),
+                ),
+            })
+            .collect();
+        let mut removes: Vec<Command> = plain_removed
+            .iter()
+            .map(|&idx| Command::RemoveEvent { id: events[idx].id() })
+            .collect();
+        removes.extend(
+            tuplet
+                .values()
+                .map(|chord| Command::RemoveEvent { id: chord.id }),
+        );
+
+        VoicePlan {
+            directions: direction_sets,
+            refill: refill_commands,
+            tuplet: tuplet_commands,
+            removes,
+        }
+    }
+
     /// Which piece of written text a source and a role name, if any.
     fn written(&self, id: Id, nth: u16, role: MarkRole) -> Option<Written<'_>> {
         match role {
@@ -861,12 +1343,60 @@ fn spell(diatonic: i32, key: &Key) -> Pitch {
     Pitch::new(step, key.alteration(step), diatonic.div_euclid(7) as i8)
 }
 
+/// What [`Session::plan_voice`] answers for one voice, split by the phase
+/// each command belongs to in the batch [`Session::deletion`] assembles.
+#[derive(Default)]
+struct VoicePlan {
+    directions: Vec<Command>,
+    refill: Vec<Command>,
+    tuplet: Vec<Command>,
+    removes: Vec<Command>,
+}
+
 /// The clef, key and metre a measure is read under, gathered in one walk
 /// because every caller wanting one has to make the same one.
 struct InForce {
     clef: Clef,
     key: Key,
     time: TimeSignature,
+}
+
+/// Whether an event belongs to a tuplet, by either the ratio its duration
+/// carries or the bracket starting or ending there. A deletion cannot slide
+/// one out without breaking the ratio for every other member, so it is
+/// replaced in place with a rest instead.
+fn is_tuplet_member(event: &Event) -> bool {
+    match event {
+        Event::Chord(chord) => {
+            chord.duration.tuplet().is_some() || chord.tuplet_start || chord.tuplet_stop
+        }
+        Event::Rest(rest) => {
+            rest.duration.tuplet().is_some() || rest.tuplet_start || rest.tuplet_stop
+        }
+    }
+}
+
+/// A rest refilling freed time: a spacer where every event it replaces held
+/// its place without being seen, and an ordinary rest otherwise.
+fn silence_rest(spacer: bool, duration: Duration) -> Rest {
+    if spacer {
+        Rest::spacer(duration)
+    } else {
+        Rest::new(duration)
+    }
+}
+
+/// Puts `directions` ahead of whatever the first event already carries. Does
+/// nothing where there is nothing to move or nowhere to put it.
+fn prepend_directions(events: &mut [Event], directions: &[Direction]) {
+    if directions.is_empty() {
+        return;
+    }
+    if let Some(first) = events.first_mut() {
+        let mut merged = directions.to_vec();
+        merged.extend(first.directions().to_vec());
+        *first.directions_mut() = merged;
+    }
 }
 
 /// A length as a number, for comparing one against another.

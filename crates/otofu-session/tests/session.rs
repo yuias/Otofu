@@ -8,11 +8,13 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
-    GroupSymbol, Id, Key, Lyric, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, StemDirection, Step, Syllabic, TimeSignature, Voice, VoiceRef,
+    Accidental, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
+    Grace, GroupSymbol, Id, Key, Lyric, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step, Syllabic,
+    TimeSignature, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session};
+use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -1275,4 +1277,763 @@ fn right_edge(session: &Session) -> f32 {
             _ => None,
         })
         .fold(f32::MIN, f32::max)
+}
+
+/// A score with one treble staff, one bar for each entry, holding whatever
+/// events it is given rather than the blank bar `Score::blank` would fill in.
+fn scored(bars: Vec<Vec<Event>>) -> Score {
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE],
+        measures: bars.len().max(1) as u32,
+        ..Blank::default()
+    });
+    for (measure, events) in score.parts[0].staves[0].measures.iter_mut().zip(bars) {
+        measure.voices[0].events = events;
+    }
+    score.assign_ids();
+    score
+}
+
+/// A plain quarter-note chord, which is what most of these delete.
+fn quarter_at(step: Step) -> Event {
+    Event::Chord(Chord::single(
+        Pitch::new(step, 0, 4),
+        Duration::new(NoteValue::Quarter),
+    ))
+}
+
+fn rest_of(value: NoteValue) -> Event {
+    Event::Rest(Rest::new(Duration::new(value)))
+}
+
+/// `event` with a dynamic appended to whatever it already carries.
+fn directed(mut event: Event, dynamic: &str) -> Event {
+    event.directions_mut().push(Direction {
+        kind: DirectionKind::Dynamic(dynamic.to_owned()),
+        placement: None,
+    });
+    event
+}
+
+/// The id of the chord or rest at a position, for naming what to delete.
+fn event_id(score: &Score, measure: usize, voice: usize, index: usize) -> Id {
+    match &score.parts[0].staves[0].measures[measure].voices[voice].events[index] {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(rest) => rest.id,
+    }
+}
+
+/// The id of one note of a chord at a position.
+fn note_id_at(score: &Score, measure: usize, voice: usize, index: usize, note: usize) -> Id {
+    match &score.parts[0].staves[0].measures[measure].voices[voice].events[index] {
+        Event::Chord(chord) => chord.notes[note].id,
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+fn voice_events(session: &Session, measure: usize, voice: usize) -> &Vec<Event> {
+    &session.score().parts[0].staves[0].measures[measure].voices[voice].events
+}
+
+/// Every id a score answers to: every event's, in performance order across
+/// every voice, measure, staff and part, and every spanner's, as a set since
+/// a curve's own order is not meaningful.
+///
+/// `Score`'s `PartialEq` treats the same music as equal whatever ids it
+/// happens to carry (see `eq_ignoring_id` in `otofu_model::score`), which is
+/// right for comparing two scores but wrong for checking that an undo put
+/// back the very things a deletion removed rather than lookalikes with new
+/// ids — a deletion that reinserts through a `RemoveEvent`'s inverse should
+/// never need to, but a bug that quietly rebuilt instead of reusing would
+/// pass every check that only asks whether the music reads the same.
+fn identity(score: &Score) -> (Vec<Id>, BTreeSet<Id>) {
+    let mut event_ids = Vec::new();
+    let mut spanner_ids = BTreeSet::new();
+    for part in &score.parts {
+        spanner_ids.extend(part.spanners.iter().map(|spanner| spanner.id));
+        for staff in &part.staves {
+            for measure in &staff.measures {
+                for voice in &measure.voices {
+                    for event in &voice.events {
+                        event_ids.extend(event.ids());
+                    }
+                }
+            }
+        }
+    }
+    (event_ids, spanner_ids)
+}
+
+/// Checks that an undo restored not just the same music but the same things:
+/// every event, note, grace and spanner keeping the id it had before.
+fn assert_restored(after: &Score, before: &Score) {
+    assert_eq!(after, before, "the music differs");
+    assert_eq!(identity(after), identity(before), "the ids drifted");
+}
+
+#[test]
+fn deleting_a_middle_quarter_slides_later_notes_left() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 4);
+    assert!(matches!(events[0], Event::Chord(_)));
+    assert!(matches!(events[1], Event::Chord(_)), "E slid left");
+    assert!(matches!(events[2], Event::Chord(_)), "F slid left");
+    assert_eq!(events[3].duration(), Duration::new(NoteValue::Quarter));
+    assert!(matches!(events[3], Event::Rest(_)));
+    let time = TimeSignature::new(4, 4);
+    assert_eq!(
+        events.iter().map(|e| e.whole_notes(&time)).sum::<Beats>(),
+        Beats::from_integer(1),
+        "the bar kept its length"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_one_note_of_a_chord_removes_only_that_note() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    let score = scored(vec![vec![Event::Chord(chord), quarter_at(Step::G)]]);
+    let before = score.clone();
+    let chord_id = event_id(&score, 0, 0, 0);
+    let target = note_id_at(&score, 0, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a note is deletable");
+    assert_eq!(
+        commands,
+        vec![Command::RemoveNote { id: target }],
+        "nothing slides for a note taken out of a chord"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 2, "nothing slid");
+    let Event::Chord(remaining) = &events[0] else {
+        panic!("still a chord")
+    };
+    assert_eq!(remaining.id, chord_id, "the chord kept its id");
+    assert_eq!(remaining.notes.len(), 1);
+    assert_eq!(remaining.notes[0].pitch(), Some(Pitch::new(Step::C, 0, 4)));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_every_note_of_a_chord_deletes_the_chord() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    let score = scored(vec![vec![
+        Event::Chord(chord),
+        quarter_at(Step::G),
+        rest_of(NoteValue::Half),
+    ]]);
+    let before = score.clone();
+    let chord_id = event_id(&score, 0, 0, 0);
+    let notes = [
+        note_id_at(&score, 0, 0, 0, 0),
+        note_id_at(&score, 0, 0, 0, 1),
+    ];
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&notes).expect("both notes are deletable");
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveEvent { id } if *id == chord_id)),
+        "every note gone is the chord gone, not two RemoveNotes"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 3);
+    let Event::Chord(g) = &events[0] else {
+        panic!("G survives, first now")
+    };
+    assert_eq!(g.notes[0].pitch(), Some(Pitch::new(Step::G, 0, 4)));
+    assert_eq!(events[1].duration(), Duration::new(NoteValue::Quarter));
+    assert_eq!(events[2].duration(), Duration::new(NoteValue::Half));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_tied_note_and_a_slurred_chord_take_their_curve_with_them() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let tie_from = note_id_at(&score, 0, 0, 0, 0);
+    let tie_to = note_id_at(&score, 0, 0, 1, 0);
+    let slur_from = event_id(&score, 0, 0, 2);
+    let slur_to = event_id(&score, 0, 0, 3);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, tie_from, tie_to));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, slur_from, slur_to));
+    score.assign_ids();
+    let before = score.clone();
+    let target_tied = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[target_tied, slur_from])
+        .expect("the selection is deletable");
+    session
+        .apply(commands)
+        .expect("the batch applies with its curves");
+
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "both curves went with what they ended on"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+    assert_eq!(session.score().parts[0].spanners.len(), 2, "undo brought the curves back too");
+}
+
+#[test]
+fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
+    let font = font_or_skip!();
+    let mut first = quarter_at(Step::C);
+    let Event::Chord(chord) = &mut first else {
+        unreachable!()
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Dynamic("p".into()),
+        placement: None,
+    });
+    let mut last = quarter_at(Step::F);
+    let Event::Chord(chord) = &mut last else {
+        unreachable!()
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Dynamic("mf".into()),
+        placement: None,
+    });
+    let score = scored(vec![vec![first, quarter_at(Step::D), quarter_at(Step::E), last]]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 3)];
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&targets).expect("both chords are deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(second) = &events[0] else {
+        panic!("D survives, first now")
+    };
+    assert_eq!(
+        second.directions.len(),
+        1,
+        "the dynamic moved to the next surviving event"
+    );
+    assert!(matches!(
+        &second.directions[0].kind,
+        DirectionKind::Dynamic(text) if text == "p"
+    ));
+
+    let Event::Rest(refill) = events.last().expect("something refills the bar") else {
+        panic!("the refill is a rest")
+    };
+    assert_eq!(
+        refill.directions.len(),
+        1,
+        "the dynamic on the last event moved to the refill rest"
+    );
+    assert!(matches!(
+        &refill.directions[0].kind,
+        DirectionKind::Dynamic(text) if text == "mf"
+    ));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn trailing_rests_merge_with_the_refill() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Half),
+        )),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(
+        events.len(),
+        2,
+        "the freed quarter and the trailing quarter rest became one half rest"
+    );
+    assert!(matches!(events[0], Event::Chord(_)));
+    assert_eq!(events[1].duration(), Duration::new(NoteValue::Half));
+    assert!(matches!(events[1], Event::Rest(_)));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_tuplet_member_becomes_a_rest_in_place() {
+    let font = font_or_skip!();
+    let ratio = TupletRatio::new(3, 2);
+    let triplet_duration = Duration::new(NoteValue::Eighth).with_tuplet(ratio);
+
+    let mut first = Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), triplet_duration));
+    let Event::Chord(chord) = &mut first else {
+        unreachable!()
+    };
+    chord.tuplet_start = true;
+    let middle = Event::Chord(Chord::single(Pitch::new(Step::D, 0, 4), triplet_duration));
+    let mut last = Event::Chord(Chord::single(Pitch::new(Step::E, 0, 4), triplet_duration));
+    let Event::Chord(chord) = &mut last else {
+        unreachable!()
+    };
+    chord.tuplet_stop = true;
+
+    let score = scored(vec![vec![
+        first,
+        middle,
+        last,
+        rest_of(NoteValue::Half),
+    ]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[target])
+        .expect("a tuplet member is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(
+        events.len(),
+        4,
+        "no sliding: the rest stands where the chord did"
+    );
+    assert!(matches!(events[0], Event::Chord(_)));
+    let Event::Rest(rest) = &events[1] else {
+        panic!("the middle became a rest")
+    };
+    assert_eq!(rest.duration, triplet_duration, "the tuplet ratio came with it");
+    assert!(!rest.tuplet_start && !rest.tuplet_stop);
+    assert!(matches!(events[2], Event::Chord(_)));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn an_emptied_second_voice_disappears_and_the_first_becomes_a_whole_bar_rest() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let mut second = Voice::new(2);
+    second.events.push(quarter_at(Step::G));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let before = score.clone();
+
+    let mut targets: Vec<Id> = (0..4).map(|index| event_id(&score, 0, 0, index)).collect();
+    targets.push(event_id(&score, 0, 1, 0));
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&targets).expect("a whole measure is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let measure = &session.score().parts[0].staves[0].measures[0];
+    assert_eq!(measure.voices.len(), 1, "the second voice disappeared");
+    assert_eq!(measure.voices[0].number, 1);
+    assert_eq!(measure.voices[0].events.len(), 1);
+    assert_eq!(measure.voices[0].events[0].duration(), Duration::Measure);
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_selection_spanning_two_measures_applies_as_one_batch() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ],
+        vec![
+            quarter_at(Step::G),
+            quarter_at(Step::A),
+            quarter_at(Step::B),
+            quarter_at(Step::C),
+        ],
+    ]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 1), event_id(&score, 1, 0, 2)];
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&targets).expect("both chords are deletable");
+    session
+        .apply(commands)
+        .expect("one batch reaches across both bars");
+
+    assert!(matches!(
+        voice_events(&session, 0, 0).last().unwrap(),
+        Event::Rest(_)
+    ));
+    assert!(matches!(
+        voice_events(&session, 1, 0).last().unwrap(),
+        Event::Rest(_)
+    ));
+
+    session.undo().expect("one undo restores both bars");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_whole_measure_rest_in_voice_one_answers_none() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![Event::Rest(Rest::new(Duration::Measure))]]);
+    let target = event_id(&score, 0, 0, 0);
+    let session = opened(score, font);
+
+    assert_eq!(session.deletion(&[target]), None);
+}
+
+#[test]
+fn a_voice_emptied_by_a_folded_trailing_rest_disappears() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C)]]);
+    let mut second = Voice::new(2);
+    second.events = vec![
+        quarter_at(Step::G),
+        quarter_at(Step::A),
+        rest_of(NoteValue::Half),
+    ];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 1, 0), event_id(&score, 0, 1, 1)];
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("emptying the second voice is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let measure = &session.score().parts[0].staves[0].measures[0];
+    assert_eq!(
+        measure.voices.len(),
+        1,
+        "the trailing half rest folded into the removal, so nothing survived \
+         to keep the second voice around"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+/// Three eighths of a triplet: `F` opens the bracket, `A` closes it.
+fn triplet_fga() -> (Event, Event, Event) {
+    let ratio = TupletRatio::new(3, 2);
+    let duration = Duration::new(NoteValue::Eighth).with_tuplet(ratio);
+    let mut f = Event::Chord(Chord::single(Pitch::new(Step::F, 0, 4), duration));
+    let Event::Chord(chord) = &mut f else {
+        unreachable!()
+    };
+    chord.tuplet_start = true;
+    let g = Event::Chord(Chord::single(Pitch::new(Step::G, 0, 4), duration));
+    let mut a = Event::Chord(Chord::single(Pitch::new(Step::A, 0, 4), duration));
+    let Event::Chord(chord) = &mut a else {
+        unreachable!()
+    };
+    chord.tuplet_stop = true;
+    (f, g, a)
+}
+
+#[test]
+fn selecting_a_whole_voice_including_tuplet_members_refills_it() {
+    let font = font_or_skip!();
+    let (f, g, a) = triplet_fga();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        f,
+        g,
+        a,
+    ]]);
+    let before = score.clone();
+    let targets: Vec<Id> = (0..6).map(|index| event_id(&score, 0, 0, index)).collect();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("the whole voice is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(
+        events.len(),
+        1,
+        "the emptied-voice rule wins over tuplet-in-place: one whole-bar \
+         rest, not three tuplet rests and a refill"
+    );
+    assert_eq!(events[0].duration(), Duration::Measure);
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_second_voice_of_only_selected_tuplet_members_disappears() {
+    let font = font_or_skip!();
+    let (f, g, a) = triplet_fga();
+    let mut score = scored(vec![vec![quarter_at(Step::C)]]);
+    let mut second = Voice::new(2);
+    second.events = vec![f, g, a];
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let before = score.clone();
+    let targets: Vec<Id> = (0..3).map(|index| event_id(&score, 0, 1, index)).collect();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("a voice of only tuplet members is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    assert_eq!(
+        session.score().parts[0].staves[0].measures[0].voices.len(),
+        1,
+        "the second voice disappeared rather than becoming three tuplet rests"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn under_free_metre_directions_carry_forward_and_backward() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        directed(quarter_at(Step::D), "p"),
+        quarter_at(Step::E),
+        directed(quarter_at(Step::F), "q"),
+    ]]);
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 1), event_id(&score, 0, 0, 3)];
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("both chords are deletable under Free");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 2, "Free removes without refilling");
+    let Event::Chord(c) = &events[0] else {
+        panic!("C survives")
+    };
+    assert!(c.directions.is_empty());
+    let Event::Chord(e) = &events[1] else {
+        panic!("E survives")
+    };
+    assert_eq!(
+        e.directions
+            .iter()
+            .map(|direction| &direction.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            &DirectionKind::Dynamic("p".into()),
+            &DirectionKind::Dynamic("q".into()),
+        ],
+        "the dynamic before E carried forward onto it, and the one after E \
+         with nothing later than it carried back onto it"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_a_grace_note_takes_its_tie_with_it() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth));
+    let mut score = scored(vec![vec![Event::Chord(chord), quarter_at(Step::D)]]);
+    let grace_note = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.graces[0].notes[0].id,
+        Event::Rest(_) => unreachable!(),
+    };
+    let target_note = note_id_at(&score, 0, 0, 1, 0);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, grace_note, target_note));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[grace_note])
+        .expect("a grace note is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let Event::Chord(chord) = &voice_events(&session, 0, 0)[0] else {
+        panic!("still a chord")
+    };
+    assert!(chord.graces.is_empty(), "the emptied group went with it");
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the tie went with the grace note it ended on"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn selecting_a_chords_note_and_its_own_id_together_removes_only_the_chord() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    let score = scored(vec![vec![Event::Chord(chord), quarter_at(Step::G)]]);
+    let before = score.clone();
+    let chord_id = event_id(&score, 0, 0, 0);
+    let a_note = note_id_at(&score, 0, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[chord_id, a_note])
+        .expect("the chord is deletable");
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveNote { .. })),
+        "the redundant note selection did not add a RemoveNote: {commands:?}"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveEvent { id } if *id == chord_id)),
+        "the chord itself was removed: {commands:?}"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert!(
+        !events.iter().any(|event| event.id() == chord_id),
+        "the chord is gone"
+    );
+    let Event::Chord(g) = &events[0] else {
+        panic!("G survives, first now")
+    };
+    assert_eq!(g.notes[0].pitch(), Some(Pitch::new(Step::G, 0, 4)));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_direction_carried_onto_a_replaced_tuplet_member() {
+    let font = font_or_skip!();
+    let (f, g, a) = triplet_fga();
+    let score = scored(vec![vec![directed(quarter_at(Step::C), "p"), f, g, a]]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1)];
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&targets).expect("both are deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the first triplet member became a rest in C's old place")
+    };
+    assert_eq!(
+        rest.directions
+            .iter()
+            .map(|direction| &direction.kind)
+            .collect::<Vec<_>>(),
+        vec![&DirectionKind::Dynamic("p".into())],
+        "the dynamic from the removed quarter landed on the tuplet's replacement rest"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_tuplet_member_as_the_last_event_shares_its_slot_with_a_refill() {
+    let font = font_or_skip!();
+    let ratio = TupletRatio::new(3, 2);
+    let triplet_duration = Duration::new(NoteValue::Eighth).with_tuplet(ratio);
+    let last = Event::Chord(Chord::single(Pitch::new(Step::F, 0, 4), triplet_duration));
+
+    let score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D), last]]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 1), event_id(&score, 0, 0, 2)];
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&targets).expect("both are deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 3);
+    assert!(matches!(events[0], Event::Chord(_)), "C survives");
+    let Event::Rest(rest) = &events[1] else {
+        panic!("the tuplet member became a rest right after the survivor, not slid")
+    };
+    assert_eq!(rest.duration, triplet_duration);
+    assert!(
+        matches!(events[2], Event::Rest(_)),
+        "the freed quarter refilled after the tuplet's rest, not before it"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
 }
