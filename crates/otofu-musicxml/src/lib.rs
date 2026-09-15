@@ -49,6 +49,7 @@
 
 mod convert;
 mod error;
+mod mxl;
 mod spanner;
 mod tree;
 
@@ -80,16 +81,37 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     Ok(score)
 }
 
-/// Reads a MusicXML document from an uncompressed `.musicxml` or `.xml` file.
+/// Reads a MusicXML document held as a compressed `.mxl` container.
 ///
-/// Compressed `.mxl` containers are not unpacked; extract the contained score
-/// first.
+/// Takes the score `META-INF/container.xml` names in its first `<rootfile>`;
+/// where the container is missing or names none, the first `.musicxml` or
+/// `.xml` entry outside `META-INF/` is read instead.
+///
+/// # Errors
+///
+/// Returns an error if the bytes are not a readable zip archive, if no entry
+/// in it can be identified as the score, if that entry is neither UTF-8 nor
+/// UTF-16 text, or for any reason [`parse_score`] does.
+pub fn parse_mxl(bytes: &[u8]) -> Result<Score, MusicXmlError> {
+    let xml = mxl::score_text(bytes)?;
+    parse_score(&xml)
+}
+
+/// Reads a MusicXML document from a `.musicxml`, `.xml` or `.mxl` file,
+/// dispatching on the extension; anything else is read as uncompressed text.
 ///
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, or for any reason
-/// [`parse_score`] does.
+/// [`parse_score`] or [`parse_mxl`] does.
 pub fn read_file(path: &Path) -> Result<Score, MusicXmlError> {
+    let is_mxl = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mxl"));
+    if is_mxl {
+        let bytes = std::fs::read(path)?;
+        return parse_mxl(&bytes);
+    }
     let xml = std::fs::read_to_string(path)?;
     parse_score(&xml)
 }

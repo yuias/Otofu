@@ -60,4 +60,19 @@ pub enum MusicXmlError {
         /// Identifier of the part being read.
         part: String,
     },
+
+    /// An `.mxl` container could not be opened, or an entry named inside it
+    /// could not be read.
+    #[error("could not read the .mxl container: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    /// An `.mxl` container's `META-INF/container.xml` names no `<rootfile>`,
+    /// and no `.musicxml` or `.xml` entry could be found outside `META-INF/`
+    /// either, so nothing in the container can be identified as the score.
+    #[error("the .mxl container names no MusicXML score")]
+    MxlNoScore,
+
+    /// An `.mxl` entry's bytes decode as neither UTF-8 nor UTF-16 text.
+    #[error("the MusicXML entry in the .mxl container is not valid text")]
+    MxlEncoding,
 }
