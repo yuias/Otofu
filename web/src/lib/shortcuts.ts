@@ -12,6 +12,12 @@ export type Action =
   | 'down'
   | 'octaveUp'
   | 'octaveDown'
+  | 'next'
+  | 'previous'
+  | 'nextMeasure'
+  | 'previousMeasure'
+  | 'navUp'
+  | 'navDown'
   | 'sharp'
   | 'flat'
   | 'natural'
@@ -40,6 +46,15 @@ const BINDINGS: Record<Action, Binding[]> = {
   down: [{ code: 'ArrowDown' }],
   octaveUp: [{ code: 'ArrowUp', shift: true }],
   octaveDown: [{ code: 'ArrowDown', shift: true }],
+  // Finale-style entry navigation: left and right step to the next or
+  // previous entry, Ctrl to the next or previous measure, and Ctrl+up/down
+  // crosses to the staff above or below.
+  next: [{ code: 'ArrowRight' }],
+  previous: [{ code: 'ArrowLeft' }],
+  nextMeasure: [{ code: 'ArrowRight', primary: true }],
+  previousMeasure: [{ code: 'ArrowLeft', primary: true }],
+  navUp: [{ code: 'ArrowUp', primary: true }],
+  navDown: [{ code: 'ArrowDown', primary: true }],
   // Finale's Simple Entry keys, matched by position: on a JIS keyboard the
   // sharp is the key printed ^, which is where a US keyboard has =.
   sharp: [{ code: 'Equal' }],
@@ -101,6 +116,8 @@ export function valueOf(action: Action): NoteValue | undefined {
 const LABELS: Record<string, string> = {
   ArrowUp: '↑',
   ArrowDown: '↓',
+  ArrowRight: '→',
+  ArrowLeft: '←',
   Period: '.',
   Backspace: '⌫',
   Delete: '⌦',

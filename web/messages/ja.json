@@ -59,6 +59,7 @@
   "hint_place": "クリックで入力",
   "hint_leave": "選択に戻る",
   "hint_move": "移動",
+  "hint_navigate": "前後へ",
   "hint_accidental": "臨時記号",
   "hint_stem": "符幹",
   "hint_value": "音価",

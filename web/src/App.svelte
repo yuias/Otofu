@@ -145,6 +145,9 @@
     }
     const stem = { keys: keysFor('stem'), label: m.hint_stem() };
     const dot = { keys: keysFor('dot'), label: m.hint_dot() };
+    // Offered wherever a note, a chord or a rest stands selected: every kind
+    // `Session::adjacent` answers for.
+    const nav = { keys: [...keysFor('next'), ...keysFor('previous')], label: m.hint_navigate() };
     if (notes.length > 0) {
       return [
         { keys: [...keysFor('up'), ...keysFor('down')], label: m.hint_move() },
@@ -155,18 +158,19 @@
         stem,
         values,
         dot,
+        nav,
         del,
         rest,
       ];
     }
-    if (chords.length > 0) return [stem, values, dot, del, rest];
+    if (chords.length > 0) return [stem, values, dot, nav, del, rest];
     if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }, del];
     // A rest carries no reading of its own, so it falls through every check
     // above; everything else that falls through the same way — a barline, a
     // staff line, a slur — is not a selection a deletion or a toggle touches,
     // so the keys are offered only where a rest is actually among what is
     // held.
-    if (picks.some((pick) => pick.role === 'Rest')) return [del, rest];
+    if (picks.some((pick) => pick.role === 'Rest')) return [nav, del, rest];
     return [];
   });
 
@@ -723,6 +727,41 @@
     else describe();
   }
 
+  /// The engine's own name for each direction action asks to move in.
+  const TOWARD: Partial<Record<Action, string>> = {
+    next: 'Next',
+    previous: 'Previous',
+    nextMeasure: 'NextMeasure',
+    previousMeasure: 'PreviousMeasure',
+    navUp: 'Up',
+    navDown: 'Down',
+  };
+
+  /// Moves the selection to the entry next to its last pick, the way
+  /// Finale's own arrow keys do. Leaves everything as it is where the engine
+  /// finds nowhere to go — past the end of the score, say.
+  function navigate(toward: string) {
+    if (!engine || picks.length === 0) return;
+    const anchor = picks[picks.length - 1].id;
+    const answer = engine.adjacent(anchor, toward);
+    if (!answer) return;
+    const id: number = JSON.parse(answer);
+    const reading = readingOf(id);
+    const found: Picked =
+      reading && isNote(reading)
+        ? { key: `${id}.0`, id, role: 'Notehead', reading }
+        : { key: `${id}.0`, id, role: 'Rest', reading: null };
+    picks = [found];
+    describe();
+    // After the DOM has redrawn the new selection, not a frame from now: a
+    // hidden tab never paints one, and `tick` still resolves.
+    tick().then(() => {
+      document
+        .querySelector(`[data-source="${found.key}"]`)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
   function undo() {
     const changed = engine?.undo();
     if (changed) settle(JSON.parse(changed));
@@ -774,7 +813,16 @@
     const roving = target?.closest('[role="toolbar"], [role="menubar"]');
     if (
       roving &&
-      (action === 'up' || action === 'down' || action === 'octaveUp' || action === 'octaveDown')
+      (action === 'up' ||
+        action === 'down' ||
+        action === 'octaveUp' ||
+        action === 'octaveDown' ||
+        action === 'next' ||
+        action === 'previous' ||
+        action === 'nextMeasure' ||
+        action === 'previousMeasure' ||
+        action === 'navUp' ||
+        action === 'navDown')
     )
       return;
 
@@ -804,6 +852,12 @@
     if (action === 'rest') {
       event.preventDefault();
       restToggle();
+      return;
+    }
+    const toward = TOWARD[action];
+    if (toward) {
+      event.preventDefault();
+      navigate(toward);
       return;
     }
 

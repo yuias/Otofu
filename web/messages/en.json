@@ -59,6 +59,7 @@
   "hint_place": "Click to enter",
   "hint_leave": "Select",
   "hint_move": "Move",
+  "hint_navigate": "Next / previous",
   "hint_accidental": "Accidental",
   "hint_stem": "Stem",
   "hint_value": "Duration",
