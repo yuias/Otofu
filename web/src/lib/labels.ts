@@ -1,5 +1,5 @@
 import { m } from '../paraglide/messages.js';
-import { fraction, type Duration, type NoteValue, type StemDirection } from './commands';
+import { fraction, type Duration, type NoteheadShape, type NoteValue, type StemDirection } from './commands';
 
 type Message = (inputs?: Record<string, unknown>) => string;
 
@@ -22,6 +22,10 @@ export function valueName(value: NoteValue): string {
 
 export function stemName(stem: StemDirection): string {
   return lookup(`stem_${stem}`, stem);
+}
+
+export function headName(head: NoteheadShape): string {
+  return lookup(`head_${head}`, head);
 }
 
 /// A duration as a reader would say it.

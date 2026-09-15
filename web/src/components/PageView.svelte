@@ -24,6 +24,7 @@
     onsweep,
     onhover,
     onopen,
+    oncontext,
     ongrab,
     ondrag,
     ondrop,
@@ -56,6 +57,10 @@
     onhover?: (x: number, y: number) => void;
     /// A double-click, which is what opens a piece of text for typing.
     onopen?: (x: number, y: number) => void;
+    /// A right-click, fired before the context menu's own items are worked
+    /// out: what it does with the point is App's to decide, and has to be
+    /// done before bits-ui opens the menu, not after.
+    oncontext?: (x: number, y: number) => void;
     /// Asked on a press without Shift, before a marquee could start: true
     /// means the point hit a note, using the same slack a pick uses, and
     /// turns the gesture into a drag candidate instead.
@@ -202,6 +207,16 @@
     const box = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
     onopen?.((event.clientX - box.left) / zoom, (event.clientY - box.top) / zoom);
   }
+
+  // Left undecided here whether the point becomes the selection: `oncontext`
+  // runs while the event is still bubbling toward the `ContextMenu.Trigger`
+  // that wraps this element, which is what opens the menu and only does so
+  // once this handler returns — so the selection App makes of the point is
+  // settled before the menu's items are worked out, not after.
+  function context(event: MouseEvent) {
+    const box = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
+    oncontext?.((event.clientX - box.left) / zoom, (event.clientY - box.top) / zoom);
+  }
 </script>
 
 <svg
@@ -214,6 +229,7 @@
   onpointerleave={left}
   onpointercancel={cancelled}
   ondblclick={opened}
+  oncontextmenu={context}
   role="presentation"
 >
   <rect class="paper" width={width} height={height} />

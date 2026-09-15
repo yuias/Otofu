@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { Tooltip } from 'bits-ui';
+  import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
@@ -8,8 +8,10 @@
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
-  import { durationName, roleName, stemName, valueName } from './lib/labels';
+  import Icon from './components/Icon.svelte';
+  import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
+  import { focusPage } from './lib/focus';
   import { blank, open, type Otofu } from './lib/engine';
   import {
     actionFor,
@@ -38,6 +40,7 @@
     type Event as Sounded,
     type NewDocument,
     type NotePlacement,
+    type NoteheadShape,
     type Reading,
     type ScoreInfo,
     type Spot,
@@ -71,6 +74,12 @@
   /// starting: a click that never passes `SLIP` never needs it.
   let grabbedHit: Hit | null = null;
   let hovered: string | undefined = $state(undefined);
+  /// Where a right-click landed, in page units, kept so "Edit Text" can open
+  /// the editor at the same point a double-click there would.
+  let contextPoint: { x: number; y: number } | null = $state(null);
+  /// Whether the point a right-click landed on is something `wording` answers
+  /// for, which is what the context menu's "Edit Text" item is gated on.
+  let contextTextHit = $state(false);
   /// The piece of text being typed into, or nothing. Held here rather than in
   /// the engine: until it is committed it is not part of the score.
   type Typing = {
@@ -133,6 +142,25 @@
   const graces = $derived([
     ...new Set(picks.map(graceOf).filter((id): id is number => id !== null)),
   ]);
+  // What the context menu's "Delete" and "Note ↔ Rest" items are gated on —
+  // the same kinds `hints` offers the keys for. A grace takes no rest, so it
+  // is left out of the second.
+  const canDelete = $derived(
+    notes.length > 0 ||
+      chords.length > 0 ||
+      graces.length > 0 ||
+      picks.some((pick) => pick.role === 'Rest'),
+  );
+  const canRestToggle = $derived(
+    notes.length > 0 || chords.length > 0 || picks.some((pick) => pick.role === 'Rest'),
+  );
+  /// The head the context menu's Notehead submenu marks as current: the first
+  /// selected note's, since `setHead` sets every selected note to the one
+  /// chosen regardless of what each started as.
+  const currentHead = $derived.by(() => {
+    const first = notes.length > 0 ? readingOf(notes[0]) : null;
+    return first && isNote(first) ? first.Note.head : null;
+  });
 
   const hints: Hint[] = $derived.by(() => {
     const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
@@ -494,6 +522,32 @@
       field?.focus();
       field?.select();
     });
+  }
+
+  /// Settles the selection for a right-click before the context menu's own
+  /// items are worked out from it. A hit already held is left as it is —
+  /// a menu over a multi-selection should act on all of it — and a miss
+  /// leaves the selection alone too, since there is nothing there to pick.
+  /// Runs from `PageView`'s own `contextmenu` handler, which fires before
+  /// the `ContextMenu.Trigger` wrapped around it opens the menu.
+  function contextAt(x: number, y: number) {
+    if (!engine) return;
+    contextPoint = { x, y };
+    const answer = engine.hit(index, x, y, 3 / zoom);
+    if (!answer) {
+      contextTextHit = false;
+      return;
+    }
+    const hit: Hit = JSON.parse(answer);
+    // The same check `openAt` makes, and the same guard: a click that would
+    // place a note is not a click that would open one for typing.
+    contextTextHit = !entering && engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined;
+    const found = held(hit.source, hit.role);
+    if (!selected.has(found.key)) {
+      picks = [found];
+      if (entering) announce();
+      else describe();
+    }
   }
 
   /// Puts what was typed into the score, or nothing where it is unchanged.
@@ -1024,9 +1078,25 @@
     const head = after(HEADS, first.Note.head);
     edit(notes.map((note) => ({ SetNotehead: { note, head } })));
   }
+
+  /// Sets every selected note's head to the one chosen from the context
+  /// menu's Notehead submenu — a pick rather than a cycle, unlike `shape()`.
+  function setHead(head: NoteheadShape) {
+    edit(notes.map((note) => ({ SetNotehead: { note, head } })));
+  }
 </script>
 
 <svelte:window onkeydown={typed} />
+
+{#snippet menuItem(label: string, run: () => void, keys: string[] = [])}
+  <!-- Run once the menu has closed and handed focus back, the same as
+       `TopBar`'s own items, so a dialog one of them opens is not closed
+       again by that hand-back. -->
+  <ContextMenu.Item class="menu-item" onSelect={() => setTimeout(run)}>
+    <span>{label}</span>
+    {#if keys.length > 0}<span class="shortcut">{keys.join(' ')}</span>{/if}
+  </ContextMenu.Item>
+{/snippet}
 
 <!-- Hidden, because a file input cannot be styled into a menu item; the
      menu clicks it. -->
@@ -1068,26 +1138,90 @@
       <main bind:this={workspace}>
         <div class="sheet">
           {#if page}
-            <PageView
-              {page}
-              {fonts}
-              {family}
-              {capHeight}
-              {selected}
-              {hovered}
-              {zoom}
-              dragged={draggedNotes}
-              {dragSteps}
-              muted={typing?.key}
-              onpick={pickAt}
-              onsweep={sweepIn}
-              onhover={hoverAt}
-              onopen={openAt}
-              {ongrab}
-              {ondrag}
-              {ondrop}
-              onabort={abortDrag}
-            />
+            {@const topGroup = canDelete || canRestToggle}
+            {@const midGroup = notes.length > 0 || chords.length > 0}
+            <ContextMenu.Root>
+              <ContextMenu.Trigger>
+                <PageView
+                  {page}
+                  {fonts}
+                  {family}
+                  {capHeight}
+                  {selected}
+                  {hovered}
+                  {zoom}
+                  dragged={draggedNotes}
+                  {dragSteps}
+                  muted={typing?.key}
+                  onpick={pickAt}
+                  onsweep={sweepIn}
+                  onhover={hoverAt}
+                  onopen={openAt}
+                  oncontext={contextAt}
+                  {ongrab}
+                  {ondrag}
+                  {ondrop}
+                  onabort={abortDrag}
+                />
+              </ContextMenu.Trigger>
+              <ContextMenu.Portal>
+                <ContextMenu.Content class="menu" onCloseAutoFocus={focusPage}>
+                  {#if canDelete}
+                    {@render menuItem(m.ctx_delete(), erase, keysFor('delete'))}
+                  {/if}
+                  {#if canRestToggle}
+                    {@render menuItem(m.ctx_rest(), restToggle, keysFor('rest'))}
+                  {/if}
+                  {#if topGroup && (midGroup || contextTextHit)}
+                    <ContextMenu.Separator class="menu-separator" />
+                  {/if}
+                  {#if notes.length > 0}
+                    {@render menuItem(m.ctx_sharp(), () => accidental('Sharp'), keysFor('sharp'))}
+                    {@render menuItem(m.ctx_flat(), () => accidental('Flat'), keysFor('flat'))}
+                    {@render menuItem(m.ctx_natural(), () => accidental('Natural'), keysFor('natural'))}
+                  {/if}
+                  {#if chords.length > 0}
+                    {@render menuItem(m.ctx_dot(), dot, keysFor('dot'))}
+                    {@render menuItem(m.ctx_stem_flip(), turn, keysFor('stem'))}
+                    {@render menuItem(m.ctx_stem_auto(), autoStem, keysFor('stemAuto'))}
+                  {/if}
+                  {#if notes.length > 0}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_notehead()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        <ContextMenu.RadioGroup
+                          value={currentHead ?? ''}
+                          onValueChange={(chosen: string) => {
+                            if (chosen) setTimeout(() => setHead(chosen as NoteheadShape));
+                          }}
+                        >
+                          {#each HEADS as head (head)}
+                            <ContextMenu.RadioItem value={head} class="menu-item">
+                              {#snippet children({ checked })}
+                                <span>{headName(head)}</span>
+                                {#if checked}<Icon name="check" size={14} />{/if}
+                              {/snippet}
+                            </ContextMenu.RadioItem>
+                          {/each}
+                        </ContextMenu.RadioGroup>
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
+                  {/if}
+                  {#if contextTextHit}
+                    {@render menuItem(m.ctx_edit_text(), () => {
+                      if (contextPoint) openAt(contextPoint.x, contextPoint.y);
+                    })}
+                  {/if}
+                  {#if topGroup || midGroup || contextTextHit}
+                    <ContextMenu.Separator class="menu-separator" />
+                  {/if}
+                  {@render menuItem(m.menu_file_info(), openInfo, keysFor('fileInfo'))}
+                </ContextMenu.Content>
+              </ContextMenu.Portal>
+            </ContextMenu.Root>
           {/if}
         {#if typing}
           <!-- A real input, so the browser runs the IME and puts its candidate
