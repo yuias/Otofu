@@ -1,5 +1,7 @@
 //! Turning grouped, laid-out notes into a [`Score`], one staff at a time.
 
+use std::collections::HashSet;
+
 use otofu_model::{
     Chord, Clef, Event, Id, Key, Measure, MeasureAttributes, Note, Part, Pitch, Rest, Score,
     Spanner, SpannerKind, Staff, TimeSignature, Voice,
@@ -72,13 +74,23 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     }
 
     score.assign_ids();
+    // A tied-to note names the note it continues from, so the accidental
+    // pass below knows which notes inherit their pitch rather than restate
+    // it.
+    let mut tied_continuations: HashSet<Id> = HashSet::new();
     for (part_index, staff_index, ties) in pending_ties {
         for (from, to) in ties {
             let from = note_id(&score, part_index, staff_index, from);
             let to = note_id(&score, part_index, staff_index, to);
+            tied_continuations.insert(to);
             score.parts[part_index]
                 .spanners
                 .push(Spanner::new(SpannerKind::Tie, from, to));
+        }
+    }
+    for part in &mut score.parts {
+        for staff in &mut part.staves {
+            staff.write_accidentals(&tied_continuations);
         }
     }
     score.assign_ids();

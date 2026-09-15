@@ -5,7 +5,7 @@ use midly::num::{u4, u7, u15, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
 use otofu_midi::{ImportOptions, KeyChoice, MidiError, StaffLayout, TimeChoice};
-use otofu_model::{Event, Key, Pitch, Step, TimeSignature};
+use otofu_model::{Accidental, Event, Key, Pitch, Step, TimeSignature};
 
 const PPQ: u16 = 480;
 const QUARTER: u32 = PPQ as u32;
@@ -93,6 +93,19 @@ fn first_chord_pitch(score: &otofu_model::Score, part: usize, staff: usize) -> P
             for e in &voice.events {
                 if let Event::Chord(chord) = e {
                     return chord.notes[0].pitch().expect("a pitched note");
+                }
+            }
+        }
+    }
+    panic!("no chord found");
+}
+
+fn first_chord_accidental(score: &otofu_model::Score, part: usize, staff: usize) -> Option<Accidental> {
+    for measure in &score.parts[part].staves[staff].measures {
+        for voice in &measure.voices {
+            for e in &voice.events {
+                if let Event::Chord(chord) = e {
+                    return chord.notes[0].accidental;
                 }
             }
         }
@@ -277,6 +290,41 @@ fn set_key_and_time_override_the_file() {
     let measure = &score.parts[0].staves[0].measures[0];
     assert_eq!(measure.attributes.time, Some(TimeSignature::new(4, 4)));
     assert_eq!(measure.attributes.key, Some(Key::Fifths(-1)));
+}
+
+#[test]
+fn a_sharp_in_c_major_prints_a_sharp() {
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 68, 80), // G#4, in the file's default key of C major
+        note_off(QUARTER, 0, 68),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &ImportOptions::default()).expect("a G# in C major");
+
+    let pitch = first_chord_pitch(&score, 0, 0);
+    assert_eq!(pitch.step, Step::G);
+    assert_eq!(pitch.alter_quarters, 2);
+    assert_eq!(first_chord_accidental(&score, 0, 0), Some(Accidental::Sharp));
+}
+
+#[test]
+fn a_natural_against_a_sharp_signature_prints_a_natural() {
+    let events = vec![
+        time_signature(0, 4, 2),
+        key_signature(0, 1), // G major
+        note_on(0, 0, 65, 80), // F4 natural, sharp by the signature
+        note_off(QUARTER, 0, 65),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &ImportOptions::default()).expect("an F natural in G major");
+
+    let pitch = first_chord_pitch(&score, 0, 0);
+    assert_eq!(pitch.step, Step::F);
+    assert_eq!(pitch.alter_quarters, 0);
+    assert_eq!(first_chord_accidental(&score, 0, 0), Some(Accidental::Natural));
 }
 
 #[test]
