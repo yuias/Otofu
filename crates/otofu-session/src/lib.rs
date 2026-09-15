@@ -238,6 +238,13 @@ impl Session {
         &self.score
     }
 
+    /// The score's title block, for a dialog that shows and edits every
+    /// credit at once rather than the one [`Session::wording`] reads by id
+    /// and role.
+    pub fn info(&self) -> &ScoreInfo {
+        &self.score.info
+    }
+
     pub fn options(&self) -> &EngraveOptions {
         &self.options
     }

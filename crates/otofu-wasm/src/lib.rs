@@ -292,6 +292,12 @@ impl Otofu {
             .transpose()
     }
 
+    /// The score's title block, as JSON, for a dialog that shows every credit
+    /// at once.
+    pub fn info(&self) -> Result<String, JsError> {
+        written(self.session.info())
+    }
+
     /// What a piece of written text says, for a caller holding the source and
     /// the role a click answered with.
     ///

@@ -1051,6 +1051,31 @@ fn emptying_a_credit_takes_it_off_the_page() {
     assert!(session_headings(&session) < before);
 }
 
+#[test]
+fn info_reads_what_set_info_wrote_and_undo_restores_it() {
+    let font = font_or_skip!();
+    let score = worded();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let mut info = session.info().clone();
+    info.title = Some("After".into());
+    info.subtitle = Some("A Movement".into());
+    session
+        .apply(vec![Command::SetInfo { info }])
+        .expect("SetInfo should apply");
+
+    assert_eq!(session.info().title.as_deref(), Some("After"));
+    assert_eq!(session.info().subtitle.as_deref(), Some("A Movement"));
+    // The rest of the block survives, since a dialog sends the whole thing
+    // back rather than the one field it changed.
+    assert_eq!(session.info().composer.as_deref(), Some("Nobody"));
+
+    session.undo().expect("undoable");
+    assert_eq!(session.info().title.as_deref(), Some("Before"));
+    assert_restored(session.score(), &before);
+}
+
 /// How many headings a session draws, which is what says a cleared credit is
 /// gone rather than blank.
 fn session_headings(session: &Session) -> usize {
