@@ -2,6 +2,7 @@
   import { Dialog, RadioGroup, Select, ToggleGroup } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import type { NewDocument } from '../lib/commands';
+  import { focusPage } from '../lib/focus';
   import Icon from './Icon.svelte';
   import Keys from './Keys.svelte';
 
@@ -85,7 +86,7 @@
 <Dialog.Root bind:open>
   <Dialog.Portal>
     <Dialog.Overlay class="scrim" />
-    <Dialog.Content class="sheet-dialog">
+    <Dialog.Content class="sheet-dialog" onCloseAutoFocus={focusPage}>
       <form onsubmit={submit}>
         <div class="heading">
           <Dialog.Title class="title">{m.new_title()}</Dialog.Title>

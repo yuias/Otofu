@@ -7,6 +7,7 @@
   import { DropdownMenu, Menubar } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
   import { keysFor } from '../lib/shortcuts';
+  import { focusPage } from '../lib/focus';
   import { PAPERS, type Paper } from '../lib/paper';
   import Icon, { type IconName } from './Icon.svelte';
   import Tip from './Tip.svelte';
@@ -92,7 +93,7 @@
     <Menubar.Menu>
       <Menubar.Trigger class="menu-trigger">{m.menu_file()}</Menubar.Trigger>
       <Menubar.Portal>
-        <Menubar.Content class="menu" align="start" sideOffset={6}>
+        <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_new(), false, onnew)}
           {@render item(m.menu_open(), false, onopen)}
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
@@ -102,7 +103,7 @@
     <Menubar.Menu>
       <Menubar.Trigger class="menu-trigger">{m.menu_edit()}</Menubar.Trigger>
       <Menubar.Portal>
-        <Menubar.Content class="menu" align="start" sideOffset={6}>
+        <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_undo(), !undoable, onundo, keysFor('undo'))}
           {@render item(m.menu_redo(), !redoable, onredo, keysFor('redo'))}
         </Menubar.Content>
@@ -111,7 +112,7 @@
     <Menubar.Menu>
       <Menubar.Trigger class="menu-trigger">{m.menu_view()}</Menubar.Trigger>
       <Menubar.Portal>
-        <Menubar.Content class="menu" align="start" sideOffset={6}>
+        <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           <Menubar.RadioGroup
             value={paper}
             onValueChange={(chosen: string) => {
@@ -155,7 +156,7 @@
         {percent}%
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content class="menu" align="end" sideOffset={6}>
+        <DropdownMenu.Content class="menu" align="end" sideOffset={6} onCloseAutoFocus={focusPage}>
           <DropdownMenu.RadioGroup
             value={chosen}
             onValueChange={(value: string) => {
