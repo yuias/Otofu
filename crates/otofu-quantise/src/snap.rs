@@ -213,6 +213,10 @@ fn build_beats<T>(
     settings: &Settings,
 ) -> Vec<BeatInfo> {
     let smallest = settings.smallest_note_value.whole_notes();
+    // Sorted once, up front: `choose_grid` then finds each beat's onsets by
+    // binary search instead of rescanning every note for every beat.
+    let mut onsets: Vec<Beats> = notes.iter().map(|note| note.onset).collect();
+    onsets.sort();
     times
         .iter()
         .enumerate()
@@ -233,7 +237,7 @@ fn build_beats<T>(
             } else {
                 None
             };
-            let grid = choose_grid(notes, start, end, s, t);
+            let grid = choose_grid(&onsets, start, end, s, t);
             BeatInfo { start, grid }
         })
         .collect()
@@ -249,23 +253,22 @@ fn build_beats<T>(
 /// equality rather than by grouping onsets that merely land close together:
 /// two performed onsets close enough to differ but not equal already carry
 /// the timing information a grid choice is meant to read.
-fn choose_grid<T>(
-    notes: &[Performed<T>],
-    start: Beats,
-    end: Beats,
-    s: Beats,
-    t: Option<Beats>,
-) -> Grid {
+///
+/// `sorted_onsets` is every note's onset across the whole piece, sorted once
+/// by the caller: binary-searching a beat's own window in it, rather than
+/// filtering the full note list again for every beat, is what keeps grid
+/// choice proportional to the beats and notes actually given instead of
+/// their product. A subrange of an already-sorted, already-deduped list is
+/// itself sorted and free of adjacent duplicates, so `dedup` on it alone
+/// still matches the full sort-then-dedup this replaces.
+fn choose_grid(sorted_onsets: &[Beats], start: Beats, end: Beats, s: Beats, t: Option<Beats>) -> Grid {
     let Some(t) = t else {
         return Grid::Dyadic(s);
     };
     let half = s / Beats::from_integer(2);
-    let mut onsets: Vec<Beats> = notes
-        .iter()
-        .map(|note| note.onset)
-        .filter(|&onset| onset >= start - half && onset < end - half)
-        .collect();
-    onsets.sort();
+    let lo = sorted_onsets.partition_point(|&onset| onset < start - half);
+    let hi = sorted_onsets.partition_point(|&onset| onset < end - half);
+    let mut onsets = sorted_onsets[lo..hi].to_vec();
     onsets.dedup();
     if onsets.len() < 2 {
         return Grid::Dyadic(s);
@@ -285,11 +288,14 @@ fn choose_grid<T>(
 }
 
 /// The beat (by ordinary containment: `start <= p < end`) that `p` falls in.
+///
+/// `beats` is sorted by `start`, so the last index with `beat.start <= p` —
+/// what a linear `rposition` scan used to find one beat at a time — is a
+/// binary search: `partition_point` finds the first index past that run.
 fn beat_at(beats: &[BeatInfo], p: Beats) -> usize {
     beats
-        .iter()
-        .rposition(|beat| beat.start <= p)
-        .unwrap_or(0)
+        .partition_point(|beat| beat.start <= p)
+        .saturating_sub(1)
         .min(beats.len() - 1)
 }
 

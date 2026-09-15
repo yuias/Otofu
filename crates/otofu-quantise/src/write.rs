@@ -223,26 +223,39 @@ fn detect_triplet_beats<T>(
     starts: &[Beats],
     edges: &[Vec<Beats>],
 ) -> Vec<Vec<(Beats, Beats)>> {
-    times
-        .iter()
-        .enumerate()
-        .map(|(measure, time)| {
-            if !is_simple_ungrouped(time) {
-                return Vec::new();
+    // Bucketing each span endpoint by the one window it can trigger, rather
+    // than rescanning every span for every window of every measure, is what
+    // keeps this proportional to the spans and measures actually given
+    // instead of their product.
+    let mut hits: Vec<Vec<usize>> = vec![Vec::new(); times.len()];
+    for span in spans {
+        for &point in &[span.onset, span.end] {
+            let measure = measure_at(starts, point);
+            if !is_simple_ungrouped(&times[measure]) {
+                continue;
             }
-            edges[measure]
-                .windows(2)
-                .filter(|w| {
-                    spans.iter().any(|span| {
-                        [span.onset, span.end].into_iter().any(|point| {
-                            measure_at(starts, point) == measure && {
-                                let local = point - starts[measure];
-                                w[0] < local && local < w[1] && is_triplet_dyadic(local)
-                            }
-                        })
-                    })
-                })
-                .map(|w| (w[0], w[1]))
+            let local = point - starts[measure];
+            if !is_triplet_dyadic(local) {
+                continue;
+            }
+            // No triplet-dyadic local ever lands exactly on an edge (edges
+            // are all dyadic), so the edge just past `local` always brackets
+            // the window it sits strictly inside.
+            let window = edges[measure].partition_point(|edge| *edge <= local);
+            if window > 0 && window < edges[measure].len() {
+                hits[measure].push(window - 1);
+            }
+        }
+    }
+
+    hits.into_iter()
+        .enumerate()
+        .map(|(measure, mut windows)| {
+            windows.sort_unstable();
+            windows.dedup();
+            windows
+                .into_iter()
+                .map(|w| (edges[measure][w], edges[measure][w + 1]))
                 .collect()
         })
         .collect()
@@ -250,12 +263,16 @@ fn detect_triplet_beats<T>(
 
 /// The measure whose span (as given by `starts`) contains `at`.
 ///
+/// `starts` is strictly increasing (a zero-length metre is refused before
+/// this is ever built), so the last index with `starts[i] <= at` — what a
+/// linear `rposition` scan used to find one measure at a time — is a binary
+/// search: `partition_point` finds the first index past that run.
+///
 /// `pub(crate)`: stage 2 places a snapped onset or end by the same rule.
 pub(crate) fn measure_at(starts: &[Beats], at: Beats) -> usize {
     starts
-        .iter()
-        .rposition(|start| *start <= at)
-        .unwrap_or(0)
+        .partition_point(|start| *start <= at)
+        .saturating_sub(1)
         .min(starts.len() - 2)
 }
 
@@ -625,15 +642,20 @@ fn assemble<T: Clone>(
     triplet_beats: &[Vec<(Beats, Beats)>],
     settings: &Settings,
 ) -> (Vec<WrittenMeasure<T>>, PiecePositions) {
+    // Bucketing every piece by its measure once, rather than filtering the
+    // whole list again for each measure, keeps this proportional to the
+    // measures and pieces actually given instead of their product.
+    let mut pieces_by_measure: Vec<Vec<&Piece<T>>> = vec![Vec::new(); times.len()];
+    for piece in pieces {
+        pieces_by_measure[piece.measure].push(piece);
+    }
+
     let mut positions = HashMap::new();
     let measures = times
         .iter()
+        .zip(pieces_by_measure)
         .enumerate()
-        .map(|(measure_index, time)| {
-            let mut local: Vec<&Piece<T>> = pieces
-                .iter()
-                .filter(|piece| piece.measure == measure_index)
-                .collect();
+        .map(|(measure_index, (time, mut local))| {
             local.sort_by_key(|piece| piece.start);
 
             if local.is_empty() {
