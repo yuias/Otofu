@@ -117,8 +117,8 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
 ///
 /// A metre that states its own grouping — `3+2/8` — is beamed the way it is
 /// written, which is the only reason to write it that way. Everything else is
-/// divided evenly by [`beat_length`], and the list runs a measure's length so
-/// that a bar which overflows still finds a bucket.
+/// divided evenly by [`TimeSignature::beat_length`], and the list runs a
+/// measure's length so that a bar which overflows still finds a bucket.
 fn beat_starts(time: &TimeSignature) -> Vec<Beats> {
     let mut starts = vec![Beats::from_integer(0)];
     let groups = time.groups();
@@ -131,7 +131,7 @@ fn beat_starts(time: &TimeSignature) -> Vec<Beats> {
         }
         return starts;
     }
-    let beat = beat_length(time);
+    let beat = time.beat_length();
     let length = time.measure_length();
     let mut at = beat;
     while at < length {
@@ -159,22 +159,6 @@ fn beat_index(starts: &[Beats], onset: Beats) -> i64 {
                 .unwrap_or_else(|| Beats::new(1, 4));
             starts.len() as i64 - 1 + ((onset - last) / beat).floor().to_integer()
         }
-    }
-}
-
-/// The unit notes are beamed within, where the metre does not group itself.
-///
-/// Compound metres beat in dotted values, so 6/8 groups in threes rather than
-/// showing six separate eighths. 3/8 counts among them: its bar is one beat,
-/// and its three eighths are beamed together rather than left standing apart.
-fn beat_length(time: &TimeSignature) -> Beats {
-    let beat_type = time.beat_type().max(1) as i64;
-    let beats = time.beats().max(1) as i64;
-    let compound = beat_type >= 8 && beats >= 3 && beats % 3 == 0;
-    if compound {
-        Beats::new(3, beat_type)
-    } else {
-        Beats::new(1, beat_type)
     }
 }
 

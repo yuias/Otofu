@@ -226,8 +226,10 @@ pub enum TimeSymbol {
 /// it means rather than being flattened to a five. A metre written `6/8` stays
 /// one group of six: normalising it to two threes would be the model deciding
 /// what the writer meant, and someone who writes `6/8` rather than `3/8` twice
-/// over meant something by it. Inferring the beat from a compound metre is the
-/// engraver's business, where a written beaming can overrule it.
+/// over meant something by it. The default beat for a compound metre lives
+/// here, in [`TimeSignature::beat_length`], so every consumer — the engraver
+/// beaming a bar, a quantiser splitting a tie — agrees on it; a written
+/// beaming still overrules it in the engraver.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TimeSignature {
     Measured {
@@ -367,6 +369,30 @@ impl TimeSignature {
     /// Whether the metre draws a signature at all.
     pub fn is_printed(&self) -> bool {
         matches!(self, Self::Measured { .. })
+    }
+
+    /// The unit a bar divides into, where the metre does not group itself.
+    ///
+    /// Compound metres beat in dotted values, so 6/8 groups in threes rather
+    /// than showing six separate eighths. 3/8 counts among them: its bar is
+    /// one beat, and its three eighths belong together rather than standing
+    /// apart. An additive metre such as `3+2/8` states its own grouping
+    /// instead — see [`TimeSignature::groups`] — and a caller beaming or
+    /// tying by the beat should prefer that grouping when it has more than
+    /// one entry.
+    ///
+    /// *Senza misura* has no metre to divide, but [`TimeSignature::beats`]
+    /// and [`TimeSignature::beat_type`] already fall back to a single
+    /// quarter for it, and dividing by that answers the same quarter here.
+    pub fn beat_length(&self) -> Beats {
+        let beat_type = self.beat_type().max(1) as i64;
+        let beats = self.beats().max(1) as i64;
+        let compound = beat_type >= 8 && beats >= 3 && beats % 3 == 0;
+        if compound {
+            Beats::new(3, beat_type)
+        } else {
+            Beats::new(1, beat_type)
+        }
     }
 }
 
@@ -1850,6 +1876,37 @@ mod tests {
     fn alto_clef_puts_f3_on_the_bottom_line() {
         let bottom = Clef::ALTO.bottom_line_position();
         assert_eq!(bottom, Pitch::new(Step::F, 0, 3).diatonic_position());
+    }
+
+    #[test]
+    fn beat_length_answers_the_unit_a_simple_metre_divides_into() {
+        assert_eq!(TimeSignature::new(4, 4).beat_length(), Beats::new(1, 4));
+        assert_eq!(TimeSignature::new(3, 4).beat_length(), Beats::new(1, 4));
+        assert_eq!(TimeSignature::new(2, 2).beat_length(), Beats::new(1, 2));
+    }
+
+    #[test]
+    fn beat_length_answers_a_dotted_unit_for_a_compound_metre() {
+        // 3/8 is one beat that happens to be written as three eighths, so its
+        // three notes are beamed together rather than left standing apart.
+        assert_eq!(TimeSignature::new(3, 8).beat_length(), Beats::new(3, 8));
+        assert_eq!(TimeSignature::new(6, 8).beat_length(), Beats::new(3, 8));
+        assert_eq!(TimeSignature::new(9, 8).beat_length(), Beats::new(3, 8));
+        assert_eq!(TimeSignature::new(12, 8).beat_length(), Beats::new(3, 8));
+        // 6/4 divides no more coarsely than an eighth note, so the rule does
+        // not treat it as compound: it answers a plain quarter, same as 4/4.
+        assert_eq!(TimeSignature::new(6, 4).beat_length(), Beats::new(1, 4));
+    }
+
+    #[test]
+    fn beat_length_answers_a_default_the_engraver_overrides_with_written_groups() {
+        // An additive metre states its own grouping, so a beamer or a
+        // quantiser should read TimeSignature::groups before falling back to
+        // beat_length; see crates/otofu-engrave/src/beam.rs's beat_starts,
+        // which does exactly that.
+        let time = TimeSignature::grouped(vec![3, 2], 8);
+        assert_eq!(time.beat_length(), Beats::new(1, 8));
+        assert_eq!(time.groups(), &[3, 2]);
     }
 
     #[test]
