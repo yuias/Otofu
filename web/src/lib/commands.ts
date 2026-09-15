@@ -116,6 +116,20 @@ export type Direction = { kind: DirectionKind; placement?: Placement | null };
 /// this front end passes straight back are spelled out.
 export type Spot = { part: number; staff: number; measure: number; position: number };
 
+/// The score's title block: six credits shown above the first system, and the
+/// rights line at its foot. `id` names the block as a whole, the way a click
+/// on any of its six lines answers — the same id every time, only the `nth`
+/// beside it differs.
+export type ScoreInfo = {
+  id: number;
+  title: string | null;
+  subtitle: string | null;
+  composer: string | null;
+  arranger: string | null;
+  lyricist: string | null;
+  copyright: string | null;
+};
+
 /// Which voice of which measure an event belongs to.
 export type VoiceRef = { measure: number; number: number };
 
@@ -131,7 +145,8 @@ export type Command =
   | { RemoveNote: { id: number } }
   | { RemoveSpanner: { id: number } }
   | { SetGraces: { chord: number; graces: Grace[] } }
-  | { SetDirections: { event: number; directions: Direction[] } };
+  | { SetDirections: { event: number; directions: Direction[] } }
+  | { SetInfo: { info: ScoreInfo } };
 
 /// What putting an event in at a spot takes, as `Otofu.entry` answers: where
 /// it lands, and the batch that puts it there. The commands go straight back

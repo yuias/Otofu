@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
+  import FileInfoDialog from './components/FileInfoDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
   import PageView from './components/PageView.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
@@ -38,6 +39,7 @@
     type NewDocument,
     type NotePlacement,
     type Reading,
+    type ScoreInfo,
     type Spot,
   } from './lib/commands';
 
@@ -106,6 +108,10 @@
 
   let opening: HTMLInputElement | null = $state(null);
   let creating = $state(false);
+  let infoOpen = $state(false);
+  /// The title block `FileInfoDialog` opens with, read fresh from the engine
+  /// each time it is asked to open. Nothing while there is no engine to ask.
+  let editingInfo: ScoreInfo | null = $state(null);
   let paper: Paper = $state(recallPaper());
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
@@ -788,11 +794,24 @@
     status = m.status_saved({ name: opened });
   }
 
+  /// Opens the File Info dialog on the score's current title block.
+  function openInfo() {
+    if (!engine) return;
+    editingInfo = JSON.parse(engine.info());
+    infoOpen = true;
+  }
+
+  /// What the File Info dialog sends on OK: the whole title block, so one
+  /// undo restores every credit at once.
+  function applyInfo(info: ScoreInfo) {
+    edit([{ SetInfo: { info } }]);
+  }
+
   function typed(event: KeyboardEvent) {
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || typing) return;
+    if (creating || infoOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -835,6 +854,11 @@
     if (action === 'undo' || action === 'redo' || action === 'save') {
       event.preventDefault();
       ({ undo, redo, save })[action]();
+      return;
+    }
+    if (action === 'fileInfo') {
+      event.preventDefault();
+      openInfo();
       return;
     }
     if (action === 'deselect') {
@@ -1028,6 +1052,7 @@
       onnew={() => (creating = true)}
       onopen={() => opening?.click()}
       onsave={save}
+      oninfo={openInfo}
       onundo={undo}
       onredo={redo}
       onpage={show}
@@ -1101,6 +1126,9 @@
     <StatusBar {status} {hints} />
   </div>
   <NewScoreDialog bind:open={creating} oncreate={create} />
+  {#if editingInfo}
+    <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
+  {/if}
 </Tooltip.Provider>
 
 <style>

@@ -8,6 +8,7 @@ export type Action =
   | 'undo'
   | 'redo'
   | 'save'
+  | 'fileInfo'
   | 'up'
   | 'down'
   | 'octaveUp'
@@ -42,6 +43,8 @@ const BINDINGS: Record<Action, Binding[]> = {
   undo: [{ code: 'KeyZ', primary: true }],
   redo: [{ code: 'KeyZ', primary: true, shift: true }, { code: 'KeyY', primary: true }],
   save: [{ code: 'KeyS', primary: true }],
+  // Finale's ScoreManager › File Info shortcut, kept for the same dialog here.
+  fileInfo: [{ code: 'KeyK', primary: true }],
   up: [{ code: 'ArrowUp' }],
   down: [{ code: 'ArrowDown' }],
   octaveUp: [{ code: 'ArrowUp', shift: true }],

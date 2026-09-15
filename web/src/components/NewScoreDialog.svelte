@@ -218,31 +218,9 @@
 </Dialog.Root>
 
 <style>
-  /* Portalled to the body, so every rule reaches its element through :global. */
-  :global(.scrim) {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: var(--scrim);
-    backdrop-filter: blur(3px);
-  }
-
-  :global(.sheet-dialog) {
-    position: fixed;
-    left: 50%;
-    top: 50%;
-    z-index: 41;
-    transform: translate(-50%, -50%);
-    width: min(520px, calc(100vw - 32px));
-    box-sizing: border-box;
-    padding: var(--space-7);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-2xl);
-    box-shadow: var(--pop-shadow);
-    color: var(--text);
-  }
-
+  /* .scrim, .sheet-dialog and the .actions/.button rules below live in
+     app.css: every sheet dialog shares them, and they are portalled to the
+     body anyway, out of reach of this component's scoped styles. */
   form {
     display: flex;
     flex-direction: column;
@@ -390,45 +368,6 @@
   :global(.turn[data-state='on']) {
     background: var(--accent-soft);
     color: var(--accent-strong);
-  }
-
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--space-4);
-  }
-
-  :global(.sheet-dialog .button) {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    height: 38px;
-    padding: 0 18px;
-    border: none;
-    border-radius: var(--radius-xl);
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  :global(.sheet-dialog .quiet) {
-    background: none;
-    color: var(--muted);
-    font-weight: 400;
-  }
-
-  :global(.sheet-dialog .quiet:hover) {
-    background: var(--item-hover);
-  }
-
-  .primary {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-
-  .primary :global(kbd) {
-    background: transparent;
-    border-color: color-mix(in oklch, var(--on-accent) 35%, transparent);
-    color: var(--on-accent);
   }
 
   @media (max-width: 480px) {

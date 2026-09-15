@@ -24,6 +24,7 @@
     onnew,
     onopen,
     onsave,
+    oninfo,
     onundo,
     onredo,
     onpage,
@@ -45,6 +46,7 @@
     onnew: () => void;
     onopen: () => void;
     onsave: () => void;
+    oninfo: () => void;
     onundo: () => void;
     onredo: () => void;
     onpage: (index: number) => void;
@@ -97,6 +99,7 @@
           {@render item(m.menu_new(), false, onnew)}
           {@render item(m.menu_open(), false, onopen)}
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
+          {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>

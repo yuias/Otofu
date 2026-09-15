@@ -131,3 +131,70 @@ button {
   border-color: color-mix(in oklch, var(--surface) 45%, transparent);
   color: var(--surface);
 }
+
+/* Shared by every sheet dialog — New Score, File Info — so that adding one
+   does not mean copying its look by hand. Portalled to the body like the
+   menus above, and out of reach of a component's scoped styles for the same
+   reason. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--scrim);
+  backdrop-filter: blur(3px);
+}
+
+.sheet-dialog {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 41;
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: var(--space-7);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2xl);
+  box-shadow: var(--pop-shadow);
+  color: var(--text);
+}
+
+.sheet-dialog .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-4);
+}
+
+.sheet-dialog .button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 38px;
+  padding: 0 18px;
+  border: none;
+  border-radius: var(--radius-xl);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sheet-dialog .quiet {
+  background: none;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.sheet-dialog .quiet:hover {
+  background: var(--item-hover);
+}
+
+.sheet-dialog .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.sheet-dialog .primary kbd {
+  background: transparent;
+  border-color: color-mix(in oklch, var(--on-accent) 35%, transparent);
+  color: var(--on-accent);
+}
