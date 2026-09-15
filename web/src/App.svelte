@@ -688,10 +688,14 @@
       shape();
       return;
     }
-    const accidental = ACCIDENTALS[action];
-    if (accidental === undefined) return;
+    const sign = ACCIDENTALS[action];
+    if (sign === undefined) return;
     event.preventDefault();
-    edit(notes.map((note) => ({ SetAccidental: { note, accidental } })));
+    accidental(sign);
+  }
+
+  function accidental(sign: Accidental | null) {
+    edit(notes.map((note) => ({ SetAccidental: { note, accidental: sign } })));
   }
 
   /// What each accidental action writes. Null is an answer: it is the note
@@ -847,9 +851,13 @@
           {entering}
           {value}
           {voice}
+          canAccidental={notes.length > 0}
+          canDot={chords.length > 0}
           onmode={mode}
           onvalue={chooseValue}
           onvoice={chooseVoice}
+          onaccidental={accidental}
+          ondot={dot}
         />
       {/if}
     </div>

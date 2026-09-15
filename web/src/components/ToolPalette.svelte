@@ -3,6 +3,7 @@
   import { m } from '../paraglide/messages.js';
   import { ENTERABLE, keysFor, type Enterable } from '../lib/shortcuts';
   import { valueName } from '../lib/labels';
+  import type { Accidental } from '../lib/commands';
   import Icon from './Icon.svelte';
   import Tip from './Tip.svelte';
 
@@ -10,17 +11,27 @@
     entering,
     value,
     voice,
+    canAccidental,
+    canDot,
     onmode,
     onvalue,
     onvoice,
+    onaccidental,
+    ondot,
   }: {
     entering: boolean;
     value: Enterable;
     /// The voice a new note joins, or nothing for the bar's own.
     voice: number | null;
+    /// Whether a note is selected to take an accidental.
+    canAccidental: boolean;
+    /// Whether a chord is selected to take a dot.
+    canDot: boolean;
     onmode: (entering: boolean) => void;
     onvalue: (value: Enterable) => void;
     onvoice: (voice: number | null) => void;
+    onaccidental: (accidental: Accidental) => void;
+    ondot: () => void;
   } = $props();
 
   const STORED = 'otofu.palette';
@@ -79,6 +90,14 @@
   }
 
   const VOICES = [1, 2, 3, 4];
+
+  const ACCIDENTAL = { sharp: 'Sharp', flat: 'Flat', natural: 'Natural' } as const;
+  const SIGNS = [
+    ['sharp', m.tool_sharp(), keysFor('sharp')],
+    ['flat', m.tool_flat(), keysFor('flat')],
+    ['natural', m.tool_natural(), keysFor('natural')],
+    ['dot', m.tool_dot(), keysFor('dot')],
+  ] as const;
 </script>
 
 <!-- A pointer press on a control does not take focus, so after a click the
@@ -175,6 +194,28 @@
     </Toolbar.Group>
 
     {#if !placement.collapsed}
+      <div class="separator"></div>
+      <!-- Actions on what is selected, as their keys are, rather than a state
+           the next entered note takes: while entering, the note just put in is
+           what is selected, so a press still reaches it. -->
+      <div class="signs">
+        {#each SIGNS as [sign, label, keys] (sign)}
+          <Tip {label} {keys} side="right">
+            {#snippet trigger(props)}
+              <Toolbar.Button
+                {...props}
+                class="sign"
+                aria-label={label}
+                disabled={sign === 'dot' ? !canDot : !canAccidental}
+                onclick={() => (sign === 'dot' ? ondot() : onaccidental(ACCIDENTAL[sign]))}
+              >
+                <Icon name={sign} size={16} />
+              </Toolbar.Button>
+            {/snippet}
+          </Tip>
+        {/each}
+      </div>
+
       <div class="separator"></div>
       <span class="label" class:dim={!entering}>{m.voice()}</span>
       <Toolbar.Group
@@ -315,9 +356,38 @@
     font-weight: 500;
   }
 
-  .palette :global(.voice:disabled) {
+  .palette :global(:is(.voice, .sign):disabled) {
     opacity: 0.45;
     cursor: default;
+  }
+
+  .signs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+  }
+
+  .palette :global(.sign) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--easing);
+  }
+
+  .palette :global(.sign:hover:enabled) {
+    background: var(--item-hover);
+  }
+
+  .palette :global(.sign:active:enabled) {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
   }
 
   .separator {

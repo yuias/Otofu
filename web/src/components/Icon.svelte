@@ -13,6 +13,10 @@
     | 'unfold'
     | 'grip'
     | 'check'
+    | 'sharp'
+    | 'flat'
+    | 'natural'
+    | 'dot'
     | 'Whole'
     | 'Half'
     | 'Quarter'
@@ -70,6 +74,16 @@
         {#each [5, 10, 15] as x (x)}<circle cx={x} cy={y} r="1.3" />{/each}
       {/each}
     </g>
+  {:else if name === 'sharp'}
+    <path d="M8.2 3v14M11.8 3v14" />
+    <path d="M5.5 8.7l9-2.2M5.5 13.5l9-2.2" stroke-width="2.1" />
+  {:else if name === 'flat'}
+    <path d="M7 2.5v14.5c3.8-1.6 6.6-3.7 6.1-5.9-.5-2-3.3-1.9-6.1.2" />
+  {:else if name === 'natural'}
+    <path d="M7 2.5v11M13 6.5v11" />
+    <path d="M7 8.5l6-1.8M7 13.3l6-1.8" stroke-width="2.1" />
+  {:else if name === 'dot'}
+    <circle cx="10" cy="10" r="2.3" fill="currentColor" stroke="none" />
   {:else if name === 'Whole'}
     <ellipse cx="10" cy="10" rx="4.6" ry="3.1" transform="rotate(-20 10 10)" stroke-width="1.7" />
   {:else}
