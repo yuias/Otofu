@@ -18,10 +18,16 @@
     hovered = undefined,
     muted = undefined,
     zoom = 4,
+    dragged = new Set<number>(),
+    dragSteps = 0,
     onpick,
     onsweep,
     onhover,
     onopen,
+    ongrab,
+    ondrag,
+    ondrop,
+    onabort,
   }: {
     page: Page;
     fonts: FontSpec[];
@@ -39,11 +45,30 @@
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
     zoom?: number;
+    /// The notes a drag is moving, by id rather than by `key`: a notehead and
+    /// its accidental are separate sources that share only the id. Empty
+    /// outside a drag.
+    dragged?: Set<number>;
+    /// The live pitch-step offset a drag preview is drawn at.
+    dragSteps?: number;
     onpick?: (x: number, y: number, additive: boolean) => void;
     onsweep?: (box: Box, additive: boolean) => void;
     onhover?: (x: number, y: number) => void;
     /// A double-click, which is what opens a piece of text for typing.
     onopen?: (x: number, y: number) => void;
+    /// Asked on a press without Shift, before a marquee could start: true
+    /// means the point hit a note, using the same slack a pick uses, and
+    /// turns the gesture into a drag candidate instead.
+    ongrab?: (x: number, y: number) => boolean;
+    /// Fired on every pointer move once a drag has passed `SLIP`, with the
+    /// step offset the pointer's vertical travel now stands for.
+    ondrag?: (steps: number) => void;
+    /// Fired once, on release, when a drag passed `SLIP`.
+    ondrop?: (steps: number) => void;
+    /// Fired when a drag in progress is cut short: pointerleave or
+    /// pointercancel. A click or marquee that never became a drag has
+    /// nothing to abort.
+    onabort?: () => void;
   } = $props();
 
   type Box = { left: number; top: number; right: number; bottom: number };
@@ -79,6 +104,11 @@
   let box: Box | null = $state(null);
   let from: { x: number; y: number } | null = null;
   let swept = false;
+  // Whether the press that is down landed on a note, and whether it has since
+  // gone past `SLIP`: a drag is told apart from a marquee at the press, not
+  // at the release, so a note never grows a box under the pointer.
+  let grabbed = false;
+  let dragging = false;
 
   function at(event: PointerEvent): { x: number; y: number } {
     const target = event.currentTarget as SVGSVGElement;
@@ -95,12 +125,29 @@
     from = at(event);
     swept = false;
     box = null;
+    grabbed = !event.shiftKey && (ongrab?.(from.x, from.y) ?? false);
+    dragging = false;
+  }
+
+  /// The pitch-step offset a drag's current vertical travel stands for. A
+  /// staff position is half a page unit, and the sign flips because the page
+  /// grows downward while a staff position grows upward.
+  function steps(point: { x: number; y: number }): number {
+    return Math.round(-(point.y - (from?.y ?? point.y)) / 0.5);
   }
 
   function moved(event: PointerEvent) {
     const point = at(event);
     if (!from) {
       onhover?.(point.x, point.y);
+      return;
+    }
+    if (grabbed) {
+      if (!dragging) {
+        if (Math.hypot(point.x - from.x, point.y - from.y) * zoom < SLIP) return;
+        dragging = true;
+      }
+      ondrag?.(steps(point));
       return;
     }
     if (!swept && Math.hypot(point.x - from.x, point.y - from.y) * zoom < SLIP) return;
@@ -117,7 +164,9 @@
   // end here rather than one of them in a `click` that would fire after this.
   function up(event: PointerEvent) {
     const point = at(event);
-    if (from && swept && box) {
+    if (dragging) {
+      ondrop?.(steps(point));
+    } else if (from && swept && box) {
       onsweep?.(box, event.shiftKey);
     } else if (from) {
       onpick?.(point.x, point.y, event.shiftKey);
@@ -125,10 +174,28 @@
     from = null;
     swept = false;
     box = null;
+    grabbed = false;
+    dragging = false;
+  }
+
+  // A cancel always clears the local gesture state, so a stray marquee box
+  // does not linger with no more events left to close it; only a drag has
+  // anything for App to unwind, since a marquee sends nothing until `up`.
+  function cancelled() {
+    if (dragging) onabort?.();
+    from = null;
+    swept = false;
+    box = null;
+    grabbed = false;
+    dragging = false;
   }
 
   function left() {
-    if (!from) onhover?.(-1, -1);
+    if (!from) {
+      onhover?.(-1, -1);
+      return;
+    }
+    if (dragging) cancelled();
   }
 
   function opened(event: MouseEvent) {
@@ -145,12 +212,21 @@
   onpointermove={moved}
   onpointerup={up}
   onpointerleave={left}
+  onpointercancel={cancelled}
   ondblclick={opened}
   role="presentation"
 >
   <rect class="paper" width={width} height={height} />
   {#each page.items as item (item)}
     {@const source = key(item.source)}
+    <!-- A drag never touches the engine, so the lifted notehead and
+         accidental are a transform laid over ink that is otherwise unchanged;
+         the chord's stem, ledger lines and beam keep their own source and do
+         not move with it. -->
+    {@const lift =
+      item.source !== null && dragged.has(item.source.id)
+        ? `translate(0 ${-dragSteps * 0.5})`
+        : undefined}
     {#if 'Line' in item.draw}
       <!-- Straight strokes are not antialiased: a staff line under one device
            pixel wide greys out instead of staying a line. -->
@@ -167,6 +243,7 @@
         stroke-width={item.draw.Line.thickness}
         stroke-linecap={cap(item.draw.Line.cap)}
         shape-rendering="crispEdges"
+        transform={lift}
       />
     {:else if 'Glyph' in item.draw}
       <text
@@ -179,6 +256,7 @@
         fill="currentColor"
         font-family={face(item.draw.Glyph.font)}
         font-size={SMUFL_EM * item.draw.Glyph.scale}
+        transform={lift}
       >{item.draw.Glyph.codepoint}</text>
     {:else if 'Text' in item.draw}
       <text
@@ -195,6 +273,7 @@
         font-style={fonts[item.draw.Text.font]?.style.italic ? 'italic' : 'normal'}
         font-weight={fonts[item.draw.Text.font]?.style.bold ? 'bold' : 'normal'}
         text-anchor={anchor[item.draw.Text.align]}
+        transform={lift}
       >{item.draw.Text.content}</text>
     {:else if 'Path' in item.draw}
       <path
@@ -208,6 +287,7 @@
         stroke-width={item.draw.Path.paint === 'Fill'
           ? undefined
           : item.draw.Path.paint.Stroke.width}
+        transform={lift}
         stroke-linecap={item.draw.Path.paint === 'Fill'
           ? undefined
           : cap(item.draw.Path.paint.Stroke.cap)}

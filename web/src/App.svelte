@@ -60,6 +60,14 @@
   // is a list rather than a set of keys because what each entry is has to be
   // asked of the engine, and a set would have nowhere to keep the answers.
   let picks: Picked[] = $state([]);
+  /// The notes a drag is moving, by id; empty outside a drag. `PageView`
+  /// reads it to draw the preview, and `ondrop` reads it to send the move.
+  let dragged: number[] = $state([]);
+  /// The live step offset a drag preview stands at.
+  let dragSteps = $state(0);
+  /// What a press found, kept between `ongrab` and the drag actually
+  /// starting: a click that never passes `SLIP` never needs it.
+  let grabbedHit: Hit | null = null;
   let hovered: string | undefined = $state(undefined);
   /// The piece of text being typed into, or nothing. Held here rather than in
   /// the engine: until it is committed it is not part of the score.
@@ -105,6 +113,9 @@
   const notes = $derived(
     picks.filter((pick) => pick.reading && isNote(pick.reading)).map((pick) => pick.id),
   );
+  /// `dragged`, as `PageView` wants it: a note's notehead and accidental are
+  /// drawn under separate sources that share only the id.
+  const draggedNotes = $derived(new Set(dragged));
   // One chord however many of its notes are held: two notes of a chord are one
   // stem and one duration, not two commands that undo separately.
   const chords = $derived([
@@ -353,6 +364,59 @@
       picks = [...picks, found];
     }
     describe();
+  }
+
+  /// Whether a press landed on a note, which is what turns the gesture into a
+  /// drag candidate rather than a marquee — the hit test uses the same slack
+  /// a pick does, and asks in both modes, since a note under the pointer
+  /// means the same thing to entry as to selecting.
+  function ongrab(x: number, y: number): boolean {
+    if (!engine) return false;
+    const answer = engine.hit(index, x, y, 3 / zoom);
+    if (!answer) return false;
+    const hit: Hit = JSON.parse(answer);
+    const reading = readingOf(hit.source.id);
+    if (!reading || !isNote(reading)) return false;
+    grabbedHit = hit;
+    return true;
+  }
+
+  /// Drives the drag preview; no engine edit happens here. The first call
+  /// after `SLIP` decides which notes move — the whole selection if the
+  /// pressed note was part of it, otherwise just the pressed note, replacing
+  /// the selection the way a plain click would — and every call after just
+  /// updates the step offset the preview is drawn at.
+  function ondrag(steps: number) {
+    if (dragged.length === 0) {
+      if (grabbedHit === null) return;
+      const id = grabbedHit.source.id;
+      if (notes.includes(id)) {
+        dragged = [...notes];
+      } else {
+        picks = [held(grabbedHit.source, grabbedHit.role)];
+        dragged = [id];
+      }
+    }
+    dragSteps = steps;
+  }
+
+  /// Ends a drag: an actual move if the pointer travelled anywhere
+  /// pitch-wise, one batch so one undo restores it; the preview clears
+  /// either way.
+  function ondrop(steps: number) {
+    const ids = dragged;
+    dragged = [];
+    dragSteps = 0;
+    grabbedHit = null;
+    if (steps !== 0) move(steps, ids);
+  }
+
+  /// Cancels a drag in progress without touching the engine: called by
+  /// `PageView`'s own abort paths, and by Escape, which a drag hears too.
+  function abortDrag() {
+    dragged = [];
+    dragSteps = 0;
+    grabbedHit = null;
   }
 
   /// Opens the text under a double-click for typing.
@@ -664,6 +728,13 @@
 
     const action = actionFor(event);
     if (!action) return;
+    // Escape's other meaning, leaving entry mode, waits for a drag to give up
+    // the pointer first: the two share a key, not a moment.
+    if (action === 'select' && dragged.length > 0) {
+      event.preventDefault();
+      abortDrag();
+      return;
+    }
     // A toolbar with focus moves it with the arrows, and a note must not move
     // with it. Letters still reach the score.
     const roving = target?.closest('[role="toolbar"], [role="menubar"]');
@@ -766,12 +837,14 @@
     natural: 'Natural',
   };
 
-  /// Moves every selected note by lines and spaces. Where each lands is the
-  /// engine's to spell, since the key in force may have been set several
-  /// measures back and two notes may stand under different ones.
-  function move(steps: number) {
+  /// Moves the given notes by lines and spaces — every selected one by
+  /// default, which is what the arrow keys want, though a drag passes its
+  /// own list instead. Where each lands is the engine's to spell, since the
+  /// key in force may have been set several measures back and two notes may
+  /// stand under different ones.
+  function move(steps: number, ids: number[] = notes) {
     const commands: Command[] = [];
-    for (const note of notes) {
+    for (const note of ids) {
       const placement = engine?.stepped(note, steps);
       if (!placement) continue;
       // What is printed beside a note does not follow it: a written sharp on a
@@ -885,11 +958,17 @@
               {selected}
               {hovered}
               {zoom}
+              dragged={draggedNotes}
+              {dragSteps}
               muted={typing?.key}
               onpick={pickAt}
               onsweep={sweepIn}
               onhover={hoverAt}
               onopen={openAt}
+              {ongrab}
+              {ondrag}
+              {ondrop}
+              onabort={abortDrag}
             />
           {/if}
         {#if typing}
