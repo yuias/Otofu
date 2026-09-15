@@ -10,6 +10,7 @@
 //! computed from this model by the engraver and cached separately, so that the
 //! same score can be laid out for different page sizes without being modified.
 
+mod accidentals;
 pub mod duration;
 pub mod edit;
 pub mod pitch;
