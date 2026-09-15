@@ -13,7 +13,7 @@ use otofu_model::{
     Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step, Syllabic,
     TimeSignature, TupletRatio, Voice, VoiceRef,
 };
-use otofu_session::{Entry, Reading, Session};
+use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -1277,6 +1277,225 @@ fn right_edge(session: &Session) -> f32 {
             _ => None,
         })
         .fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn next_and_previous_step_within_and_across_bars_skipping_graces_and_spacers() {
+    let font = font_or_skip!();
+    let mut d = quarter_at(Step::D);
+    let Event::Chord(d_chord) = &mut d else {
+        unreachable!("a chord was just built")
+    };
+    d_chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth));
+
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            d,
+            Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))),
+            quarter_at(Step::E),
+        ],
+        vec![quarter_at(Step::F), quarter_at(Step::G)],
+    ]);
+
+    let c = note_id_at(&score, 0, 0, 0, 0);
+    let d_note = note_id_at(&score, 0, 0, 1, 0);
+    let grace = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        Event::Chord(chord) => chord.graces[0].notes[0].id,
+        Event::Rest(_) => unreachable!("a chord was just built"),
+    };
+    let e = note_id_at(&score, 0, 0, 3, 0);
+    let f = note_id_at(&score, 1, 0, 0, 0);
+    let g = note_id_at(&score, 1, 0, 1, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(session.adjacent(c, Toward::Next), Some(d_note));
+    assert_eq!(
+        session.adjacent(grace, Toward::Next),
+        Some(e),
+        "a grace resolves to its chord's position, and the spacer rest after it is skipped"
+    );
+    assert_eq!(
+        session.adjacent(e, Toward::Next),
+        Some(f),
+        "carries into the next bar"
+    );
+    assert_eq!(session.adjacent(g, Toward::Next), None, "the end of the score");
+
+    assert_eq!(session.adjacent(f, Toward::Previous), Some(e));
+    assert_eq!(
+        session.adjacent(e, Toward::Previous),
+        Some(d_note),
+        "the spacer rest is skipped going backward too"
+    );
+    assert_eq!(session.adjacent(d_note, Toward::Previous), Some(c));
+    assert_eq!(
+        session.adjacent(c, Toward::Previous),
+        None,
+        "the start of the score"
+    );
+}
+
+#[test]
+fn a_chord_answers_its_highest_note_and_up_down_walk_it_within() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    chord.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    let score = scored(vec![vec![quarter_at(Step::B), Event::Chord(chord)]]);
+
+    let anchor = note_id_at(&score, 0, 0, 0, 0);
+    let c = note_id_at(&score, 0, 0, 1, 0);
+    let e = note_id_at(&score, 0, 0, 1, 1);
+    let g = note_id_at(&score, 0, 0, 1, 2);
+
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.adjacent(anchor, Toward::Next),
+        Some(g),
+        "a chord answers its highest note"
+    );
+    assert_eq!(session.adjacent(g, Toward::Down), Some(e));
+    assert_eq!(session.adjacent(e, Toward::Down), Some(c));
+    assert_eq!(
+        session.adjacent(c, Toward::Down),
+        None,
+        "the lowest note of the chord, on a score with one staff"
+    );
+    assert_eq!(session.adjacent(c, Toward::Up), Some(e));
+    assert_eq!(session.adjacent(e, Toward::Up), Some(g));
+    assert_eq!(
+        session.adjacent(g, Toward::Up),
+        None,
+        "the highest note of the chord, on a score with one staff"
+    );
+}
+
+#[test]
+fn up_and_down_cross_staves_on_a_grand_staff() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS],
+        measures: 1,
+        ..Blank::default()
+    });
+    score.parts[0].staves[0].measures[0].voices[0].events =
+        vec![quarter_at(Step::C), quarter_at(Step::D)];
+    score.parts[0].staves[1].measures[0].voices[0].events = vec![Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 3),
+        Duration::new(NoteValue::Half),
+    ))];
+    score.assign_ids();
+
+    // The bass half note starts under the treble's first quarter and is still
+    // sounding under its second.
+    let treble_first = note_id_at(&score, 0, 0, 0, 0);
+    let treble_second = note_id_at(&score, 0, 0, 1, 0);
+    let bass_note = match &score.parts[0].staves[1].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("a chord was just built"),
+    };
+
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.adjacent(treble_second, Toward::Down),
+        Some(bass_note),
+        "the bass note started earlier and is still sounding at the treble note's onset"
+    );
+    assert_eq!(
+        session.adjacent(bass_note, Toward::Up),
+        Some(treble_first),
+        "back on the staff above, at the bass note's own onset"
+    );
+    assert_eq!(
+        session.adjacent(bass_note, Toward::Down),
+        None,
+        "no staff below the bottom one"
+    );
+    assert_eq!(
+        session.adjacent(treble_first, Toward::Up),
+        None,
+        "no staff above the top one"
+    );
+}
+
+#[test]
+fn next_measure_and_previous_measure_land_on_the_first_event() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D)],
+        vec![quarter_at(Step::E), quarter_at(Step::F)],
+    ]);
+
+    let c = note_id_at(&score, 0, 0, 0, 0);
+    let d = note_id_at(&score, 0, 0, 1, 0);
+    let e = note_id_at(&score, 1, 0, 0, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.adjacent(d, Toward::NextMeasure),
+        Some(e),
+        "the first event of the next measure, not wherever d itself sits"
+    );
+    assert_eq!(
+        session.adjacent(e, Toward::PreviousMeasure),
+        Some(c),
+        "the first event of the previous measure"
+    );
+    assert_eq!(
+        session.adjacent(c, Toward::PreviousMeasure),
+        None,
+        "there is no measure before the first"
+    );
+    assert_eq!(
+        session.adjacent(e, Toward::NextMeasure),
+        None,
+        "there is no measure after the last"
+    );
+}
+
+#[test]
+fn next_in_voice_two_continues_into_voice_two_or_falls_back_to_voice_one() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![quarter_at(Step::C)],
+        vec![quarter_at(Step::D)],
+        // No voice 2 in the last bar, so voice 2 falls back to voice 1.
+        vec![quarter_at(Step::E)],
+    ]);
+
+    let mut second_bar0 = Voice::new(2);
+    second_bar0.events = vec![quarter_at(Step::G), quarter_at(Step::A)];
+    score.parts[0].staves[0].measures[0].voices.push(second_bar0);
+
+    let mut second_bar1 = Voice::new(2);
+    second_bar1.events = vec![quarter_at(Step::B)];
+    score.parts[0].staves[0].measures[1].voices.push(second_bar1);
+
+    score.assign_ids();
+
+    let last_of_voice2_bar0 = note_id_at(&score, 0, 1, 1, 0);
+    let voice2_bar1_first = note_id_at(&score, 1, 1, 0, 0);
+    let voice1_bar2_first = note_id_at(&score, 2, 0, 0, 0);
+
+    let session = opened(score, font);
+
+    assert_eq!(
+        session.adjacent(last_of_voice2_bar0, Toward::Next),
+        Some(voice2_bar1_first),
+        "continues into voice 2 of the next bar"
+    );
+    assert_eq!(
+        session.adjacent(voice2_bar1_first, Toward::Next),
+        Some(voice1_bar2_first),
+        "falls back to voice 1 where the next bar has none of that number"
+    );
 }
 
 /// A score with one treble staff, one bar for each entry, holding whatever

@@ -33,7 +33,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Command, Id};
-use otofu_session::{NewDocument, Session};
+use otofu_session::{NewDocument, Session, Toward};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -378,6 +378,19 @@ impl Otofu {
             .map(written)
             .transpose()
     }
+
+    /// The entry next to `id` in the direction `toward` asks for: `"Next"`,
+    /// `"Previous"`, `"NextMeasure"`, `"PreviousMeasure"`, `"Up"` or
+    /// `"Down"`. Answers a note id — a chord's highest by staff position — or
+    /// a rest's own id, never a chord's or a grace's; nothing where there is
+    /// nowhere to go in that direction.
+    pub fn adjacent(&self, id: f64, toward: &str) -> Result<Option<String>, JsError> {
+        self.session
+            .adjacent(read_id(id)?, read_toward(toward)?)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
 }
 
 /// An empty document to start writing music in, as text a save would produce.
@@ -411,6 +424,12 @@ fn read_id(number: f64) -> Result<Id, JsError> {
 /// caller holds after reading one out of a hit.
 fn read_role(role: &str) -> Result<MarkRole, JsError> {
     serde_json::from_str(&serde_json::to_string(role).map_err(refused)?).map_err(refused)
+}
+
+/// A direction arriving from the front end as a bare name — `"Next"`,
+/// `"Up"`, and so on — the way a role does.
+fn read_toward(toward: &str) -> Result<Toward, JsError> {
+    serde_json::from_str(&serde_json::to_string(toward).map_err(refused)?).map_err(refused)
 }
 
 fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {

@@ -163,6 +163,25 @@ pub enum Reading {
     },
 }
 
+/// Which way [`Session::adjacent`] moves from one entry to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Toward {
+    /// The next event in the same voice, carrying on into the next measure
+    /// where this one runs out.
+    Next,
+    /// The previous event in the same voice, carrying on into the previous
+    /// measure where this one runs out.
+    Previous,
+    /// The first event of the next measure, on the same staff and voice.
+    NextMeasure,
+    /// The first event of the previous measure, on the same staff and voice.
+    PreviousMeasure,
+    /// The next note up: within a chord first, then onto the staff above.
+    Up,
+    /// The next note down: within a chord first, then onto the staff below.
+    Down,
+}
+
 /// What putting an event in at a spot takes.
 ///
 /// One batch, so one undo takes the whole gesture back: a note entered into
@@ -377,6 +396,234 @@ impl Session {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// The entry next to `id` in the direction `toward` asks for. `id` may
+    /// name a note (in a chord), a chord, a rest, or one of a chord's
+    /// ornaments — a grace resolves to the chord it is crushed against, since
+    /// it carries no position of its own to step from.
+    ///
+    /// The answer is always a note id — a chord's highest by staff position —
+    /// or a rest's own id, never a chord's or a grace's.
+    ///
+    /// `None` where there is nowhere to go: past either end of the score for
+    /// [`Toward::Next`] and [`Toward::Previous`], past either end of the
+    /// staff for [`Toward::NextMeasure`] and [`Toward::PreviousMeasure`], and
+    /// where moving [`Toward::Up`] or [`Toward::Down`] off the edge of a
+    /// chord finds no staff above or below to land on.
+    pub fn adjacent(&self, id: Id, toward: Toward) -> Option<Id> {
+        let (at, note) = self.entry_position(id)?;
+        match toward {
+            Toward::Next => self.step(at, true).and_then(|found| self.landed(found)),
+            Toward::Previous => self.step(at, false).and_then(|found| self.landed(found)),
+            Toward::NextMeasure => self
+                .measure_start(at, true)
+                .and_then(|found| self.landed(found)),
+            Toward::PreviousMeasure => self
+                .measure_start(at, false)
+                .and_then(|found| self.landed(found)),
+            Toward::Up => self.vertical(at, note, true),
+            Toward::Down => self.vertical(at, note, false),
+        }
+    }
+
+    /// Where `id` sits for the purpose of moving from it: the event it
+    /// belongs to, and which of its notes, where it names one in particular.
+    /// A grace note or a group of them resolves to the event of the chord
+    /// they are crushed against.
+    fn entry_position(&self, id: Id) -> Option<(EventAt, Option<usize>)> {
+        match self.score.locate(id)? {
+            Located::Note { event, note } => Some((event, Some(note))),
+            Located::Chord(event) | Located::Rest(event) => Some((event, None)),
+            Located::Grace { event, .. } | Located::GraceNote { event, .. } => {
+                Some((event, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// What [`Session::adjacent`] answers for landing on `at`: a chord's
+    /// highest note by staff position, or a rest's own id.
+    fn landed(&self, at: EventAt) -> Option<Id> {
+        match self.score.event(at)? {
+            Event::Chord(chord) => Some(highest(chord).id),
+            Event::Rest(rest) => Some(rest.id),
+        }
+    }
+
+    /// The next or previous event in the same voice, skipping spacer rests
+    /// and carrying into the adjoining measure where this one runs out.
+    fn step(&self, at: EventAt, forward: bool) -> Option<EventAt> {
+        let mut at = at;
+        loop {
+            at = self.step_once(at, forward)?;
+            if !is_spacer(self.score.event(at)?) {
+                return Some(at);
+            }
+        }
+    }
+
+    /// One step within the voice, or onto the far end of the adjoining
+    /// measure where this one runs out — its first event moving forward, its
+    /// last moving backward, so a step backward across a barline continues
+    /// rather than restarting the measure it lands in.
+    fn step_once(&self, at: EventAt, forward: bool) -> Option<EventAt> {
+        let staff = &self.score.parts[at.part].staves[at.staff];
+        let events = &staff.measures[at.measure].voices[at.voice].events;
+        if forward {
+            if at.event + 1 < events.len() {
+                return Some(EventAt {
+                    event: at.event + 1,
+                    ..at
+                });
+            }
+        } else if let Some(event) = at.event.checked_sub(1) {
+            return Some(EventAt { event, ..at });
+        }
+        let (measure, voice) = self.adjoining(at, forward)?;
+        let events = &staff.measures[measure].voices[voice].events;
+        if events.is_empty() {
+            return None;
+        }
+        let event = if forward { 0 } else { events.len() - 1 };
+        Some(EventAt {
+            measure,
+            voice,
+            event,
+            ..at
+        })
+    }
+
+    /// The first event of the next or previous measure, on the same staff and
+    /// voice.
+    fn measure_start(&self, at: EventAt, forward: bool) -> Option<EventAt> {
+        let (measure, voice) = self.adjoining(at, forward)?;
+        let events =
+            &self.score.parts[at.part].staves[at.staff].measures[measure].voices[voice].events;
+        if events.is_empty() {
+            return None;
+        }
+        Some(EventAt {
+            measure,
+            voice,
+            event: 0,
+            ..at
+        })
+    }
+
+    /// The next or previous measure on the same staff, and which of its
+    /// voices carries on `at`'s: the one with the same number, or the
+    /// measure's first voice where it has none of that number. `None` past
+    /// either end of the staff, or into a measure with no voice at all.
+    fn adjoining(&self, at: EventAt, forward: bool) -> Option<(usize, usize)> {
+        let staff = &self.score.parts[at.part].staves[at.staff];
+        let number = staff.measures[at.measure].voices[at.voice].number;
+        let measure = if forward {
+            at.measure.checked_add(1)?
+        } else {
+            at.measure.checked_sub(1)?
+        };
+        let target = staff.measures.get(measure)?;
+        if target.voices.is_empty() {
+            return None;
+        }
+        let voice = target
+            .voices
+            .iter()
+            .position(|held| held.number == number)
+            .unwrap_or(0);
+        Some((measure, voice))
+    }
+
+    /// [`Toward::Up`] or [`Toward::Down`] from `at`: `note`'s index into the
+    /// chord's notes where `id` named one in particular, and the chord's
+    /// highest otherwise — a whole chord or a grace navigates as its highest
+    /// note would. Within the chord this is the next note in that direction
+    /// by staff position; from its edge, or from a rest, it crosses onto the
+    /// staff above or below.
+    fn vertical(&self, at: EventAt, note: Option<usize>, up: bool) -> Option<Id> {
+        let Event::Chord(chord) = self.score.event(at)? else {
+            return self.crossing(at, up);
+        };
+        let order = chord_order(chord);
+        let index = note.unwrap_or(*order.last().expect("a chord holds at least one note"));
+        let position = order.iter().position(|&candidate| candidate == index)?;
+        if up {
+            if let Some(&next) = order.get(position + 1) {
+                return Some(chord.notes[next].id);
+            }
+        } else if position > 0 {
+            return Some(chord.notes[order[position - 1]].id);
+        }
+        self.crossing(at, up)
+    }
+
+    /// Crosses from `at` onto the staff above or below, landing on whatever
+    /// of voice 1 is sounding at `at`'s onset in the same measure: a chord's
+    /// lowest note moving up, its highest moving down, or a rest's own id.
+    /// `None` where there is no such staff, no voice 1 there, or nothing
+    /// sounding at that onset.
+    fn crossing(&self, at: EventAt, up: bool) -> Option<Id> {
+        let target = self.staff_event_at_onset(at, up)?;
+        match self.score.event(target)? {
+            Event::Rest(rest) => Some(rest.id),
+            Event::Chord(chord) => Some(if up { lowest(chord) } else { highest(chord) }.id),
+        }
+    }
+
+    /// The event of voice 1 on the staff above or below `at`'s, in score
+    /// order across parts, in the same measure, sounding at `at`'s onset —
+    /// the event whose span covers where `at` starts, including one that
+    /// started earlier and is still sounding.
+    fn staff_event_at_onset(&self, at: EventAt, up: bool) -> Option<EventAt> {
+        let (part, staff) = self.adjacent_staff(at.part, at.staff, up)?;
+        let measure = self.score.parts[part].staves[staff].measures.get(at.measure)?;
+        let voice = measure.voices.iter().position(|held| held.number == 1)?;
+
+        let origin_time = self.in_force(at.part, at.staff, at.measure)?.time;
+        let origin_events = &self.score.parts[at.part].staves[at.staff].measures[at.measure]
+            .voices[at.voice]
+            .events;
+        let onset: Beats = origin_events[..at.event]
+            .iter()
+            .map(|event| event.whole_notes(&origin_time))
+            .sum();
+
+        let time = self.in_force(part, staff, at.measure)?.time;
+        let mut acc = Beats::default();
+        for (index, event) in measure.voices[voice].events.iter().enumerate() {
+            let span = event.whole_notes(&time);
+            if acc <= onset && onset < acc + span {
+                return Some(EventAt {
+                    part,
+                    staff,
+                    measure: at.measure,
+                    voice,
+                    event: index,
+                });
+            }
+            acc += span;
+        }
+        None
+    }
+
+    /// The staff above or below `staff` of `part`, in score order across
+    /// parts: every staff of the first part, then every staff of the next,
+    /// and so on.
+    fn adjacent_staff(&self, part: usize, staff: usize, up: bool) -> Option<(usize, usize)> {
+        let order: Vec<(usize, usize)> = self
+            .score
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, held)| (0..held.staves.len()).map(move |inner| (index, inner)))
+            .collect();
+        let position = order.iter().position(|&entry| entry == (part, staff))?;
+        if up {
+            position.checked_sub(1).map(|index| order[index])
+        } else {
+            order.get(position + 1).copied()
         }
     }
 
@@ -1440,6 +1687,38 @@ impl Session {
     fn engrave(&self) -> Layout {
         engrave(&self.score, &self.font, self.text.as_ref(), &self.options)
     }
+}
+
+/// A chord's notes' indices, ordered by staff position, lowest first.
+fn chord_order(chord: &Chord) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..chord.notes.len()).collect();
+    order.sort_by_key(|&index| staffpos::diatonic(&chord.notes[index]));
+    order
+}
+
+/// The chord's highest note by staff position — what a click on the chord,
+/// or a step onto it, answers.
+fn highest(chord: &Chord) -> &Note {
+    chord
+        .notes
+        .iter()
+        .max_by_key(|note| staffpos::diatonic(note))
+        .expect("a chord holds at least one note")
+}
+
+/// The chord's lowest note by staff position.
+fn lowest(chord: &Chord) -> &Note {
+    chord
+        .notes
+        .iter()
+        .min_by_key(|note| staffpos::diatonic(note))
+        .expect("a chord holds at least one note")
+}
+
+/// Whether an event holds its place without being seen, which
+/// [`Session::step`] passes over rather than stopping on.
+fn is_spacer(event: &Event) -> bool {
+    matches!(event, Event::Rest(rest) if !rest.visible)
 }
 
 /// The pitch a place on the diatonic ladder spells under a key.
