@@ -19,6 +19,8 @@
   "menu_edit": "Edit",
   "menu_new": "New…",
   "menu_open": "Open…",
+  "menu_import": "Import",
+  "menu_import_musicxml": "MusicXML…",
   "menu_save": "Save a copy",
   "menu_file_info": "File Info…",
   "menu_undo": "Undo",

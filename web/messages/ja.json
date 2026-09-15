@@ -19,6 +19,8 @@
   "menu_edit": "編集",
   "menu_new": "新規…",
   "menu_open": "開く…",
+  "menu_import": "読み込み",
+  "menu_import_musicxml": "MusicXML…",
   "menu_save": "複製を保存",
   "menu_file_info": "ファイル情報…",
   "menu_undo": "元に戻す",

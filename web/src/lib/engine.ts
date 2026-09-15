@@ -2,7 +2,7 @@
 //
 // wasm-pack `--target web` produces an ESM whose default export must be
 // awaited before anything else in it can be called.
-import init, { Otofu, blankDocument } from '../wasm/otofu.js';
+import init, { Otofu, blankDocument, importMusicXml as importMusicXmlBinding } from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
 import metadata from '../../../assets/fonts/bravura_metadata.json?url';
 import glyphnames from '../../../assets/fonts/glyphnames.json?url';
@@ -87,6 +87,14 @@ export type Opened = {
 export async function blank(settings: NewDocument): Promise<string> {
   await ready();
   return blankDocument(JSON.stringify(settings));
+}
+
+/// A document read from a MusicXML file, compressed `.mxl` or plain text, as
+/// the text a save would have produced. Hand it to `open`, the same as
+/// `blank`'s.
+export async function importMusicXml(bytes: Uint8Array): Promise<string> {
+  await ready();
+  return importMusicXmlBinding(bytes);
 }
 
 /// Opens a saved document, the file `otofu save` writes.

@@ -12,7 +12,7 @@
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { focusPage } from './lib/focus';
-  import { blank, open, type Otofu } from './lib/engine';
+  import { blank, importMusicXml, open, type Otofu } from './lib/engine';
   import {
     actionFor,
     keysFor,
@@ -117,6 +117,9 @@
   let status: string = $state(m.status_start());
 
   let opening: HTMLInputElement | null = $state(null);
+  /// The picker File › Import › MusicXML opens, limited to MusicXML files so
+  /// it cannot be mistaken for the general Open dialog.
+  let importing: HTMLInputElement | null = $state(null);
   let creating = $state(false);
   let infoOpen = $state(false);
   /// The title block `FileInfoDialog` opens with, read fresh from the engine
@@ -227,10 +230,46 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    status = m.status_opening({ name: file.name });
-    await began(await file.text(), file.name);
     // Cleared so that opening the same file twice in a row still fires.
     input.value = '';
+    if (isMusicXml(file.name)) {
+      await importXml(file);
+    } else {
+      status = m.status_opening({ name: file.name });
+      await began(await file.text(), file.name);
+    }
+  }
+
+  /// Whether a file name is one `importMusicXml` reads rather than a saved
+  /// document.
+  function isMusicXml(name: string): boolean {
+    const dot = name.lastIndexOf('.');
+    const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+    return extension === 'musicxml' || extension === 'xml' || extension === 'mxl';
+  }
+
+  /// Imports a MusicXML file and opens the document it converts to.
+  ///
+  /// A failure here happens before anything already open is touched, so it is
+  /// reported without closing that document — unlike `began`'s own catch,
+  /// which is reached only once a document was actually being opened.
+  async function importXml(file: File) {
+    status = m.status_opening({ name: file.name });
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const document = await importMusicXml(bytes);
+      await began(document, otofuName(file.name));
+    } catch (error) {
+      status = `${error}`;
+    }
+  }
+
+  /// The name Save a copy offers for a document imported from `name`: the
+  /// same base name, saved as `.otofu`.
+  function otofuName(name: string): string {
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    return `${base}.otofu`;
   }
 
   /// Opens a document, however it was come by: read off disk, or just made.
@@ -1127,7 +1166,19 @@
   bind:this={opening}
   class="hidden"
   type="file"
-  accept=".otofu,.json"
+  accept=".otofu,.json,.musicxml,.xml,.mxl"
+  onchange={choose}
+/>
+
+<!-- A second input, limited to MusicXML, for File › Import › MusicXML —
+     narrower than Open's own accept so the picker only offers what that item
+     promises. `choose` still dispatches on the extension, so both inputs
+     share the one handler. -->
+<input
+  bind:this={importing}
+  class="hidden"
+  type="file"
+  accept=".musicxml,.xml,.mxl"
   onchange={choose}
 />
 
@@ -1144,6 +1195,7 @@
       {fit}
       onnew={() => (creating = true)}
       onopen={() => opening?.click()}
+      onimport={() => importing?.click()}
       onsave={save}
       oninfo={openInfo}
       onundo={undo}

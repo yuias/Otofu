@@ -430,6 +430,27 @@ pub fn blank_document(settings: &str) -> Result<String, JsError> {
     Ok(settings.document().to_json())
 }
 
+/// A document read from a MusicXML file, compressed or not, as text a save
+/// would produce.
+///
+/// Not a constructor, for the same reason [`blank_document`] is not one: this
+/// answers the file and the caller opens it the way it opens a file off disk.
+/// Laid out with [`otofu_engrave::EngraveOptions::default`], the same as
+/// `otofu save` uses when nothing on its command line says otherwise.
+///
+/// Compressed `.mxl` containers begin with the zip signature `PK\x03\x04`;
+/// anything else is read as plain MusicXML text.
+#[wasm_bindgen(js_name = importMusicXml)]
+pub fn import_music_xml(bytes: &[u8]) -> Result<String, JsError> {
+    let score = if bytes.starts_with(b"PK\x03\x04") {
+        otofu_musicxml::parse_mxl(bytes).map_err(refused)?
+    } else {
+        let xml = std::str::from_utf8(bytes).map_err(refused)?;
+        otofu_musicxml::parse_score(xml).map_err(refused)?
+    };
+    Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
+}
+
 /// An id arriving from the front end.
 ///
 /// The model hands ids out and offers no way to build one, which is what keeps

@@ -23,6 +23,7 @@
     fit,
     onnew,
     onopen,
+    onimport,
     onsave,
     oninfo,
     onundo,
@@ -45,6 +46,7 @@
     fit: Fit | null;
     onnew: () => void;
     onopen: () => void;
+    onimport: () => void;
     onsave: () => void;
     oninfo: () => void;
     onundo: () => void;
@@ -98,6 +100,15 @@
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_new(), false, onnew)}
           {@render item(m.menu_open(), false, onopen)}
+          <Menubar.Sub>
+            <Menubar.SubTrigger class="menu-item">
+              <span>{m.menu_import()}</span>
+              <Icon name="right" size={14} />
+            </Menubar.SubTrigger>
+            <Menubar.SubContent class="menu">
+              {@render item(m.menu_import_musicxml(), false, onimport)}
+            </Menubar.SubContent>
+          </Menubar.Sub>
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
           {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
         </Menubar.Content>
