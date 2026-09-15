@@ -1294,6 +1294,22 @@ fn scored(bars: Vec<Vec<Event>>) -> Score {
     score
 }
 
+/// `scored`, with the clef, key and time signature chosen rather than the
+/// treble, C major, four-four `Blank::default` gives.
+fn scored_full(clefs: Vec<Clef>, key: Key, time: TimeSignature, bars: Vec<Vec<Event>>) -> Score {
+    let mut score = Score::blank(&Blank {
+        clefs,
+        key,
+        time,
+        measures: bars.len().max(1) as u32,
+    });
+    for (measure, events) in score.parts[0].staves[0].measures.iter_mut().zip(bars) {
+        measure.voices[0].events = events;
+    }
+    score.assign_ids();
+    score
+}
+
 /// A plain quarter-note chord, which is what most of these delete.
 fn quarter_at(step: Step) -> Event {
     Event::Chord(Chord::single(
@@ -2035,5 +2051,329 @@ fn a_tuplet_member_as_the_last_event_shares_its_slot_with_a_refill() {
     );
 
     session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_quarter_note_toggles_to_a_rest_and_back_to_a_note_on_the_middle_line() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::C)]]);
+    let before = score.clone();
+    let time = TimeSignature::new(4, 4);
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a chord toggles to a rest");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 1);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the chord became a rest")
+    };
+    assert_eq!(rest.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(
+        events.iter().map(|e| e.whole_notes(&time)).sum::<Beats>(),
+        Beats::new(1, 4),
+        "the bar kept its length"
+    );
+    let rest_id = rest.id;
+
+    let commands = session
+        .rest_toggle(&[rest_id])
+        .expect("the rest toggles back to a note");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(chord.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
+        "the treble staff's middle line is B4"
+    );
+
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_rest_on_a_bass_staff_becomes_a_note_on_d3() {
+    let font = font_or_skip!();
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![rest_of(NoteValue::Quarter)]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session.rest_toggle(&[target]).expect("a rest toggles");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::D, 0, 3)),
+        "the bass staff's middle line is D3"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_toggled_rest_is_spelled_b_natural_in_g_major() {
+    let font = font_or_skip!();
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::Fifths(1),
+        TimeSignature::new(4, 4),
+        vec![vec![rest_of(NoteValue::Quarter)]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session.rest_toggle(&[target]).expect("a rest toggles");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
+        "G major sharps F, not B, so the middle line stays natural"
+    );
+    assert_eq!(chord.notes[0].accidental, None, "no accidental is printed");
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_toggled_rest_is_spelled_b_flat_in_f_major() {
+    let font = font_or_skip!();
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::Fifths(-1),
+        TimeSignature::new(4, 4),
+        vec![vec![rest_of(NoteValue::Quarter)]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session.rest_toggle(&[target]).expect("a rest toggles");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::B, -1, 4)),
+        "F major flats B, so the middle line sounds B flat"
+    );
+    assert_eq!(
+        chord.notes[0].accidental, None,
+        "the flat comes from the key, so nothing is printed beside the note"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn toggling_a_tied_chord_to_a_rest_takes_the_tie_with_it() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    let tie_from = note_id_at(&score, 0, 0, 0, 0);
+    let tie_to = note_id_at(&score, 0, 0, 1, 0);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, tie_from, tie_to));
+    score.assign_ids();
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a tied chord toggles");
+    session
+        .apply(commands)
+        .expect("the batch applies with its tie");
+
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the tie went with the chord it ended on"
+    );
+    let events = voice_events(&session, 0, 0);
+    assert!(matches!(events[0], Event::Rest(_)));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+    assert_eq!(
+        session.score().parts[0].spanners.len(),
+        1,
+        "undo brought the tie back too"
+    );
+}
+
+#[test]
+fn a_dynamic_stays_on_the_replacement_through_both_toggles() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![directed(quarter_at(Step::C), "p")]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a chord toggles to a rest");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the chord became a rest")
+    };
+    assert_eq!(rest.directions.len(), 1, "the dynamic moved to the rest");
+    let rest_id = rest.id;
+
+    let commands = session
+        .rest_toggle(&[rest_id])
+        .expect("the rest toggles back to a note");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.directions.len(),
+        1,
+        "the dynamic stayed through both toggles"
+    );
+
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_tuplet_member_keeps_its_tuplet_duration_through_both_toggles() {
+    let font = font_or_skip!();
+    let ratio = TupletRatio::new(3, 2);
+    let triplet_duration = Duration::new(NoteValue::Eighth).with_tuplet(ratio);
+    let chord = Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), triplet_duration));
+    let score = scored(vec![vec![chord]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a tuplet member toggles to a rest");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the chord became a rest")
+    };
+    assert_eq!(rest.duration, triplet_duration, "the tuplet ratio came with it");
+    let rest_id = rest.id;
+
+    let commands = session
+        .rest_toggle(&[rest_id])
+        .expect("the tuplet's rest toggles back to a note");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.duration, triplet_duration,
+        "the tuplet ratio survived both toggles"
+    );
+
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_whole_measure_rest_in_three_four_becomes_a_dotted_half() {
+    let font = font_or_skip!();
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::C_MAJOR,
+        TimeSignature::new(3, 4),
+        vec![vec![Event::Rest(Rest::new(Duration::Measure))]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a whole-measure rest in 3/4 fills to a single dotted value");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(chord.duration, Duration::dotted(NoteValue::Half, 1));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_spacer_rest_answers_none() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![Event::Rest(Rest::spacer(Duration::new(
+        NoteValue::Quarter,
+    )))]]);
+    let target = event_id(&score, 0, 0, 0);
+    let session = opened(score, font);
+
+    assert_eq!(session.rest_toggle(&[target]), None);
+}
+
+#[test]
+fn a_mixed_selection_of_a_chord_and_a_rest_toggles_both_in_one_batch() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::C), rest_of(NoteValue::Quarter)]]);
+    let before = score.clone();
+    let chord_target = event_id(&score, 0, 0, 0);
+    let rest_target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[chord_target, rest_target])
+        .expect("a mixed selection toggles");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert!(matches!(events[0], Event::Rest(_)), "the chord became a rest");
+    assert!(matches!(events[1], Event::Chord(_)), "the rest became a note");
+
+    session.undo().expect("one undo restores both");
     assert_restored(session.score(), &before);
 }

@@ -316,19 +316,7 @@ impl Session {
     /// octave read against a treble clef.
     pub fn placement_at(&self, spot: Spot) -> Option<NotePlacement> {
         let force = self.in_force(spot.part, spot.staff, spot.measure)?;
-        if force.clef.shape == ClefShape::Percussion {
-            let diatonic = spot.position + Clef::TREBLE.bottom_line_position();
-            return Some(NotePlacement::Unpitched {
-                display: Some((
-                    Step::from_diatonic_index(diatonic),
-                    diatonic.div_euclid(7) as i8,
-                )),
-            });
-        }
-        Some(NotePlacement::Pitched(spell(
-            spot.position + force.clef.bottom_line_position(),
-            &force.key,
-        )))
+        Some(placement_for(&force, spot.position))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.
@@ -677,6 +665,126 @@ impl Session {
                 .into_iter()
                 .map(|(chord, graces)| Command::SetGraces { chord, graces }),
         );
+
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What toggling a selection between notes and rests takes, as one batch.
+    ///
+    /// The selection is whatever a marquee or a click gathered: chords, rests
+    /// and notes in any mix, a note answering for its chord. A grace note or
+    /// group, and any id nothing answers to any more, is silently dropped
+    /// rather than refused. A mixed selection toggles each event by its own
+    /// kind — a chord becomes a rest, a rest becomes a note — all in one
+    /// batch, so one undo restores everything the gesture touched.
+    ///
+    /// A chord keeps its place and its duration, becoming a rest of the same
+    /// length; its directions move to the rest, and its lyrics, articulations
+    /// and graces go with it, since a rest has none of those to carry them.
+    /// A tie or a slur ending on the chord or one of its notes goes first,
+    /// since a rest cannot still hold one.
+    ///
+    /// A rest becomes a note of the same duration, on the middle line of the
+    /// staff, spelled under the key and clef in force there the way a click
+    /// on that line would be, with no printed accidental. A rest with no
+    /// written value of its own — a whole-measure rest, or a length no run of
+    /// values expresses — becomes one only where the metre gives its length a
+    /// single written value of at most one dot; a spacer rest, and one whose
+    /// length fits no such value, is left alone.
+    ///
+    /// Answers `None` where nothing in the selection still names anything, or
+    /// where every event it resolves to is left untouched.
+    pub fn rest_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let mut targets: BTreeSet<EventAt> = BTreeSet::new();
+        for &id in ids {
+            match self.score.locate(id) {
+                Some(Located::Chord(at)) | Some(Located::Rest(at)) => {
+                    targets.insert(at);
+                }
+                Some(Located::Note { event, .. }) => {
+                    targets.insert(event);
+                }
+                _ => {}
+            }
+        }
+
+        let mut spanner_removals = Vec::new();
+        let mut inserts = Vec::new();
+        let mut removes = Vec::new();
+
+        for at in targets {
+            let Some(event) = self.score.event(at) else {
+                continue;
+            };
+            let measure = &self.score.parts[at.part].staves[at.staff].measures[at.measure];
+            let voice = VoiceRef {
+                measure: measure.id,
+                number: measure.voices[at.voice].number,
+            };
+
+            match event {
+                Event::Chord(chord) => {
+                    let ends = event.ids();
+                    for part in &self.score.parts {
+                        for spanner in &part.spanners {
+                            if ends.contains(&spanner.from) || ends.contains(&spanner.to) {
+                                spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
+                            }
+                        }
+                    }
+                    let mut rest = Rest::new(chord.duration);
+                    rest.tuplet_start = chord.tuplet_start;
+                    rest.tuplet_stop = chord.tuplet_stop;
+                    rest.directions = chord.directions.clone();
+                    inserts.push(Command::InsertEvent {
+                        voice,
+                        after: Some(chord.id),
+                        event: Event::Rest(rest),
+                    });
+                    removes.push(Command::RemoveEvent { id: chord.id });
+                }
+                Event::Rest(rest) => {
+                    if !rest.visible {
+                        continue;
+                    }
+                    let duration = match rest.duration.value() {
+                        Some(_) => rest.duration,
+                        None => {
+                            let time = self.in_force(at.part, at.staff, at.measure)?.time;
+                            match filled_value(rest.duration.whole_notes(&time), &time) {
+                                Some(duration) => duration,
+                                None => continue,
+                            }
+                        }
+                    };
+                    let force = self.in_force(at.part, at.staff, at.measure)?;
+                    let placement = placement_for(&force, staffpos::MIDDLE_POSITION);
+                    let chord = Chord {
+                        id: Id::UNASSIGNED,
+                        duration,
+                        notes: vec![Note::placed(placement)],
+                        stem: StemDirection::Automatic,
+                        beams: Vec::new(),
+                        tuplet_start: rest.tuplet_start,
+                        tuplet_stop: rest.tuplet_stop,
+                        articulations: Vec::new(),
+                        directions: rest.directions.clone(),
+                        lyrics: Vec::new(),
+                        graces: Vec::new(),
+                    };
+                    inserts.push(Command::InsertEvent {
+                        voice,
+                        after: Some(rest.id),
+                        event: Event::Chord(chord),
+                    });
+                    removes.push(Command::RemoveEvent { id: rest.id });
+                }
+            }
+        }
+
+        let mut commands = spanner_removals;
+        commands.extend(inserts);
+        commands.extend(removes);
 
         (!commands.is_empty()).then_some(commands)
     }
@@ -1341,6 +1449,35 @@ impl Session {
 fn spell(diatonic: i32, key: &Key) -> Pitch {
     let step = Step::from_diatonic_index(diatonic);
     Pitch::new(step, key.alteration(step), diatonic.div_euclid(7) as i8)
+}
+
+/// What a note at a staff position is written as, under the clef and key
+/// [`Session::in_force`] read there.
+///
+/// A percussion staff has no pitch to spell, so the answer is the position
+/// itself, written the way an unpitched note is written: a step and an
+/// octave read against a treble clef.
+fn placement_for(force: &InForce, position: i32) -> NotePlacement {
+    if force.clef.shape == ClefShape::Percussion {
+        let diatonic = position + Clef::TREBLE.bottom_line_position();
+        return NotePlacement::Unpitched {
+            display: Some((Step::from_diatonic_index(diatonic), diatonic.div_euclid(7) as i8)),
+        };
+    }
+    NotePlacement::Pitched(spell(position + force.clef.bottom_line_position(), &force.key))
+}
+
+/// The written value of at most one dot whose length under `time` is exactly
+/// `length`, if the metre's grid has one.
+///
+/// Used to give a written value to a whole-measure or otherwise unwritten
+/// rest becoming a note: a length like five quarters in a row has none, and
+/// [`Session::rest_toggle`] leaves a rest like that alone rather than guess.
+fn filled_value(length: Beats, time: &TimeSignature) -> Option<Duration> {
+    NoteValue::ALL
+        .into_iter()
+        .flat_map(|value| (0..=1u8).map(move |dots| Duration::dotted(value, dots)))
+        .find(|duration| duration.whole_notes(time) == length)
 }
 
 /// What [`Session::plan_voice`] answers for one voice, split by the phase

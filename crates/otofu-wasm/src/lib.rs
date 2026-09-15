@@ -345,6 +345,26 @@ impl Otofu {
             .transpose()
     }
 
+    /// What toggling a selection between notes and rests takes, as one batch
+    /// for `apply`.
+    ///
+    /// `ids` is a JSON array, in whatever mix of chords, rests and notes a
+    /// marquee or a click gathered; a note answers for its chord, and
+    /// anything else — a grace note or group, an id nothing answers to any
+    /// more — is dropped rather than refused. A mixed selection toggles each
+    /// event by its own kind, all in one batch.
+    ///
+    /// Answers nothing where the selection resolves to no change.
+    #[wasm_bindgen(js_name = restToggle)]
+    pub fn rest_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .rest_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Where a note lands when it is moved `steps` lines and spaces, upwards
     /// for a positive number.
     ///
