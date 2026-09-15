@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::score::Key;
+
 /// A diatonic step name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Step {
@@ -119,6 +121,46 @@ impl Pitch {
             + SEMITONES[self.step.diatonic_index() as usize]
             + (self.alter_quarters / 2) as i32
     }
+
+    /// Spells a MIDI note number the way it would be written under a key
+    /// signature, for an importer that has only a note number to work from.
+    ///
+    /// A white key is always spelled as its own natural step, so this never
+    /// produces B♯, C♭, E♯ or F♭. A black key is spelled as a sharp of the
+    /// step below when `in_key`'s fifths are zero or positive, or a flat of
+    /// the step above when they are negative — the same direction a
+    /// signature with that many sharps or flats already alters its own steps
+    /// in, which is what keeps a black key's spelling agreeing with the key
+    /// it is heard in: F♯ in G major (one sharp), B♭ in F major (one flat).
+    /// [`Key::Custom`] names no fifths of its own and defaults to sharps.
+    pub fn from_midi(midi: u8, in_key: &Key) -> Self {
+        const SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+        let midi = midi as i32;
+        let flats = in_key.fifths().unwrap_or(0) < 0;
+        let (step, alter): (Step, i8) = match midi.rem_euclid(12) {
+            0 => (Step::C, 0),
+            1 if flats => (Step::D, -1),
+            1 => (Step::C, 1),
+            2 => (Step::D, 0),
+            3 if flats => (Step::E, -1),
+            3 => (Step::D, 1),
+            4 => (Step::E, 0),
+            5 => (Step::F, 0),
+            6 if flats => (Step::G, -1),
+            6 => (Step::F, 1),
+            7 => (Step::G, 0),
+            8 if flats => (Step::A, -1),
+            8 => (Step::G, 1),
+            9 => (Step::A, 0),
+            10 if flats => (Step::B, -1),
+            10 => (Step::A, 1),
+            11 => (Step::B, 0),
+            _ => unreachable!("a value taken modulo 12 stays within 0..12"),
+        };
+        let semitone = SEMITONES[step.diatonic_index() as usize] + alter as i32;
+        let octave = (midi - semitone).div_euclid(12) - 1;
+        Self::new(step, alter, octave as i8)
+    }
 }
 
 /// The accidental drawn in front of a notehead.
@@ -201,5 +243,37 @@ mod tests {
         let c = Pitch::new(Step::C, 0, 4);
         assert_eq!(b_sharp.midi_number(), c.midi_number());
         assert_ne!(b_sharp.diatonic_position(), c.diatonic_position());
+    }
+
+    #[test]
+    fn key_60_is_middle_c() {
+        assert_eq!(Pitch::from_midi(60, &Key::C_MAJOR), Pitch::new(Step::C, 0, 4));
+    }
+
+    #[test]
+    fn c_major_spells_black_keys_sharp() {
+        let key = Key::C_MAJOR;
+        assert_eq!(Pitch::from_midi(61, &key), Pitch::new(Step::C, 1, 4)); // C#4
+        assert_eq!(Pitch::from_midi(63, &key), Pitch::new(Step::D, 1, 4)); // D#4
+        assert_eq!(Pitch::from_midi(66, &key), Pitch::new(Step::F, 1, 4)); // F#4
+        assert_eq!(Pitch::from_midi(68, &key), Pitch::new(Step::G, 1, 4)); // G#4
+        assert_eq!(Pitch::from_midi(70, &key), Pitch::new(Step::A, 1, 4)); // A#4
+    }
+
+    #[test]
+    fn f_major_spells_black_keys_flat() {
+        let key = Key::Fifths(-1);
+        assert_eq!(Pitch::from_midi(70, &key), Pitch::new(Step::B, -1, 4)); // Bb4
+        assert_eq!(Pitch::from_midi(61, &key), Pitch::new(Step::D, -1, 4)); // Db4
+    }
+
+    #[test]
+    fn octave_boundaries_never_produce_b_sharp_or_c_flat() {
+        // B4 and C5 sit either side of an octave break; neither key ever
+        // spells the black key next to them as the other's sharp or flat.
+        assert_eq!(Pitch::from_midi(71, &Key::C_MAJOR), Pitch::new(Step::B, 0, 4));
+        assert_eq!(Pitch::from_midi(72, &Key::C_MAJOR), Pitch::new(Step::C, 0, 5));
+        assert_eq!(Pitch::from_midi(71, &Key::Fifths(-1)), Pitch::new(Step::B, 0, 4));
+        assert_eq!(Pitch::from_midi(72, &Key::Fifths(-1)), Pitch::new(Step::C, 0, 5));
     }
 }
