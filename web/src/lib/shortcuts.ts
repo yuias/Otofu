@@ -16,6 +16,7 @@ export type Action =
   | 'flat'
   | 'natural'
   | 'deselect'
+  | 'delete'
   | 'head'
   | 'stem'
   | 'stemAuto'
@@ -44,6 +45,9 @@ const BINDINGS: Record<Action, Binding[]> = {
   flat: [{ code: 'Minus' }],
   natural: [{ code: 'KeyN' }],
   deselect: [{ code: 'Backspace' }],
+  // Finale's Simple Entry offers both keys for the same gesture, since a
+  // laptop keyboard without a Delete key still has Backspace.
+  delete: [{ code: 'Delete' }, { code: 'Backspace', shift: true }],
   // Finale reserves H for hiding a notehead, not yet implemented; left
   // unbound rather than pointed at the wrong action.
   head: [],
@@ -96,6 +100,7 @@ const LABELS: Record<string, string> = {
   ArrowDown: '↓',
   Period: '.',
   Backspace: '⌫',
+  Delete: '⌦',
   Escape: 'Esc',
   Equal: '=',
   Minus: '-',

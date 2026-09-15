@@ -63,7 +63,54 @@ export type NoteheadShape = (typeof HEADS)[number];
 
 /// One chord of one note, which is what entering a note builds. Everything the
 /// model defaults is left out.
-export type Event = { Chord: { duration: Duration; notes: [{ placement: NotePlacement }] } };
+///
+/// `Rest` is the other half of the pair `Event` names in the model, and this
+/// end never builds one — a deletion's refill and its tuplet replacements are
+/// the engine's own `InsertEvent`s, not this front end's — so every field is
+/// spelled out rather than trimmed to what entering needs.
+export type Event =
+  | { Chord: { duration: Duration; notes: [{ placement: NotePlacement }] } }
+  | {
+      Rest: {
+        duration: Duration;
+        visible: boolean;
+        tuplet_start: boolean;
+        tuplet_stop: boolean;
+        directions: Direction[];
+      };
+    };
+
+/// A note as the engine holds it, carried whole in a command that moves an
+/// existing note rather than building a new one — `SetGraces` chief among
+/// them, which replaces a chord's whole run of grace notes at once.
+export type Note = {
+  id: number;
+  placement: NotePlacement;
+  head: NoteheadShape;
+  accidental: Accidental | null;
+};
+
+/// One or more grace notes sharing a stem, a flag and a value.
+export type Grace = { id: number; notes: Note[]; value: NoteValue; slash: boolean };
+
+/// Which side of the staff a direction sits on, where the source asked for
+/// one.
+export type Placement = 'Above' | 'Below';
+
+/// What a direction says. Only the shape is spelled out here — nothing on
+/// this end reads inside one, since a deletion's `SetDirections` only ever
+/// carries directions back that were already on the chord or rest they move
+/// to.
+export type DirectionKind =
+  | { Dynamic: string }
+  | { Words: { text: string; italic?: boolean; bold?: boolean } }
+  | { HairpinStart: { number: number; shape: 'Crescendo' | 'Diminuendo' } }
+  | { HairpinStop: { number: number } }
+  | { PedalDown: { line: boolean } }
+  | 'PedalUp'
+  | 'PedalChange';
+
+export type Direction = { kind: DirectionKind; placement?: Placement | null };
 
 /// Where in the music a point fell, with nothing drawn there. Only the fields
 /// this front end passes straight back are spelled out.
@@ -80,7 +127,11 @@ export type Command =
   | { SetDuration: { event: number; duration: Duration } }
   | { SetGraceValue: { grace: number; value: NoteValue } }
   | { RemoveEvent: { id: number } }
-  | { InsertEvent: { voice: VoiceRef; after: number | null; event: Event } };
+  | { InsertEvent: { voice: VoiceRef; after: number | null; event: Event } }
+  | { RemoveNote: { id: number } }
+  | { RemoveSpanner: { id: number } }
+  | { SetGraces: { chord: number; graces: Grace[] } }
+  | { SetDirections: { event: number; directions: Direction[] } };
 
 /// What putting an event in at a spot takes, as `Otofu.entry` answers: where
 /// it lands, and the batch that puts it there. The commands go straight back

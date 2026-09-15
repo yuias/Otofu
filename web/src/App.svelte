@@ -119,10 +119,14 @@
 
   const hints: Hint[] = $derived.by(() => {
     const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
+    const del = { keys: keysFor('delete'), label: m.hint_delete() };
     if (entering) {
       return [
         { keys: [], label: m.hint_place() },
         values,
+        // Only shown once entry has left something selected: there is
+        // nothing to delete the moment a click is about where to put a note.
+        ...(picks.length > 0 ? [del] : []),
         { keys: keysFor('select'), label: m.hint_leave() },
       ];
     }
@@ -138,10 +142,16 @@
         stem,
         values,
         dot,
+        del,
       ];
     }
-    if (chords.length > 0) return [stem, values, dot];
-    if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }];
+    if (chords.length > 0) return [stem, values, dot, del];
+    if (graces.length > 0) return [values, { keys: [], label: m.hint_grace() }, del];
+    // A rest carries no reading of its own, so it falls through every check
+    // above; everything else that falls through the same way — a barline, a
+    // staff line, a slur — is not a selection a deletion touches, so the key
+    // is offered only where a rest is actually among what is held.
+    if (picks.some((pick) => pick.role === 'Rest')) return [del];
     return [];
   });
 
@@ -594,6 +604,27 @@
     describe();
   }
 
+  /// Removes what is selected — notes, chords and rests in any mix — as one
+  /// batch, so one undo restores all of it. Leaves the score untouched where
+  /// the engine answers nothing: a selection that resolves to no change is
+  /// left exactly as it was, the same as any other no-op gesture.
+  ///
+  /// The selection is cleared afterwards rather than moved onto whatever the
+  /// batch put back in its place. `settle`, called through `edit`, does get
+  /// the refill rests among `Changed.added` — it just never selects from
+  /// them, unlike `place`, which is what keeps entry free to choose what it
+  /// selects next.
+  function erase() {
+    if (!engine || picks.length === 0) return;
+    const ids = [...new Set(picks.map((pick) => pick.id))];
+    const answer = engine.deletion(JSON.stringify(ids));
+    if (!answer) return;
+    edit(JSON.parse(answer));
+    picks = [];
+    if (entering) announce();
+    else describe();
+  }
+
   function undo() {
     const changed = engine?.undo();
     if (changed) settle(JSON.parse(changed));
@@ -658,6 +689,11 @@
       picks = [];
       if (entering) announce();
       else describe();
+      return;
+    }
+    if (action === 'delete') {
+      event.preventDefault();
+      erase();
       return;
     }
 
