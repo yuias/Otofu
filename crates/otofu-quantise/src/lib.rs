@@ -1,0 +1,127 @@
+//! Turning timed notes into a written score.
+//!
+//! A performance — or anything else with an onset and a length, such as a
+//! MIDI import already in whole notes — names *when* something sounds. A
+//! score names durations a reader can take in at a glance: rests, ties across
+//! a beat a note may not cross unsplit, and (eventually) tuplets. Quantising
+//! is the pass between the two, and it happens in two stages kept in separate
+//! modules: [`write`] lays already-timed spans onto a page, and a later
+//! `quantise` (not yet built) first snaps a performance onto a grid and hands
+//! the result to it.
+//!
+//! `T` throughout is whatever a caller's note actually is — a pitch, a MIDI
+//! import's own note id — and is carried through untouched; nothing here
+//! looks inside it.
+
+pub mod metre;
+pub mod settings;
+mod write;
+
+pub use metre::MetreMap;
+pub use settings::{Rhythm, Settings};
+pub use write::write;
+
+use std::fmt;
+
+use otofu_model::{Beats, Duration, TimeSignature};
+
+/// One performed note or chord: when it sounded, for how long, and what it
+/// was. The input to a later stage-2 `quantise`, which snaps this onto a grid
+/// before handing spans to [`write`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Performed<T> {
+    pub onset: Beats,
+    pub length: Beats,
+    pub payload: T,
+}
+
+/// One note or chord already placed at an exact position, ready to be written.
+///
+/// `end` rather than a length, because a span that has just been split at a
+/// barline is naturally described by where it stops, and a length would have
+/// to be added back to `onset` at every use to get there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span<T> {
+    pub onset: Beats,
+    pub end: Beats,
+    /// At least one note; more than one is a chord. Kept in the order given,
+    /// since that order is also each note's slot for [`NoteAt`].
+    pub notes: Vec<T>,
+}
+
+/// One note within one written event, addressed by where it sits.
+///
+/// A tie names two of these rather than two ids, because writing happens
+/// before anything has an id to be named by: a caller mints ids and pushes a
+/// [`otofu_model::Spanner`] afterwards, once it has walked
+/// [`Quantised::measures`] and knows which note landed where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoteAt {
+    pub measure: usize,
+    pub event: usize,
+    /// Index into the event's `notes`, which is also the chord's original
+    /// note order — see [`Span::notes`].
+    pub note: usize,
+}
+
+/// One written rest or chord.
+///
+/// A rest rather than a variant of its own: an empty `notes` already means
+/// silence, and a rest and a chord differ in nothing else a stage-1 writer
+/// decides — they take a duration and, later, a place in a tuplet exactly
+/// alike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenEvent<T> {
+    pub duration: Duration,
+    /// Empty for a rest.
+    pub notes: Vec<T>,
+    pub tuplet_start: bool,
+    pub tuplet_stop: bool,
+}
+
+/// One measure's worth of written events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenMeasure<T> {
+    pub time: TimeSignature,
+    pub events: Vec<WrittenEvent<T>>,
+}
+
+/// A written score fragment for one voice, and the ties running through it.
+///
+/// Ties are held apart from the measures rather than as a flag on an event,
+/// for the same reason [`otofu_model::Spanner`] is held on the part rather
+/// than on a chord: a curve names two ends, and an event does not know what
+/// it is tied to just by knowing it is tied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quantised<T> {
+    pub measures: Vec<WrittenMeasure<T>>,
+    pub ties: Vec<(NoteAt, NoteAt)>,
+}
+
+/// Why a set of spans could not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantiseError {
+    /// A span falls in a measure under *senza misura*, which has no grid to
+    /// write it onto.
+    FreeMetre,
+    /// A span starts before the piece does.
+    NegativeOnset,
+    /// An endpoint is not on the grid stage 1 accepts.
+    ///
+    /// Stage 1 does not yet write triplet beats, so this covers a genuinely
+    /// non-dyadic endpoint too — an endpoint only a triplet grid could name —
+    /// until that lands.
+    OffGrid { onset: Beats },
+}
+
+impl fmt::Display for QuantiseError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FreeMetre => write!(out, "a span falls under senza misura, which has no grid"),
+            Self::NegativeOnset => write!(out, "a span starts before the piece does"),
+            Self::OffGrid { onset } => write!(out, "{onset} is not on the grid this step accepts"),
+        }
+    }
+}
+
+impl std::error::Error for QuantiseError {}

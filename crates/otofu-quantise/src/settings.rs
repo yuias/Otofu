@@ -1,0 +1,56 @@
+//! What a user has asked the quantiser to do.
+
+use otofu_model::{Beats, NoteValue};
+use serde::{Deserialize, Serialize};
+
+/// Whether tuplets are written at all, and if so how freely.
+///
+/// Read by stage 2 (grid selection) and by triplet-beat writing in a later
+/// step of stage 1; nothing in this step consults it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Rhythm {
+    /// Every onset snaps to the dyadic grid; no triplet is ever chosen.
+    NoTuplets,
+    /// A beat may be read as a triplet when that fits the performance better.
+    #[default]
+    MixRhythms,
+}
+
+/// Everything a user can tune about how a performance is written down.
+///
+/// Every default here is a proposal rather than a value taken from Finale,
+/// which is unverified; see `.claude/quantise.md` for what was checked and
+/// what was not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// The finest value stage 2 will snap an onset to.
+    pub smallest_note_value: NoteValue,
+    pub rhythm: Rhythm,
+    /// A performed note shorter than this, in whole notes, is dropped before
+    /// snapping rather than being rounded up to something audible it never
+    /// was. In whole notes rather than Finale's EDUs, so a UI converts.
+    pub remove_notes_smaller_than: Beats,
+    /// Extend a rest into the gap that follows it, where the split rules
+    /// would allow, rather than writing the gap as rests of its own.
+    pub minimize_number_of_rests: bool,
+    /// Let a note starting half a beat early cross into the next beat instead
+    /// of being tied at the beat boundary. Not read yet: stage 1 always
+    /// splits at that boundary until this rule lands.
+    pub soften_syncopations: bool,
+    pub allow_dotted_rests_in_simple_meters: bool,
+    pub allow_dotted_rests_in_compound_meters: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            smallest_note_value: NoteValue::Sixteenth,
+            rhythm: Rhythm::MixRhythms,
+            remove_notes_smaller_than: Beats::new(1, 64),
+            minimize_number_of_rests: true,
+            soften_syncopations: false,
+            allow_dotted_rests_in_simple_meters: false,
+            allow_dotted_rests_in_compound_meters: true,
+        }
+    }
+}

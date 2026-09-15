@@ -10,6 +10,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 otofu-model = { path = "crates/otofu-model" }
 otofu-musicxml = { path = "crates/otofu-musicxml" }
+otofu-quantise = { path = "crates/otofu-quantise" }
 otofu-font = { path = "crates/otofu-font" }
 otofu-engrave = { path = "crates/otofu-engrave" }
 otofu-drawlist = { path = "crates/otofu-drawlist" }

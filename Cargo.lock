@@ -522,6 +522,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "otofu-quantise"
+version = "0.1.0"
+dependencies = [
+ "otofu-model",
+ "serde",
+]
+
+[[package]]
 name = "otofu-render-pdf"
 version = "0.1.0"
 dependencies = [
