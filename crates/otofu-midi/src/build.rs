@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use otofu_model::{
-    Chord, Clef, Event, Id, Key, Measure, MeasureAttributes, Note, Part, Pitch, Rest, Score,
-    Spanner, SpannerKind, Staff, StemDirection, TimeSignature, Voice,
+    Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch,
+    Rest, Score, Spanner, SpannerKind, Staff, StemDirection, TimeSignature, Voice,
 };
 use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
 
@@ -212,11 +212,20 @@ fn build_staff(
                         .iter()
                         .map(|&midi| Note::new(Pitch::from_midi(midi, &key)))
                         .collect();
+                    let graces: Vec<Grace> = event
+                        .graces
+                        .iter()
+                        .map(|&midi| Grace {
+                            slash: true,
+                            ..Grace::single(Pitch::from_midi(midi, &key), NoteValue::Eighth)
+                        })
+                        .collect();
                     Event::Chord(Chord {
                         notes,
                         stem,
                         tuplet_start: event.tuplet_start,
                         tuplet_stop: event.tuplet_stop,
+                        graces,
                         ..Chord::single(Pitch::from_midi(event.notes[0], &key), event.duration)
                     })
                 });

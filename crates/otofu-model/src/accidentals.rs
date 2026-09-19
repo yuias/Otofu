@@ -19,8 +19,11 @@ impl Staff {
     /// of its own — even where the key signature would otherwise call for one
     /// at the start of its measure — though it still sets the alteration in
     /// force for the rest of that measure. All voices on the staff share one
-    /// state per measure, visited in onset order (one voice today, but this
-    /// does not assume it stays that way). Nothing here prints a courtesy
+    /// state per measure, visited in onset order, the lower voice number first
+    /// where two voices share an onset. A chord's graces are sounded before
+    /// it, so each is visited first, in order, under the same in-force state —
+    /// a grace can both need an accidental and set one that the chord, or a
+    /// later chord in the bar, then inherits. Nothing here prints a courtesy
     /// accidental.
     pub fn write_accidentals(&mut self, tied_continuations: &HashSet<Id>) {
         let mut key = Key::default();
@@ -54,7 +57,11 @@ impl Staff {
                 else {
                     unreachable!("only chord events were gathered above");
                 };
-                for note in &mut chord.notes {
+                // Graces are played before the chord they ornament, so their
+                // accidentals both need and set the in-force state exactly as
+                // the chord's own notes do — the same rule, walked first.
+                let grace_notes = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+                for note in grace_notes.chain(&mut chord.notes) {
                     let Some(pitch) = note.pitch() else {
                         continue;
                     };
@@ -90,7 +97,9 @@ mod tests {
     use super::*;
     use crate::duration::{Duration, NoteValue};
     use crate::pitch::Pitch;
-    use crate::score::{Chord, Measure, MeasureAttributes, Score, Spanner, SpannerKind, Voice};
+    use crate::score::{
+        Chord, Grace, Measure, MeasureAttributes, Score, Spanner, SpannerKind, Voice,
+    };
 
     fn measure_of(number: u32, key: Option<Key>, pitches: &[Pitch]) -> Measure {
         let mut measure = Measure::new(number);
@@ -101,9 +110,10 @@ mod tests {
         };
         let mut voice = Voice::new(1);
         for &pitch in pitches {
-            voice
-                .events
-                .push(Event::Chord(Chord::single(pitch, Duration::new(NoteValue::Quarter))));
+            voice.events.push(Event::Chord(Chord::single(
+                pitch,
+                Duration::new(NoteValue::Quarter),
+            )));
         }
         measure.voices.push(voice);
         measure
@@ -187,6 +197,51 @@ mod tests {
         assert_eq!(accidental_of(staff, 0, 0), Some(Accidental::Sharp));
         assert_eq!(accidental_of(staff, 1, 0), None);
         assert_eq!(accidental_of(staff, 1, 1), Some(Accidental::Natural));
+    }
+
+    #[test]
+    fn a_grace_that_sets_the_alteration_the_following_chord_then_inherits() {
+        // The grace is played before its own chord, so its accidental prints
+        // and forces the alteration for F4 the same way a full note would —
+        // a later F# chord then needs no accidental of its own.
+        let c_major = Key::C_MAJOR;
+        let f_sharp = Pitch::new(Step::F, 1, 4);
+        let c_natural = Pitch::new(Step::C, 0, 4);
+        let mut with_grace = Chord::single(c_natural, Duration::new(NoteValue::Quarter));
+        with_grace
+            .graces
+            .push(Grace::single(f_sharp, NoteValue::Eighth));
+        let mut measure = Measure::new(1);
+        measure.attributes = MeasureAttributes {
+            clef: None,
+            key: Some(c_major),
+            time: None,
+        };
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(with_grace));
+        voice.events.push(Event::Chord(Chord::single(
+            f_sharp,
+            Duration::new(NoteValue::Quarter),
+        )));
+        measure.voices.push(voice);
+
+        let mut score = Score::new();
+        score.parts.push(crate::score::Part {
+            source_id: "P1".into(),
+            staves: vec![Staff::new(vec![measure])],
+            ..Default::default()
+        });
+        score.assign_ids();
+
+        score.parts[0].staves[0].write_accidentals(&HashSet::new());
+        let staff = &score.parts[0].staves[0];
+        let grace_accidental = match &staff.measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord.graces[0].notes[0].accidental,
+            Event::Rest(_) => unreachable!("expected a chord"),
+        };
+
+        assert_eq!(grace_accidental, Some(Accidental::Sharp));
+        assert_eq!(accidental_of(staff, 0, 1), None);
     }
 
     #[test]

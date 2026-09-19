@@ -6,9 +6,9 @@ use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, T
 
 use otofu_midi::{ImportOptions, KeyChoice, MidiError, StaffLayout, TimeChoice};
 use otofu_model::{
-    Accidental, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step, TimeSignature,
+    Accidental, Beats, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step, TimeSignature,
 };
-use otofu_quantise::Settings;
+use otofu_quantise::{GraceNotes, Settings};
 
 const PPQ: u16 = 480;
 const QUARTER: u32 = PPQ as u32;
@@ -135,6 +135,31 @@ fn voice_two_options() -> ImportOptions {
         quantisation: Settings {
             include_voice_two: true,
             ..Settings::default()
+        },
+        ..ImportOptions::default()
+    }
+}
+
+/// Import options set to the given grace-note handling, with the
+/// remove-threshold off so a very short note reaches grace extraction rather
+/// than being dropped before it.
+fn grace_options(grace_notes: GraceNotes) -> ImportOptions {
+    ImportOptions {
+        quantisation: Settings {
+            grace_notes,
+            remove_notes_smaller_than: Beats::from_integer(0),
+            ..Settings::default()
+        },
+        ..ImportOptions::default()
+    }
+}
+
+/// As [`grace_options`], with Include Voice Two also turned on.
+fn grace_and_voice_two_options(grace_notes: GraceNotes) -> ImportOptions {
+    ImportOptions {
+        quantisation: Settings {
+            include_voice_two: true,
+            ..grace_options(grace_notes).quantisation
         },
         ..ImportOptions::default()
     }
@@ -549,6 +574,103 @@ fn voice_two_accidentals_are_tracked_independently_of_voice_one() {
     assert_eq!(voice_one[1].notes[0].accidental, None);
     assert_eq!(voice_one[2].notes[0].accidental, None);
     assert_eq!(voice_two[0].notes[0].accidental, Some(Accidental::Sharp));
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// A 20-tick F#4 (well under the default sixteenth-note grid at PPQ 480)
+/// immediately followed by a quarter note at C4.
+fn short_note_before_a_quarter() -> Vec<u8> {
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 66, 80),
+        note_off(20, 0, 66),
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn allow_grace_notes_attaches_a_slashed_eighth_that_carries_its_own_accidental() {
+    let data = short_note_before_a_quarter();
+    let score = otofu_midi::import(&data, &grace_options(GraceNotes::Allow))
+        .expect("a short note before a quarter, with grace notes allowed");
+
+    let voice = chords(&score, 0, 0, 0, 1);
+    assert_eq!(
+        voice.len(),
+        1,
+        "the short note becomes a grace, not an event of its own"
+    );
+
+    let quarter = voice[0];
+    assert_eq!(quarter.notes[0].pitch().unwrap().midi_number(), 60);
+    assert_eq!(quarter.graces.len(), 1);
+    let grace = &quarter.graces[0];
+    assert!(grace.slash);
+    assert_eq!(grace.value, NoteValue::Eighth);
+    let grace_pitch = grace.notes[0].pitch().unwrap();
+    assert_eq!(grace_pitch.step, Step::F);
+    assert_eq!(grace_pitch.alter_quarters, 2);
+    assert_eq!(grace.notes[0].accidental, Some(Accidental::Sharp));
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn remove_grace_notes_drops_the_short_note_without_an_extra_event() {
+    let data = short_note_before_a_quarter();
+    let score = otofu_midi::import(&data, &grace_options(GraceNotes::Remove))
+        .expect("a short note before a quarter, with grace notes removed");
+
+    let voice = chords(&score, 0, 0, 0, 1);
+    assert_eq!(voice.len(), 1, "the dropped note leaves no event behind");
+    assert_eq!(voice[0].notes[0].pitch().unwrap().midi_number(), 60);
+    assert!(voice[0].graces.is_empty());
+}
+
+#[test]
+fn a_grace_in_voice_two_attaches_to_its_principal_there() {
+    // A whole note (72) holds across the bar in voice 1 while four quarters
+    // (48, 50, 52, 53) move in voice 2; a short note just before the second
+    // quarter is a grace candidate whose principal (50) lands in voice 2, so
+    // that is where the grace must end up.
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 72, 80),
+        note_on(0, 0, 48, 80),
+        note_on(QUARTER - 20, 0, 49, 80),
+        note_off(20, 0, 49),
+        note_off(0, 0, 48),
+        note_on(0, 0, 50, 80),
+        note_off(QUARTER, 0, 50),
+        note_on(0, 0, 52, 80),
+        note_off(QUARTER, 0, 52),
+        note_on(0, 0, 53, 80),
+        note_off(QUARTER, 0, 53),
+        note_off(0, 0, 72),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &grace_and_voice_two_options(GraceNotes::Allow))
+        .expect("a held whole note against four moving quarters with a grace among them");
+
+    let voice_one = chords(&score, 0, 0, 0, 1);
+    assert_eq!(voice_one.len(), 1, "the held whole note, unbroken");
+    assert!(voice_one[0].graces.is_empty());
+
+    let voice_two = chords(&score, 0, 0, 0, 2);
+    assert_eq!(voice_two.len(), 4, "the four moving quarters");
+    assert_eq!(voice_two[0].graces.len(), 0);
+    assert_eq!(
+        voice_two[1].graces.len(),
+        1,
+        "the grace's principal is the first note after it, 50"
+    );
 
     let problems = otofu_document::lint(&score);
     assert!(problems.is_empty(), "{problems:?}");
