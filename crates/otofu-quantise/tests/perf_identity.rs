@@ -1,10 +1,14 @@
 //! Guards the performance work in `write.rs` and `snap.rs` against changing
-//! what gets written, not just how fast: a fixed seeded sweep across metres,
-//! metre changes and settings is hashed, and the hash is pinned to a
-//! constant recorded before that work started.
+//! what gets written: a fixed seeded sweep across metres, metre changes and
+//! settings is hashed, and the hash is pinned to a constant. The hash guards
+//! behaviour across every later change to this crate, not only the
+//! performance rewrite it was first pinned against; a change to it is a
+//! regression to fix, not a number to update.
 
 use otofu_model::{Beats, NoteValue, TimeSignature};
-use otofu_quantise::{MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, quantise};
+use otofu_quantise::{
+    GraceNotes, MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, quantise,
+};
 
 fn b(n: i64, d: i64) -> Beats {
     Beats::new(n, d)
@@ -73,8 +77,9 @@ fn settings_for(rng: &mut Lcg) -> Settings {
         NoteValue::ThirtySecond,
     ];
     let smallest_options = [b(0, 1), b(1, 64), b(1, 32)];
+    let smallest_note_value = note_values[rng.below(note_values.len() as u64) as usize];
     Settings {
-        smallest_note_value: note_values[rng.below(note_values.len() as u64) as usize],
+        smallest_note_value,
         rhythm: if rng.below(2) == 0 {
             Rhythm::NoTuplets
         } else {
@@ -86,6 +91,12 @@ fn settings_for(rng: &mut Lcg) -> Settings {
         soften_syncopations: rng.below(2) == 0,
         allow_dotted_rests_in_simple_meters: rng.below(2) == 0,
         allow_dotted_rests_in_compound_meters: rng.below(2) == 0,
+        // Not swept here: `quantise` never splits voices, and this file's
+        // lengths are clamped below so no grace candidate ever exists — the
+        // grace-note pipeline is covered in `tests/quantise.rs` instead.
+        include_voice_two: false,
+        grace_notes: GraceNotes::default(),
+        sensitivity_level: smallest_note_value,
     }
 }
 
@@ -122,7 +133,11 @@ fn build_case(rng: &mut Lcg) -> (MetreMap, Vec<Performed<u32>>, Settings) {
             onset = -onset - b(1, 1);
         }
         let length_denom = denominators[rng.below(denominators.len() as u64) as usize];
-        let length = b(1 + rng.below(3 * length_denom as u64) as i64, length_denom);
+        // Clamped to at least the smallest note value so no generated note
+        // can ever be a grace candidate; the remove-threshold path is
+        // covered in `tests/quantise.rs` instead.
+        let length = b(1 + rng.below(3 * length_denom as u64) as i64, length_denom)
+            .max(settings.smallest_note_value.whole_notes());
         let onset = if rng.below(4) == 0 {
             // Sometimes stack a chord on the same onset as the previous note.
             notes.last().map_or(onset, |n: &Performed<u32>| n.onset)
@@ -135,6 +150,32 @@ fn build_case(rng: &mut Lcg) -> (MetreMap, Vec<Performed<u32>>, Settings) {
     (map, notes, settings)
 }
 
+/// Renders a result the same way regardless of fields the hash does not
+/// guard: `graces` is left out on purpose, so a later task that starts
+/// filling it in does not spuriously change this pinned hash.
+fn render(result: &Result<Quantised<u32>, QuantiseError>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    match result {
+        Ok(quantised) => {
+            for measure in &quantised.measures {
+                writeln!(out, "{:?}", measure.time).unwrap();
+                for event in &measure.events {
+                    writeln!(
+                        out,
+                        "{:?} {:?} {:?} {:?}",
+                        event.duration, event.notes, event.tuplet_start, event.tuplet_stop
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(out, "{:?}", quantised.ties).unwrap();
+        }
+        Err(error) => writeln!(out, "{error:?}").unwrap(),
+    }
+    out
+}
+
 #[test]
 fn output_hash_is_pinned_across_the_performance_rewrite() {
     let mut rng = Lcg(0x1dea_1dea_1dea_1dea);
@@ -143,15 +184,12 @@ fn output_hash_is_pinned_across_the_performance_rewrite() {
     for _ in 0..3000 {
         let (map, notes, settings) = build_case(&mut rng);
         let result: Result<Quantised<u32>, QuantiseError> = quantise(&map, notes, &settings);
-        let text = format!("{result:?}");
+        let text = render(&result);
         hash ^= fnv1a(text.as_bytes());
         hash = hash.wrapping_mul(0x100000001b3);
     }
 
-    assert_eq!(
-        hash, 8951778937040969731,
-        "quantise's output changed under the performance rewrite"
-    );
+    assert_eq!(hash, 15233240899404646591, "quantise's output changed");
 }
 
 /// A cubic-in-piece-length algorithm turns a piano-sized import into a

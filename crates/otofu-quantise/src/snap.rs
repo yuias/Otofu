@@ -233,7 +233,13 @@ fn build_beats<T>(
         })
         .map(|(start, end, simple)| {
             let s = dyadic_step(end - start, smallest);
-            let t = if simple && settings.rhythm == Rhythm::MixRhythms {
+            // Spaced beats are not placed yet, so a triplet reading is chosen
+            // the same way Mix Rhythms chooses one.
+            let t = if simple
+                && matches!(
+                    settings.rhythm,
+                    Rhythm::MixRhythms | Rhythm::SpaceNotesEvenlyInBeat
+                ) {
                 triplet_step(end - start, s)
             } else {
                 None

@@ -16,6 +16,22 @@ pub enum Rhythm {
     /// A beat may be read as a triplet when that fits the performance better.
     #[default]
     MixRhythms,
+    /// Finale's third radio button: a beat's onsets are spread evenly over it.
+    SpaceNotesEvenlyInBeat,
+}
+
+/// Finale's Allow / Remove / Convert to Real Notes radio group, governing a
+/// note performed shorter than [`Settings::smallest_note_value`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GraceNotes {
+    /// Such a note is written as a grace attached to the note after it.
+    Allow,
+    /// Such a note is dropped.
+    Remove,
+    /// Default: closest to today's import, which widens a short note to one
+    /// grid step rather than turning it into a grace.
+    #[default]
+    ConvertToRealNotes,
 }
 
 /// Everything a user can tune about how a performance is written down.
@@ -51,6 +67,14 @@ pub struct Settings {
     /// to mean anything about.
     pub allow_dotted_rests_in_simple_meters: bool,
     pub allow_dotted_rests_in_compound_meters: bool,
+    /// Write overlapping notes that share no onset in a second voice rather
+    /// than cutting them at the next onset. Only `quantise_voiced` honours
+    /// it; `quantise` has no pitch order to orient two voices by.
+    pub include_voice_two: bool,
+    pub grace_notes: GraceNotes,
+    /// The finest value a note *end* snaps to; onsets keep
+    /// `smallest_note_value`. (UNVERIFIED reading of Finale's setting.)
+    pub sensitivity_level: NoteValue,
 }
 
 impl Default for Settings {
@@ -63,6 +87,9 @@ impl Default for Settings {
             soften_syncopations: false,
             allow_dotted_rests_in_simple_meters: false,
             allow_dotted_rests_in_compound_meters: true,
+            include_voice_two: false,
+            grace_notes: GraceNotes::default(),
+            sensitivity_level: NoteValue::Sixteenth,
         }
     }
 }
@@ -88,6 +115,15 @@ mod tests {
         assert_eq!(
             settings.allow_dotted_rests_in_compound_meters,
             Settings::default().allow_dotted_rests_in_compound_meters
+        );
+        assert_eq!(
+            settings.include_voice_two,
+            Settings::default().include_voice_two
+        );
+        assert_eq!(settings.grace_notes, Settings::default().grace_notes);
+        assert_eq!(
+            settings.sensitivity_level,
+            Settings::default().sensitivity_level
         );
     }
 }

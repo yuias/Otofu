@@ -673,6 +673,7 @@ fn assemble<T: Clone>(
                     events: vec![WrittenEvent {
                         duration: Duration::Measure,
                         notes: Vec::new(),
+                        graces: Vec::new(),
                         tuplet_start: false,
                         tuplet_stop: false,
                     }],
@@ -697,6 +698,7 @@ fn assemble<T: Clone>(
                 events.push(WrittenEvent {
                     duration: piece.duration,
                     notes: piece.notes.clone(),
+                    graces: Vec::new(),
                     tuplet_start: false,
                     tuplet_stop: false,
                 });
@@ -795,6 +797,7 @@ fn push_rest_segments<T>(
         events.push(WrittenEvent {
             duration,
             notes: Vec::new(),
+            graces: Vec::new(),
             tuplet_start: false,
             tuplet_stop: false,
         });

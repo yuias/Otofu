@@ -18,7 +18,7 @@ mod snap;
 mod write;
 
 pub use metre::MetreMap;
-pub use settings::{Rhythm, Settings};
+pub use settings::{GraceNotes, Rhythm, Settings};
 pub use snap::quantise;
 pub use write::write;
 
@@ -89,6 +89,9 @@ pub struct WrittenEvent<T> {
     pub duration: Duration,
     /// Empty for a rest.
     pub notes: Vec<T>,
+    /// Grace notes crushed in before this event, in performed order; one
+    /// grace per entry. Always empty for a rest.
+    pub graces: Vec<T>,
     pub tuplet_start: bool,
     pub tuplet_stop: bool,
 }
