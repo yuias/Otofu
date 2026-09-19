@@ -14,7 +14,6 @@
 //!
 //! # What this does not do yet
 //!
-//! * Percussion (channel 10) is read as pitched, like any other channel.
 //! * The Track/Channel Mapping dialog's Fixed, Multiple and Hand Width splits
 //!   are not offered; every source that spans both registers is always split
 //!   at F3.
@@ -27,6 +26,7 @@ mod group;
 mod infer;
 mod metre;
 mod parse;
+mod percussion;
 
 use std::collections::{BTreeMap, BTreeSet};
 

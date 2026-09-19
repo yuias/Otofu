@@ -3,15 +3,15 @@
 use std::collections::HashSet;
 
 use otofu_model::{
-    Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch,
-    Rest, Score, Spanner, SpannerKind, Staff, StemDirection, TimeSignature, Voice,
+    Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
+    Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, StemDirection, Step, TimeSignature,
+    Voice,
 };
-use otofu_quantise::{NoteAt, Performed, Quantised};
+use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
 
 use crate::group::{self, Source};
-use crate::infer;
 use crate::parse::{NoteEvent, Parsed};
-use crate::{ImportOptions, KeyChoice, MidiError, metre};
+use crate::{ImportOptions, KeyChoice, MidiError, infer, metre, percussion};
 
 /// A staff's ties still to be resolved into ids, addressed by where they sit:
 /// (part index, staff index, ties within that staff, each tagged with the
@@ -32,7 +32,7 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
         }
     };
 
-    let sources = group::group(&parsed, &options.layout);
+    let sources = group::group(&parsed, &options.layout, &options.percussion);
 
     // Every staff is quantised twice: once against the file's own metre to
     // learn how many measures it reaches, and again once every staff's
@@ -42,12 +42,8 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     let mut longest = 0usize;
     for source in &sources {
         for notes in &source.staves {
-            let quantised = otofu_quantise::quantise_voiced(
-                &base_metre,
-                performed(notes),
-                &options.quantisation,
-                |&key| key,
-            )?;
+            let quantised =
+                quantise_staff(&base_metre, notes, &options.quantisation, source.percussion)?;
             let measures = quantised.iter().map(|voice| voice.measures.len()).max();
             longest = longest.max(measures.unwrap_or(0));
         }
@@ -64,6 +60,7 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
             name,
             staves,
             clefs,
+            percussion: is_percussion,
         } = source;
         let part_index = score.parts.len();
         let mut part = Part {
@@ -72,13 +69,8 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
             ..Part::default()
         };
         for (notes, clef) in staves.into_iter().zip(clefs) {
-            let quantised = otofu_quantise::quantise_voiced(
-                &metre,
-                performed(&notes),
-                &options.quantisation,
-                |&key| key,
-            )?;
-            let (staff, ties) = build_staff(quantised, clef, &key_changes);
+            let quantised = quantise_staff(&metre, &notes, &options.quantisation, is_percussion)?;
+            let (staff, ties) = build_staff(quantised, clef, &key_changes, is_percussion);
             pending_ties.push((part_index, part.staves.len(), ties));
             part.staves.push(staff);
         }
@@ -110,6 +102,24 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     Ok(score)
 }
 
+/// Quantises one staff's notes, ranking simultaneous notes by pitch height —
+/// or, on a percussion staff, by the height its drum table displays them at,
+/// so a cymbal outranks a bass drum the way a higher pitch would elsewhere.
+fn quantise_staff(
+    metre: &MetreMap,
+    notes: &[NoteEvent],
+    settings: &otofu_quantise::Settings,
+    percussion: bool,
+) -> Result<Vec<Quantised<u8>>, otofu_quantise::QuantiseError> {
+    if percussion {
+        otofu_quantise::quantise_voiced(metre, performed(notes), settings, |&key| {
+            percussion::rank(key)
+        })
+    } else {
+        otofu_quantise::quantise_voiced(metre, performed(notes), settings, |&key| i32::from(key))
+    }
+}
+
 fn performed(notes: &[NoteEvent]) -> Vec<Performed<u8>> {
     notes
         .iter()
@@ -131,6 +141,7 @@ fn build_staff(
     quantised: Vec<Quantised<u8>>,
     clef: Clef,
     key_changes: &[(usize, Key)],
+    percussion: bool,
 ) -> (Staff, Vec<(u8, NoteAt, NoteAt)>) {
     let ties = quantised
         .iter()
@@ -166,7 +177,10 @@ fn build_staff(
 
         let time = written_per_voice[0].time.clone();
         let time_changed = previous_time.as_ref() != Some(&time);
-        let key_changed = previous_key.as_ref() != Some(&key);
+        // A percussion staff carries no key signature at all, whatever the
+        // Key Signature choice says — the engraver draws one on any staff
+        // whose attributes carry a key, so this staff's just never does.
+        let key_changed = !percussion && previous_key.as_ref() != Some(&key);
 
         let mut measure = Measure::new((index + 1) as u32);
         measure.attributes = MeasureAttributes {
@@ -211,15 +225,12 @@ fn build_staff(
                     let notes: Vec<Note> = event
                         .notes
                         .iter()
-                        .map(|&midi| Note::new(Pitch::from_midi(midi, &key)))
+                        .map(|&midi| written_note(midi, percussion, &key))
                         .collect();
                     let graces: Vec<Grace> = event
                         .graces
                         .iter()
-                        .map(|&midi| Grace {
-                            slash: true,
-                            ..Grace::single(Pitch::from_midi(midi, &key), NoteValue::Eighth)
-                        })
+                        .map(|&midi| written_grace(midi, percussion, &key))
                         .collect();
                     Event::Chord(Chord {
                         notes,
@@ -227,7 +238,10 @@ fn build_staff(
                         tuplet_start: event.tuplet_start,
                         tuplet_stop: event.tuplet_stop,
                         graces,
-                        ..Chord::single(Pitch::from_midi(event.notes[0], &key), event.duration)
+                        ..Chord::single(
+                            chord_base_pitch(event.notes[0], percussion, &key),
+                            event.duration,
+                        )
                     })
                 });
             }
@@ -237,6 +251,44 @@ fn build_staff(
     }
 
     (Staff::new(measures), ties)
+}
+
+/// A dummy pitch [`Chord::single`] and [`Grace::single`] need to construct
+/// from — overwritten right away by an explicit `notes` field on both a
+/// pitched staff (the same pitch, spelled again) and a percussion one (an
+/// unpitched note), so its only real job is to give either constructor
+/// something to build around.
+fn chord_base_pitch(midi: u8, percussion: bool, key: &Key) -> Pitch {
+    if percussion {
+        Pitch::new(Step::B, 0, 4)
+    } else {
+        Pitch::from_midi(midi, key)
+    }
+}
+
+/// One written note, pitched under `key` or, on a percussion staff, drawn
+/// from the drum table instead.
+fn written_note(midi: u8, percussion: bool, key: &Key) -> Note {
+    if percussion {
+        let (display, head) = percussion::drum(midi);
+        Note {
+            head,
+            ..Note::placed(NotePlacement::Unpitched { display })
+        }
+    } else {
+        Note::new(Pitch::from_midi(midi, key))
+    }
+}
+
+/// One grace note, built the same way as [`written_note`] but inside a
+/// [`Grace`].
+fn written_grace(midi: u8, percussion: bool, key: &Key) -> Grace {
+    let pitch = chord_base_pitch(midi, percussion, key);
+    Grace {
+        notes: vec![written_note(midi, percussion, key)],
+        slash: true,
+        ..Grace::single(pitch, NoteValue::Eighth)
+    }
 }
 
 /// The id of the note a [`NoteAt`] names, once the score it sits in has ids.

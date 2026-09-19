@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use midly::Format;
 use otofu_model::Clef;
 
-use crate::StaffLayout;
 use crate::parse::{NoteEvent, Parsed};
+use crate::{PercussionOptions, StaffLayout};
 
 /// A source is a full staff on its own, or one half of a grand staff split
 /// between two.
@@ -19,6 +19,8 @@ pub(crate) struct Source {
     /// One staff, or two — treble first — for a grand staff.
     pub staves: Vec<Vec<NoteEvent>>,
     pub clefs: Vec<Clef>,
+    /// Every staff of this source is a percussion staff.
+    pub percussion: bool,
 }
 
 /// A note at or above this key is never sent to the bass staff of a split.
@@ -47,13 +49,39 @@ enum GroupKey {
 /// Set Track-to-Staff List rows are not resolved yet, so a
 /// `SetTrackToStaffList` lays out by track, exactly as Tracks Become Staves
 /// does.
-pub(crate) fn group(parsed: &Parsed, layout: &StaffLayout) -> Vec<Source> {
+///
+/// When `percussion.create`, notes on `percussion.channels` are pulled out
+/// before the pitched sources are built (so the pitched sources keep their
+/// own order untouched) and grouped the same way — by track, or by channel
+/// where the pitched grouping itself falls back to channels — into
+/// percussion sources appended after every pitched one.
+pub(crate) fn group(
+    parsed: &Parsed,
+    layout: &StaffLayout,
+    percussion: &PercussionOptions,
+) -> Vec<Source> {
     let by_channel =
         matches!(layout, StaffLayout::ChannelsBecomeStaves) || parsed.format == Format::SingleTrack;
 
+    let (pitched, drums): (Vec<&NoteEvent>, Vec<&NoteEvent>) = if percussion.create {
+        parsed
+            .notes
+            .iter()
+            .partition(|note| !percussion.channels.contains(&note.channel))
+    } else {
+        (parsed.notes.iter().collect(), Vec::new())
+    };
+
+    let mut sources = group_pitched(parsed, by_channel, &pitched);
+    sources.extend(group_percussion(parsed, by_channel, &drums));
+    sources
+}
+
+/// Buckets notes by track or channel, in the order each key is first seen.
+fn bucket<'a>(notes: &[&'a NoteEvent], by_channel: bool) -> Vec<(GroupKey, Vec<&'a NoteEvent>)> {
     let mut order: Vec<GroupKey> = Vec::new();
-    let mut buckets: HashMap<GroupKey, Vec<NoteEvent>> = HashMap::new();
-    for note in &parsed.notes {
+    let mut buckets: HashMap<GroupKey, Vec<&NoteEvent>> = HashMap::new();
+    for &note in notes {
         let key = if by_channel {
             GroupKey::Channel(note.channel)
         } else {
@@ -63,15 +91,25 @@ pub(crate) fn group(parsed: &Parsed, layout: &StaffLayout) -> Vec<Source> {
             order.push(key);
             Vec::new()
         });
-        bucket.push(note.clone());
+        bucket.push(note);
     }
-
     order
         .into_iter()
         .map(|key| {
             let notes = buckets
                 .remove(&key)
                 .expect("every order entry has a bucket");
+            (key, notes)
+        })
+        .collect()
+}
+
+/// The pitched sources: one per track or channel, each split into one or two
+/// staves by register.
+fn group_pitched(parsed: &Parsed, by_channel: bool, notes: &[&NoteEvent]) -> Vec<Source> {
+    bucket(notes, by_channel)
+        .into_iter()
+        .map(|(key, notes)| {
             let name = match key {
                 GroupKey::Track(track) => parsed.track_names[track].clone().or_else(|| {
                     notes
@@ -80,7 +118,33 @@ pub(crate) fn group(parsed: &Parsed, layout: &StaffLayout) -> Vec<Source> {
                 }),
                 GroupKey::Channel(channel) => Some(format!("Channel {}", channel + 1)),
             };
+            let notes: Vec<NoteEvent> = notes.into_iter().cloned().collect();
             split(name, notes)
+        })
+        .collect()
+}
+
+/// The percussion sources: one five-line staff per track or channel, named
+/// after the track when it has a name, or "Percussion" otherwise.
+fn group_percussion(parsed: &Parsed, by_channel: bool, notes: &[&NoteEvent]) -> Vec<Source> {
+    bucket(notes, by_channel)
+        .into_iter()
+        .map(|(key, notes)| {
+            let name = match key {
+                GroupKey::Track(track) => Some(
+                    parsed.track_names[track]
+                        .clone()
+                        .unwrap_or_else(|| "Percussion".to_string()),
+                ),
+                GroupKey::Channel(_) => Some("Percussion".to_string()),
+            };
+            let notes: Vec<NoteEvent> = notes.into_iter().cloned().collect();
+            Source {
+                name,
+                staves: vec![notes],
+                clefs: vec![Clef::PERCUSSION],
+                percussion: true,
+            }
         })
         .collect()
 }
@@ -102,12 +166,14 @@ fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
             name,
             staves: vec![notes],
             clefs: vec![Clef::TREBLE],
+            percussion: false,
         }
     } else if max <= ALWAYS_BASS_CEILING {
         Source {
             name,
             staves: vec![notes],
             clefs: vec![Clef::BASS],
+            percussion: false,
         }
     } else {
         let (treble, bass): (Vec<_>, Vec<_>) =
@@ -116,6 +182,7 @@ fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
             name,
             staves: vec![treble, bass],
             clefs: vec![Clef::TREBLE, Clef::BASS],
+            percussion: false,
         }
     }
 }

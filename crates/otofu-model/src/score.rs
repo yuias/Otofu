@@ -111,6 +111,13 @@ impl Clef {
         line: 3,
         octave_change: 0,
     };
+    /// The line MusicXML's own reader defaults a `<clef><sign>percussion`
+    /// element to when it states no `<line>` of its own.
+    pub const PERCUSSION: Self = Self {
+        shape: ClefShape::Percussion,
+        line: 3,
+        octave_change: 0,
+    };
 
     /// The diatonic position sitting on the staff's bottom line.
     ///

@@ -5,12 +5,12 @@ use midly::num::{u4, u7, u15, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
 use otofu_midi::{
-    ClefChoice, ImportOptions, KeyChoice, KeyRange, MidiError, Split, StaffLayout, StaffMapping,
-    TimeChoice,
+    ClefChoice, ImportOptions, KeyChoice, KeyRange, MidiError, PercussionOptions, Split,
+    StaffLayout, StaffMapping, TimeChoice,
 };
 use otofu_model::{
-    Accidental, Beats, Clef, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step,
-    TimeSignature, Transpose,
+    Accidental, Beats, Clef, Duration, Event, Key, NotePlacement, NoteValue, NoteheadShape, Pitch,
+    StemDirection, Step, TimeSignature, Transpose,
 };
 use otofu_quantise::{GraceNotes, Settings};
 
@@ -157,6 +157,30 @@ fn key_changes(score: &otofu_model::Score, part: usize, staff: usize) -> Vec<(us
         .collect()
 }
 
+/// Every chord in voice 1 of a staff, across every measure, in performed
+/// order.
+fn staff_chords(score: &otofu_model::Score, part: usize, staff: usize) -> Vec<&otofu_model::Chord> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// A note's drum display and notehead, for a chord written on a percussion
+/// staff.
+fn drum_display(note: &otofu_model::Note) -> (Option<(Step, i8)>, NoteheadShape) {
+    let display = match note.placement {
+        NotePlacement::Unpitched { display } => display,
+        NotePlacement::Pitched(_) => panic!("expected an unpitched note on a percussion staff"),
+    };
+    (display, note.head)
+}
+
 /// Import options with Include Voice Two turned on.
 fn voice_two_options() -> ImportOptions {
     ImportOptions {
@@ -165,6 +189,29 @@ fn voice_two_options() -> ImportOptions {
             ..Settings::default()
         },
         ..ImportOptions::default()
+    }
+}
+
+/// Import options with Create Percussion Staves turned on, channel 10 as
+/// General MIDI states.
+fn percussion_options() -> ImportOptions {
+    ImportOptions {
+        percussion: PercussionOptions {
+            create: true,
+            channels: vec![9],
+        },
+        ..ImportOptions::default()
+    }
+}
+
+/// [`percussion_options`] with Include Voice Two also turned on.
+fn percussion_voice_two_options() -> ImportOptions {
+    ImportOptions {
+        quantisation: Settings {
+            include_voice_two: true,
+            ..Settings::default()
+        },
+        ..percussion_options()
     }
 }
 
@@ -1005,4 +1052,197 @@ fn inferred_keys_matches_what_build_wrote() {
 
     let from_public_fn = otofu_midi::inferred_keys(&data, &options).expect("the same file");
     assert_eq!(from_public_fn, from_build);
+}
+
+#[test]
+fn a_channel_ten_track_becomes_a_percussion_staff_with_the_tables_heads() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(quarter(0, 60));
+    piano.push(end_of_track(0));
+
+    let mut drums = vec![track_name(0, "Drums")];
+    for key in [36u8, 42, 46, 80] {
+        drums.extend(quarter(9, key));
+    }
+    drums.push(end_of_track(0));
+
+    let data = bytes(Format::Parallel, vec![piano, drums]);
+    let score =
+        otofu_midi::import(&data, &percussion_options()).expect("a piano track and a drum track");
+
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(score.parts[1].staves.len(), 1, "one five-line staff");
+    assert_eq!(
+        score.parts[1].staves[0].measures[0].attributes.clef,
+        Some(Clef::PERCUSSION)
+    );
+
+    let drum_chords = staff_chords(&score, 1, 0);
+    assert_eq!(drum_chords.len(), 4);
+    let displays: Vec<_> = drum_chords
+        .iter()
+        .map(|chord| drum_display(&chord.notes[0]))
+        .collect();
+    assert_eq!(
+        displays,
+        vec![
+            (Some((Step::F, 4)), NoteheadShape::Normal), // 36, bass drum
+            (Some((Step::G, 5)), NoteheadShape::X),      // 42, closed hi-hat
+            (Some((Step::G, 5)), NoteheadShape::CircleX), // 46, open hi-hat
+            (None, NoteheadShape::X),                    // 80, unlisted
+        ]
+    );
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn without_create_percussion_a_channel_ten_track_stays_pitched() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(quarter(0, 60));
+    piano.push(end_of_track(0));
+
+    let mut drums = vec![track_name(0, "Drums")];
+    drums.extend(quarter(9, 36));
+    drums.push(end_of_track(0));
+
+    let data = bytes(Format::Parallel, vec![piano, drums]);
+    let score = otofu_midi::import(&data, &ImportOptions::default())
+        .expect("a piano track and a drum track, percussion off");
+
+    assert_eq!(
+        score.parts.len(),
+        2,
+        "one part per track, today's behaviour"
+    );
+    for part_index in 0..score.parts.len() {
+        for chord in staff_chords(&score, part_index, 0) {
+            assert!(
+                chord.notes[0].pitch().is_some(),
+                "every channel is read as pitched by default"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_format_0_file_with_channel_ten_notes_writes_pitched_then_percussion() {
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(quarter(0, 60));
+    events.extend(quarter(9, 38));
+    events.push(end_of_track(0));
+
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &percussion_options())
+        .expect("a format-0 file with a channel-10 note");
+
+    assert_eq!(score.parts.len(), 2);
+    assert_ne!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::PERCUSSION),
+        "the pitched part comes first"
+    );
+    assert_eq!(
+        score.parts[1].staves[0].measures[0].attributes.clef,
+        Some(Clef::PERCUSSION)
+    );
+}
+
+#[test]
+fn a_set_key_signature_is_not_drawn_on_the_percussion_staff() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(quarter(0, 60));
+    piano.extend(quarter(0, 62));
+    piano.push(end_of_track(0));
+
+    let mut drums = vec![track_name(0, "Drums")];
+    drums.extend(quarter(9, 36));
+    drums.extend(quarter(9, 38));
+    drums.push(end_of_track(0));
+
+    let data = bytes(Format::Parallel, vec![piano, drums]);
+    let options = ImportOptions {
+        key: KeyChoice::Set(Key::Fifths(3)),
+        ..percussion_options()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a piano track and a drum track");
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.key,
+        Some(Key::Fifths(3))
+    );
+    for measure in &score.parts[1].staves[0].measures {
+        assert_eq!(
+            measure.attributes.key, None,
+            "a percussion staff never carries a key signature"
+        );
+    }
+}
+
+#[test]
+fn a_track_with_only_percussion_notes_yields_one_named_percussion_part() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(quarter(0, 60));
+    piano.push(end_of_track(0));
+
+    let mut drums = vec![track_name(0, "Drums")];
+    drums.extend(quarter(9, 36));
+    drums.push(end_of_track(0));
+
+    let data = bytes(Format::Parallel, vec![piano, drums]);
+    let score = otofu_midi::import(&data, &percussion_options())
+        .expect("a piano track and a drum-only track");
+
+    assert_eq!(
+        score.parts.len(),
+        2,
+        "the drum track yields no pitched part of its own"
+    );
+    assert_eq!(score.parts[1].name.as_deref(), Some("Drums"));
+    assert_eq!(
+        score.parts[1].staves[0].measures[0].attributes.clef,
+        Some(Clef::PERCUSSION)
+    );
+}
+
+#[test]
+fn a_hi_hat_pattern_outranks_a_held_bass_drum_and_takes_voice_one() {
+    const EIGHTH: u32 = QUARTER / 2;
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 9, 36, 80), // held bass drum, a half note
+        note_on(0, 9, 42, 80),
+        note_off(EIGHTH, 9, 42),
+        note_on(0, 9, 42, 80),
+        note_off(EIGHTH, 9, 42),
+        note_on(0, 9, 42, 80),
+        note_off(EIGHTH, 9, 42),
+        note_on(0, 9, 42, 80),
+        note_off(EIGHTH, 9, 42),
+        note_off(0, 9, 36),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &percussion_voice_two_options())
+        .expect("a hi-hat pattern over a held bass drum");
+
+    let voice_one = chords(&score, 0, 0, 0, 1);
+    assert_eq!(voice_one.len(), 4, "the four hi-hat eighths");
+    for chord in &voice_one {
+        assert_eq!(
+            drum_display(&chord.notes[0]),
+            (Some((Step::G, 5)), NoteheadShape::X)
+        );
+    }
+
+    let voice_two = chords(&score, 0, 0, 0, 2);
+    assert_eq!(voice_two.len(), 1, "the held bass drum");
+    assert_eq!(
+        drum_display(&voice_two[0].notes[0]),
+        (Some((Step::F, 4)), NoteheadShape::Normal)
+    );
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
 }
