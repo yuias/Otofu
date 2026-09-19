@@ -267,6 +267,42 @@ fn pairs_slurs_by_the_number_the_source_numbered_them_with() {
 }
 
 #[test]
+fn slurs_in_two_voices_do_not_cross_pair() {
+    let score = parse(include_str!("fixtures/slurs_two_voices.musicxml"));
+    let part = &score.parts[0];
+
+    // `curves()` keys by staff and position within a voice, so two voices'
+    // events collide under it; look a spanner's ends up by voice number and
+    // measure instead.
+    let mut at: HashMap<Id, (u8, usize)> = HashMap::new();
+    for staff in &part.staves {
+        for (measure_index, measure) in staff.measures.iter().enumerate() {
+            for voice in &measure.voices {
+                for event in &voice.events {
+                    let Event::Chord(chord) = event else { continue };
+                    at.insert(chord.id, (voice.number, measure_index));
+                    for note in &chord.notes {
+                        at.insert(note.id, (voice.number, measure_index));
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(part.spanners.len(), 2);
+    for spanner in &part.spanners {
+        assert_eq!(spanner.kind, SpannerKind::Slur);
+        let from = at[&spanner.from];
+        let to = at[&spanner.to];
+        // Each voice's slur starts in measure 1 and stops in measure 2; a
+        // spanner joining a start from one voice to a stop of the other
+        // would show up here as mismatched voice numbers.
+        assert_eq!(from.0, to.0, "a slur must not cross voices");
+        assert_eq!((from.1, to.1), (0, 1));
+    }
+}
+
+#[test]
 fn an_end_whose_partner_never_arrives_makes_no_curve() {
     let score = parse(include_str!("fixtures/orphan_spanners.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];

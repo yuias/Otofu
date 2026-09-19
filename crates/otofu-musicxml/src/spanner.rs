@@ -7,10 +7,13 @@
 //! they sit, and turned into spanners once the ids exist.
 //!
 //! Pairing is scoped to the part rather than to a staff, which is what lets a
-//! tie leave one hand of a keyboard part and land on the other. An end whose
-//! partner never arrives produces no spanner at all: a source may write one
-//! that closes nothing, and a grace note folded into the chord it ornaments can
-//! take the slur that reached it out of the score.
+//! tie leave one hand of a keyboard part and land on the other. Within a part,
+//! an end prefers a partner in its own voice, so two voices sharing one slur
+//! number (exporters mostly do not bother giving each voice its own numbers)
+//! do not cross-pair. An end whose partner never arrives produces no spanner
+//! at all: a source may write one that closes nothing, and a grace note
+//! folded into the chord it ornaments can take the slur that reached it out
+//! of the score.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -54,6 +57,12 @@ pub(crate) enum EndKey {
 pub(crate) struct Place {
     pub measure: usize,
     pub staff: usize,
+    /// The model voice the event sits in — what `identify` keys on to find
+    /// its id. Not necessarily the `<voice>` the source wrote: a crossed
+    /// chord head that had to take a free voice of the other staff is
+    /// recorded here under that free voice. Pairing compares this field
+    /// anyway, since it is all a curve's end carries; where it differs from
+    /// the source voice, pairing falls back to the most recent start.
     pub voice: u8,
     pub event: usize,
     /// Which ornament of the event, where the end sits on a grace note.
@@ -90,9 +99,14 @@ pub(crate) fn gather(score: &mut Score, ends: Vec<Vec<SpannerEnd>>) {
 
 /// Joins each opening end to the end that closes what it opened.
 ///
-/// Open ends are stacked per key so that nested curves close innermost first,
-/// which is what a source writing `1` throughout means by two slurs one inside
-/// the other.
+/// Open ends are stacked per key. A closing end prefers the most recent start
+/// in its own voice, so two voices that share one slur number (exporters
+/// mostly do not bother giving each voice its own) pair within themselves
+/// rather than crossing; failing that, the most recent start in its own voice
+/// on another staff, which is what keeps a tie or slur that crosses from one
+/// piano staff to the other paired; failing either, the most recent start
+/// however placed, which is what a source writing `1` throughout and meaning
+/// nested curves one inside the other relies on.
 fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
     // Keys are looked up by position in a list rather than hashed, because a
     // tie's key and a slur's share one space and there are never many curves
@@ -111,16 +125,36 @@ fn pair(ends: &[SpannerEnd]) -> Vec<(usize, usize, Option<Placement>)> {
         };
         // A note in the middle of a tie chain closes one curve and opens the
         // next, so the closing is done first.
-        if end.stops
-            && let Some(start) = open.entry(key).or_default().pop()
-        {
-            joined.push((start, index, ends[start].placement.or(end.placement)));
+        if end.stops {
+            let stack = open.entry(key).or_default();
+            if let Some(position) = closing_start(stack, ends, end) {
+                let start = stack.remove(position);
+                joined.push((start, index, ends[start].placement.or(end.placement)));
+            }
         }
         if end.starts {
             open.entry(key).or_default().push(index);
         }
     }
     joined
+}
+
+/// Which open start on `stack` the closing end `end` pairs with: the most
+/// recent one that shares its staff and voice; failing that, the most recent
+/// one that shares just its voice, on any staff; failing that, the most
+/// recent one regardless, as if the file used one voice throughout.
+fn closing_start(stack: &[usize], ends: &[SpannerEnd], end: &SpannerEnd) -> Option<usize> {
+    stack
+        .iter()
+        .rposition(|&start| {
+            ends[start].at.staff == end.at.staff && ends[start].at.voice == end.at.voice
+        })
+        .or_else(|| {
+            stack
+                .iter()
+                .rposition(|&start| ends[start].at.voice == end.at.voice)
+        })
+        .or_else(|| stack.len().checked_sub(1))
 }
 
 /// The id of whatever sits at each place a curve could end on.
