@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use otofu_model::{Beats, Duration, NoteValue, TimeSignature};
+use otofu_model::{Beats, Duration, NoteValue, TimeSignature, TupletRatio};
 use otofu_quantise::{
     GraceNotes, MetreMap, NoteAt, Performed, Quantised, Rhythm, Settings, WrittenMeasure, quantise,
     quantise_voiced, write,
@@ -1311,5 +1311,239 @@ fn grace_notes_allow_attaches_to_a_principal_that_lands_in_voice_two() {
         for event in &measure.events {
             assert!(event.graces.is_empty(), "the grace leaked into voice 1");
         }
+    }
+}
+
+// Space Notes Evenly in Beat: a beat's distinct onsets are spread evenly
+// across it when that spacing lands on a grid `write` accepts; otherwise the
+// beat is read exactly as Mix Rhythms would read it.
+
+fn space_evenly_settings() -> Settings {
+    Settings {
+        rhythm: Rhythm::SpaceNotesEvenlyInBeat,
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn three_rushed_onsets_in_a_beat_are_spread_as_a_triplet() {
+    // Three onsets bunched at the front of beat one, each 3/100 long: no
+    // fourth note follows any of them, so none is a grace candidate with a
+    // principal, and all three survive to be spread evenly.
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![
+            p(b(0, 1), b(3, 100), 1),
+            p(b(3, 100), b(3, 100), 2),
+            p(b(6, 100), b(3, 100), 3),
+        ],
+        &space_evenly_settings(),
+    );
+    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(triplet, vec![1]), (triplet, vec![2]), (triplet, vec![3]),]
+    );
+    let events = &result.measures[0].events;
+    let triplet_events: Vec<_> = events.iter().filter(|e| !e.notes.is_empty()).collect();
+    assert!(triplet_events[0].tuplet_start && !triplet_events[0].tuplet_stop);
+    assert!(!triplet_events[1].tuplet_start && !triplet_events[1].tuplet_stop);
+    assert!(!triplet_events[2].tuplet_start && triplet_events[2].tuplet_stop);
+}
+
+#[test]
+fn five_onsets_in_a_beat_fall_back_to_mix_rhythms() {
+    // 1/5 of a beat is writable neither as a dyadic nor as a triplet
+    // spacing, so Space Notes Evenly must choose this beat's grid exactly as
+    // Mix Rhythms would.
+    let notes: Vec<Performed<u32>> = (0..5).map(|i| p(b(i, 20), b(1, 20), i as u32)).collect();
+    let mix = Settings {
+        rhythm: Rhythm::MixRhythms,
+        ..Settings::default()
+    };
+    let via_space = quantise_with(
+        TimeSignature::new(4, 4),
+        notes.clone(),
+        &space_evenly_settings(),
+    );
+    let via_mix = quantise_with(TimeSignature::new(4, 4), notes, &mix);
+    assert_eq!(via_space, via_mix);
+}
+
+#[test]
+fn two_onsets_in_a_beat_are_spread_as_two_eighths() {
+    // Onsets 0 and 1/5: two distinct onsets in the beat's window, each note
+    // too short to survive rounding, so both widen to exactly the spacing
+    // Space Notes Evenly chose for the beat — an eighth each.
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(0, 1), b(1, 32), 1), p(b(1, 5), b(1, 32), 2)],
+        &space_evenly_settings(),
+    );
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![
+            (Duration::new(NoteValue::Eighth), vec![1]),
+            (Duration::new(NoteValue::Eighth), vec![2]),
+        ]
+    );
+}
+
+#[test]
+fn a_beat_with_a_single_onset_is_filled_by_it() {
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(0, 1), b(1, 32), 1)],
+        &space_evenly_settings(),
+    );
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(Duration::new(NoteValue::Quarter), vec![1])]
+    );
+}
+
+#[test]
+fn six_eight_spreads_three_onsets_dyadically_never_as_a_triplet() {
+    // A dotted-quarter beat split three ways is an eighth each — already
+    // dyadic — so no triplet is chosen, even though three would trigger one
+    // in a simple ungrouped metre. Onsets 0, 1/32 and 1/4 still distinguish
+    // Space Notes Evenly from Mix Rhythms on this same beat: Mix Rhythms
+    // reads it on the beat's own (finer) sixteenth grid, where 1/32 sits
+    // exactly halfway between 0 and 1/16 and `round_to_grid`'s ties round
+    // away from the origin, giving 0, 1/16, 1/4 — not the even 0, 1/8, 1/4
+    // Space Notes Evenly's override places them at.
+    let result = quantise_with(
+        TimeSignature::new(6, 8),
+        vec![
+            p(b(0, 1), b(1, 64), 1),
+            p(b(1, 32), b(1, 64), 2),
+            p(b(1, 4), b(1, 64), 3),
+        ],
+        &space_evenly_settings(),
+    );
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![
+            (Duration::new(NoteValue::Eighth), vec![1]),
+            (Duration::new(NoteValue::Eighth), vec![2]),
+            (Duration::new(NoteValue::Eighth), vec![3]),
+        ]
+    );
+}
+
+/// The length stage 2's own (private) beat-box builder would give the first
+/// beat of `time` — reimplemented here rather than exposed, since it is only
+/// ever used to size [`dense_beat_case`]'s onsets to roughly one beat wide,
+/// not to reproduce stage 2's own grid choice.
+fn approx_beat_length(time: &TimeSignature) -> Beats {
+    if time.groups().len() > 1 {
+        Beats::new(1, time.beat_type().max(1) as i64)
+    } else {
+        time.beat_length()
+    }
+}
+
+/// Several distinct onsets crowded into roughly one beat's width, so Space
+/// Notes Evenly's writable onset counts (3, 4, 6, ...) and the unwritable
+/// ones (5, 7, ...) both actually get exercised — a broadly scattered case
+/// like [`jittered_case`] rarely puts more than one or two onsets in the
+/// same beat window at all.
+fn dense_beat_case(rng: &mut Lcg, time: &TimeSignature) -> Vec<Performed<u32>> {
+    let beat_len = approx_beat_length(time);
+    let count = 2 + rng.below(6); // 2..=7 onsets
+    let mut onsets: Vec<Beats> = (0..count)
+        .map(|_| beat_len * Beats::new(rng.below(64) as i64, 64))
+        .collect();
+    onsets.sort();
+    onsets.dedup();
+    onsets
+        .into_iter()
+        .enumerate()
+        .map(|(id, onset)| p(onset, Beats::new(1, 200), id as u32))
+        .collect()
+}
+
+#[test]
+fn a_metre_change_never_lets_a_later_beat_steal_an_earlier_beat_s_claimed_onset() {
+    // 6/8 -> 4/4 at the barline, smallest Quarter: the second beat of bar 1
+    // ([3/8, 3/4)) counts two onsets (3/8 and 21/32) and claims 21/32 first,
+    // placing it at 9/16; the first beat of bar 2 ([3/4, 1)) also sees 21/32
+    // in its own (wider) window, but only that one onset. Without
+    // first-claim-wins the second beat would overwrite the placement,
+    // pulling note 2 into bar 2 and leaving bar 1's own 9/16 slot silent.
+    let metres = MetreMap::new(vec![
+        (0, TimeSignature::new(6, 8)),
+        (1, TimeSignature::new(4, 4)),
+    ]);
+    let settings = Settings {
+        rhythm: Rhythm::SpaceNotesEvenlyInBeat,
+        smallest_note_value: NoteValue::Quarter,
+        ..Settings::default()
+    };
+    let notes = vec![p(b(3, 8), b(1, 4), 1), p(b(21, 32), b(1, 4), 2)];
+    let result = quantise(&metres, notes, &settings).expect("valid input");
+
+    let flat = flatten(&result);
+    let (start, _) = span_bounds(&flat, 2);
+    assert_eq!(
+        start,
+        b(9, 16),
+        "note 2 should stay where the beat that first claimed it placed it"
+    );
+    assert!(
+        start < b(3, 4),
+        "note 2 should stay in bar 1, not move to bar 2"
+    );
+}
+
+#[test]
+fn property_space_notes_evenly_never_returns_err_with_voice_two_or_graces() {
+    let metres = [
+        TimeSignature::new(4, 4),
+        TimeSignature::new(3, 4),
+        TimeSignature::new(2, 2),
+        TimeSignature::new(6, 8),
+        TimeSignature::new(9, 8),
+        TimeSignature::grouped(vec![3, 2], 8),
+    ];
+    let grace_settings = [
+        GraceNotes::Allow,
+        GraceNotes::Remove,
+        GraceNotes::ConvertToRealNotes,
+    ];
+    let smallest_values = [NoteValue::Eighth, NoteValue::Quarter, NoteValue::Sixteenth];
+    let mut rng = Lcg(0x5eed_5bac_ed17_c0de);
+
+    for case in 0..500 {
+        let time = metres[rng.below(metres.len() as u64) as usize].clone();
+        let grace_notes = grace_settings[rng.below(grace_settings.len() as u64) as usize];
+        let smallest_note_value = smallest_values[rng.below(smallest_values.len() as u64) as usize];
+        let settings = Settings {
+            rhythm: Rhythm::SpaceNotesEvenlyInBeat,
+            grace_notes,
+            smallest_note_value,
+            // Off, so a case actually exercises grace extraction instead of
+            // dropping every tiny onset before Space Notes Evenly ever sees it.
+            remove_notes_smaller_than: Beats::from_integer(0),
+            include_voice_two: rng.below(2) == 0,
+            ..Settings::default()
+        };
+        let notes = if rng.below(2) == 0 {
+            jittered_case(&mut rng, 3)
+        } else {
+            dense_beat_case(&mut rng, &time)
+        };
+        // A metre change partway through, on some cases, so an onset that
+        // falls in two overlapping beat windows either side of the change
+        // (differing dyadic steps widen the windows unevenly) is exercised
+        // too, not just a metre held constant throughout.
+        let metre_map = if rng.below(3) == 0 {
+            let other = metres[rng.below(metres.len() as u64) as usize].clone();
+            MetreMap::new(vec![(0, time), (1, other)])
+        } else {
+            MetreMap::constant(time)
+        };
+        let result = quantise_voiced(&metre_map, notes, &settings, |&id| id);
+        assert!(result.is_ok(), "case {case}: expected Ok, got {result:?}");
     }
 }

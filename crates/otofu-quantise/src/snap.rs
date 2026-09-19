@@ -11,15 +11,16 @@
 //! (see [`round_to_grid`] and the `end <= onset` fallback in [`snap_note`],
 //! which reads the step off the beat the *snapped* onset landed in rather
 //! than the beat the raw onset fell in, since rounding can move an onset
-//! into its neighbour) — exactly the other shape `write` accepts. No third
-//! shape is ever built.
+//! into its neighbour, or placed directly by Space Notes Evenly's own
+//! override at `start + i * step`, itself strictly inside the same beat) —
+//! exactly the other shape `write` accepts. No third shape is ever built.
 
 use std::collections::HashMap;
 
 use otofu_model::{Beats, TimeSignature};
 
 use crate::metre::is_simple_ungrouped;
-use crate::write::{self, measure_at, measures_covering};
+use crate::write::{self, is_dyadic, is_triplet_dyadic, measure_at, measures_covering};
 use crate::{GraceNotes, MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, Span};
 
 /// How much better a triplet reading must fit a beat's onsets than a dyadic
@@ -127,12 +128,12 @@ fn run<T: Clone, K: Ord>(
         .fold(Beats::from_integer(0), |a, b| a.max(b));
     let (times, starts) = measures_with_headroom(metres, raw_max_end)?;
 
-    let beats = build_beats(&times, &starts, &notes, settings);
+    let (beats, onset_overrides) = build_beats(&times, &starts, &notes, settings);
 
     let snapped: Vec<Snapped<T>> = notes
         .iter()
         .enumerate()
-        .map(|(index, note)| snap_note(index, note, &beats))
+        .map(|(index, note)| snap_note(index, note, &beats, &onset_overrides))
         .collect();
 
     let voices: Vec<Vec<Snapped<T>>> = match rank {
@@ -434,21 +435,26 @@ fn round_to_grid(x: Beats, origin: Beats, step: Beats) -> Beats {
 }
 
 /// Every beat across every measure `times` names, each with the grid chosen
-/// for it: a dyadic step always, and a triplet step where
-/// [`Settings::rhythm`] and the metre allow one and it fits that beat's
-/// onsets better than the dyadic reading.
+/// for it — a dyadic step always, a triplet step where [`Settings::rhythm`]
+/// and the metre allow one and it fits that beat's onsets better than the
+/// dyadic reading, or, under [`Rhythm::SpaceNotesEvenlyInBeat`], an even
+/// division of the beat by its distinct onset count where that division is
+/// itself writable — alongside the raw-onset -> placed-onset overrides Space
+/// Notes Evenly produces, for [`snap_note`] to consult ahead of any rounding.
 fn build_beats<T>(
     times: &[TimeSignature],
     starts: &[Beats],
     notes: &[Performed<T>],
     settings: &Settings,
-) -> Vec<BeatInfo> {
+) -> (Vec<BeatInfo>, HashMap<Beats, Beats>) {
     let smallest = settings.smallest_note_value.whole_notes();
-    // Sorted once, up front: `choose_grid` then finds each beat's onsets by
-    // binary search instead of rescanning every note for every beat.
+    // Sorted once, up front: `onsets_in_beat_window` then finds each beat's
+    // onsets by binary search instead of rescanning every note for every
+    // beat.
     let mut onsets: Vec<Beats> = notes.iter().map(|note| note.onset).collect();
     onsets.sort();
-    times
+    let mut overrides = HashMap::new();
+    let beats = times
         .iter()
         .enumerate()
         .flat_map(|(measure, time)| {
@@ -466,22 +472,53 @@ fn build_beats<T>(
                 .collect::<Vec<_>>()
         })
         .map(|(start, end, simple)| {
-            let s = dyadic_step(end - start, smallest);
-            // Spaced beats are not placed yet, so a triplet reading is chosen
-            // the same way Mix Rhythms chooses one.
+            let beat_len = end - start;
+            let s = dyadic_step(beat_len, smallest);
+
+            if settings.rhythm == Rhythm::SpaceNotesEvenlyInBeat {
+                // A metre change can widen two neighbouring beats' windows
+                // (`s` differs on each side) enough for them to overlap, so
+                // a raw onset can fall in both. First claim wins: an onset
+                // an earlier beat already placed is dropped from a later
+                // beat's own count and placement, rather than overwritten —
+                // otherwise the later beat could silently move that onset's
+                // note into its own measure, away from where the earlier
+                // beat already sounded it.
+                //
+                // The opposite case — an onset that lands in *neither*
+                // beat's window, when `s` shrinks then grows back across the
+                // change — is not fixed here: it is the same window geometry
+                // `onsets_in_beat_window` already shares with `choose_grid`,
+                // which has lived with it since before Space Notes Evenly.
+                let window: Vec<Beats> = onsets_in_beat_window(&onsets, start, end, s)
+                    .into_iter()
+                    .filter(|onset| !overrides.contains_key(onset))
+                    .collect();
+                if let Some(grid) = writable_spacing(beat_len, window.len(), simple) {
+                    let step = grid.step();
+                    for (i, &onset) in window.iter().enumerate() {
+                        overrides.insert(onset, start + step * Beats::from_integer(i as i64));
+                    }
+                    return BeatInfo { start, grid };
+                }
+            }
+
+            // Not writable (or not Space Notes Evenly at all): chosen the
+            // same way Mix Rhythms chooses a beat's grid.
             let t = if simple
                 && matches!(
                     settings.rhythm,
                     Rhythm::MixRhythms | Rhythm::SpaceNotesEvenlyInBeat
                 ) {
-                triplet_step(end - start, s)
+                triplet_step(beat_len, s)
             } else {
                 None
             };
             let grid = choose_grid(&onsets, start, end, s, t);
             BeatInfo { start, grid }
         })
-        .collect()
+        .collect();
+    (beats, overrides)
 }
 
 /// The dyadic or triplet grid a beat fits better: only a beat with at least
@@ -493,15 +530,8 @@ fn build_beats<T>(
 /// onsets" and a triplet error of zero would always win. Deduped by exact
 /// equality rather than by grouping onsets that merely land close together:
 /// two performed onsets close enough to differ but not equal already carry
-/// the timing information a grid choice is meant to read.
-///
-/// `sorted_onsets` is every note's onset across the whole piece, sorted once
-/// by the caller: binary-searching a beat's own window in it, rather than
-/// filtering the full note list again for every beat, is what keeps grid
-/// choice proportional to the beats and notes actually given instead of
-/// their product. A subrange of an already-sorted, already-deduped list is
-/// itself sorted and free of adjacent duplicates, so `dedup` on it alone
-/// still matches the full sort-then-dedup this replaces.
+/// the timing information a grid choice is meant to read — see
+/// [`onsets_in_beat_window`] for how the window and dedup are found.
 fn choose_grid(
     sorted_onsets: &[Beats],
     start: Beats,
@@ -512,11 +542,7 @@ fn choose_grid(
     let Some(t) = t else {
         return Grid::Dyadic(s);
     };
-    let half = s / Beats::from_integer(2);
-    let lo = sorted_onsets.partition_point(|&onset| onset < start - half);
-    let hi = sorted_onsets.partition_point(|&onset| onset < end - half);
-    let mut onsets = sorted_onsets[lo..hi].to_vec();
-    onsets.dedup();
+    let onsets = onsets_in_beat_window(sorted_onsets, start, end, s);
     if onsets.len() < 2 {
         return Grid::Dyadic(s);
     }
@@ -531,6 +557,61 @@ fn choose_grid(
         Grid::Triplet(t)
     } else {
         Grid::Dyadic(s)
+    }
+}
+
+/// Every distinct raw onset in a beat's own window, `[start - s/2, end -
+/// s/2)` — half a dyadic onset step either side of the beat, so an onset
+/// performed just ahead of the beat it belongs to is still counted in it.
+/// Shared by [`choose_grid`] and Space Notes Evenly's own count
+/// ([`writable_spacing`]'s caller in [`build_beats`]): both find a beat's
+/// onsets this same way, though the spaced branch then drops any already
+/// claimed by an earlier beat before it counts or places what is left.
+///
+/// `sorted_onsets` is every note's onset across the whole piece, sorted once
+/// by the caller: binary-searching a beat's own window in it, rather than
+/// filtering the full note list again for every beat, is what keeps this
+/// proportional to the beats and notes actually given instead of their
+/// product. A subrange of an already-sorted, already-deduped list is itself
+/// sorted and free of adjacent duplicates, so `dedup` on it alone still
+/// matches a full sort-then-dedup.
+fn onsets_in_beat_window(
+    sorted_onsets: &[Beats],
+    start: Beats,
+    end: Beats,
+    s: Beats,
+) -> Vec<Beats> {
+    let half = s / Beats::from_integer(2);
+    let lo = sorted_onsets.partition_point(|&onset| onset < start - half);
+    let hi = sorted_onsets.partition_point(|&onset| onset < end - half);
+    let mut onsets = sorted_onsets[lo..hi].to_vec();
+    onsets.dedup();
+    onsets
+}
+
+/// The grid Space Notes Evenly reads a beat as, if spreading its `n` distinct
+/// onsets across it evenly lands on a shape [`write`](crate::write::write)
+/// accepts: `beat_len / n` itself, dyadic ([`is_dyadic`]) or, in a simple
+/// ungrouped metre, on the triplet half of the grid ([`is_triplet_dyadic`]).
+/// `n == 0` — no onsets in the window, including a window left empty because
+/// every onset in it was already claimed by an earlier beat — is never
+/// writable, and neither is a count such as 5 or 7 that lands on neither
+/// shape; the caller falls back to reading the beat as Mix Rhythms would.
+///
+/// Bounded only by what `write` itself accepts, never by
+/// [`Settings::smallest_note_value`] — Space Notes Evenly is not capped by
+/// it (unverified against Finale).
+fn writable_spacing(beat_len: Beats, n: usize, simple: bool) -> Option<Grid> {
+    if n == 0 {
+        return None;
+    }
+    let spacing = beat_len / Beats::from_integer(n as i64);
+    if is_dyadic(spacing) {
+        Some(Grid::Dyadic(spacing))
+    } else if simple && is_triplet_dyadic(spacing) {
+        Some(Grid::Triplet(spacing))
+    } else {
+        None
     }
 }
 
@@ -568,9 +649,24 @@ struct Snapped<T> {
 /// own beat's edge into the next one (or the next bar's first), and a step
 /// borrowed from the beat left behind is not guaranteed to stay on that
 /// beat's own grid — see [`QuantiseError::OffGrid`].
-fn snap_note<T: Clone>(index: usize, note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
-    let onset_beat = &beats[beat_at(beats, note.onset)];
-    let onset = round_to_grid(note.onset, onset_beat.start, onset_beat.grid.step());
+///
+/// An onset found in `overrides` (Space Notes Evenly's own placement, by
+/// sorted rank rather than nearest grid point) is placed exactly there
+/// instead of rounded — the two agree only when a beat's onsets already sit
+/// close to evenly spaced.
+fn snap_note<T: Clone>(
+    index: usize,
+    note: &Performed<T>,
+    beats: &[BeatInfo],
+    overrides: &HashMap<Beats, Beats>,
+) -> Snapped<T> {
+    let onset = match overrides.get(&note.onset) {
+        Some(&placed) => placed,
+        None => {
+            let onset_beat = &beats[beat_at(beats, note.onset)];
+            round_to_grid(note.onset, onset_beat.start, onset_beat.grid.step())
+        }
+    };
 
     let raw_end = note.onset + note.length;
     let end_beat = &beats[beat_at(beats, raw_end)];

@@ -139,7 +139,11 @@ const SHORTEST_DYADIC_DENOM: i64 = 256;
 /// A whole-note length landing on the plain half of the grid this step
 /// accepts: a power-of-two denominator no finer than the shortest value this
 /// step ever writes.
-fn is_dyadic(value: Beats) -> bool {
+///
+/// `pub(crate)`: stage 2's Space Notes Evenly reuses this bound to check a
+/// beat's own spacing is writable before ever handing `write` a span built
+/// from it.
+pub(crate) fn is_dyadic(value: Beats) -> bool {
     let denom = *value.denom();
     (denom as u64).is_power_of_two() && denom <= SHORTEST_DYADIC_DENOM
 }
@@ -150,7 +154,9 @@ fn is_dyadic(value: Beats) -> bool {
 /// [`is_dyadic`] is, since a triplet piece is scaled 3/2 into that same
 /// dyadic frame before it is written, and 3/2 of anything finer than this
 /// bound would itself be unwritable.
-fn is_triplet_dyadic(value: Beats) -> bool {
+///
+/// `pub(crate)`: see [`is_dyadic`].
+pub(crate) fn is_triplet_dyadic(value: Beats) -> bool {
     let denom = *value.denom() as u64;
     denom.is_multiple_of(3)
         && (denom / 3).is_power_of_two()
