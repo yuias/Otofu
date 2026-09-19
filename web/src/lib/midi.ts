@@ -29,8 +29,7 @@ export type StoredLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves' | 'SetT
 /// `fifths` is a string, the way the New Score dialog holds it too: it is
 /// bound straight to a `Select`, which speaks in strings.
 ///
-/// `percussion`, `percussionChannels` and `skipDialog` have no control on
-/// the dialog yet.
+/// `skipDialog` has no control on the dialog yet.
 export type StoredMidiImport = {
   layout: StoredLayout;
   keyChoice: 'file' | 'infer' | 'set';

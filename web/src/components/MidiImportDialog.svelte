@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog, RadioGroup, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { MidiImportChoice } from '../lib/commands';
+  import type { MidiImportChoice, StaffMapping } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { KEYS } from '../lib/keys';
   import {
@@ -16,13 +16,21 @@
 
   let {
     open = $bindable(false),
+    /// The rows the Track/Channel Mapping dialog currently holds for the
+    /// pending file. Held by the caller, not here, so they survive this
+    /// dialog closing and reopening while that one keeps its edits.
+    mapping,
     onimport,
     onquant,
+    onmapping,
   }: {
     open?: boolean;
+    mapping: StaffMapping[];
     onimport: (choice: MidiImportChoice) => void;
     /// Opens the Quantization Settings dialog on top of this one.
     onquant: () => void;
+    /// Opens the Track/Channel Mapping dialog on top of this one.
+    onmapping: () => void;
   } = $props();
 
   let wanted = $state<StoredMidiImport>(recallMidiImport());
@@ -49,9 +57,7 @@
     };
     open = false;
     keepMidiImport(clamped);
-    // No mapping rows to pass yet: the Track/Channel Mapping dialog lands
-    // later, and the list layout falls back to tracks until it does.
-    onimport(toChoice(clamped, []));
+    onimport(toChoice(clamped, mapping));
   }
 </script>
 
@@ -79,7 +85,22 @@
               {#if checked}<Icon name="check" size={14} />{/if}
             {/snippet}
           </RadioGroup.Item>
+          <RadioGroup.Item value="SetTrackToStaffList" class="option">
+            {#snippet children({ checked })}
+              <span>{m.midi_layout_list()}</span>
+              {#if checked}<Icon name="check" size={14} />{/if}
+            {/snippet}
+          </RadioGroup.Item>
         </RadioGroup.Root>
+
+        <button
+          type="button"
+          class="button quiet"
+          disabled={wanted.layout !== 'SetTrackToStaffList'}
+          onclick={onmapping}
+        >
+          {m.midi_layout_select()}
+        </button>
 
         <div class="section">
           <span class="label">{m.midi_key()}</span>

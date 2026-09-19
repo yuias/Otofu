@@ -10,12 +10,21 @@
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
+  import TrackMappingDialog from './components/TrackMappingDialog.svelte';
   import Icon from './components/Icon.svelte';
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { focusPage } from './lib/focus';
-  import { blank, importMidi, importMusicXml, open, quantisationDefaults, type Otofu } from './lib/engine';
-  import { keepQuantisation, recallQuantisation } from './lib/midi';
+  import {
+    blank,
+    importMidi,
+    importMusicXml,
+    midiSummary,
+    open,
+    quantisationDefaults,
+    type Otofu,
+  } from './lib/engine';
+  import { defaultMapping, keepQuantisation, recallQuantisation } from './lib/midi';
   import {
     actionFor,
     keysFor,
@@ -41,6 +50,7 @@
     type Entry,
     // Aliased: the DOM has an `Event` too, and both are used here.
     type Event as Sounded,
+    type FileSummary,
     type MidiImportChoice,
     type NewDocument,
     type NotePlacement,
@@ -49,6 +59,7 @@
     type Reading,
     type ScoreInfo,
     type Spot,
+    type StaffMapping,
     type StemDirection,
   } from './lib/commands';
 
@@ -135,6 +146,13 @@
   /// that dialog's own OK fires.
   let pendingMidi: File | null = $state(null);
   let midiOpen = $state(false);
+  /// What `midiSummary` answered for the pending file, for the Track/Channel
+  /// Mapping dialog's own summary list and its Reset. Null while the fetch
+  /// failed or has not answered yet; the list layout still works then, since
+  /// `toChoice` falls back to Tracks Become Staves when the rows are empty.
+  let midiFileSummary: FileSummary | null = $state(null);
+  let mappingRows: StaffMapping[] = $state([]);
+  let mappingOpen = $state(false);
   let quantOpen = $state(false);
   /// The quantisation settings `QuantisationDialog` opens with, read fresh
   /// each time it is asked to open, the same as `editingInfo`. Nothing while
@@ -255,6 +273,15 @@
       // file carries no notation of its own for the engine to read as is.
       pendingMidi = file;
       midiOpen = true;
+      midiFileSummary = null;
+      mappingRows = [];
+      try {
+        midiFileSummary = await midiSummary(new Uint8Array(await file.arrayBuffer()));
+        mappingRows = defaultMapping(midiFileSummary);
+      } catch {
+        // The list radio is left usable: `toChoice` falls back to tracks
+        // while the rows stay empty.
+      }
     } else {
       status = m.status_opening({ name: file.name });
       await began(await file.text(), file.name);
@@ -973,7 +1000,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || midiOpen || quantOpen || typing) return;
+    if (creating || infoOpen || midiOpen || quantOpen || mappingOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1407,7 +1434,20 @@
   {#if editingInfo}
     <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
   {/if}
-  <MidiImportDialog bind:open={midiOpen} onimport={importMidiFile} onquant={openQuantisation} />
+  <MidiImportDialog
+    bind:open={midiOpen}
+    mapping={mappingRows}
+    onimport={importMidiFile}
+    onquant={openQuantisation}
+    onmapping={() => (mappingOpen = true)}
+  />
+  <TrackMappingDialog
+    bind:open={mappingOpen}
+    summary={midiFileSummary}
+    rows={mappingRows}
+    onrows={(rows) => (mappingRows = rows)}
+    nested={midiOpen}
+  />
   {#if quantSettings}
     <QuantisationDialog
       bind:open={quantOpen}
