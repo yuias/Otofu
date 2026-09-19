@@ -133,6 +133,30 @@ fn first_chord_accidental(
     panic!("no chord found");
 }
 
+/// Every chord's first note's pitch, in performed order.
+fn chord_pitches(score: &otofu_model::Score, part: usize, staff: usize) -> Vec<Pitch> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord.notes[0].pitch().expect("a pitched note")),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// The key at every measure that carries one, as `build` wrote it — the same
+/// shape [`otofu_midi::inferred_keys`] returns.
+fn key_changes(score: &otofu_model::Score, part: usize, staff: usize) -> Vec<(usize, Key)> {
+    score.parts[part].staves[staff]
+        .measures
+        .iter()
+        .enumerate()
+        .filter_map(|(index, measure)| measure.attributes.key.clone().map(|key| (index, key)))
+        .collect()
+}
+
 /// Import options with Include Voice Two turned on.
 fn voice_two_options() -> ImportOptions {
     ImportOptions {
@@ -762,19 +786,22 @@ fn summary_reports_every_track_that_has_notes_and_skips_one_that_does_not() {
     assert_eq!(summary.tracks[1].notes, 2);
 }
 
-/// Infer from the File and a Set Track-to-Staff List with no rows are not
-/// resolved yet: both fall back to today's behaviour, so an import under
-/// either must match the plain default exactly. The `SetTrackToStaffList`
-/// half of this test is temporary, replaced once rows are resolved.
-#[test]
-fn unresolved_options_import_the_same_score_as_the_default() {
+/// A C major scale, written with no key signature meta event, so the file's
+/// own default (Use the File's, which opens in C major) and an inferred key
+/// agree without either being a special case of the other.
+fn c_major_scale_bytes() -> Vec<u8> {
     let scale = [60u8, 62, 64, 65, 67, 69, 71, 72];
     let mut events = vec![time_signature(0, 4, 2)];
     for &key in &scale {
         events.extend(quarter(0, key));
     }
     events.push(end_of_track(0));
-    let data = bytes(Format::SingleTrack, vec![events]);
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn inferring_a_c_major_scale_matches_the_files_own_default_key() {
+    let data = c_major_scale_bytes();
 
     let default_score =
         serde_json::to_value(otofu_midi::import(&data, &ImportOptions::default()).unwrap())
@@ -787,6 +814,18 @@ fn unresolved_options_import_the_same_score_as_the_default() {
     let infer_score =
         serde_json::to_value(otofu_midi::import(&data, &infer_options).unwrap()).unwrap();
     assert_eq!(infer_score, default_score);
+}
+
+/// A Set Track-to-Staff List with no rows is not resolved yet, so it falls
+/// back to today's Tracks Become Staves behaviour. Temporary: replaced once
+/// rows are resolved.
+#[test]
+fn a_set_track_to_staff_list_with_no_rows_imports_the_same_score_as_the_default() {
+    let data = c_major_scale_bytes();
+
+    let default_score =
+        serde_json::to_value(otofu_midi::import(&data, &ImportOptions::default()).unwrap())
+            .unwrap();
 
     let list_options = ImportOptions {
         layout: StaffLayout::SetTrackToStaffList(vec![]),
@@ -795,4 +834,175 @@ fn unresolved_options_import_the_same_score_as_the_default() {
     let list_score =
         serde_json::to_value(otofu_midi::import(&data, &list_options).unwrap()).unwrap();
     assert_eq!(list_score, default_score);
+}
+
+/// `bars` bars of 4/4 quarters cycling through `scale`, on channel 0.
+fn bars_of_scale(scale: &[u8], bars: usize) -> Vec<TrackEvent<'static>> {
+    let mut events = Vec::new();
+    for i in 0..bars * 4 {
+        events.extend(quarter(0, scale[i % scale.len()]));
+    }
+    events
+}
+
+/// Import options with Key Signature set to Infer from the File.
+fn infer_options() -> ImportOptions {
+    ImportOptions {
+        key: KeyChoice::InferFromTheFile,
+        ..ImportOptions::default()
+    }
+}
+
+#[test]
+fn a_c_major_scale_over_two_bars_infers_fifths_zero_with_no_other_change() {
+    let scale = [60u8, 62, 64, 65, 67, 69, 71, 72];
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a C major scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(0))]);
+}
+
+#[test]
+fn a_g_major_scale_infers_one_sharp() {
+    let scale = [67u8, 69, 71, 72, 74, 76, 78, 79]; // G A B C D E F# G
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a G major scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(1))]);
+}
+
+#[test]
+fn an_f_major_scale_infers_one_flat_and_spells_its_b_flat() {
+    let scale = [65u8, 67, 69, 70, 72, 74, 76, 77]; // F G A Bb C D E F
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("an F major scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(-1))]);
+
+    let pitches = chord_pitches(&score, 0, 0);
+    let b_flat = pitches[3]; // the fourth scale degree, key 70
+    assert_eq!(b_flat.step, Step::B);
+    assert_eq!(b_flat.alter_quarters, -2);
+}
+
+#[test]
+fn an_a_natural_minor_scale_infers_its_relative_majors_signature() {
+    let scale = [57u8, 59, 60, 62, 64, 65, 67, 69]; // A B C D E F G A
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("an A minor scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(0))]);
+}
+
+#[test]
+fn a_b_major_scale_infers_five_sharps() {
+    let scale = [71u8, 73, 75, 76, 78, 80, 82, 83]; // B C# D# E F# G# A# B
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a B major scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(5))]);
+}
+
+#[test]
+fn an_f_sharp_major_scale_folds_to_six_sharps_never_seven_flats() {
+    let scale = [66u8, 68, 70, 71, 73, 75, 77, 78]; // F# G# A# B C# D# E# F#
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&scale, 2));
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("an F# major scale");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(6))]);
+}
+
+/// `bars_each` bars of a C major scale followed by `bars_each` bars of an E
+/// major scale, in 4/4 — long enough on each side that the change-detection
+/// margin and hold have room to confirm a real modulation.
+fn c_then_e_bytes(bars_each: usize) -> Vec<u8> {
+    let c_major = [60u8, 62, 64, 65, 67, 69, 71, 72];
+    let e_major = [64u8, 66, 68, 69, 71, 73, 75, 76]; // E F# G# A B C# D# E
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&c_major, bars_each));
+    events.extend(bars_of_scale(&e_major, bars_each));
+    events.push(end_of_track(0));
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn a_long_modulation_from_c_to_e_major_changes_once_around_the_seam() {
+    let data = c_then_e_bytes(24);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a modulation from C to E");
+    let changes = key_changes(&score, 0, 0);
+    assert_eq!(changes.len(), 2, "one change beside measure 0's own key");
+    assert_eq!(changes[0], (0, Key::Fifths(0)));
+    assert_eq!(changes[1].1, Key::Fifths(4));
+    assert!(
+        (24..=26).contains(&changes[1].0),
+        "expected the change around the seam (measure 24), got {}",
+        changes[1].0
+    );
+}
+
+#[test]
+fn two_silent_bars_then_g_major_infers_the_key_at_measure_zero() {
+    let scale = [67u8, 69, 71, 72, 74, 76, 78, 79]; // G A B C D E F# G
+    let mut events = vec![time_signature(0, 4, 2)];
+    // Two bars of silence: the first note starts eight quarters in.
+    let silent_ticks = 2 * 4 * QUARTER;
+    let mut scale_events = bars_of_scale(&scale, 1);
+    scale_events[0].delta = u28::from(silent_ticks);
+    events.extend(scale_events);
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("two silent bars then G major");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(1))]);
+}
+
+#[test]
+fn percussion_only_notes_infer_c_major() {
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(
+        bars_of_scale(&[36u8, 38, 42, 46, 41, 43, 45, 49], 2)
+            .into_iter()
+            .map(|mut event| {
+                if let TrackEventKind::Midi { channel, .. } = &mut event.kind {
+                    *channel = u4::from(9);
+                }
+                event
+            }),
+    );
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("channel-9-only notes");
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(0))]);
+}
+
+#[test]
+fn inferred_keys_matches_what_build_wrote() {
+    let data = c_then_e_bytes(24);
+
+    let options = infer_options();
+    let score = otofu_midi::import(&data, &options).expect("a modulation from C to E");
+    let from_build = key_changes(&score, 0, 0);
+
+    let from_public_fn = otofu_midi::inferred_keys(&data, &options).expect("the same file");
+    assert_eq!(from_public_fn, from_build);
 }

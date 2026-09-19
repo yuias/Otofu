@@ -6,11 +6,12 @@ use otofu_model::{
     Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NoteValue, Part, Pitch,
     Rest, Score, Spanner, SpannerKind, Staff, StemDirection, TimeSignature, Voice,
 };
-use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
+use otofu_quantise::{NoteAt, Performed, Quantised};
 
 use crate::group::{self, Source};
+use crate::infer;
 use crate::parse::{NoteEvent, Parsed};
-use crate::{ImportOptions, KeyChoice, MidiError, TimeChoice, metre};
+use crate::{ImportOptions, KeyChoice, MidiError, metre};
 
 /// A staff's ties still to be resolved into ids, addressed by where they sit:
 /// (part index, staff index, ties within that staff, each tagged with the
@@ -22,16 +23,12 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
         return Err(MidiError::NoNotes);
     }
 
-    let base_metre = match &options.time {
-        TimeChoice::Set(time) => MetreMap::constant(time.clone()),
-        TimeChoice::UseTheFiles => metre::place_time_signatures(&parsed.time_signatures),
-    };
+    let base_metre = metre::base_metre(&options.time, &parsed);
     let key_changes = match &options.key {
         KeyChoice::Set(key) => vec![(0usize, key.clone())],
-        // Infer from the File is not implemented yet, so it reads the file's
-        // own key changes, same as Use the File's.
-        KeyChoice::UseTheFiles | KeyChoice::InferFromTheFile => {
-            metre::place_key_signatures(&parsed.key_signatures, &base_metre)
+        KeyChoice::UseTheFiles => metre::place_key_signatures(&parsed.key_signatures, &base_metre),
+        KeyChoice::InferFromTheFile => {
+            infer::infer(&parsed, &base_metre, &options.percussion.channels)
         }
     };
 

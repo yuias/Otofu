@@ -4,6 +4,20 @@
 use otofu_model::{Beats, Key, TimeSignature};
 use otofu_quantise::MetreMap;
 
+use crate::TimeChoice;
+use crate::parse::Parsed;
+
+/// The file's metre before any staff is quantised against it: the file's own
+/// time signature changes, or a constant one the Time Signature: Set choice
+/// picked. Shared by [`crate::build::build`] and [`crate::inferred_keys`] so
+/// both lay measures out the same way.
+pub(crate) fn base_metre(time: &TimeChoice, parsed: &Parsed) -> MetreMap {
+    match time {
+        TimeChoice::Set(time) => MetreMap::constant(time.clone()),
+        TimeChoice::UseTheFiles => place_time_signatures(&parsed.time_signatures),
+    }
+}
+
 /// Lays a sorted list of time signature changes onto the measures they
 /// belong to.
 ///

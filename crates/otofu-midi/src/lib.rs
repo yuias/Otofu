@@ -15,8 +15,6 @@
 //! # What this does not do yet
 //!
 //! * Percussion (channel 10) is read as pitched, like any other channel.
-//! * A key signature is only ever read from the file or set outright; there
-//!   is no "infer from the notes" option, though Finale has one.
 //! * The Track/Channel Mapping dialog's Fixed, Multiple and Hand Width splits
 //!   are not offered; every source that spans both registers is always split
 //!   at F3.
@@ -26,6 +24,7 @@
 
 mod build;
 mod group;
+mod infer;
 mod metre;
 mod parse;
 
@@ -208,6 +207,27 @@ pub enum MidiError {
 pub fn import(bytes: &[u8], options: &ImportOptions) -> Result<Score, MidiError> {
     let parsed = parse::parse(bytes)?;
     build::build(parsed, options)
+}
+
+/// The key changes Key Signature: Infer from the File would write for this
+/// file, whatever `options.key` is actually set to — public so a later
+/// "Infer, Ask me first" can show the changes before committing to them.
+///
+/// # Errors
+///
+/// Returns an error under the same conditions as [`import`], short of
+/// quantisation and note count, which this does not perform.
+pub fn inferred_keys(
+    bytes: &[u8],
+    options: &ImportOptions,
+) -> Result<Vec<(usize, Key)>, MidiError> {
+    let parsed = parse::parse(bytes)?;
+    let base_metre = metre::base_metre(&options.time, &parsed);
+    Ok(infer::infer(
+        &parsed,
+        &base_metre,
+        &options.percussion.channels,
+    ))
 }
 
 /// What a file holds, for a mapping dialog to build its rows from.
