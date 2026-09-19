@@ -9,11 +9,18 @@
 //! ever chosen for a beat [`is_simple_ungrouped`] already allows one on, and
 //! a triplet-grid point is only ever produced strictly inside that same beat
 //! (see [`round_to_grid`] and the `end <= onset` fallback in [`snap_note`],
-//! which reads the step off the beat the *snapped* onset landed in rather
+//! which reads `end_step` off the beat the *snapped* onset landed in rather
 //! than the beat the raw onset fell in, since rounding can move an onset
 //! into its neighbour, or placed directly by Space Notes Evenly's own
 //! override at `start + i * step`, itself strictly inside the same beat) —
-//! exactly the other shape `write` accepts. No third shape is ever built.
+//! exactly the other shape `write` accepts. A note's end follows its own
+//! grid, from [`Settings::sensitivity_level`] rather than
+//! [`Settings::smallest_note_value`] ([`end_step`]), but is bound by the
+//! same two shapes: a [`Grid::Triplet`] beat's end always keeps that beat's
+//! own triplet step, whatever the setting says, since a plain dyadic end
+//! fine enough to sit near the writable bound can otherwise double past it
+//! once `write`'s own triplet check rescales it. No third shape is ever
+//! built.
 
 use std::collections::HashMap;
 
@@ -359,11 +366,13 @@ impl Grid {
     }
 }
 
-/// One beat's absolute start and the grid chosen for it — the end is never
-/// needed again once [`build_beats`] has used it to size that grid.
+/// One beat's absolute start, the grid chosen for its onsets, and the grid
+/// [`end_step`] chose for its ends — the end is never needed again once
+/// [`build_beats`] has used it to size both.
 struct BeatInfo {
     start: Beats,
     grid: Grid,
+    end_step: Beats,
 }
 
 /// Every beat box of a measure, for grid purposes.
@@ -416,6 +425,26 @@ fn triplet_step(beat_len: Beats, s: Beats) -> Option<Beats> {
     Some(t)
 }
 
+/// The grid a note's *end* snaps to, from [`Settings::sensitivity_level`] —
+/// Otofu's own reading of Finale's Sensitivity Level (onsets keep
+/// [`Settings::smallest_note_value`] regardless); isolated here so a
+/// different reading is a one-function change.
+///
+/// A [`Grid::Dyadic`] beat gets its own sensitivity-sized dyadic step, found
+/// the same way [`dyadic_step`] already sizes the onset grid, independent of
+/// whichever step the beat's own onset grid landed on. A [`Grid::Triplet`]
+/// beat keeps that same triplet step for its ends too, whatever the setting
+/// says: a plain dyadic end fine enough to sit near the writable bound
+/// [`write`](crate::write::write) enforces can double past it once that step
+/// rescales an endpoint inside a triplet beat, which an end already on the
+/// triplet grid never risks.
+fn end_step(beat_len: Beats, grid: Grid, sensitivity: Beats) -> Beats {
+    match grid {
+        Grid::Dyadic(_) => dyadic_step(beat_len, sensitivity),
+        Grid::Triplet(step) => step,
+    }
+}
+
 /// How far apart two positions are — `Beats` (`Ratio<i64>`) carries no `abs`
 /// of its own in scope here, and the gap is never needed signed.
 fn distance(a: Beats, b: Beats) -> Beats {
@@ -435,12 +464,14 @@ fn round_to_grid(x: Beats, origin: Beats, step: Beats) -> Beats {
 }
 
 /// Every beat across every measure `times` names, each with the grid chosen
-/// for it — a dyadic step always, a triplet step where [`Settings::rhythm`]
-/// and the metre allow one and it fits that beat's onsets better than the
-/// dyadic reading, or, under [`Rhythm::SpaceNotesEvenlyInBeat`], an even
-/// division of the beat by its distinct onset count where that division is
-/// itself writable — alongside the raw-onset -> placed-onset overrides Space
-/// Notes Evenly produces, for [`snap_note`] to consult ahead of any rounding.
+/// for its onsets — a dyadic step always, a triplet step where
+/// [`Settings::rhythm`] and the metre allow one and it fits that beat's
+/// onsets better than the dyadic reading, or, under
+/// [`Rhythm::SpaceNotesEvenlyInBeat`], an even division of the beat by its
+/// distinct onset count where that division is itself writable — and, from
+/// [`end_step`], the grid chosen for its ends, alongside the raw-onset ->
+/// placed-onset overrides Space Notes Evenly produces, for [`snap_note`] to
+/// consult ahead of any rounding.
 fn build_beats<T>(
     times: &[TimeSignature],
     starts: &[Beats],
@@ -448,6 +479,7 @@ fn build_beats<T>(
     settings: &Settings,
 ) -> (Vec<BeatInfo>, HashMap<Beats, Beats>) {
     let smallest = settings.smallest_note_value.whole_notes();
+    let sensitivity = settings.sensitivity_level.whole_notes();
     // Sorted once, up front: `onsets_in_beat_window` then finds each beat's
     // onsets by binary search instead of rescanning every note for every
     // beat.
@@ -499,7 +531,14 @@ fn build_beats<T>(
                     for (i, &onset) in window.iter().enumerate() {
                         overrides.insert(onset, start + step * Beats::from_integer(i as i64));
                     }
-                    return BeatInfo { start, grid };
+                    // A spaced beat's ends share its onset grid: `end_step`
+                    // is never consulted, since Space Notes Evenly already
+                    // fixes both to the same `beat/n`.
+                    return BeatInfo {
+                        start,
+                        grid,
+                        end_step: step,
+                    };
                 }
             }
 
@@ -515,7 +554,11 @@ fn build_beats<T>(
                 None
             };
             let grid = choose_grid(&onsets, start, end, s, t);
-            BeatInfo { start, grid }
+            BeatInfo {
+                start,
+                grid,
+                end_step: end_step(beat_len, grid, sensitivity),
+            }
         })
         .collect();
     (beats, overrides)
@@ -641,9 +684,10 @@ struct Snapped<T> {
     index: usize,
 }
 
-/// Snaps one note's onset, then its end, each to the grid of the beat it
-/// falls in; a length collapsed to nothing or less by snapping is widened to
-/// one step of the beat the *snapped* onset landed in.
+/// Snaps one note's onset to the beat's onset grid, then its end to that
+/// beat's [`BeatInfo::end_step`]; a length collapsed to nothing or less by
+/// snapping is widened by one `end_step` of the beat the *snapped* onset
+/// landed in.
 ///
 /// Not the beat the raw onset fell in: rounding can move an onset past its
 /// own beat's edge into the next one (or the next bar's first), and a step
@@ -670,10 +714,10 @@ fn snap_note<T: Clone>(
 
     let raw_end = note.onset + note.length;
     let end_beat = &beats[beat_at(beats, raw_end)];
-    let mut end = round_to_grid(raw_end, end_beat.start, end_beat.grid.step());
+    let mut end = round_to_grid(raw_end, end_beat.start, end_beat.end_step);
     if end <= onset {
         let snapped_onset_beat = &beats[beat_at(beats, onset)];
-        end = onset + snapped_onset_beat.grid.step();
+        end = onset + snapped_onset_beat.end_step;
     }
 
     Snapped {

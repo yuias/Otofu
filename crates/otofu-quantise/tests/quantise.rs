@@ -1547,3 +1547,152 @@ fn property_space_notes_evenly_never_returns_err_with_voice_two_or_graces() {
         assert!(result.is_ok(), "case {case}: expected Ok, got {result:?}");
     }
 }
+
+#[test]
+fn a_sensitivity_level_finer_than_smallest_note_value_lets_an_end_land_finer_than_an_onset() {
+    // Smallest Eighth caps onsets at 1/8; Sensitivity Sixteenth still lets
+    // this note's end land on the finer 3/16 point instead of rounding to
+    // the nearest eighth.
+    let settings = Settings {
+        smallest_note_value: NoteValue::Eighth,
+        sensitivity_level: NoteValue::Sixteenth,
+        ..Settings::default()
+    };
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(0, 1), b(3, 16), 1)],
+        &settings,
+    );
+    let events = flatten(&result);
+    assert_eq!(span_bounds(&events, 1), (b(0, 1), b(3, 16)));
+}
+
+#[test]
+fn a_sensitivity_level_coarser_than_smallest_note_value_rounds_an_end_up_on_a_tie() {
+    // Smallest Sixteenth keeps the onset at 0; Sensitivity Eighth rounds the
+    // end up from 3/16, exactly halfway between 1/8 and 1/4, to 1/4 — ties
+    // round away from the beat's own start, same as an onset would.
+    let settings = Settings {
+        smallest_note_value: NoteValue::Sixteenth,
+        sensitivity_level: NoteValue::Eighth,
+        ..Settings::default()
+    };
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(0, 1), b(3, 16), 1)],
+        &settings,
+    );
+    let events = flatten(&result);
+    assert_eq!(span_bounds(&events, 1), (b(0, 1), b(1, 4)));
+}
+
+#[test]
+fn a_coarser_sensitivity_level_can_widen_an_end_past_its_own_onset() {
+    // Onset 5/32 rounds, on the sixteenth onset grid, up to 3/16 (its own
+    // tie). The same note's raw end, 11/64, rounds on the coarser eighth
+    // sensitivity grid down to 1/8 — behind the snapped onset — so the
+    // `end <= onset` fallback widens it by one more eighth (the onset
+    // beat's own `end_step`) rather than leaving it collapsed.
+    let settings = Settings {
+        smallest_note_value: NoteValue::Sixteenth,
+        sensitivity_level: NoteValue::Eighth,
+        ..Settings::default()
+    };
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(5, 32), b(1, 64), 1)],
+        &settings,
+    );
+    let events = flatten(&result);
+    assert_eq!(span_bounds(&events, 1), (b(3, 16), b(5, 16)));
+}
+
+#[test]
+fn a_triplet_beat_s_end_keeps_the_triplet_grid_whatever_sensitivity_level_says() {
+    // Same onsets as the plain triplet-reading case, but with a sensitivity
+    // coarser than the beat's own dyadic elementary unit: the triplet step
+    // (1/12) governs the end regardless, so the reading is still a triplet.
+    let settings = Settings {
+        sensitivity_level: NoteValue::Quarter,
+        ..Settings::default()
+    };
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(1, 3), b(1, 12), 1), p(b(5, 12), b(1, 12), 2)],
+        &settings,
+    );
+    let events: Vec<_> = result.measures[0]
+        .events
+        .iter()
+        .filter(|event| !event.notes.is_empty())
+        .collect();
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert!(
+            event.duration.tuplet().is_some(),
+            "expected a triplet reading"
+        );
+    }
+}
+
+#[test]
+fn a_very_fine_sensitivity_level_never_makes_a_triplet_beat_s_end_go_off_grid() {
+    // A dyadic end fine enough to sit near the writable bound would double
+    // past it once a triplet beat rescales it (see `end_step`'s own doc);
+    // reusing the beat's own triplet step for the end avoids that.
+    let settings = Settings {
+        sensitivity_level: NoteValue::TwoHundredFiftySixth,
+        ..Settings::default()
+    };
+    let result = quantise_with(
+        TimeSignature::new(4, 4),
+        vec![p(b(1, 3), b(1, 12), 1), p(b(5, 12), b(1, 12), 2)],
+        &settings,
+    );
+    let events: Vec<_> = result.measures[0]
+        .events
+        .iter()
+        .filter(|event| !event.notes.is_empty())
+        .collect();
+    assert_eq!(events.len(), 2);
+}
+
+#[test]
+fn property_sensitivity_level_independent_of_smallest_note_value_never_returns_err() {
+    let smallest_values = [NoteValue::Eighth, NoteValue::Sixteenth, NoteValue::Quarter];
+    let mut rng = Lcg(0xf00d_1eaf_ca75_add5);
+
+    for case in 0..500 {
+        let time = TimeSignature::new(4, 4);
+        let smallest_note_value = smallest_values[rng.below(smallest_values.len() as u64) as usize];
+        let sensitivity_level = NoteValue::ALL[rng.below(NoteValue::ALL.len() as u64) as usize];
+        let settings = Settings {
+            smallest_note_value,
+            sensitivity_level,
+            rhythm: if rng.below(2) == 0 {
+                Rhythm::MixRhythms
+            } else {
+                Rhythm::SpaceNotesEvenlyInBeat
+            },
+            ..Settings::default()
+        };
+        let notes = if rng.below(2) == 0 {
+            jittered_case(&mut rng, 2)
+        } else {
+            dense_beat_case(&mut rng, &time)
+        };
+        let result = quantise_one_with_settings(time.clone(), notes, &settings);
+        assert!(result.is_ok(), "case {case}: expected Ok, got {result:?}");
+    }
+}
+
+/// As [`quantise_with`], but answering the `Result` rather than unwrapping
+/// it — this property loop is exactly the case that can still say `Err`.
+fn quantise_one_with_settings(
+    time: TimeSignature,
+    notes: Vec<Performed<u32>>,
+    settings: &Settings,
+) -> Result<Quantised<u32>, otofu_quantise::QuantiseError> {
+    let metres = MetreMap::constant(time);
+    quantise(&metres, notes, settings)
+}
