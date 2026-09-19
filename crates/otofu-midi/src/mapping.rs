@@ -3,7 +3,7 @@
 //! `Source` per row, in row order, exactly as [`crate::group::group`] hands
 //! back a Tracks/Channels source.
 
-use otofu_model::Clef;
+use otofu_model::{Clef, Transpose};
 
 use crate::group::{self, Source};
 use crate::parse::{NoteEvent, Parsed};
@@ -101,10 +101,8 @@ fn validate(row: &StaffMapping) -> Result<(), MidiError> {
 }
 
 /// One row's matched notes, turned into a [`Source`] — `None` if the row
-/// matched nothing, so it contributes no part at all.
-///
-/// `row.transpose` is not applied here: every note keeps its sounding pitch
-/// until transposition (a later step) shifts it.
+/// matched nothing at all, or if every matched note falls outside `0..=127`
+/// once transposed, so it contributes no part.
 fn resolve_row(parsed: &Parsed, row: &StaffMapping) -> Option<Source> {
     let notes: Vec<NoteEvent> = parsed
         .notes
@@ -119,25 +117,53 @@ fn resolve_row(parsed: &Parsed, row: &StaffMapping) -> Option<Source> {
     let name = row_name(parsed, row, &notes);
 
     Some(if row.percussion {
-        // A percussion row's clef is ignored: every staff is a drum staff,
-        // never split by register.
+        // A percussion row ignores both transpose and clef: every staff is a
+        // drum staff, never split by register, and MIDI is drum keys rather
+        // than sounding pitches so there is nothing to shift.
         Source {
             name,
             staves: vec![notes],
             clefs: vec![Clef::PERCUSSION],
             percussion: true,
+            transpose: None,
         }
     } else {
-        match row.clef {
+        let notes = match row.transpose {
+            Some(transpose) => written_notes(notes, transpose),
+            None => notes,
+        };
+        if notes.is_empty() {
+            return None;
+        }
+        let mut source = match row.clef {
             ClefChoice::ByRegister => group::split(name, notes),
             ClefChoice::Clef(clef) => Source {
                 name,
                 staves: vec![notes],
                 clefs: vec![clef],
                 percussion: false,
+                transpose: None,
             },
-        }
+        };
+        source.transpose = row.transpose;
+        source
     })
+}
+
+/// MIDI is sounding; this row's notes are shifted to what they are written
+/// as, dropping any that would fall outside `0..=127`.
+fn written_notes(notes: Vec<NoteEvent>, transpose: Transpose) -> Vec<NoteEvent> {
+    let shift = i32::from(transpose.chromatic) + 12 * i32::from(transpose.octave_change);
+    notes
+        .into_iter()
+        .filter_map(|mut note| {
+            let written = i32::from(note.key) - shift;
+            (0..=127).contains(&written).then(|| {
+                note.key = written as u8;
+                note
+            })
+        })
+        .collect()
 }
 
 /// A note is the row's when it lies on a listed track (or every track, when

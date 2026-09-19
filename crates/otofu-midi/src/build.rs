@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use otofu_model::{
     Chord, Clef, Event, Grace, Id, Key, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
     Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, StemDirection, Step, TimeSignature,
-    Voice,
+    Transpose, Voice,
 };
 use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
 
@@ -66,16 +66,24 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
             staves,
             clefs,
             percussion: is_percussion,
+            transpose,
         } = source;
         let part_index = score.parts.len();
         let mut part = Part {
             source_id: format!("P{}", part_index + 1),
             name,
+            transpose,
             ..Part::default()
+        };
+        // The part's own written key follows its transposition; a
+        // percussion staff carries no key at all regardless.
+        let part_key_changes = match transpose {
+            Some(transpose) => written_key_changes(&key_changes, transpose),
+            None => key_changes.clone(),
         };
         for (notes, clef) in staves.into_iter().zip(clefs) {
             let quantised = quantise_staff(&metre, &notes, &options.quantisation, is_percussion)?;
-            let (staff, ties) = build_staff(quantised, clef, &key_changes, is_percussion);
+            let (staff, ties) = build_staff(quantised, clef, &part_key_changes, is_percussion);
             pending_ties.push((part_index, part.staves.len(), ties));
             part.staves.push(staff);
         }
@@ -132,6 +140,28 @@ fn performed(notes: &[NoteEvent]) -> Vec<Performed<u8>> {
             onset: note.onset,
             length: note.length,
             payload: note.key,
+        })
+        .collect()
+}
+
+/// Shifts a concert-pitch key list to what a transposed part writes:
+/// `Key::Fifths(f)` becomes `Fifths((f - fold(chromatic * 7)).clamp(-7, 7))`,
+/// the circle-of-fifths distance a chromatic shift moves the signature by.
+/// `Key::Custom` names no fifths of its own, so it is left as the concert
+/// pitch wrote it.
+fn written_key_changes(key_changes: &[(usize, Key)], transpose: Transpose) -> Vec<(usize, Key)> {
+    let shift = infer::fold(i32::from(transpose.chromatic) * 7);
+    key_changes
+        .iter()
+        .map(|(measure, key)| {
+            let written = match key {
+                Key::Fifths(fifths) => {
+                    let shifted = i32::from(*fifths) - i32::from(shift);
+                    Key::Fifths(shifted.clamp(-7, 7) as i8)
+                }
+                Key::Custom(_) => key.clone(),
+            };
+            (*measure, written)
         })
         .collect()
 }

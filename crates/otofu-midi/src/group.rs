@@ -21,6 +21,10 @@ pub(crate) struct Source {
     pub clefs: Vec<Clef>,
     /// Every staff of this source is a percussion staff.
     pub percussion: bool,
+    /// Written-to-sounding for this source's part; only a mapping row ever
+    /// sets one, since Tracks/Channels Become Staves has no transposition
+    /// control.
+    pub transpose: Option<otofu_model::Transpose>,
 }
 
 /// A note at or above this key is never sent to the bass staff of a split.
@@ -148,6 +152,7 @@ fn group_percussion(parsed: &Parsed, by_channel: bool, notes: &[&NoteEvent]) -> 
                 staves: vec![notes],
                 clefs: vec![Clef::PERCUSSION],
                 percussion: true,
+                transpose: None,
             }
         })
         .collect()
@@ -173,6 +178,7 @@ pub(crate) fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
             staves: vec![notes],
             clefs: vec![Clef::TREBLE],
             percussion: false,
+            transpose: None,
         }
     } else if max <= ALWAYS_BASS_CEILING {
         Source {
@@ -180,6 +186,7 @@ pub(crate) fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
             staves: vec![notes],
             clefs: vec![Clef::BASS],
             percussion: false,
+            transpose: None,
         }
     } else {
         let (treble, bass): (Vec<_>, Vec<_>) =
@@ -189,6 +196,7 @@ pub(crate) fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
             staves: vec![treble, bass],
             clefs: vec![Clef::TREBLE, Clef::BASS],
             percussion: false,
+            transpose: None,
         }
     }
 }

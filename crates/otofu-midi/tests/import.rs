@@ -1490,3 +1490,155 @@ fn an_invalid_row_fails_with_a_mapping_error() {
         assert!(matches!(error, MidiError::Mapping(_)));
     }
 }
+
+#[test]
+fn a_transposed_row_shifts_notes_and_the_key_signature() {
+    let data = c_major_scale_bytes();
+    let transpose = Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    };
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(transpose),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a transposed row");
+
+    assert_eq!(score.parts[0].transpose, Some(transpose));
+    assert_eq!(
+        key_changes(&score, 0, 0),
+        vec![(0, Key::Fifths(2))],
+        "concert C written a semitone flat reads as D major"
+    );
+    let first = first_chord_pitch(&score, 0, 0);
+    assert_eq!(first.step, Step::D);
+    assert_eq!(first.octave, 4);
+    assert_eq!(
+        first.alter_quarters, 0,
+        "the scale's first note, sounding 60, is written D4"
+    );
+}
+
+#[test]
+fn an_alto_transposition_writes_three_sharps() {
+    let data = c_major_scale_bytes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(Transpose {
+                chromatic: -9,
+                diatonic: -5,
+                octave_change: 0,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("an alto-transposed row");
+
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(3))]);
+}
+
+#[test]
+fn an_octave_change_shifts_notes_but_leaves_the_key_alone() {
+    let events = vec![
+        note_on(0, 0, 48, 80),
+        note_off(QUARTER, 0, 48),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(Transpose {
+                chromatic: 0,
+                diatonic: 0,
+                octave_change: -1,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("an octave-shifted row");
+
+    assert_eq!(
+        key_changes(&score, 0, 0),
+        vec![(0, Key::Fifths(0))],
+        "no chromatic shift, so the key is untouched"
+    );
+    let pitch = first_chord_pitch(&score, 0, 0);
+    assert_eq!(pitch.step, Step::C);
+    assert_eq!(
+        pitch.octave, 4,
+        "sounding 48 written an octave up reads as C4"
+    );
+}
+
+#[test]
+fn a_note_transposed_outside_the_midi_range_is_dropped() {
+    let events = vec![
+        note_on(0, 0, 0, 80),
+        note_off(QUARTER, 0, 0),
+        note_on(0, 0, 127, 80),
+        note_off(QUARTER, 0, 127),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(Transpose {
+                chromatic: 0,
+                diatonic: 0,
+                octave_change: -1,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("one note stays in range");
+
+    assert_eq!(
+        chord_pitches(&score, 0, 0).len(),
+        1,
+        "the note written at 139 falls outside 0..=127 and is dropped"
+    );
+}
+
+#[test]
+fn a_percussion_rows_transposition_is_ignored() {
+    let events = vec![
+        note_on(0, 9, 38, 80),
+        note_off(QUARTER, 9, 38),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            percussion: true,
+            transpose: Some(Transpose {
+                chromatic: -2,
+                diatonic: -1,
+                octave_change: 0,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a percussion row with a transposition");
+
+    let chord = &staff_chords(&score, 0, 0)[0];
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Unpitched {
+            display: Some((Step::C, 5))
+        },
+        "the drum table reads the untransposed key 38, still a snare"
+    );
+}
