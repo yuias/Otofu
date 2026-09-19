@@ -1,10 +1,16 @@
 <script lang="ts">
   import { Dialog, RadioGroup, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { MidiImportChoice, StaffLayout } from '../lib/commands';
+  import type { MidiImportChoice } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { KEYS } from '../lib/keys';
-  import { keepMidiImport, recallMidiImport, toChoice, type StoredMidiImport } from '../lib/midi';
+  import {
+    keepMidiImport,
+    recallMidiImport,
+    toChoice,
+    type StoredLayout,
+    type StoredMidiImport,
+  } from '../lib/midi';
   import Icon from './Icon.svelte';
   import Keys from './Keys.svelte';
 
@@ -59,7 +65,7 @@
         <RadioGroup.Root
           class="option-list"
           aria-label={m.midi_title()}
-          bind:value={() => wanted.layout, (chosen) => (wanted.layout = chosen as StaffLayout)}
+          bind:value={() => wanted.layout, (chosen) => (wanted.layout = chosen as StoredLayout)}
         >
           <RadioGroup.Item value="TracksBecomeStaves" class="option">
             {#snippet children({ checked })}

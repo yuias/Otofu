@@ -459,6 +459,13 @@ pub fn import_midi(bytes: &[u8], options: &str) -> Result<String, JsError> {
     Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
 }
 
+/// What a Standard MIDI File holds, as JSON, for the Track/Channel Mapping
+/// dialog to build its rows from.
+#[wasm_bindgen(js_name = midiSummary)]
+pub fn midi_summary(bytes: &[u8]) -> Result<String, JsError> {
+    written(otofu_midi::summary(bytes).map_err(refused)?)
+}
+
 /// The quantiser's own defaults, for the Quantization Settings dialog to open
 /// on before anything has been saved to local storage — kept here rather than
 /// duplicated in TypeScript, so the two never drift apart.

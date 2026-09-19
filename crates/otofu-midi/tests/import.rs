@@ -796,6 +796,89 @@ fn a_set_track_to_staff_list_round_trips_through_serde() {
     assert_eq!(round_tripped, layout);
 }
 
+/// Pins the exact JSON shape of every type the Track/Channel Mapping dialog
+/// crosses to TypeScript as, so the hand-written types in `commands.ts` do
+/// not silently drift from what serde actually produces.
+#[test]
+fn mapping_types_serialise_to_the_shape_the_web_types_expect() {
+    assert_eq!(
+        serde_json::to_value(KeyRange { low: 40, high: 80 }).unwrap(),
+        serde_json::json!({"low": 40, "high": 80})
+    );
+
+    assert_eq!(serde_json::to_value(Split::None).unwrap(), "None");
+    assert_eq!(
+        serde_json::to_value(Split::Fixed(vec![KeyRange { low: 60, high: 127 }])).unwrap(),
+        serde_json::json!({"Fixed": [{"low": 60, "high": 127}]})
+    );
+    assert_eq!(
+        serde_json::to_value(Split::Multiple(3)).unwrap(),
+        serde_json::json!({"Multiple": 3})
+    );
+    assert_eq!(
+        serde_json::to_value(Split::HandWidth { span: 14 }).unwrap(),
+        serde_json::json!({"HandWidth": {"span": 14}})
+    );
+
+    assert_eq!(
+        serde_json::to_value(Clef::ALTO).unwrap(),
+        serde_json::json!({"shape": "C", "line": 3, "octave_change": 0})
+    );
+
+    assert_eq!(
+        serde_json::to_value(ClefChoice::ByRegister).unwrap(),
+        "ByRegister"
+    );
+    assert_eq!(
+        serde_json::to_value(ClefChoice::Clef(Clef::TREBLE)).unwrap(),
+        serde_json::json!({"Clef": {"shape": "G", "line": 2, "octave_change": 0}})
+    );
+
+    assert_eq!(
+        serde_json::to_value(Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        })
+        .unwrap(),
+        serde_json::json!({"chromatic": -2, "diatonic": -1, "octave_change": 0})
+    );
+
+    let mapping = StaffMapping {
+        tracks: vec![0, 1],
+        channels: vec![2],
+        filter: Some(KeyRange { low: 40, high: 80 }),
+        split: Split::Fixed(vec![KeyRange { low: 60, high: 127 }]),
+        name: Some("Strings".to_string()),
+        transpose: Some(Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        }),
+        clef: ClefChoice::Clef(Clef::ALTO),
+        percussion: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&mapping).unwrap(),
+        serde_json::json!({
+            "tracks": [0, 1],
+            "channels": [2],
+            "filter": {"low": 40, "high": 80},
+            "split": {"Fixed": [{"low": 60, "high": 127}]},
+            "name": "Strings",
+            "transpose": {"chromatic": -2, "diatonic": -1, "octave_change": 0},
+            "clef": {"Clef": {"shape": "C", "line": 3, "octave_change": 0}},
+            "percussion": true,
+        })
+    );
+
+    assert_eq!(
+        serde_json::to_value(StaffLayout::SetTrackToStaffList(vec![mapping])).unwrap()["SetTrackToStaffList"]
+            [0]["tracks"],
+        serde_json::json!([0, 1])
+    );
+}
+
 #[test]
 fn summary_reports_every_track_that_has_notes_and_skips_one_that_does_not() {
     let mut piano = vec![track_name(0, "Piano")];

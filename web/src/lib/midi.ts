@@ -3,7 +3,16 @@
 // `paper.ts` keeps the page colour and for the same reason: Finale's own
 // dialogs remember app-wide too.
 
-import type { KeyChoice, MidiImportChoice, QuantiseSettings, StaffLayout } from './commands';
+import type {
+  ClefChoice,
+  FileSummary,
+  KeyChoice,
+  MidiImportChoice,
+  QuantiseSettings,
+  StaffLayout,
+  StaffMapping,
+  Transpose,
+} from './commands';
 
 const IMPORT_STORED = 'otofu.midiImport';
 const QUANT_STORED = 'otofu.quantisation';
@@ -105,15 +114,66 @@ function parseChannels(typed: string): number[] {
     .map((channel) => channel - 1);
 }
 
+/// The transposition presets the Track/Channel Mapping dialog offers, by
+/// name; `null` is None.
+export const TRANSPOSITIONS: Record<string, Transpose | null> = {
+  none: null,
+  bflat: { chromatic: -2, diatonic: -1, octave_change: 0 },
+  a: { chromatic: -3, diatonic: -2, octave_change: 0 },
+  eflat: { chromatic: -9, diatonic: -5, octave_change: 0 },
+  f: { chromatic: -7, diatonic: -4, octave_change: 0 },
+  octave_up: { chromatic: 0, diatonic: 0, octave_change: 1 },
+  octave_down: { chromatic: 0, diatonic: 0, octave_change: -1 },
+};
+
+/// The clef presets the Track/Channel Mapping dialog offers, by name.
+export const CLEFS: Record<string, ClefChoice> = {
+  auto: 'ByRegister',
+  treble: { Clef: { shape: 'G', line: 2, octave_change: 0 } },
+  bass: { Clef: { shape: 'F', line: 4, octave_change: 0 } },
+  alto: { Clef: { shape: 'C', line: 3, octave_change: 0 } },
+  tenor: { Clef: { shape: 'C', line: 4, octave_change: 0 } },
+  treble_8vb: { Clef: { shape: 'G', line: 2, octave_change: -1 } },
+  bass_8vb: { Clef: { shape: 'F', line: 4, octave_change: -1 } },
+  percussion: { Clef: { shape: 'Percussion', line: 3, octave_change: 0 } },
+};
+
+/// The rows the Track/Channel Mapping dialog opens with for a freshly
+/// summarised file: one row per track, no filter, split `None`, clef by
+/// register, percussion only when the track's notes are all on channel 10.
+/// A format-0 file has only one track carrying every channel, so it gets one
+/// row per channel instead, matching today's per-channel grouping of such
+/// files.
+export function defaultMapping(summary: FileSummary): StaffMapping[] {
+  const [only] = summary.tracks;
+  if (summary.tracks.length === 1 && only.channels.length > 1) {
+    return only.channels.map((channel) => ({
+      tracks: [only.index],
+      channels: [channel],
+      filter: null,
+      split: 'None',
+      name: only.name,
+      transpose: null,
+      clef: 'ByRegister',
+      percussion: channel === 9,
+    }));
+  }
+  return summary.tracks.map((track) => ({
+    tracks: [track.index],
+    channels: [],
+    filter: null,
+    split: 'None',
+    name: track.name,
+    transpose: null,
+    clef: 'ByRegister',
+    percussion: track.channels.length === 1 && track.channels[0] === 9,
+  }));
+}
+
 /// The options `importMidi` takes for a stored choice. `mapping` is the rows
 /// the Track/Channel Mapping dialog holds for the pending file; the list
-/// layout with no rows falls back to Tracks Become Staves — there is nothing
-/// yet to build `SetTrackToStaffList` from, since that dialog does not exist
-/// until later.
-export function toChoice(stored: StoredMidiImport, mapping: unknown[]): MidiImportChoice {
-  // `mapping` stays unused until the Track/Channel Mapping dialog can build
-  // `{ SetTrackToStaffList: [...] }` from it; the list layout falls back to
-  // tracks in the meantime, the same as an empty `mapping` always would.
+/// layout with no rows falls back to Tracks Become Staves.
+export function toChoice(stored: StoredMidiImport, mapping: StaffMapping[]): MidiImportChoice {
   const key: KeyChoice =
     stored.keyChoice === 'set'
       ? { Set: { Fifths: Number(stored.fifths) } }
@@ -121,7 +181,11 @@ export function toChoice(stored: StoredMidiImport, mapping: unknown[]): MidiImpo
         ? 'InferFromTheFile'
         : 'UseTheFiles';
   const layout: StaffLayout =
-    stored.layout === 'ChannelsBecomeStaves' ? 'ChannelsBecomeStaves' : 'TracksBecomeStaves';
+    stored.layout === 'SetTrackToStaffList' && mapping.length > 0
+      ? { SetTrackToStaffList: mapping }
+      : stored.layout === 'ChannelsBecomeStaves'
+        ? 'ChannelsBecomeStaves'
+        : 'TracksBecomeStaves';
   return {
     layout,
     key,

@@ -180,12 +180,61 @@ export type TimeChoice =
   | 'UseTheFiles'
   | { Set: { Measured: { groups: number[]; beat_type: number } } };
 
-/// Tracks Become Staves / Channels Become Staves.
-export type StaffLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves';
+/// An inclusive range of MIDI key numbers — a Track/Channel Mapping row's
+/// note filter, or one staff of a Fixed split.
+export type KeyRange = { low: number; high: number };
+
+/// How one Track/Channel Mapping row's notes are spread over staves.
+export type Split =
+  | 'None'
+  | { Fixed: KeyRange[] }
+  | { Multiple: number }
+  | { HandWidth: { span: number } };
+
+/// A clef, the same shape the model draws it in.
+export type Clef = { shape: 'G' | 'F' | 'C' | 'Percussion'; line: number; octave_change: number };
+
+/// Which clef a Track/Channel Mapping row's staves get.
+export type ClefChoice = 'ByRegister' | { Clef: Clef };
+
+/// Written-to-sounding, as the model's `Part::transpose` holds it.
+export type Transpose = { chromatic: number; diatonic: number; octave_change: number };
+
+/// One row of the Track/Channel Mapping dialog: one part.
+export type StaffMapping = {
+  tracks: number[];
+  channels: number[];
+  filter: KeyRange | null;
+  split: Split;
+  name: string | null;
+  transpose: Transpose | null;
+  clef: ClefChoice;
+  percussion: boolean;
+};
+
+/// Tracks Become Staves / Channels Become Staves / Set Track-to-Staff List.
+export type StaffLayout =
+  | 'TracksBecomeStaves'
+  | 'ChannelsBecomeStaves'
+  | { SetTrackToStaffList: StaffMapping[] };
 
 /// Create Percussion Staves: the channels (0-based) written unpitched, on a
 /// percussion staff with drum-set noteheads, rather than as pitched notes.
 export type PercussionOptions = { create: boolean; channels: number[] };
+
+/// One track that has notes, as `midiSummary` reports it.
+export type TrackSummary = {
+  index: number;
+  name: string | null;
+  channels: number[];
+  lowest: number;
+  highest: number;
+  notes: number;
+};
+
+/// What a MIDI file holds, for the Track/Channel Mapping dialog to build its
+/// rows from.
+export type FileSummary = { tracks: TrackSummary[] };
 
 /// No Tuplets / Mix Rhythms / Space Notes Evenly in Beat, on the
 /// Quantization Settings dialog.

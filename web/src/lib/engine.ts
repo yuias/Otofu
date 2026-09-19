@@ -7,6 +7,7 @@ import init, {
   blankDocument,
   importMusicXml as importMusicXmlBinding,
   importMidi as importMidiBinding,
+  midiSummary as midiSummaryBinding,
   quantisationDefaults as quantisationDefaultsBinding,
 } from '../wasm/otofu.js';
 import bravura from '../../../assets/fonts/Bravura.otf?url';
@@ -18,7 +19,7 @@ import serifItalic from '../../../assets/fonts/SourceSerif4-It.otf?url';
 import serifBoldItalic from '../../../assets/fonts/SourceSerif4-BoldIt.otf?url';
 import japanese from '../../../assets/fonts/SourceHanSerifJP-Regular.otf?url';
 import type { TextFace } from './drawlist';
-import type { MidiImportOptions, NewDocument, QuantiseSettings } from './commands';
+import type { FileSummary, MidiImportOptions, NewDocument, QuantiseSettings } from './commands';
 
 export { Otofu };
 
@@ -108,6 +109,13 @@ export async function importMusicXml(bytes: Uint8Array): Promise<string> {
 export async function importMidi(bytes: Uint8Array, options: MidiImportOptions): Promise<string> {
   await ready();
   return importMidiBinding(bytes, JSON.stringify(options));
+}
+
+/// What a Standard MIDI File holds, for the Track/Channel Mapping dialog to
+/// build its rows from.
+export async function midiSummary(bytes: Uint8Array): Promise<FileSummary> {
+  await ready();
+  return JSON.parse(midiSummaryBinding(bytes));
 }
 
 /// The quantiser's own defaults, for the Quantization Settings dialog to open
