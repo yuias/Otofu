@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { ClefChoice, FileSummary, StaffMapping, Transpose } from '../lib/commands';
+  import type { ClefChoice, FileSummary, KeyRange, Split, StaffMapping, Transpose } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { CLEFS, TRANSPOSITIONS, defaultMapping } from '../lib/midi';
   import Icon from './Icon.svelte';
@@ -44,12 +44,35 @@
     name: string;
     low: number | null;
     high: number | null;
+    splitKey: string;
+    /// Only read when `splitKey === 'fixed'`; at least one, held apart from
+    /// `low`/`high` so an empty bound defaults to the full key range rather
+    /// than dropping the row's filter.
+    fixedRanges: { low: number | null; high: number | null }[];
+    /// Only read when `splitKey === 'multiple'`.
+    staves: number;
+    /// Only read when `splitKey === 'hand'`.
+    span: number;
     transposeKey: string;
     clefKey: string;
     percussion: boolean;
   };
 
+  const SPLIT_KEYS = ['none', 'fixed', 'multiple', 'hand'];
+
   let nextKey = 0;
+
+  function isFixed(split: Split): split is { Fixed: KeyRange[] } {
+    return typeof split === 'object' && 'Fixed' in split;
+  }
+
+  function isMultiple(split: Split): split is { Multiple: number } {
+    return typeof split === 'object' && 'Multiple' in split;
+  }
+
+  function isHandWidth(split: Split): split is { HandWidth: { span: number } } {
+    return typeof split === 'object' && 'HandWidth' in split;
+  }
 
   /// The preset name a stored value matches, by structural equality — a
   /// transposition or a clef choice is a plain value, not an id naming which
@@ -61,6 +84,7 @@
   }
 
   function toEditable(row: StaffMapping): EditableRow {
+    const { split } = row;
     return {
       key: nextKey++,
       tracksText: row.tracks.map((index) => index + 1).join(', '),
@@ -68,6 +92,13 @@
       name: row.name ?? '',
       low: row.filter?.low ?? null,
       high: row.filter?.high ?? null,
+      splitKey: split === 'None' ? 'none' : isFixed(split) ? 'fixed' : isMultiple(split) ? 'multiple' : 'hand',
+      fixedRanges:
+        isFixed(split) && split.Fixed.length > 0
+          ? split.Fixed.map((range) => ({ low: range.low, high: range.high }))
+          : [{ low: null, high: null }],
+      staves: isMultiple(split) ? split.Multiple : 2,
+      span: isHandWidth(split) ? split.HandWidth.span : 14,
       transposeKey: presetKey<Transpose | null>(TRANSPOSITIONS, row.transpose),
       clefKey: presetKey<ClefChoice>(CLEFS, row.clef),
       percussion: row.percussion,
@@ -106,19 +137,63 @@
       .map((n) => n - 1);
   }
 
+  /// Rounds and bounds a number the way `MidiImportDialog`'s own `clamp`
+  /// does, so a stray non-finite value (an emptied number input) falls back
+  /// to `least` rather than reaching the engine.
+  function clamp(value: number, least: number, most: number): number {
+    return Number.isFinite(value) ? Math.min(most, Math.max(least, Math.round(value))) : least;
+  }
+
+  /// A `KeyRange` the engine can hold: both bounds inside `0..=127`, low at
+  /// or below high (swapped, not refused, when typed the other way round).
+  function orderRange(low: number | null, high: number | null): KeyRange {
+    const a = clamp(low ?? 0, 0, 127);
+    const b = clamp(high ?? 127, 0, 127);
+    return { low: Math.min(a, b), high: Math.max(a, b) };
+  }
+
+  function toSplit(row: EditableRow): Split {
+    switch (row.splitKey) {
+      case 'fixed': {
+        const ranges = row.fixedRanges.slice(0, 4).map((range) => orderRange(range.low, range.high));
+        // Unreachable through the dialog (a row always seeds one range and
+        // `removeRange` refuses below one); guards the engine's non-empty
+        // rule anyway.
+        return { Fixed: ranges.length > 0 ? ranges : [{ low: 0, high: 127 }] };
+      }
+      case 'multiple':
+        return { Multiple: clamp(row.staves, 2, 8) };
+      case 'hand':
+        return { HandWidth: { span: clamp(row.span, 1, 127) } };
+      default:
+        return 'None';
+    }
+  }
+
   function toRow(row: EditableRow): StaffMapping {
     return {
       tracks: parseIndices(row.tracksText),
       channels: parseIndices(row.channelsText, 16),
-      filter: row.low !== null && row.high !== null ? { low: row.low, high: row.high } : null,
-      // The other splits are not offered yet; every row leaves this dialog
-      // unsplit.
-      split: 'None',
+      filter: row.low !== null && row.high !== null ? orderRange(row.low, row.high) : null,
+      split: toSplit(row),
       name: row.name.trim() === '' ? null : row.name,
       transpose: TRANSPOSITIONS[row.transposeKey] ?? null,
       clef: CLEFS[row.clefKey] ?? 'ByRegister',
       percussion: row.percussion,
     };
+  }
+
+  function splitName(key: string): string {
+    switch (key) {
+      case 'fixed':
+        return m.map_split_fixed();
+      case 'multiple':
+        return m.map_split_multiple();
+      case 'hand':
+        return m.map_split_hand();
+      default:
+        return m.map_split_none();
+    }
   }
 
   function transName(key: string): string {
@@ -167,6 +242,14 @@
 
   function removeRow(index: number) {
     wanted = wanted.filter((_, i) => i !== index);
+  }
+
+  function addRange(row: EditableRow) {
+    if (row.fixedRanges.length < 4) row.fixedRanges = [...row.fixedRanges, { low: null, high: null }];
+  }
+
+  function removeRange(row: EditableRow, index: number) {
+    if (row.fixedRanges.length > 1) row.fixedRanges = row.fixedRanges.filter((_, i) => i !== index);
   }
 
   function reset() {
@@ -240,16 +323,18 @@
                 </div>
                 <div class="field">
                   <span class="label">{m.map_split()}</span>
-                  <Select.Root type="single" value="none" disabled>
+                  <Select.Root type="single" bind:value={row.splitKey}>
                     <Select.Trigger class="select" aria-label={m.map_split()}>
-                      {m.map_split_none()}<Icon name="down" size={16} />
+                      {splitName(row.splitKey)}<Icon name="down" size={16} />
                     </Select.Trigger>
                     <Select.Portal>
                       <Select.Content class="menu listbox" sideOffset={6}>
                         <Select.Viewport>
-                          <Select.Item value="none" label={m.map_split_none()} class="menu-item">
-                            {m.map_split_none()}
-                          </Select.Item>
+                          {#each SPLIT_KEYS as key (key)}
+                            <Select.Item value={key} label={splitName(key)} class="menu-item">
+                              {splitName(key)}
+                            </Select.Item>
+                          {/each}
                         </Select.Viewport>
                       </Select.Content>
                     </Select.Portal>
@@ -257,7 +342,7 @@
                 </div>
                 <div class="field">
                   <span class="label">{m.map_trans()}</span>
-                  <Select.Root type="single" bind:value={row.transposeKey}>
+                  <Select.Root type="single" bind:value={row.transposeKey} disabled={row.percussion}>
                     <Select.Trigger class="select" aria-label={m.map_trans()}>
                       {transName(row.transposeKey)}<Icon name="down" size={16} />
                     </Select.Trigger>
@@ -276,7 +361,7 @@
                 </div>
                 <div class="field">
                   <span class="label">{m.map_clef()}</span>
-                  <Select.Root type="single" bind:value={row.clefKey}>
+                  <Select.Root type="single" bind:value={row.clefKey} disabled={row.percussion}>
                     <Select.Trigger class="select" aria-label={m.map_clef()}>
                       {clefName(row.clefKey)}<Icon name="down" size={16} />
                     </Select.Trigger>
@@ -298,6 +383,48 @@
                   {m.map_percussion()}
                 </label>
               </div>
+
+              {#if row.splitKey === 'fixed'}
+                <div class="split-detail">
+                  {#each row.fixedRanges as range, ri (ri)}
+                    <div class="filter">
+                      <input type="number" min="0" max="127" aria-label={m.map_low()} bind:value={range.low} />
+                      <span class="over">–</span>
+                      <input type="number" min="0" max="127" aria-label={m.map_high()} bind:value={range.high} />
+                      <button
+                        type="button"
+                        class="button quiet"
+                        disabled={row.fixedRanges.length <= 1}
+                        onclick={() => removeRange(row, ri)}
+                      >
+                        {m.map_remove_row()}
+                      </button>
+                    </div>
+                  {/each}
+                  <button
+                    type="button"
+                    class="button quiet"
+                    disabled={row.fixedRanges.length >= 4}
+                    onclick={() => addRange(row)}
+                  >
+                    {m.map_add_row()}
+                  </button>
+                </div>
+              {:else if row.splitKey === 'multiple'}
+                <div class="split-detail">
+                  <label class="field narrow">
+                    <span class="label">{m.map_staves()}</span>
+                    <input type="number" min="2" max="8" bind:value={row.staves} />
+                  </label>
+                </div>
+              {:else if row.splitKey === 'hand'}
+                <div class="split-detail">
+                  <label class="field narrow">
+                    <span class="label">{m.map_span()}</span>
+                    <input type="number" min="1" max="127" bind:value={row.span} />
+                  </label>
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
@@ -384,6 +511,17 @@
   .label {
     font-size: 11px;
     color: var(--muted);
+  }
+
+  .split-detail {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+
+  .field.narrow {
+    max-width: 200px;
   }
 
   .checkbox-row {
