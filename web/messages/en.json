@@ -185,6 +185,7 @@
   "quant_remove": "Remove Notes Smaller Than",
   "quant_remove_off": "Off",
   "quant_minimize_rests": "Minimize Number of Rests",
+  "quant_voice_two": "Include Voice Two",
   "quant_soften": "Soften Syncopations",
   "quant_dotted_simple": "Allow Dotted Rests in Simple Meters",
   "quant_dotted_compound": "Allow Dotted Rests in Compound Meters"

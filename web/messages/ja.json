@@ -185,6 +185,7 @@
   "quant_remove": "次より短い音を削除",
   "quant_remove_off": "オフ",
   "quant_minimize_rests": "休符を減らす",
+  "quant_voice_two": "ボイス2を含める",
   "quant_soften": "シンコペーションを和らげる",
   "quant_dotted_simple": "単純拍子で付点休符を許可",
   "quant_dotted_compound": "複合拍子で付点休符を許可"

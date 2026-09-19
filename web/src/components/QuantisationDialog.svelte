@@ -66,6 +66,7 @@
     soften_syncopations: false,
     allow_dotted_rests_in_simple_meters: false,
     allow_dotted_rests_in_compound_meters: true,
+    include_voice_two: false,
     removeChoice: 'SixtyFourth',
   });
 
@@ -165,6 +166,10 @@
             <label class="checkbox-row">
               <input type="checkbox" bind:checked={wanted.minimize_number_of_rests} />
               {m.quant_minimize_rests()}
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={wanted.include_voice_two} />
+              {m.quant_voice_two()}
             </label>
             <label class="checkbox-row">
               <input type="checkbox" bind:checked={wanted.soften_syncopations} />

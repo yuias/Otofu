@@ -196,6 +196,9 @@ export type QuantiseSettings = {
   soften_syncopations: boolean;
   allow_dotted_rests_in_simple_meters: boolean;
   allow_dotted_rests_in_compound_meters: boolean;
+  /// Write overlapping notes that share no onset in a second voice rather
+  /// than cutting the earlier one off.
+  include_voice_two: boolean;
 };
 
 /// The Import MIDI File Options dialog's own fields — everything on it but

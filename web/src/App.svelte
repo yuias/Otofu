@@ -325,9 +325,11 @@
   }
 
   /// Opens the Quantization Settings dialog on the settings last saved, or
-  /// the engine's own defaults where nothing was ever saved.
+  /// the engine's own defaults where nothing was ever saved. Merged over the
+  /// defaults rather than used outright, so a settings object saved before a
+  /// field existed shows that field's default instead of `undefined`.
   async function openQuantisation() {
-    quantSettings = recallQuantisation() ?? (await quantisationDefaults());
+    quantSettings = { ...(await quantisationDefaults()), ...(recallQuantisation() ?? {}) };
     quantOpen = true;
   }
 
