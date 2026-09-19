@@ -203,6 +203,23 @@ fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, Musi
     Ok(reader.ends)
 }
 
+/// A direction waiting for the event it stands in front of.
+///
+/// A direction stands in front of the music it marks, so it waits here until
+/// the staff it names produces an event to hang it on. Unlike graces or the
+/// measure cursor, a direction can outlive its measure: one on a staff that
+/// produced no event at all this bar carries into the next one, which is why
+/// this lives on the part reader rather than inside `read_measure`. A wedge
+/// stop after the staff's last note does not carry: it lands on that note by
+/// the end-of-bar rule instead.
+struct PendingDirection {
+    staff: usize,
+    /// Position in the measure, in whole notes from its start: the cursor
+    /// where the `<direction>` stood plus its `<offset>`.
+    at: Beats,
+    direction: Direction,
+}
+
 /// The per-part state that MusicXML carries implicitly from measure to measure.
 struct PartReader<'a> {
     id: &'a str,
@@ -219,6 +236,9 @@ struct PartReader<'a> {
     counter: u32,
     /// Curve ends met so far, waiting for the ids that will let them be paired.
     ends: Vec<SpannerEnd>,
+    /// Directions not yet attached to an event, carried across a measure
+    /// boundary when the staff they name produced no event at all in the bar.
+    pending: Vec<PendingDirection>,
 }
 
 impl<'a> PartReader<'a> {
@@ -232,6 +252,7 @@ impl<'a> PartReader<'a> {
             numbers: Vec::new(),
             counter: 0,
             ends: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -241,10 +262,10 @@ impl<'a> PartReader<'a> {
         ensure_staves(&mut measures, self.staff_count);
 
         let mut cursor = Cursor::default();
-        // A direction stands in front of the music it marks, so it waits here
-        // until the staff it names produces an event to hang it on. One left
-        // waiting at the end of the measure had nothing to mark.
-        let mut pending: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
+        // The event with the greatest onset placed so far on each staff this
+        // bar, for the end-of-measure rule below. Reset every bar: only
+        // `pending` itself carries across a measure boundary.
+        let mut latest: BTreeMap<usize, (u8, usize, Beats)> = BTreeMap::new();
         // Graces wait for the note they ornament, which is the next one of
         // their own voice. One left waiting at the end of the measure had
         // nothing to ornament: MusicXML can write graces after a note as well
@@ -260,14 +281,25 @@ impl<'a> PartReader<'a> {
                     let staff = staff_index(child.child_text("staff"));
                     let directions = read_directions(child);
                     if !directions.is_empty() {
-                        pending.entry(staff).or_default().extend(directions);
+                        let offset = self.read_offset(child);
+                        let mut at = cursor.at + offset;
+                        if at < Beats::from_integer(0) {
+                            at = cursor.at;
+                        }
+                        self.pending.extend(directions.into_iter().map(|direction| {
+                            PendingDirection {
+                                staff,
+                                at,
+                                direction,
+                            }
+                        }));
                     }
                 }
                 "note" => self.read_note(
                     child,
                     &mut measures,
                     &mut cursor,
-                    &mut pending,
+                    &mut latest,
                     &mut graces,
                     &mut grace_ends,
                 )?,
@@ -284,6 +316,38 @@ impl<'a> PartReader<'a> {
                 _ => {}
             }
         }
+
+        // What is left either lands on the last event of its staff — the one
+        // with the greatest onset, not the last one pushed, since a voice
+        // after a `<backup>` can sit earlier than the voice before it — or,
+        // the staff having produced nothing this bar, waits at that staff's
+        // start for the next one.
+        let carried = std::mem::take(&mut self.pending);
+        self.pending = carried
+            .into_iter()
+            .filter_map(|mut entry| match latest.get(&entry.staff) {
+                Some(&(voice, event, _)) => {
+                    if let Some(directions) = measures
+                        .get_mut(entry.staff)
+                        .and_then(|measure| {
+                            measure
+                                .voices
+                                .iter_mut()
+                                .find(|voice_ref| voice_ref.number == voice)
+                        })
+                        .and_then(|voice_ref| voice_ref.events.get_mut(event))
+                        .map(event_directions_mut)
+                    {
+                        directions.push(entry.direction);
+                    }
+                    None
+                }
+                None => {
+                    entry.at = Beats::from_integer(0);
+                    Some(entry)
+                }
+            })
+            .collect();
 
         self.push_measure(number, measures);
         Ok(())
@@ -363,7 +427,7 @@ impl<'a> PartReader<'a> {
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
         cursor: &mut Cursor,
-        pending: &mut BTreeMap<usize, Vec<Direction>>,
+        latest: &mut BTreeMap<usize, (u8, usize, Beats)>,
         graces: &mut BTreeMap<(usize, u8), Vec<Grace>>,
         grace_ends: &mut BTreeMap<(usize, u8), Vec<SpannerEnd>>,
     ) -> Result<(), MusicXmlError> {
@@ -453,11 +517,23 @@ impl<'a> PartReader<'a> {
             // A `<chord/>` with nothing in front of it starts a new event.
         }
 
+        // The onset has to be read before `cursor.take` moves the cursor past
+        // it, both to decide which pending directions this event is early
+        // enough to take and to record it in `latest` below.
+        let onset = cursor.at;
         let gap = cursor.take(staff, voice, ticks);
+
+        // A note that is neither a rest nor anything this reader recognises —
+        // a figured bass line, say — still moves the cursor, but produces no
+        // event; its staff's pending directions must keep waiting for one
+        // that does, rather than being taken and dropped here.
+        if rest.is_none() && sounded.is_none() {
+            return Ok(());
+        }
+        let directions = self.take_pending(staff, onset);
 
         let duration = self.read_duration(element, ticks)?;
         let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
-        let directions = pending.remove(&staff).unwrap_or_default();
         let event = match rest {
             Some(rest) => Event::Rest(Rest {
                 id: Id::UNASSIGNED,
@@ -474,8 +550,8 @@ impl<'a> PartReader<'a> {
                 tuplet_stop,
                 directions,
             }),
-            // A note that is neither a rest nor anything this reader
-            // recognises — a figured bass line, say — is skipped.
+            // Unreachable: the early return above already sent back anything
+            // that is neither a rest nor a note this reader recognises.
             None => match &sounded {
                 Some(note) => Event::Chord(Chord {
                     id: Id::UNASSIGNED,
@@ -498,6 +574,17 @@ impl<'a> PartReader<'a> {
         target.events.push(event);
 
         let event = target.events.len() - 1;
+        // Only the first event at the greatest onset keeps the slot: voice 1
+        // is read before voice 2, and an equal onset should not let voice 2
+        // steal a direction that belongs to voice 1.
+        latest
+            .entry(staff)
+            .and_modify(|recorded| {
+                if onset > recorded.2 {
+                    *recorded = (voice, event, onset);
+                }
+            })
+            .or_insert((voice, event, onset));
         let at = |grace, note| Place {
             measure,
             staff,
@@ -564,6 +651,48 @@ impl<'a> PartReader<'a> {
         ticks_to_whole_notes(ticks, divisions)
             .map(Some)
             .ok_or_else(|| invalid_value("divisions", &divisions.to_string()))
+    }
+
+    /// A `<direction>`'s `<offset>`, in whole notes from where the cursor
+    /// stood when it was read.
+    ///
+    /// Missing, unparsable, or read before any `<divisions>` has been seen —
+    /// all read as zero, which is what leaves an offsetless direction exactly
+    /// where it always landed.
+    fn read_offset(&self, element: &Element) -> Beats {
+        let Some(text) = element.child_text("offset") else {
+            return Beats::from_integer(0);
+        };
+        let (Ok(ticks), Some(divisions)) = (parse_number(text, "offset"), self.divisions) else {
+            return Beats::from_integer(0);
+        };
+        if divisions <= 0 {
+            return Beats::from_integer(0);
+        }
+        // An offset spanning dozens of bars cannot mean anything a source
+        // actually wrote; clamping it keeps the conversion below, and the
+        // cursor arithmetic the caller does with the result, from overflowing
+        // on a value this large.
+        let bound = divisions.saturating_mul(64);
+        let ticks = ticks.clamp(-bound, bound);
+        ticks_to_whole_notes(ticks, divisions).unwrap_or_else(|| Beats::from_integer(0))
+    }
+
+    /// Removes and returns the directions pending on `staff` that a note or
+    /// rest starting at `onset` is far enough along to take, in the order
+    /// they were read; the rest keep waiting.
+    fn take_pending(&mut self, staff: usize, onset: Beats) -> Vec<Direction> {
+        let mut taken = Vec::new();
+        let mut waiting = Vec::with_capacity(self.pending.len());
+        for entry in std::mem::take(&mut self.pending) {
+            if entry.staff == staff && entry.at <= onset {
+                taken.push(entry.direction);
+            } else {
+                waiting.push(entry);
+            }
+        }
+        self.pending = waiting;
+        taken
     }
 
     fn push_measure(&mut self, number: u32, mut measures: Vec<StaffMeasure>) {
@@ -978,6 +1107,14 @@ fn pad(voice: &mut Voice, mut gap: Beats) {
         voice
             .events
             .push(Event::Rest(Rest::spacer(Duration::Exact(gap))));
+    }
+}
+
+/// The directions already collected on an event, whichever kind it is.
+fn event_directions_mut(event: &mut Event) -> &mut Vec<Direction> {
+    match event {
+        Event::Chord(chord) => &mut chord.directions,
+        Event::Rest(rest) => &mut rest.directions,
     }
 }
 

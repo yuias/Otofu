@@ -386,7 +386,9 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
     );
 
     // A hairpin and a dynamic can stand against the same note; the dynamic is
-    // spelled out here by `other-dynamics`.
+    // spelled out here by `other-dynamics`. The direction written after the
+    // last note of the bar has nothing later to wait for, so the end-of-bar
+    // rule lands it here too.
     assert_eq!(
         chord(&voice.events[1]).directions,
         vec![
@@ -401,10 +403,208 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
                 kind: DirectionKind::Dynamic("sffz".into()),
                 placement: None,
             },
+            Direction {
+                kind: DirectionKind::Words {
+                    text: "nothing follows".into(),
+                    italic: false,
+                    bold: false,
+                },
+                placement: None,
+            },
         ]
     );
 
-    // The one at the end of the measure had nothing to mark.
+    assert_eq!(voice.events.len(), 2);
+}
+
+#[test]
+fn a_direction_written_after_the_last_note_lands_on_it() {
+    let score = parse(include_str!("fixtures/directions_placed.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(voice.number, 1);
+
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Crescendo,
+            },
+            placement: None,
+        }]
+    );
+
+    // `<offset>2</offset>` moves the dynamic past C5 and onto D5; `dolce`,
+    // written in front of D5 with no offset, lands there too. The hairpin
+    // stop, written after D5 with nothing later in the bar, is carried by
+    // the end-of-bar rule to the same event: D5 was read before voice 2's
+    // F4 at the same onset, so it keeps the staff's `latest` slot.
+    assert_eq!(
+        chord(&voice.events[1]).directions,
+        vec![
+            Direction {
+                kind: DirectionKind::Dynamic("mf".into()),
+                placement: None,
+            },
+            Direction {
+                kind: DirectionKind::Words {
+                    text: "dolce".into(),
+                    italic: false,
+                    bold: false,
+                },
+                placement: None,
+            },
+            Direction {
+                kind: DirectionKind::HairpinStop { number: 1 },
+                placement: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_direction_is_not_taken_by_a_voice_that_starts_earlier() {
+    let score = parse(include_str!("fixtures/directions_placed.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[1];
+    assert_eq!(voice.number, 2);
+    assert_eq!(voice.events.len(), 2);
+
+    for event in &voice.events {
+        assert_eq!(chord(event).directions, Vec::new());
+    }
+}
+
+#[test]
+fn a_direction_on_a_staff_with_nothing_to_mark_waits_for_the_next_bar() {
+    let score = parse(include_str!("fixtures/directions_placed.musicxml"));
+    let voice = &score.parts[0].staves[1].measures[1].voices[0];
+    assert_eq!(voice.number, 5);
+
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "sempre".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: None,
+        }]
+    );
+}
+
+#[test]
+fn a_negative_offset_past_the_bar_start_clamps_to_the_cursor() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>\
+        <direction><direction-type><words>late</words></direction-type><offset>-100</offset></direction>\
+        <backup><duration>1</duration></backup>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type></note>\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let staff = &score.parts[0].staves[0].measures[0];
+
+    // The offset is read with the cursor at 1/4 (after C4); the huge negative
+    // value would put it before the bar start, so it clamps to the cursor
+    // rather than to zero. Voice 2's E4, read after a `<backup>` back to
+    // onset 0, is too early to take it — clamping to zero would have let it;
+    // F4, at onset 1/4, is the one that does.
+    assert_eq!(chord(&staff.voices[0].events[0]).directions, Vec::new());
+    assert_eq!(chord(&staff.voices[1].events[0]).directions, Vec::new());
+    assert_eq!(
+        chord(&staff.voices[1].events[1]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "late".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: None,
+        }]
+    );
+}
+
+#[test]
+fn an_offset_read_before_divisions_is_known_reads_as_zero() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <direction><direction-type><words>early</words></direction-type><offset>4</offset></direction>\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // The direction is read before any `<divisions>` has been seen, so its
+    // offset cannot be converted and reads as zero: it lands on C4, not — as
+    // a genuine one-quarter offset would — on D4.
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "early".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: None,
+        }]
+    );
+    assert_eq!(chord(&voice.events[1]).directions, Vec::new());
+}
+
+#[test]
+fn a_direction_carried_across_two_empty_bars_waits_for_the_staffs_first_note() {
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <direction><direction-type><words>later</words></direction-type><staff>2</staff></direction>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure>\
+        <measure number=\"2\">\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure>\
+        <measure number=\"3\">\
+        <note><staff>2</staff><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+
+    // Staff 2 has nothing in bars 1 or 2, so the direction rides through both
+    // untouched and only lands where staff 2 finally produces an event.
+    let staff2 = &score.parts[0].staves[1].measures;
+    assert!(staff2[0].voices.is_empty());
+    assert!(staff2[1].voices.is_empty());
+    assert_eq!(
+        chord(&staff2[2].voices[0].events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "later".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: None,
+        }]
+    );
+}
+
+#[test]
+fn an_absurd_offset_does_not_panic() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <direction><direction-type><words>huge</words></direction-type>\
+        <offset>9223372036854775807</offset></direction>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    // The offset is read with the cursor at 1/4 (after C4), the one place an
+    // unclamped conversion would land on the same denominator as the cursor
+    // and overflow adding them; the clamp keeps this from panicking. Where
+    // the direction lands is not the point.
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
     assert_eq!(voice.events.len(), 2);
 }
 
