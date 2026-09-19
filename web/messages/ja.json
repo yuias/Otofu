@@ -188,5 +188,10 @@
   "quant_voice_two": "ボイス2を含める",
   "quant_soften": "シンコペーションを和らげる",
   "quant_dotted_simple": "単純拍子で付点休符を許可",
-  "quant_dotted_compound": "複合拍子で付点休符を許可"
+  "quant_dotted_compound": "複合拍子で付点休符を許可",
+  "quant_space_evenly": "拍内で音符を均等に配置",
+  "quant_grace_allow": "装飾音符を許可",
+  "quant_grace_remove": "装飾音符を削除",
+  "quant_grace_convert": "実音符に変換",
+  "quant_sensitivity": "感度レベル"
 }

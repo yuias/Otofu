@@ -182,8 +182,13 @@ export type TimeChoice =
 /// Tracks Become Staves / Channels Become Staves.
 export type StaffLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves';
 
-/// No Tuplets / Mix Rhythms, on the Quantization Settings dialog.
-export type Rhythm = 'NoTuplets' | 'MixRhythms';
+/// No Tuplets / Mix Rhythms / Space Notes Evenly in Beat, on the
+/// Quantization Settings dialog.
+export type Rhythm = 'NoTuplets' | 'MixRhythms' | 'SpaceNotesEvenlyInBeat';
+
+/// Allow / Remove / Convert to Real Notes, governing a note performed
+/// shorter than `smallest_note_value`.
+export type GraceNotes = 'Allow' | 'Remove' | 'ConvertToRealNotes';
 
 /// What a user has asked the quantiser to do, named after Finale's own
 /// Quantization Settings dialog. `remove_notes_smaller_than` is in whole
@@ -199,6 +204,9 @@ export type QuantiseSettings = {
   /// Write overlapping notes that share no onset in a second voice rather
   /// than cutting the earlier one off.
   include_voice_two: boolean;
+  grace_notes: GraceNotes;
+  /// The finest value a note end snaps to; onsets keep `smallest_note_value`.
+  sensitivity_level: NoteValue;
 };
 
 /// The Import MIDI File Options dialog's own fields — everything on it but

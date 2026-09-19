@@ -188,5 +188,10 @@
   "quant_voice_two": "Include Voice Two",
   "quant_soften": "Soften Syncopations",
   "quant_dotted_simple": "Allow Dotted Rests in Simple Meters",
-  "quant_dotted_compound": "Allow Dotted Rests in Compound Meters"
+  "quant_dotted_compound": "Allow Dotted Rests in Compound Meters",
+  "quant_space_evenly": "Space Notes Evenly in Beat",
+  "quant_grace_allow": "Allow Grace Notes",
+  "quant_grace_remove": "Remove Grace Notes",
+  "quant_grace_convert": "Convert to Real Notes",
+  "quant_sensitivity": "Sensitivity Level"
 }

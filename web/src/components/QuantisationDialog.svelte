@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Dialog, RadioGroup, Select } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
-  import type { Beats, NoteValue, QuantiseSettings, Rhythm } from '../lib/commands';
+  import type { Beats, GraceNotes, NoteValue, QuantiseSettings, Rhythm } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { valueName } from '../lib/labels';
   import Icon from './Icon.svelte';
@@ -67,6 +67,8 @@
     allow_dotted_rests_in_simple_meters: false,
     allow_dotted_rests_in_compound_meters: true,
     include_voice_two: false,
+    grace_notes: 'ConvertToRealNotes',
+    sensitivity_level: 'Sixteenth',
     removeChoice: 'SixtyFourth',
   });
 
@@ -81,6 +83,7 @@
   const removeName = $derived(
     wanted.removeChoice === 'off' ? m.quant_remove_off() : valueName(wanted.removeChoice as NoteValue),
   );
+  const sensitivityName = $derived(valueName(wanted.sensitivity_level));
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -144,6 +147,26 @@
             </Select.Root>
           </div>
 
+          <div class="field">
+            <span class="label" id="quant-sensitivity">{m.quant_sensitivity()}</span>
+            <Select.Root type="single" bind:value={wanted.sensitivity_level}>
+              <Select.Trigger class="select" aria-labelledby="quant-sensitivity">
+                {sensitivityName}<Icon name="down" size={16} />
+              </Select.Trigger>
+              <Select.Portal>
+                <Select.Content class="menu listbox" sideOffset={6}>
+                  <Select.Viewport>
+                    {#each SMALLEST_VALUES as value (value)}
+                      <Select.Item value={value} label={valueName(value)} class="menu-item">
+                        {valueName(value)}
+                      </Select.Item>
+                    {/each}
+                  </Select.Viewport>
+                </Select.Content>
+              </Select.Portal>
+            </Select.Root>
+          </div>
+
           <RadioGroup.Root
             class="option-list"
             bind:value={() => wanted.rhythm, (chosen) => (wanted.rhythm = chosen as Rhythm)}
@@ -157,6 +180,36 @@
             <RadioGroup.Item value="MixRhythms" class="option">
               {#snippet children({ checked })}
                 <span>{m.quant_mix_rhythms()}</span>
+                {#if checked}<Icon name="check" size={14} />{/if}
+              {/snippet}
+            </RadioGroup.Item>
+            <RadioGroup.Item value="SpaceNotesEvenlyInBeat" class="option">
+              {#snippet children({ checked })}
+                <span>{m.quant_space_evenly()}</span>
+                {#if checked}<Icon name="check" size={14} />{/if}
+              {/snippet}
+            </RadioGroup.Item>
+          </RadioGroup.Root>
+
+          <RadioGroup.Root
+            class="option-list"
+            bind:value={() => wanted.grace_notes, (chosen) => (wanted.grace_notes = chosen as GraceNotes)}
+          >
+            <RadioGroup.Item value="Allow" class="option">
+              {#snippet children({ checked })}
+                <span>{m.quant_grace_allow()}</span>
+                {#if checked}<Icon name="check" size={14} />{/if}
+              {/snippet}
+            </RadioGroup.Item>
+            <RadioGroup.Item value="Remove" class="option">
+              {#snippet children({ checked })}
+                <span>{m.quant_grace_remove()}</span>
+                {#if checked}<Icon name="check" size={14} />{/if}
+              {/snippet}
+            </RadioGroup.Item>
+            <RadioGroup.Item value="ConvertToRealNotes" class="option">
+              {#snippet children({ checked })}
+                <span>{m.quant_grace_convert()}</span>
                 {#if checked}<Icon name="check" size={14} />{/if}
               {/snippet}
             </RadioGroup.Item>
