@@ -79,10 +79,7 @@ pub fn quantise<T: Clone>(
 
     let beats = build_beats(&times, &starts, &notes, settings);
 
-    let snapped: Vec<Snapped<T>> = notes
-        .iter()
-        .map(|note| snap_note(note, &beats))
-        .collect();
+    let snapped: Vec<Snapped<T>> = notes.iter().map(|note| snap_note(note, &beats)).collect();
 
     let mut spans = build_spans(snapped);
     truncate_to_next_onset(&mut spans);
@@ -226,7 +223,11 @@ fn build_beats<T>(
             beat_boxes(time)
                 .into_iter()
                 .map(move |(local_start, local_end)| {
-                    (measure_start + local_start, measure_start + local_end, simple)
+                    (
+                        measure_start + local_start,
+                        measure_start + local_end,
+                        simple,
+                    )
                 })
                 .collect::<Vec<_>>()
         })
@@ -261,7 +262,13 @@ fn build_beats<T>(
 /// their product. A subrange of an already-sorted, already-deduped list is
 /// itself sorted and free of adjacent duplicates, so `dedup` on it alone
 /// still matches the full sort-then-dedup this replaces.
-fn choose_grid(sorted_onsets: &[Beats], start: Beats, end: Beats, s: Beats, t: Option<Beats>) -> Grid {
+fn choose_grid(
+    sorted_onsets: &[Beats],
+    start: Beats,
+    end: Beats,
+    s: Beats,
+    t: Option<Beats>,
+) -> Grid {
     let Some(t) = t else {
         return Grid::Dyadic(s);
     };

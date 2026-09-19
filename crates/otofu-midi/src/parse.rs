@@ -74,7 +74,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Parsed, MidiError> {
                     let channel = channel.as_int();
                     match message {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            open.entry((channel, key.as_int())).or_default().push_back(tick);
+                            open.entry((channel, key.as_int()))
+                                .or_default()
+                                .push_back(tick);
                         }
                         // A note-on with velocity 0 is a note-off by convention.
                         MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
@@ -99,9 +101,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Parsed, MidiError> {
                         name = Some(text);
                     }
                 }
-                TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, denominator_power, ..))
-                    if track_index == 0 =>
-                {
+                TrackEventKind::Meta(MetaMessage::TimeSignature(
+                    numerator,
+                    denominator_power,
+                    ..,
+                )) if track_index == 0 => {
                     // `denominator_power` beyond 7 asks for a beat unit past
                     // the 256th note this model can write at all; such a file
                     // is malformed enough that the event is dropped rather
@@ -111,8 +115,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Parsed, MidiError> {
                             .checked_shl(u32::from(denominator_power))
                             .filter(|&value| value <= u8::MAX as u32)
                     {
-                        time_signatures
-                            .push((to_beats(tick), TimeSignature::new(numerator, beat_type as u8)));
+                        time_signatures.push((
+                            to_beats(tick),
+                            TimeSignature::new(numerator, beat_type as u8),
+                        ));
                     }
                 }
                 TrackEventKind::Meta(MetaMessage::KeySignature(fifths, _minor))

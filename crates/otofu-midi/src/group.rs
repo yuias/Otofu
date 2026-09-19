@@ -65,7 +65,9 @@ pub(crate) fn group(parsed: &Parsed, layout: StaffLayout) -> Vec<Source> {
     order
         .into_iter()
         .map(|key| {
-            let notes = buckets.remove(&key).expect("every order entry has a bucket");
+            let notes = buckets
+                .remove(&key)
+                .expect("every order entry has a bucket");
             let name = match key {
                 GroupKey::Track(track) => parsed.track_names[track].clone().or_else(|| {
                     notes
@@ -81,8 +83,16 @@ pub(crate) fn group(parsed: &Parsed, layout: StaffLayout) -> Vec<Source> {
 
 /// One source's notes as one staff, or as a grand staff split at F3.
 fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
-    let min = notes.iter().map(|note| note.key).min().expect("a source has at least one note");
-    let max = notes.iter().map(|note| note.key).max().expect("a source has at least one note");
+    let min = notes
+        .iter()
+        .map(|note| note.key)
+        .min()
+        .expect("a source has at least one note");
+    let max = notes
+        .iter()
+        .map(|note| note.key)
+        .max()
+        .expect("a source has at least one note");
     if min >= ALWAYS_TREBLE_FLOOR {
         Source {
             name,

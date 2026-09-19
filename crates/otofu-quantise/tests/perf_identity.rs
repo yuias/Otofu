@@ -67,7 +67,11 @@ fn metres() -> Vec<TimeSignature> {
 }
 
 fn settings_for(rng: &mut Lcg) -> Settings {
-    let note_values = [NoteValue::Eighth, NoteValue::Sixteenth, NoteValue::ThirtySecond];
+    let note_values = [
+        NoteValue::Eighth,
+        NoteValue::Sixteenth,
+        NoteValue::ThirtySecond,
+    ];
     let smallest_options = [b(0, 1), b(1, 64), b(1, 32)];
     Settings {
         smallest_note_value: note_values[rng.below(note_values.len() as u64) as usize],
@@ -76,7 +80,8 @@ fn settings_for(rng: &mut Lcg) -> Settings {
         } else {
             Rhythm::MixRhythms
         },
-        remove_notes_smaller_than: smallest_options[rng.below(smallest_options.len() as u64) as usize],
+        remove_notes_smaller_than: smallest_options
+            [rng.below(smallest_options.len() as u64) as usize],
         minimize_number_of_rests: rng.below(2) == 0,
         soften_syncopations: rng.below(2) == 0,
         allow_dotted_rests_in_simple_meters: rng.below(2) == 0,
@@ -94,7 +99,10 @@ fn build_case(rng: &mut Lcg) -> (MetreMap, Vec<Performed<u32>>, Settings) {
     let mut changes = Vec::new();
     for k in 0..change_count {
         let index = k * (1 + rng.below(3) as usize);
-        changes.push((index, all_metres[rng.below(all_metres.len() as u64) as usize].clone()));
+        changes.push((
+            index,
+            all_metres[rng.below(all_metres.len() as u64) as usize].clone(),
+        ));
     }
     let mut map = MetreMap::new(changes);
     if rng.below(4) == 0 {

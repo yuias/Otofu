@@ -57,7 +57,12 @@ fn track_name(delta: u32, name: &'static str) -> TrackEvent<'static> {
 fn time_signature(delta: u32, numerator: u8, denominator_power: u8) -> TrackEvent<'static> {
     event(
         delta,
-        TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, denominator_power, 24, 8)),
+        TrackEventKind::Meta(MetaMessage::TimeSignature(
+            numerator,
+            denominator_power,
+            24,
+            8,
+        )),
     )
 }
 
@@ -74,7 +79,8 @@ fn bytes_timed(format: Format, timing: Timing, tracks: Vec<Vec<TrackEvent<'stati
         tracks,
     };
     let mut out = Vec::new();
-    smf.write_std(&mut out).expect("writing an in-memory Smf cannot fail");
+    smf.write_std(&mut out)
+        .expect("writing an in-memory Smf cannot fail");
     out
 }
 
@@ -84,7 +90,10 @@ fn bytes(format: Format, tracks: Vec<Vec<TrackEvent<'static>>>) -> Vec<u8> {
 
 /// A quarter note (`note_on`/`note_off` a quarter apart) at the given key.
 fn quarter(channel: u8, key: u8) -> Vec<TrackEvent<'static>> {
-    vec![note_on(0, channel, key, 80), note_off(QUARTER, channel, key)]
+    vec![
+        note_on(0, channel, key, 80),
+        note_off(QUARTER, channel, key),
+    ]
 }
 
 fn first_chord_pitch(score: &otofu_model::Score, part: usize, staff: usize) -> Pitch {
@@ -100,7 +109,11 @@ fn first_chord_pitch(score: &otofu_model::Score, part: usize, staff: usize) -> P
     panic!("no chord found");
 }
 
-fn first_chord_accidental(score: &otofu_model::Score, part: usize, staff: usize) -> Option<Accidental> {
+fn first_chord_accidental(
+    score: &otofu_model::Score,
+    part: usize,
+    staff: usize,
+) -> Option<Accidental> {
     for measure in &score.parts[part].staves[staff].measures {
         for voice in &measure.voices {
             for e in &voice.events {
@@ -174,7 +187,8 @@ fn a_time_and_key_signature_spell_and_bar_the_file() {
         end_of_track(0),
     ];
     let data = bytes(Format::SingleTrack, vec![events]);
-    let score = otofu_midi::import(&data, &ImportOptions::default()).expect("a 3/4 bar with one note");
+    let score =
+        otofu_midi::import(&data, &ImportOptions::default()).expect("a 3/4 bar with one note");
 
     let measure = &score.parts[0].staves[0].measures[0];
     assert_eq!(measure.attributes.time, Some(TimeSignature::new(3, 4)));
@@ -196,7 +210,8 @@ fn a_note_held_across_a_barline_ties() {
         end_of_track(0),
     ];
     let data = bytes(Format::SingleTrack, vec![events]);
-    let score = otofu_midi::import(&data, &ImportOptions::default()).expect("a note crossing a barline");
+    let score =
+        otofu_midi::import(&data, &ImportOptions::default()).expect("a note crossing a barline");
 
     assert_eq!(score.parts[0].spanners.len(), 1);
     assert_eq!(
@@ -244,7 +259,11 @@ fn two_named_tracks_become_two_named_parts() {
 
 #[test]
 fn channels_become_staves_merges_two_tracks_on_one_channel() {
-    let one = vec![note_on(0, 0, 60, 80), note_off(QUARTER, 0, 60), end_of_track(0)];
+    let one = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
     let two = vec![
         note_on(2 * QUARTER, 0, 64, 80),
         note_off(QUARTER, 0, 64),
@@ -306,31 +325,46 @@ fn a_sharp_in_c_major_prints_a_sharp() {
     let pitch = first_chord_pitch(&score, 0, 0);
     assert_eq!(pitch.step, Step::G);
     assert_eq!(pitch.alter_quarters, 2);
-    assert_eq!(first_chord_accidental(&score, 0, 0), Some(Accidental::Sharp));
+    assert_eq!(
+        first_chord_accidental(&score, 0, 0),
+        Some(Accidental::Sharp)
+    );
 }
 
 #[test]
 fn a_natural_against_a_sharp_signature_prints_a_natural() {
     let events = vec![
         time_signature(0, 4, 2),
-        key_signature(0, 1), // G major
+        key_signature(0, 1),   // G major
         note_on(0, 0, 65, 80), // F4 natural, sharp by the signature
         note_off(QUARTER, 0, 65),
         end_of_track(0),
     ];
     let data = bytes(Format::SingleTrack, vec![events]);
-    let score = otofu_midi::import(&data, &ImportOptions::default()).expect("an F natural in G major");
+    let score =
+        otofu_midi::import(&data, &ImportOptions::default()).expect("an F natural in G major");
 
     let pitch = first_chord_pitch(&score, 0, 0);
     assert_eq!(pitch.step, Step::F);
     assert_eq!(pitch.alter_quarters, 0);
-    assert_eq!(first_chord_accidental(&score, 0, 0), Some(Accidental::Natural));
+    assert_eq!(
+        first_chord_accidental(&score, 0, 0),
+        Some(Accidental::Natural)
+    );
 }
 
 #[test]
 fn smpte_division_is_not_supported() {
-    let events = vec![note_on(0, 0, 60, 80), note_off(QUARTER, 0, 60), end_of_track(0)];
-    let data = bytes_timed(Format::SingleTrack, Timing::Timecode(midly::Fps::Fps25, 40), vec![events]);
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
+    let data = bytes_timed(
+        Format::SingleTrack,
+        Timing::Timecode(midly::Fps::Fps25, 40),
+        vec![events],
+    );
 
     let error = otofu_midi::import(&data, &ImportOptions::default()).unwrap_err();
     assert!(matches!(error, MidiError::SmpteTiming));

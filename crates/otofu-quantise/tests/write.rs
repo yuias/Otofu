@@ -445,7 +445,11 @@ fn softening_never_lets_a_note_cross_beat_three_because_it_is_odd_numbered() {
         soften_syncopations: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(4, 4), vec![note(b(3, 8), b(5, 8), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(4, 4),
+        vec![note(b(3, 8), b(5, 8), 1)],
+        &settings,
+    );
     assert_eq!(
         note_events(&result.measures[0]),
         vec![
@@ -466,7 +470,11 @@ fn softening_turns_a_tied_half_in_cut_time_into_one_note() {
         soften_syncopations: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(2, 2), vec![note(b(1, 4), b(3, 4), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(2, 2),
+        vec![note(b(1, 4), b(3, 4), 1)],
+        &settings,
+    );
     assert_eq!(
         note_events(&result.measures[0]),
         vec![(Duration::new(NoteValue::Half), vec![1])]
@@ -484,7 +492,11 @@ fn softening_never_applies_in_a_compound_metre() {
         soften_syncopations: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(6, 8), vec![note(b(1, 4), b(1, 2), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(6, 8),
+        vec![note(b(1, 4), b(1, 2), 1)],
+        &settings,
+    );
     assert_eq!(
         note_events(&result.measures[0]),
         vec![
@@ -502,7 +514,11 @@ fn four_four_merges_a_half_and_quarter_rest_from_beat_one_when_simple_dotted_res
         allow_dotted_rests_in_simple_meters: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(4, 4), vec![note(b(3, 4), b(1, 1), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(4, 4),
+        vec![note(b(3, 4), b(1, 1), 1)],
+        &settings,
+    );
     assert_eq!(
         all_events(&result.measures[0]),
         vec![
@@ -533,7 +549,11 @@ fn four_four_never_merges_a_quarter_and_half_rest_from_beat_two() {
         allow_dotted_rests_in_simple_meters: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(4, 4), vec![note(b(0, 1), b(1, 4), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(4, 4),
+        vec![note(b(0, 1), b(1, 4), 1)],
+        &settings,
+    );
     assert_eq!(
         all_events(&result.measures[0]),
         vec![
@@ -564,7 +584,11 @@ fn six_eight_splits_the_trailing_rest_when_compound_dotted_rests_are_off() {
         allow_dotted_rests_in_compound_meters: false,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(6, 8), vec![note(b(0, 1), b(3, 8), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(6, 8),
+        vec![note(b(0, 1), b(3, 8), 1)],
+        &settings,
+    );
     assert_eq!(
         all_events(&result.measures[0]),
         vec![
@@ -594,7 +618,11 @@ fn nine_eight_splits_the_leading_rest_when_compound_dotted_rests_are_off() {
         allow_dotted_rests_in_compound_meters: false,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(9, 8), vec![note(b(3, 8), b(9, 8), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(9, 8),
+        vec![note(b(3, 8), b(9, 8), 1)],
+        &settings,
+    );
     assert_eq!(
         all_events(&result.measures[0]),
         vec![
@@ -645,9 +673,14 @@ fn a_note_filling_a_whole_beat_is_never_read_as_a_triplet_beat() {
         note_events(&result.measures[0]),
         vec![(Duration::new(NoteValue::Quarter), vec![1])]
     );
-    assert!(result.measures[0].events.iter().all(|event| !event.tuplet_start
-        && !event.tuplet_stop
-        && event.duration.tuplet().is_none()));
+    assert!(
+        result.measures[0]
+            .events
+            .iter()
+            .all(|event| !event.tuplet_start
+                && !event.tuplet_stop
+                && event.duration.tuplet().is_none())
+    );
 }
 
 #[test]
@@ -908,8 +941,12 @@ fn check_every_span_rebuilt(case: u32, spans: &[Span<u32>], result: &Quantised<u
 #[test]
 fn an_endpoint_finer_than_the_shortest_written_value_is_refused_not_panicked() {
     let metres = MetreMap::constant(TimeSignature::new(4, 4));
-    let error = write(&metres, vec![note(b(0, 1), b(1, 1024), 1)], &Settings::default())
-        .unwrap_err();
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 1024), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
     assert_eq!(error, QuantiseError::OffGrid { at: b(1, 1024) });
 }
 
@@ -999,7 +1036,12 @@ fn two_spans_sharing_an_onset_are_refused_as_overlapping() {
 #[test]
 fn a_span_whose_end_is_not_after_its_onset_is_refused() {
     let metres = MetreMap::constant(TimeSignature::new(4, 4));
-    let error = write(&metres, vec![note(b(1, 4), b(1, 4), 1)], &Settings::default()).unwrap_err();
+    let error = write(
+        &metres,
+        vec![note(b(1, 4), b(1, 4), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
     assert_eq!(error, QuantiseError::EmptySpan);
 }
 
@@ -1038,16 +1080,24 @@ fn inside_a_triplet_beat_a_dyadic_end_needs_only_a_plain_value_not_alignment() {
 #[test]
 fn a_metre_with_no_beats_is_refused_not_hung() {
     let metres = MetreMap::constant(TimeSignature::new(0, 4));
-    let error = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default())
-        .unwrap_err();
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 4), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
     assert_eq!(error, QuantiseError::ZeroLengthMetre);
 }
 
 #[test]
 fn a_metre_with_a_zero_beat_type_is_refused() {
     let metres = MetreMap::constant(TimeSignature::new(4, 0));
-    let error = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default())
-        .unwrap_err();
+    let error = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 4), 1)],
+        &Settings::default(),
+    )
+    .unwrap_err();
     assert_eq!(error, QuantiseError::ZeroLengthMetre);
 }
 
@@ -1075,7 +1125,12 @@ fn with_measures_pads_an_empty_span_list_with_whole_bar_rests() {
 #[test]
 fn with_measures_pads_past_whatever_the_spans_alone_would_reach() {
     let metres = MetreMap::constant(TimeSignature::new(4, 4)).with_measures(3);
-    let result = write(&metres, vec![note(b(0, 1), b(1, 4), 1)], &Settings::default()).unwrap();
+    let result = write(
+        &metres,
+        vec![note(b(0, 1), b(1, 4), 1)],
+        &Settings::default(),
+    )
+    .unwrap();
     assert_eq!(result.measures.len(), 3);
     assert_eq!(
         note_events(&result.measures[0]),
@@ -1092,7 +1147,11 @@ fn softening_never_crosses_the_middle_of_the_bar_in_six_four() {
         soften_syncopations: true,
         ..Settings::default()
     };
-    let result = write_with(TimeSignature::new(6, 4), vec![note(b(5, 8), b(7, 8), 1)], &settings);
+    let result = write_with(
+        TimeSignature::new(6, 4),
+        vec![note(b(5, 8), b(7, 8), 1)],
+        &settings,
+    );
     assert_eq!(
         note_events(&result.measures[0]),
         vec![

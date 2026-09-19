@@ -95,7 +95,14 @@ pub fn write<T: Clone>(
     let triplet_beats = detect_triplet_beats(&spans, &times, &starts, &edges);
     check_triplet_scaling(&spans, &starts, &triplet_beats)?;
 
-    let pieces = split_spans(&spans, &times, &starts, &boundaries, &triplet_beats, settings);
+    let pieces = split_spans(
+        &spans,
+        &times,
+        &starts,
+        &boundaries,
+        &triplet_beats,
+        settings,
+    );
     let (measures, positions) = assemble(&times, &pieces, &boundaries, &triplet_beats, settings);
     let ties = tie_pieces(&spans, &pieces, &positions);
 
@@ -315,10 +322,12 @@ fn split_spans<T: Clone>(
             {
                 let split: Vec<(Beats, Beats, Duration)> = match in_triplet {
                     Some(beat_start) => split_triplet_piece(start, end, beat_start),
-                    None => split_piece(start, end, &times[measure], &boundaries[measure], settings)
-                        .into_iter()
-                        .map(|(s, e)| (s, e, duration_for(e - s)))
-                        .collect(),
+                    None => {
+                        split_piece(start, end, &times[measure], &boundaries[measure], settings)
+                            .into_iter()
+                            .map(|(s, e)| (s, e, duration_for(e - s)))
+                            .collect()
+                    }
                 };
                 for (start, end, duration) in split {
                     pieces.push(Piece {
@@ -500,9 +509,7 @@ fn softens(
         return false;
     }
     let beat = time.beat_length();
-    e - p == beat
-        && p == b - beat / Beats::from_integer(2)
-        && (b / beat).to_integer() % 2 == 1
+    e - p == beat && p == b - beat / Beats::from_integer(2) && (b / beat).to_integer() % 2 == 1
 }
 
 /// N1, minus the triplet-beat exception: the length is a plain or
@@ -593,7 +600,9 @@ fn triplet_greedy_split(mut p: Beats, e: Beats) -> Vec<(Beats, Beats)> {
     let mut pieces = Vec::new();
     while p < e {
         let left = e - p;
-        let value = NoteValue::ALL.into_iter().find(|value| value.whole_notes() <= left);
+        let value = NoteValue::ALL
+            .into_iter()
+            .find(|value| value.whole_notes() <= left);
         let Some(value) = value else {
             // Finer than the shortest written value exists; not reachable
             // from the grid this step accepts (`check_triplet_scaling`
@@ -772,9 +781,8 @@ fn push_rest_segments<T>(
                 .map(|(pos, _)| *pos)
                 .filter(|pos| *pos <= segment_from)
                 .fold(Beats::from_integer(0), |acc, pos| acc.max(pos));
-            durations.extend(
-                TimeSignature::new(8, 1).rests(segment_from - unit_start, segment_len),
-            );
+            durations
+                .extend(TimeSignature::new(8, 1).rests(segment_from - unit_start, segment_len));
         }
     }
 
@@ -811,7 +819,11 @@ fn triplet_rests(length: Beats) -> Vec<Duration> {
 /// finer, never the reverse — into one dotted rest, where the metre's
 /// dotted-rest setting allows a dotted rest at all and the merged range still
 /// passes N1–N3.
-fn merge_dotted_rests(durations: Vec<Duration>, from: Beats, context: &MeasureContext<'_>) -> Vec<Duration> {
+fn merge_dotted_rests(
+    durations: Vec<Duration>,
+    from: Beats,
+    context: &MeasureContext<'_>,
+) -> Vec<Duration> {
     let time = context.time;
     let boundaries = context.boundaries;
     let allowed = if is_compound(time) {

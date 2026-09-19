@@ -13,8 +13,8 @@
 //! looks inside it.
 
 pub mod metre;
-mod snap;
 pub mod settings;
+mod snap;
 mod write;
 
 pub use metre::MetreMap;

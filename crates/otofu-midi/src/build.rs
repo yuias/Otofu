@@ -65,7 +65,8 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
             ..Part::default()
         };
         for (notes, clef) in staves.into_iter().zip(clefs) {
-            let quantised = otofu_quantise::quantise(&metre, performed(&notes), &options.quantisation)?;
+            let quantised =
+                otofu_quantise::quantise(&metre, performed(&notes), &options.quantisation)?;
             let (staff, ties) = build_staff(quantised, clef, &key_changes);
             pending_ties.push((part_index, part.staves.len(), ties));
             part.staves.push(staff);

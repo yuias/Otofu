@@ -67,7 +67,10 @@ fn only_span(events: &[(usize, usize, Beats, Beats, Vec<u32>)], id: u32) -> (Bea
         .iter()
         .filter(|(_, _, _, _, notes)| notes.contains(&id));
     let (_, _, start, end, _) = matches.next().expect("note vanished");
-    assert!(matches.next().is_none(), "note {id} split into more than one piece");
+    assert!(
+        matches.next().is_none(),
+        "note {id} split into more than one piece"
+    );
     (*start, *end)
 }
 
@@ -88,10 +91,7 @@ fn a_note_snaps_its_onset_and_length_to_the_sixteenth_grid() {
 fn a_note_shorter_than_remove_notes_smaller_than_is_dropped_before_chording() {
     let result = quantise_one(
         TimeSignature::new(4, 4),
-        vec![
-            p(b(0, 1), b(1, 100), 1),
-            p(b(0, 1), b(1, 4), 2),
-        ],
+        vec![p(b(0, 1), b(1, 100), 1), p(b(0, 1), b(1, 4), 2)],
     );
     assert_eq!(
         note_events(&result.measures[0]),
@@ -105,10 +105,7 @@ fn onsets_close_enough_to_snap_together_become_one_chord_in_input_order() {
     // chord's end is E's own snap (3/16) or C's (1/4), whichever is later.
     let result = quantise_one(
         TimeSignature::new(4, 4),
-        vec![
-            p(b(0, 1), b(1, 4), 10),
-            p(b(1, 100), b(19, 100), 20),
-        ],
+        vec![p(b(0, 1), b(1, 4), 10), p(b(1, 100), b(19, 100), 20)],
     );
     assert_eq!(
         note_events(&result.measures[0]),
@@ -140,10 +137,7 @@ fn two_onsets_exactly_on_the_triplet_grid_are_read_as_a_triplet() {
     // one, so err_t (0) is well under 0.6 * err_d.
     let result = quantise_one(
         TimeSignature::new(4, 4),
-        vec![
-            p(b(1, 3), b(1, 12), 1),
-            p(b(5, 12), b(1, 12), 2),
-        ],
+        vec![p(b(1, 3), b(1, 12), 1), p(b(5, 12), b(1, 12), 2)],
     );
     let triplets: Vec<_> = result.measures[0]
         .events
@@ -152,7 +146,10 @@ fn two_onsets_exactly_on_the_triplet_grid_are_read_as_a_triplet() {
         .collect();
     assert_eq!(triplets.len(), 2);
     for event in triplets {
-        assert!(event.duration.tuplet().is_some(), "expected a triplet reading");
+        assert!(
+            event.duration.tuplet().is_some(),
+            "expected a triplet reading"
+        );
     }
 }
 
@@ -162,10 +159,7 @@ fn two_onsets_exactly_on_the_dyadic_grid_are_never_read_as_a_triplet() {
     // triplet reading (whose err_t here is 1/16) can ever beat it.
     let result = quantise_one(
         TimeSignature::new(4, 4),
-        vec![
-            p(b(5, 16), b(1, 16), 1),
-            p(b(3, 8), b(1, 16), 2),
-        ],
+        vec![p(b(5, 16), b(1, 16), 1), p(b(3, 8), b(1, 16), 2)],
     );
     let events: Vec<_> = result.measures[0]
         .events
@@ -174,7 +168,10 @@ fn two_onsets_exactly_on_the_dyadic_grid_are_never_read_as_a_triplet() {
         .collect();
     assert_eq!(events.len(), 2);
     for event in events {
-        assert!(event.duration.tuplet().is_none(), "expected no triplet reading");
+        assert!(
+            event.duration.tuplet().is_none(),
+            "expected no triplet reading"
+        );
         assert_eq!(event.duration.value(), Some(NoteValue::Sixteenth));
     }
 }
@@ -187,15 +184,15 @@ fn no_tuplets_never_reads_a_beat_as_a_triplet() {
     };
     let result = quantise_with(
         TimeSignature::new(4, 4),
-        vec![
-            p(b(1, 3), b(1, 12), 1),
-            p(b(5, 12), b(1, 12), 2),
-        ],
+        vec![p(b(1, 3), b(1, 12), 1), p(b(5, 12), b(1, 12), 2)],
         &settings,
     );
     for measure in &result.measures {
         for event in &measure.events {
-            assert!(event.duration.tuplet().is_none(), "No Tuplets wrote one anyway");
+            assert!(
+                event.duration.tuplet().is_none(),
+                "No Tuplets wrote one anyway"
+            );
         }
     }
 }
@@ -501,7 +498,10 @@ fn jittered_case(rng: &mut Lcg, measures: i64) -> Vec<Performed<u32>> {
     let mut notes = Vec::new();
     for id in 0..count {
         let onset_denom = denominators[rng.below(denominators.len() as u64) as usize];
-        let onset = Beats::new(rng.below((measures * onset_denom) as u64) as i64, onset_denom);
+        let onset = Beats::new(
+            rng.below((measures * onset_denom) as u64) as i64,
+            onset_denom,
+        );
         let length_denom = denominators[rng.below(denominators.len() as u64) as usize];
         let length = Beats::new(1 + rng.below(length_denom as u64) as i64, length_denom * 4);
         notes.push(p(onset, length, id as u32));
