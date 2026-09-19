@@ -33,7 +33,10 @@ fn container_xml(rootfile: &str) -> String {
 #[test]
 fn reads_a_container_named_by_container_xml() {
     let bytes = zip(&[
-        ("META-INF/container.xml", container_xml("score.xml").as_bytes()),
+        (
+            "META-INF/container.xml",
+            container_xml("score.xml").as_bytes(),
+        ),
         ("score.xml", SCORE.as_bytes()),
     ]);
     let from_mxl = parse_mxl(&bytes).expect("the container should be readable");
