@@ -53,11 +53,16 @@ const CHANGE_MARGIN: f64 = 0.2;
 /// A candidate that clears [`CHANGE_MARGIN`] must still be the best-scoring
 /// key for this many measures running before it is actually written; falling
 /// back to the key in force, or a different candidate taking over, restarts
-/// the count. Otofu's own tuning. Unlike the per-measure hysteresis this
-/// replaces, a run in progress when the piece ends is never written on trust
-/// — a modulation-shaped passage too short to hold is exactly the flicker
-/// this is meant to suppress, trailing bars included.
+/// the count. Otofu's own tuning.
 const CHANGE_HOLD: usize = 16;
+
+/// A run still in progress when the piece ends never reaches [`CHANGE_HOLD`],
+/// so it is written anyway once it has lasted this many measures and holds to
+/// the last one — otherwise a real modulation into the closing bars could
+/// never be written at all. Shorter than [`CHANGE_HOLD`] on purpose: there is
+/// no following material left to flicker back from, so the risk the hold
+/// otherwise guards against does not apply at the very end.
+const END_OF_PIECE_HOLD: usize = 8;
 
 /// A position on the circle of fifths, folded to the range where a sharp
 /// spelling always wins over its flat mirror (F-sharp major, never G-flat).
@@ -173,7 +178,11 @@ fn best_candidate(window: &[f64; 12]) -> Option<Candidate> {
 fn measure_starts(metre: &MetreMap, max_end: Beats) -> Vec<Beats> {
     let mut starts = vec![Beats::from_integer(0)];
     let mut index = 0usize;
-    while *starts.last().expect("starts is never empty") <= max_end {
+    // Strictly less than: when the last note ends exactly on a barline, that
+    // barline is already the end of the last measure holding it, so one more
+    // (always-silent) measure past it would only pad the piece with a
+    // measure no note reaches.
+    while *starts.last().expect("starts is never empty") < max_end {
         let next =
             *starts.last().expect("starts is never empty") + metre.at(index).measure_length();
         starts.push(next);
@@ -279,8 +288,12 @@ pub(crate) fn infer(
     let mut streak: Option<(i8, usize, usize)> = None;
     for (measure, score) in scores.iter().enumerate().skip(first_index) {
         let Some(score) = score else {
-            // A silent measure keeps the key in force; it neither confirms
-            // nor breaks a run in progress.
+            // `score` is `None` only when the whole window around this
+            // measure holds no notes at all, not merely this one measure's
+            // own histogram — a lone silent bar inside an otherwise busy
+            // window still scores from its neighbours below. A silent
+            // window keeps the key in force and neither confirms nor breaks
+            // a run in progress.
             continue;
         };
         if score.top.fifths == fifths_in_force {
@@ -305,6 +318,14 @@ pub(crate) fn infer(
             fifths_in_force = fifths;
             streak = None;
         }
+    }
+    // A run that reached the last measure without ever hitting CHANGE_HOLD
+    // is still a real modulation into the close of the piece, not flicker —
+    // there is nothing after it left to flicker back from.
+    if let Some((fifths, start, count)) = streak
+        && count >= END_OF_PIECE_HOLD
+    {
+        changes.push((start, Key::Fifths(fifths)));
     }
     changes
 }

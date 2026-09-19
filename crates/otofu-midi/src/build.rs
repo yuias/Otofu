@@ -145,10 +145,13 @@ fn performed(notes: &[NoteEvent]) -> Vec<Performed<u8>> {
 }
 
 /// Shifts a concert-pitch key list to what a transposed part writes:
-/// `Key::Fifths(f)` becomes `Fifths((f - fold(chromatic * 7)).clamp(-7, 7))`,
-/// the circle-of-fifths distance a chromatic shift moves the signature by.
-/// `Key::Custom` names no fifths of its own, so it is left as the concert
-/// pitch wrote it.
+/// `Key::Fifths(f)` becomes `Fifths(wrap(f - fold(chromatic * 7)))`, the
+/// circle-of-fifths distance a chromatic shift moves the signature by,
+/// wrapped back into `-7..=7` (8 becomes -4, A-flat major) rather than
+/// clamped, since a clamp would misspell every key past the wrap point as a
+/// signature with a wrong number of accidentals instead of its true
+/// enharmonic twin. `Key::Custom` names no fifths of its own, so it is left
+/// as the concert pitch wrote it.
 fn written_key_changes(key_changes: &[(usize, Key)], transpose: Transpose) -> Vec<(usize, Key)> {
     let shift = infer::fold(i32::from(transpose.chromatic) * 7);
     key_changes
@@ -157,13 +160,29 @@ fn written_key_changes(key_changes: &[(usize, Key)], transpose: Transpose) -> Ve
             let written = match key {
                 Key::Fifths(fifths) => {
                     let shifted = i32::from(*fifths) - i32::from(shift);
-                    Key::Fifths(shifted.clamp(-7, 7) as i8)
+                    Key::Fifths(wrap_fifths(shifted))
                 }
                 Key::Custom(_) => key.clone(),
             };
             (*measure, written)
         })
         .collect()
+}
+
+/// Wraps a circle-of-fifths distance into `-7..=7`: `s > 7 -> s - 12`,
+/// `s < -7 -> s + 12`. Unlike [`infer::fold`] (which folds into `-5..=6` to
+/// pick a sharp spelling over its flat mirror), a written key signature may
+/// legitimately reach 7 sharps or 7 flats, so only the overflow past that
+/// range wraps.
+fn wrap_fifths(s: i32) -> i8 {
+    let wrapped = if s > 7 {
+        s - 12
+    } else if s < -7 {
+        s + 12
+    } else {
+        s
+    };
+    wrapped as i8
 }
 
 /// Turns one staff's quantised output — one voice, or two when Include Voice

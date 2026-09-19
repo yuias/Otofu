@@ -112,13 +112,16 @@ fn resolve_row(
     let name = row_name(parsed, row, &notes);
 
     Some(if row.percussion {
-        // A percussion row ignores both transpose and clef: every staff is a
-        // drum staff, never split by register, and MIDI is drum keys rather
-        // than sounding pitches so there is nothing to shift.
+        // A percussion row still applies its split, on the untransposed
+        // notes (MIDI is drum keys rather than sounding pitches, so there is
+        // nothing to shift); it ignores `clef` — every resulting staff is a
+        // drum staff.
+        let staves = split_staves(&notes, &row.split, quantisation);
+        let clefs = vec![Clef::PERCUSSION; staves.len()];
         Source {
             name,
-            staves: vec![notes],
-            clefs: vec![Clef::PERCUSSION],
+            staves,
+            clefs,
             percussion: true,
             transpose: None,
         }
@@ -178,6 +181,23 @@ fn resolve_row(
         source.transpose = row.transpose;
         source
     })
+}
+
+/// A percussion row's split into staves: `None` is one staff (a drum staff
+/// has no register to split by, unlike a pitched row's `ByRegister` rule);
+/// `Fixed`, `Multiple` and `HandWidth` reuse the same rules a pitched row
+/// uses, since nothing about them assumes pitched notes.
+fn split_staves(
+    notes: &[NoteEvent],
+    split: &Split,
+    quantisation: &otofu_quantise::Settings,
+) -> Vec<Vec<NoteEvent>> {
+    match split {
+        Split::None => vec![notes.to_vec()],
+        Split::Fixed(ranges) => fixed_split(notes, ranges),
+        Split::Multiple(count) => multiple_split(notes, *count, quantisation),
+        Split::HandWidth { span } => hand_width_split(notes, *span, quantisation),
+    }
 }
 
 /// Ranges sorted by `high` descending, top staff first, so a note in the
@@ -244,25 +264,31 @@ fn multiple_split(
 }
 
 /// Groups notes by onset for the splits that deal a chord across staves:
-/// MIDI onsets jitter, so onsets whose `onset / step` floors to the same
-/// integer are treated as one instant, `step` being the smallest note value
-/// the quantisation settings hold. Groups come out in onset order; within a
-/// group, keys ascend.
+/// MIDI onsets jitter, so this anchors each group at its first onset and
+/// keeps adding notes while they start within half a step of that anchor
+/// (`step` the smallest note value the quantisation settings hold), instead
+/// of flooring `onset / step` to a fixed grid — a flooring rule can split two
+/// onsets a few ticks apart that straddle a grid line into separate groups.
+/// Groups come out in onset order; within a group, keys ascend.
 fn onset_groups(
     notes: &[NoteEvent],
     quantisation: &otofu_quantise::Settings,
 ) -> Vec<Vec<NoteEvent>> {
     let step = quantisation.smallest_note_value.whole_notes();
+    let half_step = step / Beats::from_integer(2);
     let mut sorted: Vec<NoteEvent> = notes.to_vec();
     sorted.sort_by(|a, b| a.onset.cmp(&b.onset).then(a.key.cmp(&b.key)));
 
     let mut groups: Vec<Vec<NoteEvent>> = Vec::new();
-    let mut floor_in_force: Option<i64> = None;
+    let mut group_start: Option<Beats> = None;
     for note in sorted {
-        let floor = (note.onset / step).floor().to_integer();
-        if floor_in_force != Some(floor) {
+        let starts_new_group = match group_start {
+            Some(start) => note.onset - start >= half_step,
+            None => true,
+        };
+        if starts_new_group {
             groups.push(Vec::new());
-            floor_in_force = Some(floor);
+            group_start = Some(note.onset);
         }
         groups.last_mut().expect("just pushed").push(note);
     }
@@ -292,6 +318,11 @@ fn hand_width_split(
     let mut left_centre = LEFT_REST;
     let mut right_notes: Vec<NoteEvent> = Vec::new();
     let mut left_notes: Vec<NoteEvent> = Vec::new();
+    // What each hand is still sounding, for step 3's reach test — pruned to
+    // notes not yet finished rather than rescanning every note the hand has
+    // ever been dealt.
+    let mut right_sounding: Vec<NoteEvent> = Vec::new();
+    let mut left_sounding: Vec<NoteEvent> = Vec::new();
 
     for group in onset_groups(notes, quantisation) {
         let onset = group[0].onset;
@@ -308,14 +339,32 @@ fn hand_width_split(
         }
 
         // Step 2: a hand whose own group notes are too wide sheds its far
-        // notes to the other hand.
+        // notes to the other hand; shedding one hand's overflow can put the
+        // other over span again, so this repeats until a full round changes
+        // neither hand. A chord with no two-hand partition inside span (say,
+        // three notes each pair of which already spans more than it) can
+        // bounce the same note back and forth forever, so a round that
+        // exactly repeats the round before it stops the loop instead.
         let centre_mid = (right_centre + left_centre) / 2.0;
-        settle_overflow(&mut right, &mut left, span, true, centre_mid);
-        settle_overflow(&mut left, &mut right, span, false, centre_mid);
+        let mut seen: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        loop {
+            let snapshot = (sorted_keys(&right), sorted_keys(&left));
+            if seen.contains(&snapshot) {
+                break;
+            }
+            seen.push(snapshot);
+            settle_overflow(&mut right, &mut left, span, true, centre_mid);
+            settle_overflow(&mut left, &mut right, span, false, centre_mid);
+        }
 
         // Step 3: reach against notes already sounding from earlier groups.
-        let held_right = held_keys(&right_notes, onset);
-        let held_left = held_keys(&left_notes, onset);
+        // Groups come out in onset order, so a sounding note always started
+        // before this group's onset; only whether it has finished needs
+        // checking.
+        right_sounding.retain(|note| note.onset + note.length > onset);
+        left_sounding.retain(|note| note.onset + note.length > onset);
+        let held_right = sorted_keys(&right_sounding);
+        let held_left = sorted_keys(&left_sounding);
         settle_reach(&mut right, &mut left, &held_right, &held_left, span);
         settle_reach(&mut left, &mut right, &held_left, &held_right, span);
 
@@ -327,6 +376,8 @@ fn hand_width_split(
             left_centre = clamp_centre(mean_key(&left), LEFT_REST, half);
         }
 
+        right_sounding.extend(right.iter().cloned());
+        left_sounding.extend(left.iter().cloned());
         right_notes.extend(right);
         left_notes.extend(left);
     }
@@ -402,16 +453,6 @@ fn widest_gap(hand: &[NoteEvent], centre_mid: f64) -> usize {
     best
 }
 
-/// The keys of `committed` still sounding at `onset` — begun strictly
-/// before it and not yet finished, `held(h)` in the Design.
-fn held_keys(committed: &[NoteEvent], onset: Beats) -> Vec<u8> {
-    committed
-        .iter()
-        .filter(|note| note.onset < onset && onset < note.onset + note.length)
-        .map(|note| note.key)
-        .collect()
-}
-
 /// Step 3: while `held` plus `hand`'s own group notes span more than `span`,
 /// the group note farthest from any held key moves to `other` — but only
 /// when `other`'s held-and-group still fits within `span` once it arrives;
@@ -473,6 +514,14 @@ fn farthest_from_held(hand: &[NoteEvent], held: &[u8]) -> usize {
         }
     }
     best
+}
+
+/// A hand's keys, sorted, so two hand states can be compared regardless of
+/// the order notes happen to sit in the list.
+fn sorted_keys(notes: &[NoteEvent]) -> Vec<u8> {
+    let mut keys: Vec<u8> = notes.iter().map(|note| note.key).collect();
+    keys.sort_unstable();
+    keys
 }
 
 /// The mean of a non-empty group's keys.

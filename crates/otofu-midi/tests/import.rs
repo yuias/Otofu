@@ -1084,6 +1084,72 @@ fn a_long_modulation_from_c_to_e_major_changes_once_around_the_seam() {
     );
 }
 
+/// `c_bars` bars of a C major scale followed by `e_bars` bars of an E major
+/// scale — an uneven-length sibling of [`c_then_e_bytes`] for the
+/// end-of-piece rule, whose short second run needs enough bars past the seam
+/// to leave a confirmed streak, not just an equal split.
+fn c_then_e_bytes_uneven(c_bars: usize, e_bars: usize) -> Vec<u8> {
+    let c_major = [60u8, 62, 64, 65, 67, 69, 71, 72];
+    let e_major = [64u8, 66, 68, 69, 71, 73, 75, 76]; // E F# G# A B C# D# E
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&c_major, c_bars));
+    events.extend(bars_of_scale(&e_major, e_bars));
+    events.push(end_of_track(0));
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn a_short_modulation_that_reaches_the_end_is_written_anyway() {
+    // The window straddling the seam (measure 8's own window still carries
+    // real weight from the C major side) keeps measure 8 itself from
+    // clearing the change margin, so an even 8+8 split confirms only 7
+    // measures of E; one more bar past the seam is enough to leave a
+    // confirmed run of 8 that still reaches the last measure.
+    let data = c_then_e_bytes_uneven(8, 9);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a short modulation to E");
+    let changes = key_changes(&score, 0, 0);
+    assert_eq!(
+        changes.len(),
+        2,
+        "the E major run reaches the last measure with at least 8 confirmed, so it is \
+         written even though it never reaches the 16-measure hold"
+    );
+    assert_eq!(changes[0], (0, Key::Fifths(0)));
+    assert_eq!(changes[1].1, Key::Fifths(4));
+    assert!(
+        (7..=10).contains(&changes[1].0),
+        "expected the change around the seam (measure 8), got {}",
+        changes[1].0
+    );
+}
+
+/// 16 bars of a C major scale, 8 bars of an E major scale, then 16 more bars
+/// of C major: a bridge that returns before the piece ends.
+fn c_bridge_e_bytes(c_bars: usize, bridge_bars: usize) -> Vec<u8> {
+    let c_major = [60u8, 62, 64, 65, 67, 69, 71, 72];
+    let e_major = [64u8, 66, 68, 69, 71, 73, 75, 76]; // E F# G# A B C# D# E
+    let mut events = vec![time_signature(0, 4, 2)];
+    events.extend(bars_of_scale(&c_major, c_bars));
+    events.extend(bars_of_scale(&e_major, bridge_bars));
+    events.extend(bars_of_scale(&c_major, c_bars));
+    events.push(end_of_track(0));
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn a_bridge_shorter_than_the_hold_writes_no_change() {
+    let data = c_bridge_e_bytes(16, 8);
+
+    let score = otofu_midi::import(&data, &infer_options()).expect("a 16+8+16 bridge");
+    assert_eq!(
+        key_changes(&score, 0, 0),
+        vec![(0, Key::Fifths(0))],
+        "the bridge is shorter than the 16-measure hold and C major retakes the lead \
+         well before the piece ends, so nothing beside measure 0 is written"
+    );
+}
+
 #[test]
 fn two_silent_bars_then_g_major_infers_the_key_at_measure_zero() {
     let scale = [67u8, 69, 71, 72, 74, 76, 78, 79]; // G A B C D E F# G
@@ -1527,6 +1593,53 @@ fn a_percussion_row_writes_an_unpitched_staff_with_no_key_signature() {
 }
 
 #[test]
+fn a_percussion_rows_split_lays_its_notes_across_percussion_staves() {
+    let events = vec![
+        note_on(0, 9, 46, 80), // open hi-hat, higher
+        note_on(0, 9, 36, 80), // bass drum, lower
+        note_off(QUARTER, 9, 46),
+        note_off(0, 9, 36),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            channels: vec![9],
+            percussion: true,
+            split: Split::Multiple(2),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a split percussion row");
+
+    assert_eq!(score.parts[0].staves.len(), 2, "one staff per split range");
+    for staff in 0..2 {
+        assert_eq!(
+            score.parts[0].staves[staff].measures[0].attributes.clef,
+            Some(Clef::PERCUSSION)
+        );
+        let chord = &staff_chords(&score, 0, staff)[0];
+        assert!(matches!(
+            chord.notes[0].placement,
+            NotePlacement::Unpitched { .. }
+        ));
+    }
+    assert_eq!(
+        drum_display(&staff_chords(&score, 0, 0)[0].notes[0]),
+        (Some((Step::G, 5)), NoteheadShape::CircleX),
+        "the higher drum key (46, open hi-hat) goes to the top staff, same as a pitched \
+         Multiple split"
+    );
+    assert_eq!(
+        drum_display(&staff_chords(&score, 0, 1)[0].notes[0]),
+        (Some((Step::F, 4)), NoteheadShape::Normal),
+        "36, bass drum"
+    );
+}
+
+#[test]
 fn a_rows_name_overrides_the_tracks_own() {
     let mut track = vec![track_name(0, "Violoncello")];
     track.extend(quarter(0, 48));
@@ -1625,6 +1738,62 @@ fn an_alto_transposition_writes_three_sharps() {
     let score = otofu_midi::import(&data, &options).expect("an alto-transposed row");
 
     assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(3))]);
+}
+
+#[test]
+fn a_written_key_past_seven_sharps_wraps_to_its_flat_mirror() {
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        key: KeyChoice::Set(Key::Fifths(6)), // F-sharp major
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(Transpose {
+                chromatic: -2, // a B-flat instrument
+                diatonic: -1,
+                octave_change: 0,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("F# major written for a B-flat row");
+
+    assert_eq!(
+        key_changes(&score, 0, 0),
+        vec![(0, Key::Fifths(-4))],
+        "8 sharps wraps to 4 flats (A-flat major), not clamping at 7"
+    );
+}
+
+#[test]
+fn a_written_key_past_seven_flats_wraps_the_other_way() {
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        key: KeyChoice::Set(Key::Fifths(5)), // B major
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            transpose: Some(Transpose {
+                chromatic: -9, // an E-flat alto instrument
+                diatonic: -5,
+                octave_change: 0,
+            }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("B major written for an E-flat row");
+
+    assert_eq!(key_changes(&score, 0, 0), vec![(0, Key::Fifths(-4))]);
 }
 
 #[test]
@@ -1931,6 +2100,76 @@ fn a_multiple_splits_onset_group_tolerates_a_few_ticks_of_jitter() {
     assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 60);
 }
 
+#[test]
+fn onset_grouping_anchors_at_the_earliest_onset_rather_than_a_fixed_grid() {
+    // 478 and 482 straddle the sixteenth-note grid line at 480 (PPQ 480), so
+    // flooring `onset / step` puts them in different sixteenths even though
+    // they are 4 ticks apart; anchoring at the first onset keeps them one
+    // group.
+    let events = vec![
+        note_on(478, 0, 60, 80),
+        note_on(4, 0, 64, 80),
+        note_off(QUARTER - 4, 0, 60),
+        note_off(0, 0, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(2),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options)
+        .expect("onsets 478 and 482, either side of a grid line");
+
+    assert_eq!(
+        first_chord_pitch(&score, 0, 0).midi_number(),
+        64,
+        "one group of two, the higher note on top"
+    );
+    assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 60);
+}
+
+#[test]
+fn eighth_notes_do_not_pair_up_under_a_quarter_note_step() {
+    const EIGHTH: u32 = QUARTER / 2;
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_off(EIGHTH, 0, 60),
+        note_on(0, 0, 64, 80),
+        note_off(EIGHTH, 0, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(2),
+            ..StaffMapping::default()
+        }]),
+        quantisation: Settings {
+            smallest_note_value: NoteValue::Quarter,
+            ..Settings::default()
+        },
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("two eighths a quarter-note step apart");
+
+    assert!(
+        staff_chords(&score, 0, 1).is_empty(),
+        "each eighth anchors its own group under a quarter-note step, so nothing ever \
+         reaches the lower staff"
+    );
+    assert_eq!(
+        staff_chords(&score, 0, 0).len(),
+        2,
+        "two separate one-note events, not one two-note chord"
+    );
+}
+
 /// A chord's notes at one staff, sorted for order-independent comparison.
 fn sorted_chord_midi_numbers(chord: &otofu_model::Chord) -> Vec<i32> {
     let mut numbers: Vec<i32> = chord
@@ -2090,6 +2329,54 @@ fn a_hand_width_splits_reach_moves_a_note_held_too_far_from_a_chord() {
         sorted_chord_midi_numbers(staff_chords(&score, 0, 1)[0]),
         vec![60, 64],
         "64 first goes to the right hand (step 1), but 79 and 64 span 15, so reach moves it (step 3)"
+    );
+}
+
+#[test]
+fn a_hand_width_splits_overflow_loop_terminates_on_an_unsatisfiable_chord() {
+    // Every pair among 40, 60 and 80 already spans 20 or more, so no
+    // two-hand partition of this chord fits inside span 14 — step 2 sheds a
+    // note from whichever hand is too wide, which can put the *other* hand
+    // over span in turn. This chord cycles back to its starting split after
+    // one full round, which is what the loop's termination guard exists for.
+    let events = vec![
+        note_on(0, 0, 40, 80),
+        note_on(0, 0, 60, 80),
+        note_on(0, 0, 80, 80),
+        note_off(QUARTER, 0, 40),
+        note_off(0, 0, 60),
+        note_off(0, 0, 80),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("an unsatisfiable chord terminates");
+
+    let mut all_keys: Vec<i32> = sorted_chord_midi_numbers(staff_chords(&score, 0, 0)[0]);
+    all_keys.extend(sorted_chord_midi_numbers(staff_chords(&score, 0, 1)[0]));
+    all_keys.sort_unstable();
+    assert_eq!(
+        all_keys,
+        vec![40, 60, 80],
+        "every note still lands on one staff or the other"
+    );
+    assert_eq!(
+        sorted_chord_midi_numbers(staff_chords(&score, 0, 1)[0]),
+        vec![40],
+        "40 is nearest the left hand's rest and never contested"
+    );
+    assert_eq!(
+        sorted_chord_midi_numbers(staff_chords(&score, 0, 0)[0]),
+        vec![60, 80],
+        "60 and 80 both end up on the right hand — 20 apart, over span 14, since no pairing \
+         of this chord avoids it"
     );
 }
 
