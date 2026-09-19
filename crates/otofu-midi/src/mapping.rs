@@ -15,12 +15,12 @@ use crate::{ClefChoice, KeyRange, MidiError, Split, StaffMapping};
 /// yields no part; if every row is empty, or the list itself is, the result
 /// is [`MidiError::NoNotes`] — the same as a file with nothing in it.
 ///
-/// `quantisation` is threaded through for `Multiple` and `HandWidth`'s onset
-/// grouping, not used by any split this resolves yet.
+/// `quantisation` is threaded through for `Multiple`'s onset grouping (and,
+/// once it is resolved, `HandWidth`'s).
 pub(crate) fn resolve(
     parsed: &Parsed,
     rows: &[StaffMapping],
-    _quantisation: &otofu_quantise::Settings,
+    quantisation: &otofu_quantise::Settings,
 ) -> Result<Vec<Source>, MidiError> {
     for row in rows {
         validate(row)?;
@@ -28,7 +28,7 @@ pub(crate) fn resolve(
 
     let sources: Vec<Source> = rows
         .iter()
-        .filter_map(|row| resolve_row(parsed, row))
+        .filter_map(|row| resolve_row(parsed, row, quantisation))
         .collect();
 
     if sources.is_empty() {
@@ -53,10 +53,9 @@ fn validate_range(range: KeyRange) -> Result<(), MidiError> {
 
 /// Checks the constraints every split type carries: a `KeyRange` with
 /// `low > high`, `Fixed` with 0 or more than 4 ranges, `Multiple(n)` outside
-/// `2..=8`, `HandWidth { span: 0 }`. Only `None` is resolved so far, so the
-/// other three splits are rejected even once they are themselves
-/// well-formed; a later change replaces this rejection with the splits
-/// themselves.
+/// `2..=8`, `HandWidth { span: 0 }`. `HandWidth` is otherwise rejected even
+/// once it is itself well-formed; a later change replaces this rejection
+/// with the split itself.
 fn validate(row: &StaffMapping) -> Result<(), MidiError> {
     if let Some(filter) = row.filter {
         validate_range(filter)?;
@@ -73,9 +72,7 @@ fn validate(row: &StaffMapping) -> Result<(), MidiError> {
             for &range in ranges {
                 validate_range(range)?;
             }
-            Err(MidiError::Mapping(
-                "a fixed split is not supported yet".to_string(),
-            ))
+            Ok(())
         }
         Split::Multiple(staves) => {
             if !(2..=8).contains(staves) {
@@ -83,9 +80,7 @@ fn validate(row: &StaffMapping) -> Result<(), MidiError> {
                     "a multiple split needs 2 to 8 staves, not {staves}"
                 )));
             }
-            Err(MidiError::Mapping(
-                "a multiple split is not supported yet".to_string(),
-            ))
+            Ok(())
         }
         Split::HandWidth { span } => {
             if *span == 0 {
@@ -103,7 +98,11 @@ fn validate(row: &StaffMapping) -> Result<(), MidiError> {
 /// One row's matched notes, turned into a [`Source`] — `None` if the row
 /// matched nothing at all, or if every matched note falls outside `0..=127`
 /// once transposed, so it contributes no part.
-fn resolve_row(parsed: &Parsed, row: &StaffMapping) -> Option<Source> {
+fn resolve_row(
+    parsed: &Parsed,
+    row: &StaffMapping,
+    quantisation: &otofu_quantise::Settings,
+) -> Option<Source> {
     let notes: Vec<NoteEvent> = parsed
         .notes
         .iter()
@@ -135,19 +134,167 @@ fn resolve_row(parsed: &Parsed, row: &StaffMapping) -> Option<Source> {
         if notes.is_empty() {
             return None;
         }
-        let mut source = match row.clef {
-            ClefChoice::ByRegister => group::split(name, notes),
-            ClefChoice::Clef(clef) => Source {
-                name,
-                staves: vec![notes],
-                clefs: vec![clef],
-                percussion: false,
-                transpose: None,
+        let mut source = match &row.split {
+            Split::None => match row.clef {
+                ClefChoice::ByRegister => group::split(name, notes),
+                ClefChoice::Clef(clef) => Source {
+                    name,
+                    staves: vec![notes],
+                    clefs: vec![clef],
+                    percussion: false,
+                    transpose: None,
+                },
             },
+            Split::Fixed(ranges) => {
+                let staves = fixed_split(&notes, ranges);
+                let clefs = split_clefs(row.clef, &staves);
+                Source {
+                    name,
+                    staves,
+                    clefs,
+                    percussion: false,
+                    transpose: None,
+                }
+            }
+            Split::Multiple(count) => {
+                let staves = multiple_split(&notes, *count, quantisation);
+                let clefs = split_clefs(row.clef, &staves);
+                Source {
+                    name,
+                    staves,
+                    clefs,
+                    percussion: false,
+                    transpose: None,
+                }
+            }
+            Split::HandWidth { .. } => {
+                unreachable!("validate rejects HandWidth before resolve_row runs")
+            }
         };
         source.transpose = row.transpose;
         source
     })
+}
+
+/// Ranges sorted by `high` descending, top staff first, so a note in the
+/// widest low-lying range still lands under a staff above a narrower one
+/// that happens to sit lower.
+fn sorted_by_high_descending(ranges: &[KeyRange]) -> Vec<KeyRange> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_by_key(|range| std::cmp::Reverse(range.high));
+    sorted
+}
+
+/// Finale's Fixed Split: one staff per range, ordered top to bottom by
+/// `high` descending. A note goes to the first range that contains it; a
+/// note in no range goes to the range whose nearer bound sits closest (a
+/// tie goes to the higher range, since [`Iterator::min_by_key`] keeps the
+/// first of equal minima and the ranges are sorted high to low).
+fn fixed_split(notes: &[NoteEvent], ranges: &[KeyRange]) -> Vec<Vec<NoteEvent>> {
+    let ranges = sorted_by_high_descending(ranges);
+    let mut staves: Vec<Vec<NoteEvent>> = vec![Vec::new(); ranges.len()];
+    for note in notes {
+        let index = fixed_range_index(&ranges, note.key);
+        staves[index].push(note.clone());
+    }
+    staves
+}
+
+/// The range a key belongs to under [`fixed_split`]'s rule.
+fn fixed_range_index(ranges: &[KeyRange], key: u8) -> usize {
+    ranges
+        .iter()
+        .position(|range| range.low <= key && key <= range.high)
+        .unwrap_or_else(|| {
+            ranges
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, range)| {
+                    if key < range.low {
+                        range.low - key
+                    } else {
+                        key - range.high
+                    }
+                })
+                .map(|(index, _)| index)
+                .expect("a fixed split always has at least one range")
+        })
+}
+
+/// Finale's Multiple Split: within each onset group the highest note goes to
+/// the top staff, the next to the one below, and so on; notes past the last
+/// staff stay on it ("separated out in order from top to bottom").
+fn multiple_split(
+    notes: &[NoteEvent],
+    count: u8,
+    quantisation: &otofu_quantise::Settings,
+) -> Vec<Vec<NoteEvent>> {
+    let count = usize::from(count);
+    let mut staves: Vec<Vec<NoteEvent>> = vec![Vec::new(); count];
+    for group in onset_groups(notes, quantisation) {
+        for (rank, note) in group.into_iter().rev().enumerate() {
+            staves[rank.min(count - 1)].push(note);
+        }
+    }
+    staves
+}
+
+/// Groups notes by onset for the splits that deal a chord across staves:
+/// MIDI onsets jitter, so onsets whose `onset / step` floors to the same
+/// integer are treated as one instant, `step` being the smallest note value
+/// the quantisation settings hold. Groups come out in onset order; within a
+/// group, keys ascend.
+fn onset_groups(
+    notes: &[NoteEvent],
+    quantisation: &otofu_quantise::Settings,
+) -> Vec<Vec<NoteEvent>> {
+    let step = quantisation.smallest_note_value.whole_notes();
+    let mut sorted: Vec<NoteEvent> = notes.to_vec();
+    sorted.sort_by(|a, b| a.onset.cmp(&b.onset).then(a.key.cmp(&b.key)));
+
+    let mut groups: Vec<Vec<NoteEvent>> = Vec::new();
+    let mut floor_in_force: Option<i64> = None;
+    for note in sorted {
+        let floor = (note.onset / step).floor().to_integer();
+        if floor_in_force != Some(floor) {
+            groups.push(Vec::new());
+            floor_in_force = Some(floor);
+        }
+        groups.last_mut().expect("just pushed").push(note);
+    }
+    groups
+}
+
+/// A split's clefs, one per staff: `Clef(c)` on every staff; `ByRegister`
+/// judged per staff rather than across the whole row, since a split has
+/// already put the row's high and low notes on different staves.
+fn split_clefs(choice: ClefChoice, staves: &[Vec<NoteEvent>]) -> Vec<Clef> {
+    match choice {
+        ClefChoice::Clef(clef) => vec![clef; staves.len()],
+        ClefChoice::ByRegister => staves.iter().map(|notes| register_clef(notes)).collect(),
+    }
+}
+
+/// One split staff's `ByRegister` clef: treble if every note sits at or
+/// above 48, bass if every note sits at or below 71, otherwise treble when
+/// at least half the notes sit at or above 60 and bass otherwise; an empty
+/// staff (a whole-bar rest) reads treble.
+fn register_clef(notes: &[NoteEvent]) -> Clef {
+    if notes.is_empty() {
+        return Clef::TREBLE;
+    }
+    if notes.iter().all(|note| note.key >= 48) {
+        Clef::TREBLE
+    } else if notes.iter().all(|note| note.key <= 71) {
+        Clef::BASS
+    } else {
+        let treble_leaning = notes.iter().filter(|note| note.key >= 60).count() * 2 >= notes.len();
+        if treble_leaning {
+            Clef::TREBLE
+        } else {
+            Clef::BASS
+        }
+    }
 }
 
 /// MIDI is sounding; this row's notes are shifted to what they are written

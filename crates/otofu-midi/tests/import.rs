@@ -1642,3 +1642,208 @@ fn a_percussion_rows_transposition_is_ignored() {
         "the drum table reads the untransposed key 38, still a snare"
     );
 }
+
+/// Three single-note quarters, one to a range.
+fn three_registered_notes() -> Vec<u8> {
+    let events = vec![
+        note_on(0, 0, 72, 80),
+        note_off(QUARTER, 0, 72),
+        note_on(0, 0, 55, 80),
+        note_off(QUARTER, 0, 55),
+        note_on(0, 0, 40, 80),
+        note_off(QUARTER, 0, 40),
+        end_of_track(0),
+    ];
+    bytes(Format::SingleTrack, vec![events])
+}
+
+#[test]
+fn a_fixed_split_lays_out_three_registers_top_to_bottom() {
+    let data = three_registered_notes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Fixed(vec![
+                KeyRange { low: 60, high: 127 },
+                KeyRange { low: 48, high: 59 },
+                KeyRange { low: 0, high: 47 },
+            ]),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a three-way fixed split");
+
+    assert_eq!(score.parts[0].staves.len(), 3);
+    assert_eq!(first_chord_pitch(&score, 0, 0).midi_number(), 72);
+    assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 55);
+    assert_eq!(first_chord_pitch(&score, 0, 2).midi_number(), 40);
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::TREBLE)
+    );
+    assert_eq!(
+        score.parts[0].staves[1].measures[0].attributes.clef,
+        Some(Clef::TREBLE),
+        "55 sits at or above 48, so its own staff reads treble"
+    );
+    assert_eq!(
+        score.parts[0].staves[2].measures[0].attributes.clef,
+        Some(Clef::BASS)
+    );
+}
+
+#[test]
+fn a_fixed_splits_ranges_sort_high_to_low_however_they_are_listed() {
+    let data = three_registered_notes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            // Listed low-first; the staves still come out top to bottom.
+            split: Split::Fixed(vec![
+                KeyRange { low: 0, high: 47 },
+                KeyRange { low: 48, high: 59 },
+                KeyRange { low: 60, high: 127 },
+            ]),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("ranges given low-first");
+
+    assert_eq!(first_chord_pitch(&score, 0, 0).midi_number(), 72);
+    assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 55);
+    assert_eq!(first_chord_pitch(&score, 0, 2).midi_number(), 40);
+}
+
+#[test]
+fn a_note_in_no_fixed_range_goes_to_the_nearer_bound() {
+    let events = vec![
+        note_on(0, 0, 55, 80),
+        note_off(QUARTER, 0, 55),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Fixed(vec![
+                KeyRange { low: 60, high: 127 },
+                KeyRange { low: 0, high: 47 },
+            ]),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a note between two ranges");
+
+    assert_eq!(
+        first_chord_pitch(&score, 0, 0).midi_number(),
+        55,
+        "55 is 5 from the upper range's low bound and 8 from the lower range's high bound"
+    );
+    for measure in &score.parts[0].staves[1].measures {
+        for event in &measure.voices[0].events {
+            assert!(
+                matches!(event, Event::Rest(_)),
+                "the range 55 did not land in still has a staff, filled with rests"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_multiple_split_assigns_a_chord_top_to_bottom_and_overflows_to_the_last_staff() {
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_on(0, 0, 64, 80),
+        note_on(0, 0, 67, 80),
+        note_on(0, 0, 72, 80),
+        note_off(QUARTER, 0, 60),
+        note_off(0, 0, 64),
+        note_off(0, 0, 67),
+        note_off(0, 0, 72),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(3),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a three-way multiple split");
+
+    assert_eq!(score.parts[0].staves.len(), 3);
+    assert_eq!(first_chord_pitch(&score, 0, 0).midi_number(), 72);
+    assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 67);
+    let overflow = &staff_chords(&score, 0, 2)[0];
+    let mut overflow_keys: Vec<_> = overflow
+        .notes
+        .iter()
+        .map(|note| note.pitch().expect("pitched").midi_number())
+        .collect();
+    overflow_keys.sort_unstable();
+    assert_eq!(
+        overflow_keys,
+        vec![60, 64],
+        "the two lowest notes overflow onto the last staff, together"
+    );
+}
+
+#[test]
+fn a_multiple_split_group_of_one_note_leaves_the_other_staves_resting() {
+    let events = vec![
+        note_on(0, 0, 65, 80),
+        note_off(QUARTER, 0, 65),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(3),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a lone note under a multiple split");
+
+    assert_eq!(first_chord_pitch(&score, 0, 0).midi_number(), 65);
+    for staff in 1..3 {
+        assert!(
+            staff_chords(&score, 0, staff).is_empty(),
+            "a staff no note reached stays a rest"
+        );
+    }
+}
+
+#[test]
+fn a_multiple_splits_onset_group_tolerates_a_few_ticks_of_jitter() {
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_on(3, 0, 64, 80),
+        note_off(QUARTER - 3, 0, 60),
+        note_off(0, 0, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(2),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("two notes a few ticks apart");
+
+    assert_eq!(
+        first_chord_pitch(&score, 0, 0).midi_number(),
+        64,
+        "3 ticks is well inside one sixteenth-note step, so both notes are one group"
+    );
+    assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 60);
+}
