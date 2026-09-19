@@ -34,7 +34,6 @@
 //! * A `<notehead>` naming a shape outside the eight the engraver draws — a
 //!   back-slashed head, an arrowhead, a cluster — is written as an ordinary
 //!   head rather than dropping the note.
-//! * `<divisions>` must be a whole number, although MusicXML permits a decimal.
 //! * A metre given as several `<beats>`/`<beat-type>` pairs — `3/4 + 2/8` —
 //!   states two metres at once and cannot be spelled; the first pair is read
 //!   and the rest ignored. An additive numerator, `3+2/8`, is read in full.

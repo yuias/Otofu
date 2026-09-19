@@ -484,7 +484,9 @@ struct PartReader<'a> {
     /// mid-part; the model says a part has one, so the rest are ignored.
     transpose: Option<Transpose>,
     /// Ticks per quarter note, which a part may redefine at any measure.
-    divisions: Option<i64>,
+    /// MusicXML types this as a decimal, so it is kept as `Beats` rather than
+    /// rounded to an integer.
+    divisions: Option<Beats>,
     staff_count: usize,
     staves: Vec<Staff>,
     /// Numbers of the measures already emitted, used to back-fill a staff that
@@ -611,8 +613,8 @@ impl<'a> PartReader<'a> {
         measures: &mut Vec<StaffMeasure>,
     ) -> Result<(), MusicXmlError> {
         if let Some(text) = element.child_text("divisions") {
-            let divisions = parse_number(text, "divisions")?;
-            if divisions <= 0 {
+            let divisions = parse_decimal(text).ok_or_else(|| invalid_value("divisions", text))?;
+            if divisions <= Beats::from_integer(0) {
                 return Err(invalid_value("divisions", text));
             }
             self.divisions = Some(divisions);
@@ -683,10 +685,14 @@ impl<'a> PartReader<'a> {
         let mut spans: BTreeMap<(usize, u8), Vec<(Beats, Beats)>> = BTreeMap::new();
         let mut at = Beats::from_integer(0);
         let mut divisions = self.divisions;
-        let ticks_of = |element: &Element, divisions: Option<i64>| {
+        // Uses the same `parse_decimal`/`ticks_to_whole_notes` pair as the
+        // main pass's `read_ticks`, so a decimal duration or divisions value
+        // converts identically here and there — the pre-scan and the main
+        // pass must never disagree about where a note sounds.
+        let ticks_of = |element: &Element, divisions: Option<Beats>| {
             element
                 .child_text("duration")
-                .and_then(|text| text.parse::<i64>().ok())
+                .and_then(parse_decimal)
                 .zip(divisions)
                 .and_then(|(ticks, divisions)| ticks_to_whole_notes(ticks, divisions))
                 .unwrap_or_default()
@@ -696,8 +702,8 @@ impl<'a> PartReader<'a> {
                 "attributes" => {
                     if let Some(read) = child
                         .child_text("divisions")
-                        .and_then(|text| text.parse::<i64>().ok())
-                        .filter(|&value| value > 0)
+                        .and_then(parse_decimal)
+                        .filter(|&value| value > Beats::from_integer(0))
                     {
                         divisions = Some(read);
                     }
@@ -1135,7 +1141,7 @@ impl<'a> PartReader<'a> {
         let Some(text) = element.child_text("duration") else {
             return Ok(None);
         };
-        let ticks = parse_number(text, "duration")?;
+        let ticks = parse_decimal(text).ok_or_else(|| invalid_value("duration", text))?;
         let divisions = self
             .divisions
             .ok_or_else(|| MusicXmlError::MissingDivisions {
@@ -1143,7 +1149,7 @@ impl<'a> PartReader<'a> {
             })?;
         ticks_to_whole_notes(ticks, divisions)
             .map(Some)
-            .ok_or_else(|| invalid_value("divisions", &divisions.to_string()))
+            .ok_or_else(|| invalid_value("duration", text))
     }
 
     /// A `<direction>`'s `<offset>`, in whole notes from where the cursor
@@ -1156,17 +1162,23 @@ impl<'a> PartReader<'a> {
         let Some(text) = element.child_text("offset") else {
             return Beats::from_integer(0);
         };
-        let (Ok(ticks), Some(divisions)) = (parse_number(text, "offset"), self.divisions) else {
+        let (Some(ticks), Some(divisions)) = (parse_decimal(text), self.divisions) else {
             return Beats::from_integer(0);
         };
-        if divisions <= 0 {
+        if divisions <= Beats::from_integer(0) {
             return Beats::from_integer(0);
         }
         // An offset spanning dozens of bars cannot mean anything a source
         // actually wrote; clamping it keeps the conversion below, and the
         // cursor arithmetic the caller does with the result, from overflowing
-        // on a value this large.
-        let bound = divisions.saturating_mul(64);
+        // on a value this large. A divisions value too large even to scale by
+        // 64 without overflowing can only come from an absurd `<divisions>`
+        // in the first place, so it falls back to zero like any other
+        // unreadable offset.
+        let Some(bound_numer) = divisions.numer().checked_mul(64) else {
+            return Beats::from_integer(0);
+        };
+        let bound = Beats::new(bound_numer, *divisions.denom());
         let ticks = ticks.clamp(-bound, bound);
         ticks_to_whole_notes(ticks, divisions).unwrap_or_else(|| Beats::from_integer(0))
     }
@@ -1265,12 +1277,25 @@ fn ensure_staves(measures: &mut Vec<StaffMeasure>, count: usize) {
 
 /// Converts a MusicXML tick count into whole notes.
 ///
-/// `divisions` counts ticks per quarter note, so a whole note is four of them.
-fn ticks_to_whole_notes(ticks: i64, divisions: i64) -> Option<Beats> {
-    if divisions <= 0 {
+/// `divisions` counts ticks per quarter note, so a whole note is four of
+/// them. Both are `Beats` because MusicXML types `<divisions>` and
+/// `<duration>` as decimals, not integers. The arithmetic is done through
+/// checked `i64` multiplication rather than `Ratio`'s operators so that an
+/// absurdly large decimal — many fractional digits on both sides — fails to
+/// convert instead of overflowing and panicking.
+fn ticks_to_whole_notes(ticks: Beats, divisions: Beats) -> Option<Beats> {
+    if divisions <= Beats::from_integer(0) {
         return None;
     }
-    Some(Beats::new(ticks, divisions * 4))
+    let numerator = ticks.numer().checked_mul(*divisions.denom())?;
+    let denominator = ticks
+        .denom()
+        .checked_mul(*divisions.numer())?
+        .checked_mul(4)?;
+    if denominator == 0 {
+        return None;
+    }
+    Some(Beats::new(numerator, denominator))
 }
 
 /// Strips the dots and the tuplet factor from a sounding length, leaving the
@@ -2059,9 +2084,34 @@ fn voice_number(text: Option<&str>) -> u8 {
         .unwrap_or(1)
 }
 
-fn parse_number(text: &str, element: &str) -> Result<i64, MusicXmlError> {
-    text.parse::<i64>()
-        .map_err(|_| invalid_value(element, text))
+/// Parses a MusicXML decimal tick count (`<divisions>`, `<duration>`,
+/// `<offset>`): `[+-]digits[.digits]`, with at least one digit somewhere.
+/// These elements are typed as XML `decimal`, so a source may give a
+/// fractional tick count even though none of the four exporters this reader
+/// targets do; `Beats` already represents anything the fraction can mean, so
+/// this builds a `Ratio` directly instead of rounding to an integer first.
+fn parse_decimal(text: &str) -> Option<Beats> {
+    let text = text.trim();
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if (whole.is_empty() && frac.is_empty())
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !frac.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    // A source-writable decimal has at most a handful of fractional digits;
+    // bounding how many are kept stops `10i64.pow(scale)` from overflowing on
+    // a pathological input instead of just failing to parse it.
+    const MAX_SCALE: usize = 9;
+    let scale = frac.len().min(MAX_SCALE);
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let mantissa: i64 = format!("{whole}{}", &frac[..scale]).parse().ok()?;
+    let mantissa = if negative { -mantissa } else { mantissa };
+    Some(Beats::new(mantissa, 10i64.pow(scale as u32)))
 }
 
 fn invalid_value(element: &str, value: &str) -> MusicXmlError {
@@ -2077,21 +2127,49 @@ mod tests {
 
     #[test]
     fn a_quarter_note_is_one_division() {
-        assert_eq!(ticks_to_whole_notes(1, 1), Some(Beats::new(1, 4)));
-        assert_eq!(ticks_to_whole_notes(4, 1), Some(Beats::new(1, 1)));
+        let one = Beats::from_integer(1);
+        assert_eq!(ticks_to_whole_notes(one, one), Some(Beats::new(1, 4)));
+        assert_eq!(
+            ticks_to_whole_notes(Beats::from_integer(4), one),
+            Some(Beats::new(1, 1))
+        );
     }
 
     #[test]
     fn finer_divisions_describe_the_same_lengths() {
-        assert_eq!(ticks_to_whole_notes(480, 480), Some(Beats::new(1, 4)));
-        assert_eq!(ticks_to_whole_notes(720, 480), Some(Beats::new(3, 8)));
-        assert_eq!(ticks_to_whole_notes(160, 480), Some(Beats::new(1, 12)));
+        let divisions = Beats::from_integer(480);
+        assert_eq!(
+            ticks_to_whole_notes(divisions, divisions),
+            Some(Beats::new(1, 4))
+        );
+        assert_eq!(
+            ticks_to_whole_notes(Beats::from_integer(720), divisions),
+            Some(Beats::new(3, 8))
+        );
+        assert_eq!(
+            ticks_to_whole_notes(Beats::from_integer(160), divisions),
+            Some(Beats::new(1, 12))
+        );
     }
 
     #[test]
     fn non_positive_divisions_have_no_conversion() {
-        assert_eq!(ticks_to_whole_notes(4, 0), None);
-        assert_eq!(ticks_to_whole_notes(4, -2), None);
+        let four = Beats::from_integer(4);
+        assert_eq!(ticks_to_whole_notes(four, Beats::from_integer(0)), None);
+        assert_eq!(ticks_to_whole_notes(four, Beats::from_integer(-2)), None);
+    }
+
+    #[test]
+    fn decimal_divisions_and_durations_convert_like_their_whole_equivalents() {
+        assert_eq!(parse_decimal("1.5"), Some(Beats::new(3, 2)));
+        assert_eq!(parse_decimal("0.75"), Some(Beats::new(3, 4)));
+        assert_eq!(parse_decimal("-2.5"), Some(Beats::new(-5, 2)));
+        assert_eq!(parse_decimal(""), None);
+        assert_eq!(parse_decimal("1.2.3"), None);
+        assert_eq!(
+            ticks_to_whole_notes(Beats::new(3, 2), Beats::new(3, 2)),
+            Some(Beats::new(1, 4))
+        );
     }
 
     #[test]

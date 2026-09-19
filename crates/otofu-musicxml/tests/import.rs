@@ -1076,6 +1076,30 @@ fn rejects_a_duration_without_divisions() {
 }
 
 #[test]
+fn reads_decimal_divisions_and_durations() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1.5</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1.5</duration></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>0.75</duration></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // Neither note carries a `<type>`, so its value is recovered from the
+    // decimal tick count read against a decimal `<divisions>` — MusicXML
+    // permits both to be fractional, even though none of the four exporters
+    // this reader targets write them that way.
+    assert_eq!(
+        chord(&voice.events[0]).duration,
+        Duration::new(NoteValue::Quarter)
+    );
+    assert_eq!(
+        chord(&voice.events[1]).duration,
+        Duration::new(NoteValue::Eighth)
+    );
+}
+
+#[test]
 fn rejects_a_truncated_document() {
     let error = parse_score("<score-partwise><part-list>")
         .expect_err("the document ends before the part list closes");
