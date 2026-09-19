@@ -24,7 +24,7 @@ pub(crate) fn score_text(bytes: &[u8]) -> Result<String, MusicXmlError> {
     let mut entry = archive.by_name(&path)?;
     let mut raw = Vec::new();
     entry.read_to_end(&mut raw)?;
-    decode_text(&raw)
+    decode_text(&raw).ok_or(MusicXmlError::MxlEncoding)
 }
 
 /// The path `META-INF/container.xml` names, if the container has one and it
@@ -72,26 +72,27 @@ fn extension(name: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// Decodes an entry's bytes as text.
+/// Decodes a MusicXML document's bytes as text, or `None` where they are
+/// neither UTF-8 nor UTF-16.
 ///
 /// A byte order mark makes a UTF-16 file cheap to recognise and decode with
-/// nothing beyond the standard library; anything else is read as UTF-8, which
-/// is what MusicXML files are in practice.
-fn decode_text(bytes: &[u8]) -> Result<String, MusicXmlError> {
+/// nothing beyond the standard library, and Finale writes some files that way;
+/// anything else is read as UTF-8.
+pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16(rest, u16::from_le_bytes);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return decode_utf16(rest, u16::from_be_bytes);
     }
-    String::from_utf8(bytes.to_vec()).map_err(|_| MusicXmlError::MxlEncoding)
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
-fn decode_utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Result<String, MusicXmlError> {
+fn decode_utf16(bytes: &[u8], read: fn([u8; 2]) -> u16) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
-        return Err(MusicXmlError::MxlEncoding);
+        return None;
     }
     let (pairs, _) = bytes.as_chunks::<2>();
     let units: Vec<u16> = pairs.iter().copied().map(read).collect();
-    String::from_utf16(&units).map_err(|_| MusicXmlError::MxlEncoding)
+    String::from_utf16(&units).ok()
 }

@@ -72,6 +72,10 @@ pub enum MusicXmlError {
     #[error("the .mxl container names no MusicXML score")]
     MxlNoScore,
 
+    /// A document's bytes decode as neither UTF-8 nor UTF-16 text.
+    #[error("the MusicXML document is not valid UTF-8 or UTF-16 text")]
+    Encoding,
+
     /// An `.mxl` entry's bytes decode as neither UTF-8 nor UTF-16 text.
     #[error("the MusicXML entry in the .mxl container is not valid text")]
     MxlEncoding,

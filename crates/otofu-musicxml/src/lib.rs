@@ -97,21 +97,37 @@ pub fn parse_mxl(bytes: &[u8]) -> Result<Score, MusicXmlError> {
     parse_score(&xml)
 }
 
+/// Reads a MusicXML document held in memory as the bytes of a file: a
+/// compressed `.mxl` container, recognised by the zip signature, or plain
+/// MusicXML text in UTF-8 or UTF-16 with a byte order mark.
+///
+/// # Errors
+///
+/// Returns an error if plain text is neither UTF-8 nor UTF-16, or for any
+/// reason [`parse_score`] or [`parse_mxl`] does.
+pub fn parse_bytes(bytes: &[u8]) -> Result<Score, MusicXmlError> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return parse_mxl(bytes);
+    }
+    let xml = mxl::decode_text(bytes).ok_or(MusicXmlError::Encoding)?;
+    parse_score(&xml)
+}
+
 /// Reads a MusicXML document from a `.musicxml`, `.xml` or `.mxl` file,
 /// dispatching on the extension; anything else is read as uncompressed text.
 ///
 /// # Errors
 ///
-/// Returns an error if the file cannot be read, or for any reason
-/// [`parse_score`] or [`parse_mxl`] does.
+/// Returns an error if the file cannot be read, if plain text is neither
+/// UTF-8 nor UTF-16, or for any reason [`parse_score`] or [`parse_mxl`] does.
 pub fn read_file(path: &Path) -> Result<Score, MusicXmlError> {
     let is_mxl = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("mxl"));
+    let bytes = std::fs::read(path)?;
     if is_mxl {
-        let bytes = std::fs::read(path)?;
         return parse_mxl(&bytes);
     }
-    let xml = std::fs::read_to_string(path)?;
+    let xml = mxl::decode_text(&bytes).ok_or(MusicXmlError::Encoding)?;
     parse_score(&xml)
 }

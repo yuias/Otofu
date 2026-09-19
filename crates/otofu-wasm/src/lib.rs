@@ -438,16 +438,11 @@ pub fn blank_document(settings: &str) -> Result<String, JsError> {
 /// Laid out with [`otofu_engrave::EngraveOptions::default`], the same as
 /// `otofu save` uses when nothing on its command line says otherwise.
 ///
-/// Compressed `.mxl` containers begin with the zip signature `PK\x03\x04`;
-/// anything else is read as plain MusicXML text.
+/// A compressed `.mxl` container and plain text in UTF-8 or UTF-16 are told
+/// apart by [`otofu_musicxml::parse_bytes`].
 #[wasm_bindgen(js_name = importMusicXml)]
 pub fn import_music_xml(bytes: &[u8]) -> Result<String, JsError> {
-    let score = if bytes.starts_with(b"PK\x03\x04") {
-        otofu_musicxml::parse_mxl(bytes).map_err(refused)?
-    } else {
-        let xml = std::str::from_utf8(bytes).map_err(refused)?;
-        otofu_musicxml::parse_score(xml).map_err(refused)?
-    };
+    let score = otofu_musicxml::parse_bytes(bytes).map_err(refused)?;
     Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
 }
 
