@@ -4,7 +4,7 @@
   import type { MidiImportChoice, StaffLayout } from '../lib/commands';
   import { focusPage } from '../lib/focus';
   import { KEYS } from '../lib/keys';
-  import { keepMidiImport, recallMidiImport, type StoredMidiImport } from '../lib/midi';
+  import { keepMidiImport, recallMidiImport, toChoice, type StoredMidiImport } from '../lib/midi';
   import Icon from './Icon.svelte';
   import Keys from './Keys.svelte';
 
@@ -43,14 +43,9 @@
     };
     open = false;
     keepMidiImport(clamped);
-    onimport({
-      layout: clamped.layout,
-      key: clamped.keyChoice === 'set' ? { Set: { Fifths: Number(clamped.fifths) } } : 'UseTheFiles',
-      time:
-        clamped.timeChoice === 'set'
-          ? { Set: { Measured: { groups: [clamped.beats], beat_type: clamped.unit } } }
-          : 'UseTheFiles',
-    });
+    // No mapping rows to pass yet: the Track/Channel Mapping dialog lands
+    // later, and the list layout falls back to tracks until it does.
+    onimport(toChoice(clamped, []));
   }
 </script>
 
@@ -84,11 +79,17 @@
           <span class="label">{m.midi_key()}</span>
           <RadioGroup.Root
             class="inline-radio"
-            bind:value={() => wanted.keyChoice, (chosen) => (wanted.keyChoice = chosen as 'file' | 'set')}
+            bind:value={
+              () => wanted.keyChoice, (chosen) => (wanted.keyChoice = chosen as 'file' | 'infer' | 'set')
+            }
           >
             <label class="radio">
               <RadioGroup.Item value="file" />
               {m.midi_use_file()}
+            </label>
+            <label class="radio">
+              <RadioGroup.Item value="infer" />
+              {m.midi_key_infer()}
             </label>
             <label class="radio">
               <RadioGroup.Item value="set" />

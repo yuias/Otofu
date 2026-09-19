@@ -169,8 +169,9 @@ export type NewDocument = {
 export type Key = { Fifths: number };
 
 /// Where a score's key signature comes from — Finale's Key Signature: Use the
-/// File's / Set choice, on the Import MIDI File Options dialog.
-export type KeyChoice = 'UseTheFiles' | { Set: Key };
+/// File's / Infer from the File / Set choice, on the Import MIDI File
+/// Options dialog.
+export type KeyChoice = 'UseTheFiles' | 'InferFromTheFile' | { Set: Key };
 
 /// Where a score's time signature comes from — Finale's Time Signature: Use
 /// the File's / Set choice, on the same dialog. `symbol` is left out: the
@@ -181,6 +182,10 @@ export type TimeChoice =
 
 /// Tracks Become Staves / Channels Become Staves.
 export type StaffLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves';
+
+/// Create Percussion Staves: the channels (0-based) written unpitched, on a
+/// percussion staff with drum-set noteheads, rather than as pitched notes.
+export type PercussionOptions = { create: boolean; channels: number[] };
 
 /// No Tuplets / Mix Rhythms / Space Notes Evenly in Beat, on the
 /// Quantization Settings dialog.
@@ -215,6 +220,7 @@ export type MidiImportChoice = {
   layout: StaffLayout;
   key: KeyChoice;
   time: TimeChoice;
+  percussion: PercussionOptions;
 };
 
 /// Everything `importMidi` takes. `quantisation` is left out where nothing

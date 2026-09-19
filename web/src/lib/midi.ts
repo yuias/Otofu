@@ -3,10 +3,15 @@
 // `paper.ts` keeps the page colour and for the same reason: Finale's own
 // dialogs remember app-wide too.
 
-import type { QuantiseSettings, StaffLayout } from './commands';
+import type { KeyChoice, MidiImportChoice, QuantiseSettings, StaffLayout } from './commands';
 
 const IMPORT_STORED = 'otofu.midiImport';
 const QUANT_STORED = 'otofu.quantisation';
+
+/// Set Track-to-Staff List is named here, not by the rows themselves: the
+/// mapping rows depend on the file and are not stored, so the stored form
+/// only remembers which radio was chosen.
+export type StoredLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves' | 'SetTrackToStaffList';
 
 /// The Import MIDI File Options dialog's own fields, held apart from
 /// `MidiImportOptions` so a key or time signature typed in survives toggling
@@ -14,13 +19,22 @@ const QUANT_STORED = 'otofu.quantisation';
 ///
 /// `fifths` is a string, the way the New Score dialog holds it too: it is
 /// bound straight to a `Select`, which speaks in strings.
+///
+/// `percussion`, `percussionChannels` and `skipDialog` have no control on
+/// the dialog yet.
 export type StoredMidiImport = {
-  layout: StaffLayout;
-  keyChoice: 'file' | 'set';
+  layout: StoredLayout;
+  keyChoice: 'file' | 'infer' | 'set';
   fifths: string;
   timeChoice: 'file' | 'set';
   beats: number;
   unit: number;
+  /// Create Percussion Staves.
+  percussion: boolean;
+  /// 1-based, comma-separated as typed; `toChoice` parses it.
+  percussionChannels: string;
+  /// Don't show this during File Open.
+  skipDialog: boolean;
 };
 
 const DEFAULT_MIDI_IMPORT: StoredMidiImport = {
@@ -30,6 +44,9 @@ const DEFAULT_MIDI_IMPORT: StoredMidiImport = {
   timeChoice: 'file',
   beats: 4,
   unit: 4,
+  percussion: false,
+  percussionChannels: '10',
+  skipDialog: false,
 };
 
 /// The import options this browser was last shown, or the default. A reading
@@ -75,4 +92,46 @@ export function keepQuantisation(settings: QuantiseSettings) {
   } catch {
     // Nothing to do: the choice holds until the page is reloaded.
   }
+}
+
+/// A 1-based, comma-separated channel list as typed, to the 0-based numbers
+/// `PercussionOptions.channels` takes. Anything outside `1..=16` (a MIDI file
+/// has sixteen channels) is dropped rather than refused.
+function parseChannels(typed: string): number[] {
+  return typed
+    .split(',')
+    .map((part) => Number(part.trim()))
+    .filter((channel) => Number.isInteger(channel) && channel >= 1 && channel <= 16)
+    .map((channel) => channel - 1);
+}
+
+/// The options `importMidi` takes for a stored choice. `mapping` is the rows
+/// the Track/Channel Mapping dialog holds for the pending file; the list
+/// layout with no rows falls back to Tracks Become Staves — there is nothing
+/// yet to build `SetTrackToStaffList` from, since that dialog does not exist
+/// until later.
+export function toChoice(stored: StoredMidiImport, mapping: unknown[]): MidiImportChoice {
+  // `mapping` stays unused until the Track/Channel Mapping dialog can build
+  // `{ SetTrackToStaffList: [...] }` from it; the list layout falls back to
+  // tracks in the meantime, the same as an empty `mapping` always would.
+  const key: KeyChoice =
+    stored.keyChoice === 'set'
+      ? { Set: { Fifths: Number(stored.fifths) } }
+      : stored.keyChoice === 'infer'
+        ? 'InferFromTheFile'
+        : 'UseTheFiles';
+  const layout: StaffLayout =
+    stored.layout === 'ChannelsBecomeStaves' ? 'ChannelsBecomeStaves' : 'TracksBecomeStaves';
+  return {
+    layout,
+    key,
+    time:
+      stored.timeChoice === 'set'
+        ? { Set: { Measured: { groups: [stored.beats], beat_type: stored.unit } } }
+        : 'UseTheFiles',
+    percussion: {
+      create: stored.percussion,
+      channels: parseChannels(stored.percussionChannels),
+    },
+  };
 }
