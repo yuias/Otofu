@@ -816,7 +816,8 @@ impl<'a> PartReader<'a> {
         gap: Beats,
     ) -> Result<(), MusicXmlError> {
         let measure = self.numbers.len();
-        let directions = self.take_pending(staff, onset);
+        let mut directions = self.take_pending(staff, onset);
+        directions.extend(read_notation_dynamics(element));
         let duration = self.read_duration(element, ticks)?;
         let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
         let graces = bar
@@ -1436,15 +1437,7 @@ fn read_directions(element: &Element) -> Vec<Direction> {
         for item in &group.children {
             match item.name.as_str() {
                 "dynamics" => {
-                    // The mark is the name of the child element, except for
-                    // `other-dynamics`, which spells it out as text.
-                    let mut text = String::new();
-                    for mark in &item.children {
-                        match mark.name.as_str() {
-                            "other-dynamics" => text.push_str(mark.text().unwrap_or_default()),
-                            name => text.push_str(name),
-                        }
-                    }
+                    let text = read_dynamics_text(item);
                     if !text.is_empty() {
                         directions.push(Direction {
                             kind: DirectionKind::Dynamic(text),
@@ -1477,9 +1470,14 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                     // `continue` says the pedal is still down, which the
                     // engraver knows from the mark that put it down.
                     let kind = match item.attribute("type") {
-                        Some("start") | Some("sostenuto") => DirectionKind::PedalDown {
-                            line: item.attribute("line") == Some("yes"),
-                        },
+                        // `resume` picks a pedal up again after a
+                        // `discontinue`, which is read as the pedal lifting,
+                        // so it reads as the pedal going down.
+                        Some("start") | Some("sostenuto") | Some("resume") => {
+                            DirectionKind::PedalDown {
+                                line: item.attribute("line") == Some("yes"),
+                            }
+                        }
                         Some("stop") | Some("discontinue") => DirectionKind::PedalUp,
                         Some("change") => DirectionKind::PedalChange,
                         _ => continue,
@@ -1505,6 +1503,43 @@ fn read_directions(element: &Element) -> Vec<Direction> {
     directions
 }
 
+/// A dynamic mark's text, spelled out from `<dynamics>`'s children.
+///
+/// The mark is the name of the child element, except for `other-dynamics`,
+/// which spells it out as text.
+fn read_dynamics_text(dynamics: &Element) -> String {
+    let mut text = String::new();
+    for mark in &dynamics.children {
+        match mark.name.as_str() {
+            "other-dynamics" => text.push_str(mark.text().unwrap_or_default()),
+            name => text.push_str(name),
+        }
+    }
+    text
+}
+
+/// `<notations><dynamics>`: a dynamic mark written under the note itself
+/// rather than as a `<direction>` beside it.
+fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
+    let mut directions = Vec::new();
+    for notations in element.children("notations") {
+        for item in notations.children("dynamics") {
+            let text = read_dynamics_text(item);
+            if !text.is_empty() {
+                directions.push(Direction {
+                    kind: DirectionKind::Dynamic(text),
+                    placement: match item.attribute("placement") {
+                        Some("above") => Some(Placement::Above),
+                        Some("below") => Some(Placement::Below),
+                        _ => None,
+                    },
+                });
+            }
+        }
+    }
+    directions
+}
+
 /// The articulation marks attached to one note.
 ///
 /// The order the source lists them in is kept: it is what decides which mark
@@ -1520,6 +1555,12 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
                     "accent" => Articulation::Accent,
                     "strong-accent" => Articulation::Marcato,
                     "tenuto" => Articulation::Tenuto,
+                    // The dot nearest the head is tenuto's, so it is pushed
+                    // last.
+                    "detached-legato" => {
+                        marks.push(Articulation::Staccato);
+                        Articulation::Tenuto
+                    }
                     _ => continue,
                 };
                 marks.push(articulation);
@@ -1748,7 +1789,11 @@ fn read_lyrics(element: &Element) -> Vec<Lyric> {
             number,
             text,
             syllabic,
-            extend: lyric.child("extend").is_some(),
+            // `type="stop"` ends a melisma rather than starting one; drawing
+            // an extender from there too would run it into the next syllable.
+            extend: lyric
+                .child("extend")
+                .is_some_and(|extend| extend.attribute("type") != Some("stop")),
         });
     }
     lyrics.sort_by_key(|lyric| lyric.number);

@@ -311,6 +311,42 @@ fn reads_articulations_in_the_order_they_were_written() {
 }
 
 #[test]
+fn reads_spellings_the_reader_used_to_skip() {
+    let score = parse(include_str!("fixtures/spellings.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // `<detached-legato>` is a staccato dot and a tenuto dash together, the
+    // dot nearest the head.
+    assert_eq!(
+        chord(&voice.events[0]).articulations,
+        vec![Articulation::Staccato, Articulation::Tenuto]
+    );
+
+    // A dynamic written inside <notations> rather than as its own
+    // <direction> still reads as one.
+    assert_eq!(
+        chord(&voice.events[1]).directions,
+        vec![Direction {
+            kind: DirectionKind::Dynamic("sfz".to_owned()),
+            placement: Some(Placement::Below),
+        }]
+    );
+
+    // `type="start"` opens a melisma; `type="stop"` closes it rather than
+    // opening another.
+    assert!(chord(&voice.events[2]).lyrics[0].extend);
+    let last = chord(&voice.events[3]);
+    assert!(!last.lyrics[0].extend);
+    assert_eq!(
+        last.directions,
+        vec![Direction {
+            kind: DirectionKind::PedalDown { line: true },
+            placement: Some(Placement::Below),
+        }]
+    );
+}
+
+#[test]
 fn a_moved_cursor_leaves_a_hole_that_is_held_open() {
     let score = parse(include_str!("fixtures/cursor_moves.musicxml"));
     let measure = &score.parts[0].staves[0].measures[0];
