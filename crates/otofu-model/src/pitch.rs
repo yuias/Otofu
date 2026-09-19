@@ -247,7 +247,10 @@ mod tests {
 
     #[test]
     fn key_60_is_middle_c() {
-        assert_eq!(Pitch::from_midi(60, &Key::C_MAJOR), Pitch::new(Step::C, 0, 4));
+        assert_eq!(
+            Pitch::from_midi(60, &Key::C_MAJOR),
+            Pitch::new(Step::C, 0, 4)
+        );
     }
 
     #[test]
@@ -271,9 +274,21 @@ mod tests {
     fn octave_boundaries_never_produce_b_sharp_or_c_flat() {
         // B4 and C5 sit either side of an octave break; neither key ever
         // spells the black key next to them as the other's sharp or flat.
-        assert_eq!(Pitch::from_midi(71, &Key::C_MAJOR), Pitch::new(Step::B, 0, 4));
-        assert_eq!(Pitch::from_midi(72, &Key::C_MAJOR), Pitch::new(Step::C, 0, 5));
-        assert_eq!(Pitch::from_midi(71, &Key::Fifths(-1)), Pitch::new(Step::B, 0, 4));
-        assert_eq!(Pitch::from_midi(72, &Key::Fifths(-1)), Pitch::new(Step::C, 0, 5));
+        assert_eq!(
+            Pitch::from_midi(71, &Key::C_MAJOR),
+            Pitch::new(Step::B, 0, 4)
+        );
+        assert_eq!(
+            Pitch::from_midi(72, &Key::C_MAJOR),
+            Pitch::new(Step::C, 0, 5)
+        );
+        assert_eq!(
+            Pitch::from_midi(71, &Key::Fifths(-1)),
+            Pitch::new(Step::B, 0, 4)
+        );
+        assert_eq!(
+            Pitch::from_midi(72, &Key::Fifths(-1)),
+            Pitch::new(Step::C, 0, 5)
+        );
     }
 }
