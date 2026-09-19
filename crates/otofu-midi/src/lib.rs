@@ -17,8 +17,6 @@
 //! * Continuous data (pitch bend, controllers, aftertouch), markers and
 //!   tempo changes are dropped; only note-on/off and the meta events named
 //!   below are read.
-//! * A Track/Channel Mapping row split Hand Width is refused with
-//!   [`MidiError::Mapping`]; None, Fixed and Multiple are laid out.
 
 mod build;
 mod group;

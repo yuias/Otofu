@@ -1847,3 +1847,239 @@ fn a_multiple_splits_onset_group_tolerates_a_few_ticks_of_jitter() {
     );
     assert_eq!(first_chord_pitch(&score, 0, 1).midi_number(), 60);
 }
+
+/// A chord's notes at one staff, sorted for order-independent comparison.
+fn sorted_chord_midi_numbers(chord: &otofu_model::Chord) -> Vec<i32> {
+    let mut numbers: Vec<i32> = chord
+        .notes
+        .iter()
+        .map(|note| note.pitch().expect("pitched").midi_number())
+        .collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+#[test]
+fn a_hand_width_split_keeps_a_melody_above_an_alberti_bass() {
+    const EIGHTH: u32 = QUARTER / 2;
+    let events = vec![
+        note_on(0, 0, 64, 80), // melody E4
+        note_on(0, 0, 48, 80), // bass, eighth 1
+        note_off(EIGHTH, 0, 48),
+        note_on(0, 0, 55, 80), // bass, eighth 2
+        note_off(EIGHTH, 0, 64),
+        note_on(0, 0, 67, 80), // melody G4
+        note_off(0, 0, 55),
+        note_on(0, 0, 52, 80), // bass, eighth 3
+        note_off(EIGHTH, 0, 52),
+        note_on(0, 0, 55, 80), // bass, eighth 4
+        note_off(EIGHTH, 0, 67),
+        note_off(0, 0, 55),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a melody over an Alberti bass");
+
+    let top: Vec<i32> = chord_pitches(&score, 0, 0)
+        .iter()
+        .map(|pitch| pitch.midi_number())
+        .collect();
+    let bottom: Vec<i32> = chord_pitches(&score, 0, 1)
+        .iter()
+        .map(|pitch| pitch.midi_number())
+        .collect();
+    assert_eq!(
+        top,
+        vec![64, 67],
+        "every melody note stays on the top staff"
+    );
+    assert_eq!(
+        bottom,
+        vec![48, 55, 52, 55],
+        "every bass note stays on the bottom staff"
+    );
+}
+
+#[test]
+fn a_hand_width_split_puts_a_low_note_of_a_chord_on_the_bottom_staff_alone() {
+    let events = vec![
+        note_on(0, 0, 48, 80),
+        note_on(0, 0, 64, 80),
+        note_on(0, 0, 67, 80),
+        note_on(0, 0, 72, 80),
+        note_off(QUARTER, 0, 48),
+        note_off(0, 0, 64),
+        note_off(0, 0, 67),
+        note_off(0, 0, 72),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("one chord split by hand");
+
+    assert_eq!(
+        sorted_chord_midi_numbers(staff_chords(&score, 0, 1)[0]),
+        vec![48],
+        "48 is far nearer the left hand's rest than the right's"
+    );
+    assert_eq!(
+        sorted_chord_midi_numbers(staff_chords(&score, 0, 0)[0]),
+        vec![64, 67, 72]
+    );
+}
+
+#[test]
+fn a_hand_width_split_of_a_chromatic_scale_divides_near_the_middle() {
+    let mut events = Vec::new();
+    for key in 48..=72u8 {
+        events.extend(quarter(0, key));
+    }
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a chromatic scale split by hand");
+
+    let bottom: Vec<i32> = chord_pitches(&score, 0, 1)
+        .iter()
+        .map(|pitch| pitch.midi_number())
+        .collect();
+    let top: Vec<i32> = chord_pitches(&score, 0, 0)
+        .iter()
+        .map(|pitch| pitch.midi_number())
+        .collect();
+    assert_eq!(
+        bottom,
+        (48..=63).collect::<Vec<i32>>(),
+        "the left centre clamps at 55, so 63 is still nearer it than the right's rest at 72"
+    );
+    assert_eq!(
+        top,
+        (64..=72).collect::<Vec<i32>>(),
+        "64 is the first key nearer the right hand's rest than the clamped left centre"
+    );
+}
+
+#[test]
+fn a_hand_width_splits_reach_moves_a_note_held_too_far_from_a_chord() {
+    let events = vec![
+        note_on(0, 0, 79, 80), // a whole-note G5, alone
+        note_on(QUARTER, 0, 60, 80),
+        note_on(0, 0, 64, 80),
+        note_off(QUARTER, 0, 60),
+        note_off(0, 0, 64),
+        note_off(2 * QUARTER, 0, 79),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a chord under a held note");
+
+    assert_eq!(
+        sorted_chord_midi_numbers(staff_chords(&score, 0, 1)[0]),
+        vec![60, 64],
+        "64 first goes to the right hand (step 1), but 79 and 64 span 15, so reach moves it (step 3)"
+    );
+}
+
+#[test]
+fn a_hand_width_split_with_zero_span_fails_validation() {
+    let data = c_major_scale_bytes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 0 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let error = otofu_midi::import(&data, &options).unwrap_err();
+    assert!(matches!(error, MidiError::Mapping(_)));
+}
+
+#[test]
+fn a_hand_width_splits_untouched_hand_still_has_a_staff() {
+    let events = vec![
+        note_on(0, 0, 70, 80),
+        note_off(QUARTER, 0, 70),
+        note_on(0, 0, 74, 80),
+        note_off(QUARTER, 0, 74),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("two notes taken by one hand");
+
+    assert_eq!(score.parts[0].staves.len(), 2);
+    assert!(
+        staff_chords(&score, 0, 1).is_empty(),
+        "the left hand plays nothing, but its staff still exists, filled with rests"
+    );
+}
+
+#[test]
+fn a_hand_width_row_under_by_register_is_treble_over_bass_whatever_the_notes() {
+    let events = vec![
+        note_on(0, 0, 70, 80),
+        note_off(QUARTER, 0, 70),
+        note_on(0, 0, 74, 80),
+        note_off(QUARTER, 0, 74),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::HandWidth { span: 14 },
+            clef: ClefChoice::ByRegister,
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a hand-width row under ByRegister");
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::TREBLE)
+    );
+    assert_eq!(
+        score.parts[0].staves[1].measures[0].attributes.clef,
+        Some(Clef::BASS),
+        "the empty left staff still reads bass, unlike the other splits' empty-staff rule"
+    );
+}
