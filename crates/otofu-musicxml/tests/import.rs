@@ -802,3 +802,129 @@ fn rejects_an_empty_document() {
     let error = parse_score("<?xml version=\"1.0\"?>").expect_err("there is no score here");
     assert!(matches!(error, MusicXmlError::EmptyDocument));
 }
+
+#[test]
+fn divisions_may_change_between_bars() {
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure>\
+        <measure number=\"2\">\
+        <attributes><divisions>4</divisions></attributes>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\
+        <backup><duration>4</duration></backup>\
+        <note><voice>2</voice><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let measures = &score.parts[0].staves[0].measures;
+
+    // Bar 1 is read under divisions 1, bar 2 under divisions 4; a quarter note
+    // still reads as one quarter either way.
+    assert_eq!(measures[0].voices[0].length(&common()), Beats::new(1, 4));
+    let second = &measures[1];
+    assert_eq!(second.voices[0].length(&common()), Beats::new(1, 4));
+    let voice_two = &second.voices[1];
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 4));
+    // The backup returns the cursor to exactly where voice 2 starts, so
+    // nothing pads the front of its only event.
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::E);
+}
+
+#[test]
+fn several_attribute_blocks_in_one_bar_merge() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <attributes><clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>\
+        <note><staff>2</staff><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+    assert_eq!(part.staves.len(), 2);
+    assert_eq!(part.staves[1].measures[0].attributes.clef, Some(Clef::BASS));
+
+    // The note read before the second <attributes> block is still there.
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    let written = pitched(&chord(&upper.events[0]).notes[0]);
+    assert_eq!((written.step, written.octave), (Step::C, 4));
+}
+
+#[test]
+fn a_chord_note_after_a_backup_joins_its_own_voice() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <backup><duration>1</duration></backup>\
+        <note><chord/><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // Invalid MusicXML — a <chord/> right after a <backup> — still joins the
+    // last event of its own voice rather than starting a new one, and leaves
+    // the cursor untouched.
+    assert_eq!(voice.events.len(), 2);
+    let steps: Vec<Step> = chord(&voice.events[1])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::D, Step::F]);
+    assert_eq!(voice.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_pickup_bar_keeps_its_number_and_length() {
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"0\" implicit=\"yes\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure>\
+        <measure number=\"1\">\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let measures = &score.parts[0].staves[0].measures;
+
+    let numbers: Vec<u32> = measures.iter().map(|measure| measure.number).collect();
+    assert_eq!(numbers, vec![0, 1]);
+    let lengths: Vec<Beats> = measures
+        .iter()
+        .map(|measure| measure.length(&common()))
+        .collect();
+    assert_eq!(lengths, vec![Beats::new(1, 4), Beats::new(1, 1)]);
+}
+
+#[test]
+fn unknown_spellings_fall_back_without_failing() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note>\
+        <pitch><step>C</step><octave>4</octave></pitch>\
+        <duration>1</duration>\
+        <type>maxima-plus</type>\
+        <stem>double</stem>\
+        <notehead>cluster</notehead>\
+        <accidental>sharp-1</accidental>\
+        <beam number=\"1\">wobble</beam>\
+        </note>\
+        <barline><bar-style>tick</bar-style></barline>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let measure = &score.parts[0].staves[0].measures[0];
+    let note = chord(&measure.voices[0].events[0]);
+
+    // Every unrecognised spelling falls back rather than failing the import.
+    assert_eq!(note.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(note.stem, StemDirection::Automatic);
+    assert_eq!(note.notes[0].head, NoteheadShape::Normal);
+    assert_eq!(note.notes[0].accidental, None);
+    assert!(note.beams.is_empty());
+    assert_eq!(measure.right_barline, Barline::Regular);
+}
