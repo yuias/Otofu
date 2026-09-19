@@ -1879,3 +1879,40 @@ fn a_line_break_in_a_title_credit_starts_the_subtitle() {
     assert_eq!(score.info.title.as_deref(), Some("An die ferne Geliebte"));
     assert_eq!(score.info.subtitle.as_deref(), Some("Op. 98"));
 }
+
+#[test]
+fn untyped_credits_are_read_by_position() {
+    let score = parse(include_str!("fixtures/untyped_credits.musicxml"));
+
+    // Every credit here has no <credit-type>; only its position on the page
+    // says what it is. `<work-title>` and the composer `<creator>` are wrong
+    // on purpose, to prove the credits win once they are placed.
+    assert_eq!(score.info.title.as_deref(), Some("An die ferne Geliebte"));
+    assert_eq!(score.info.subtitle.as_deref(), Some("Op. 98"));
+    assert_eq!(score.info.lyricist.as_deref(), Some("Aloys Jeitteles"));
+    assert_eq!(score.info.composer.as_deref(), Some("Ludwig van Beethoven"));
+    assert_eq!(score.info.copyright.as_deref(), Some("Copyright 1816"));
+}
+
+#[test]
+fn untyped_centred_credits_extend_a_typed_title() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"><part-name>Voice</part-name></score-part></part-list>\
+        <defaults><page-layout><page-height>1760</page-height><page-width>1360</page-width></page-layout></defaults>\
+        <credit page=\"1\"><credit-type>title</credit-type><credit-words>Ave Maria</credit-words></credit>\
+        <credit page=\"1\"><credit-words default-y=\"1680\" justify=\"center\">(Ellen's Gesang III)</credit-words></credit>\
+        <credit page=\"1\"><credit-words default-y=\"1580\" justify=\"center\">D. 839</credit-words></credit>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    // A typed title credit already names the title, so no untyped credit is
+    // elected in its place; both untyped centred credits become subtitle
+    // lines instead, top to bottom.
+    assert_eq!(score.info.title.as_deref(), Some("Ave Maria"));
+    assert_eq!(
+        score.info.subtitle.as_deref(),
+        Some("(Ellen's Gesang III) D. 839")
+    );
+}

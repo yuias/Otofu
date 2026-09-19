@@ -173,11 +173,13 @@ fn read_info(root: &Element) -> ScoreInfo {
             .map(str::to_owned),
     };
 
-    // A `<credit>` is what the exporter actually laid out on the page, so a
-    // typed one overrides what the semantic fields said. An untyped one says
-    // only where some text sat, which is not enough to know what it was.
-    // Page 1 is the only page a title/composer/etc. credit can state; later
-    // pages repeat it as a running head.
+    // A `<credit>` is what the exporter actually laid out on the page, so it
+    // overrides what the semantic fields said: a typed one names itself, and
+    // an untyped one is classified below by where it sits (Finale v27 omits
+    // `<credit-type>` on roughly half of a real sample set, but still lays
+    // the same four kinds of text out at the same four spots). Page 1 is the
+    // only page a title/composer/etc. credit can state; later pages repeat
+    // it as a running head.
     let credits: Vec<(&str, Vec<String>)> = root
         .children("credit")
         .filter(|credit| matches!(credit.attribute("page"), None | Some("1")))
@@ -188,6 +190,10 @@ fn read_info(root: &Element) -> ScoreInfo {
         })
         .collect();
     let has_subtitle_credit = credits.iter().any(|(kind, _)| *kind == "subtitle");
+    let has_typed_title = credits.iter().any(|(kind, _)| *kind == "title");
+    let has_typed_composer = credits.iter().any(|(kind, _)| *kind == "composer");
+    let has_typed_lyricist = credits.iter().any(|(kind, _)| *kind == "lyricist");
+    let has_typed_rights = credits.iter().any(|(kind, _)| *kind == "rights");
     // A title credit's second line is Finale's way of stacking a subtitle
     // under the title in one text block; an explicit `subtitle` credit, if
     // the file has one, is what the source actually meant and wins.
@@ -209,10 +215,164 @@ fn read_info(root: &Element) -> ScoreInfo {
             _ => {}
         }
     }
-    if !has_subtitle_credit && let Some(subtitle) = subtitle_from_title {
-        info.subtitle = Some(subtitle);
+    let mut first_subtitle_part = subtitle_from_title;
+    let mut other_subtitle_parts: Vec<String> = Vec::new();
+    if let Some(layout) = read_page_layout(root) {
+        let mut title_group: Vec<(f64, f64, Vec<String>)> = Vec::new();
+        let mut composer_lines = None;
+        let mut lyricist_lines = None;
+        let mut rights_lines = None;
+        for credit in root.children("credit") {
+            if !matches!(credit.attribute("page"), None | Some("1"))
+                || credit.child("credit-type").is_some()
+            {
+                continue;
+            }
+            let Some(position) = locate_untyped_credit(credit, &layout) else {
+                continue;
+            };
+            let lines = credit_lines(credit);
+            if lines.is_empty() {
+                continue;
+            }
+            match position.placement {
+                CreditPlacement::Title => title_group.push((position.y, position.font_size, lines)),
+                CreditPlacement::Composer => {
+                    composer_lines.get_or_insert(lines);
+                }
+                CreditPlacement::Lyricist => {
+                    lyricist_lines.get_or_insert(lines);
+                }
+                CreditPlacement::Rights => {
+                    rights_lines.get_or_insert(lines);
+                }
+            }
+        }
+
+        // With no typed title, the largest of the centred top-of-page
+        // credits is elected the title; a second line inside it becomes the
+        // start of the subtitle, exactly as a typed title's second line
+        // does. A `<work-title>`/`<movement-title>` fallback does not count:
+        // a credit, typed or placed, is what the exporter actually laid on
+        // the page, so it still wins over that guess.
+        if !has_typed_title
+            && let Some(elected) = title_group
+                .iter()
+                .enumerate()
+                .max_by(|(_, (_, a, _)), (_, (_, b, _))| a.total_cmp(b))
+                .map(|(index, _)| index)
+        {
+            let (_, _, lines) = title_group.remove(elected);
+            info.title = Some(lines[0].clone());
+            if lines.len() > 1 {
+                first_subtitle_part = Some(lines[1..].join(" "));
+            }
+        }
+        // Whatever centred top-of-page credits are left, top to bottom, are
+        // separate lines an exporter placed under the title.
+        title_group.sort_by(|(y1, ..), (y2, ..)| y2.total_cmp(y1));
+        other_subtitle_parts = title_group
+            .into_iter()
+            .map(|(_, _, lines)| lines.join(" "))
+            .collect();
+
+        if !has_typed_composer && let Some(lines) = composer_lines {
+            info.composer = Some(lines.join(" "));
+        }
+        if !has_typed_lyricist && let Some(lines) = lyricist_lines {
+            info.lyricist = Some(lines.join(" "));
+        }
+        if !has_typed_rights && let Some(lines) = rights_lines {
+            info.copyright = Some(lines.join(" "));
+        }
+    }
+
+    let mut subtitle_parts: Vec<String> = first_subtitle_part.into_iter().collect();
+    subtitle_parts.extend(other_subtitle_parts);
+    if !has_subtitle_credit && !subtitle_parts.is_empty() {
+        info.subtitle = Some(subtitle_parts.join(" "));
     }
     info
+}
+
+/// A page's printable size, in tenths, as declared by `<defaults>`.
+///
+/// Untyped credits are placed by page position, which needs both axes; a file
+/// without this is a file the reader cannot classify an untyped credit in,
+/// so it is left as the semantic fields alone describe it.
+struct PageLayout {
+    height: f64,
+    width: f64,
+}
+
+fn read_page_layout(root: &Element) -> Option<PageLayout> {
+    let layout = root.child("defaults")?.child("page-layout")?;
+    Some(PageLayout {
+        height: layout.child_text("page-height")?.parse().ok()?,
+        width: layout.child_text("page-width")?.parse().ok()?,
+    })
+}
+
+/// What an untyped credit's page position says it is.
+enum CreditPlacement {
+    Title,
+    Composer,
+    Lyricist,
+    Rights,
+}
+
+/// An untyped credit's placement, plus what electing a title among several
+/// needs: how far down the page it sits and the size of its largest text.
+struct CreditPosition {
+    placement: CreditPlacement,
+    y: f64,
+    font_size: f64,
+}
+
+/// Classifies an untyped credit by where its first run sits on the page: top
+/// quarter and centred is a title/subtitle, top quarter and right-aligned is
+/// the composer, top quarter and left-aligned is the lyricist, bottom tenth
+/// and centred is the rights line. Anything else is not placed clearly enough
+/// to guess, and is left alone.
+fn locate_untyped_credit(credit: &Element, layout: &PageLayout) -> Option<CreditPosition> {
+    let run = credit.child("credit-words")?;
+    let y: f64 = run.attribute("default-y")?.parse().ok()?;
+    let x: Option<f64> = run
+        .attribute("default-x")
+        .and_then(|text| text.parse().ok());
+    // `halign`, when a run states it, overrides the position `justify` implies
+    // by default (MusicXML's own rule for the two attributes): a composer
+    // credit that Finale centre-justifies for its own text layout but places
+    // with `halign="right"` sits on the right, not in the middle.
+    let align = run.attribute("halign").or_else(|| run.attribute("justify"));
+    let centred = align == Some("center")
+        || x.is_some_and(|x| (x - layout.width / 2.0).abs() <= layout.width * 0.1);
+    let right = align == Some("right") || x.is_some_and(|x| x > layout.width * 2.0 / 3.0);
+    let left = align == Some("left") || x.is_some_and(|x| x < layout.width / 3.0);
+    let placement = if y > layout.height * 0.75 {
+        if centred {
+            CreditPlacement::Title
+        } else if right {
+            CreditPlacement::Composer
+        } else if left {
+            CreditPlacement::Lyricist
+        } else {
+            return None;
+        }
+    } else if y < layout.height * 0.1 && centred {
+        CreditPlacement::Rights
+    } else {
+        return None;
+    };
+    let font_size = run
+        .attribute("font-size")
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0.0);
+    Some(CreditPosition {
+        placement,
+        y,
+        font_size,
+    })
 }
 
 /// A credit's text, as the lines its runs spell out.
