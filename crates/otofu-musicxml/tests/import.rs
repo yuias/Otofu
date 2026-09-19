@@ -1100,6 +1100,34 @@ fn reads_decimal_divisions_and_durations() {
 }
 
 #[test]
+fn a_whole_rest_filling_a_short_bar_is_the_bar_rest() {
+    // Finale writes a 3/8 bar's rest as a whole rest lasting the bar, without
+    // `measure="yes"`. The second bar's whole rest does not start the bar, and
+    // the 4/4 bar's lasts exactly a whole note, so both stay written wholes.
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\"><attributes><divisions>2</divisions>\
+        <time><beats>3</beats><beat-type>8</beat-type></time></attributes>\
+        <note><rest/><duration>3</duration><type>whole</type></note></measure>\
+        <measure number=\"2\">\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>\
+        <note><rest/><duration>2</duration><type>whole</type></note></measure>\
+        <measure number=\"3\"><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes>\
+        <note><rest/><duration>8</duration><type>whole</type></note></measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let rest = |measure: usize, event: usize| match &score.parts[0].staves[0].measures[measure]
+        .voices[0]
+        .events[event]
+    {
+        Event::Rest(rest) => rest.duration,
+        other => panic!("expected a rest, found {other:?}"),
+    };
+    assert_eq!(rest(0, 0), Duration::Measure);
+    assert_eq!(rest(1, 1), Duration::new(NoteValue::Whole));
+    assert_eq!(rest(2, 0), Duration::new(NoteValue::Whole));
+}
+
+#[test]
 fn rejects_a_truncated_document() {
     let error = parse_score("<score-partwise><part-list>")
         .expect_err("the document ends before the part list closes");

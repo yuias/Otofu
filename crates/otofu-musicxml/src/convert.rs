@@ -487,6 +487,8 @@ struct PartReader<'a> {
     /// MusicXML types this as a decimal, so it is kept as `Beats` rather than
     /// rounded to an integer.
     divisions: Option<Beats>,
+    /// The metre in force, which a `<time>` sets and later bars inherit.
+    time: Option<TimeSignature>,
     staff_count: usize,
     staves: Vec<Staff>,
     /// Numbers of the measures already emitted, used to back-fill a staff that
@@ -506,6 +508,7 @@ impl<'a> PartReader<'a> {
             id,
             transpose: None,
             divisions: None,
+            time: None,
             staff_count: 1,
             staves: Vec::new(),
             numbers: Vec::new(),
@@ -639,6 +642,7 @@ impl<'a> PartReader<'a> {
             for measure in measures.iter_mut() {
                 measure.attributes.time = Some(time.clone());
             }
+            self.time = Some(time);
         }
         // A measure style is written per staff where the source says which, and
         // for the part where it does not — but a rest lasting twenty measures
@@ -948,7 +952,9 @@ impl<'a> PartReader<'a> {
                     // bar, which is a length in its own right; whatever
                     // `<type>` it also carried would only be a value standing
                     // in for that length.
-                    duration: if rest.attribute("measure") == Some("yes") {
+                    duration: if rest.attribute("measure") == Some("yes")
+                        || self.is_whole_bar_rest(&duration, onset, ticks)
+                    {
                         Duration::Measure
                     } else {
                         duration
@@ -1134,6 +1140,27 @@ impl<'a> PartReader<'a> {
             dots,
             tuplet,
         })
+    }
+
+    /// Whether a rest written as a whole note is really the whole-bar rest.
+    ///
+    /// Finale writes a bar's rest in 3/8 or 6/8 as `<type>whole</type>` with
+    /// the bar's own `<duration>` and no `measure="yes"`; read as a written
+    /// whole it would run past the barline.
+    fn is_whole_bar_rest(&self, duration: &Duration, onset: Beats, ticks: Option<Beats>) -> bool {
+        let Duration::Written {
+            value: NoteValue::Whole,
+            dots: 0,
+            tuplet: None,
+        } = duration
+        else {
+            return false;
+        };
+        let bar = self
+            .time
+            .as_ref()
+            .map_or(Beats::from_integer(1), TimeSignature::measure_length);
+        onset == Beats::from_integer(0) && ticks == Some(bar) && bar != Beats::from_integer(1)
     }
 
     /// Reads a `<duration>` child and converts it with the current divisions.
