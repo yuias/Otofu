@@ -43,9 +43,13 @@ enum GroupKey {
 /// A format-0 file has only one track, which cannot itself become several
 /// staves under Tracks Become Staves, so that layout groups by channel
 /// instead — the file has no other way to tell one instrument from another.
-pub(crate) fn group(parsed: &Parsed, layout: StaffLayout) -> Vec<Source> {
+///
+/// Set Track-to-Staff List rows are not resolved yet, so a
+/// `SetTrackToStaffList` lays out by track, exactly as Tracks Become Staves
+/// does.
+pub(crate) fn group(parsed: &Parsed, layout: &StaffLayout) -> Vec<Source> {
     let by_channel =
-        layout == StaffLayout::ChannelsBecomeStaves || parsed.format == Format::SingleTrack;
+        matches!(layout, StaffLayout::ChannelsBecomeStaves) || parsed.format == Format::SingleTrack;
 
     let mut order: Vec<GroupKey> = Vec::new();
     let mut buckets: HashMap<GroupKey, Vec<NoteEvent>> = HashMap::new();

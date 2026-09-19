@@ -4,9 +4,13 @@
 use midly::num::{u4, u7, u15, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
-use otofu_midi::{ImportOptions, KeyChoice, MidiError, StaffLayout, TimeChoice};
+use otofu_midi::{
+    ClefChoice, ImportOptions, KeyChoice, KeyRange, MidiError, Split, StaffLayout, StaffMapping,
+    TimeChoice,
+};
 use otofu_model::{
-    Accidental, Beats, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step, TimeSignature,
+    Accidental, Beats, Clef, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step,
+    TimeSignature, Transpose,
 };
 use otofu_quantise::{GraceNotes, Settings};
 
@@ -674,4 +678,121 @@ fn a_grace_in_voice_two_attaches_to_its_principal_there() {
 
     let problems = otofu_document::lint(&score);
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn default_import_options_serialise_to_todays_shape() {
+    let json = serde_json::to_value(ImportOptions::default()).unwrap();
+    assert_eq!(json["layout"], serde_json::json!("TracksBecomeStaves"));
+    assert_eq!(json["key"], serde_json::json!("UseTheFiles"));
+    assert_eq!(
+        json["percussion"],
+        serde_json::json!({"create": false, "channels": [9]})
+    );
+}
+
+#[test]
+fn options_saved_before_percussion_existed_still_load_with_todays_default() {
+    let empty: ImportOptions = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, ImportOptions::default());
+
+    // A pre-existing options object never carried a `percussion` field.
+    let mut pre_existing = serde_json::to_value(ImportOptions::default()).unwrap();
+    pre_existing.as_object_mut().unwrap().remove("percussion");
+    let pre_existing: ImportOptions = serde_json::from_value(pre_existing).unwrap();
+    assert_eq!(pre_existing, ImportOptions::default());
+}
+
+#[test]
+fn a_set_track_to_staff_list_round_trips_through_serde() {
+    let layout = StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+        tracks: vec![0, 1],
+        channels: vec![2],
+        filter: Some(KeyRange { low: 40, high: 80 }),
+        split: Split::Fixed(vec![KeyRange { low: 60, high: 127 }]),
+        name: Some("Strings".to_string()),
+        transpose: Some(Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        }),
+        clef: ClefChoice::Clef(Clef::ALTO),
+        percussion: true,
+    }]);
+
+    let json = serde_json::to_string(&layout).unwrap();
+    let round_tripped: StaffLayout = serde_json::from_str(&json).unwrap();
+    assert_eq!(round_tripped, layout);
+}
+
+#[test]
+fn summary_reports_every_track_that_has_notes_and_skips_one_that_does_not() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(quarter(0, 60));
+    piano.extend(quarter(0, 72));
+    piano.push(end_of_track(0));
+
+    let mut unnamed = vec![
+        note_on(0, 0, 40, 80),
+        note_off(QUARTER, 0, 40),
+        note_on(0, 9, 38, 80),
+        note_off(QUARTER, 9, 38),
+    ];
+    unnamed.push(end_of_track(0));
+
+    let silent = vec![end_of_track(0)];
+
+    let data = bytes(Format::Parallel, vec![piano, unnamed, silent]);
+    let summary = otofu_midi::summary(&data).expect("a two-track file with notes");
+
+    assert_eq!(summary.tracks.len(), 2, "the silent track is not listed");
+
+    assert_eq!(summary.tracks[0].index, 0);
+    assert_eq!(summary.tracks[0].name.as_deref(), Some("Piano"));
+    assert_eq!(summary.tracks[0].channels, vec![0]);
+    assert_eq!(summary.tracks[0].lowest, 60);
+    assert_eq!(summary.tracks[0].highest, 72);
+    assert_eq!(summary.tracks[0].notes, 2);
+
+    assert_eq!(summary.tracks[1].index, 1);
+    assert_eq!(summary.tracks[1].name, None);
+    assert_eq!(summary.tracks[1].channels, vec![0, 9]);
+    assert_eq!(summary.tracks[1].lowest, 38);
+    assert_eq!(summary.tracks[1].highest, 40);
+    assert_eq!(summary.tracks[1].notes, 2);
+}
+
+/// Infer from the File and a Set Track-to-Staff List with no rows are not
+/// resolved yet: both fall back to today's behaviour, so an import under
+/// either must match the plain default exactly. The `SetTrackToStaffList`
+/// half of this test is temporary, replaced once rows are resolved.
+#[test]
+fn unresolved_options_import_the_same_score_as_the_default() {
+    let scale = [60u8, 62, 64, 65, 67, 69, 71, 72];
+    let mut events = vec![time_signature(0, 4, 2)];
+    for &key in &scale {
+        events.extend(quarter(0, key));
+    }
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let default_score =
+        serde_json::to_value(otofu_midi::import(&data, &ImportOptions::default()).unwrap())
+            .unwrap();
+
+    let infer_options = ImportOptions {
+        key: KeyChoice::InferFromTheFile,
+        ..ImportOptions::default()
+    };
+    let infer_score =
+        serde_json::to_value(otofu_midi::import(&data, &infer_options).unwrap()).unwrap();
+    assert_eq!(infer_score, default_score);
+
+    let list_options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![]),
+        ..ImportOptions::default()
+    };
+    let list_score =
+        serde_json::to_value(otofu_midi::import(&data, &list_options).unwrap()).unwrap();
+    assert_eq!(list_score, default_score);
 }

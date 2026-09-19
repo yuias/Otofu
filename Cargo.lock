@@ -518,6 +518,7 @@ dependencies = [
  "otofu-model",
  "otofu-quantise",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

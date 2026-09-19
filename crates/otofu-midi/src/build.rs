@@ -28,10 +28,14 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     };
     let key_changes = match &options.key {
         KeyChoice::Set(key) => vec![(0usize, key.clone())],
-        KeyChoice::UseTheFiles => metre::place_key_signatures(&parsed.key_signatures, &base_metre),
+        // Infer from the File is not implemented yet, so it reads the file's
+        // own key changes, same as Use the File's.
+        KeyChoice::UseTheFiles | KeyChoice::InferFromTheFile => {
+            metre::place_key_signatures(&parsed.key_signatures, &base_metre)
+        }
     };
 
-    let sources = group::group(&parsed, options.layout);
+    let sources = group::group(&parsed, &options.layout);
 
     // Every staff is quantised twice: once against the file's own metre to
     // learn how many measures it reaches, and again once every staff's
