@@ -178,6 +178,8 @@
   "midi_key_set": "調号を指定",
   "midi_time": "拍子",
   "midi_time_set": "拍子を指定",
+  "midi_percussion": "パーカッション五線を作成",
+  "midi_percussion_channels": "チャンネル",
   "midi_quant_button": "クオンタイズ設定…",
   "quant_title": "クオンタイズ設定",
   "quant_smallest": "最小音価",

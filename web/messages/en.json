@@ -178,6 +178,8 @@
   "midi_key_set": "Set Key Signature",
   "midi_time": "Time Signature",
   "midi_time_set": "Set the Time Signature",
+  "midi_percussion": "Create Percussion Staves",
+  "midi_percussion_channels": "Channels",
   "midi_quant_button": "Quant Settings…",
   "quant_title": "Quantization Settings",
   "quant_smallest": "Smallest Note Value",

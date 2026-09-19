@@ -148,6 +148,17 @@
           </div>
         </div>
 
+        <div class="section">
+          <label class="checkbox-row">
+            <input type="checkbox" bind:checked={wanted.percussion} />
+            {m.midi_percussion()}
+          </label>
+          <label class="channels">
+            <span class="label">{m.midi_percussion_channels()}</span>
+            <input type="text" disabled={!wanted.percussion} bind:value={wanted.percussionChannels} />
+          </label>
+        </div>
+
         <div class="actions">
           <button type="button" class="button quiet" onclick={onquant}>
             {m.midi_quant_button()}
@@ -189,14 +200,22 @@
 
   :global(.inline-radio) {
     display: flex;
-    gap: var(--space-5);
+    flex-wrap: wrap;
+    gap: var(--space-3) var(--space-5);
   }
 
-  .radio {
+  .radio,
+  .checkbox-row {
     display: flex;
     align-items: center;
     gap: var(--space-3);
     cursor: pointer;
+  }
+
+  .channels {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
   }
 
   .radio :global([role='radio']) {
@@ -226,6 +245,7 @@
   }
 
   input[type='number'],
+  input[type='text'],
   :global(.sheet-dialog .select) {
     height: 32px;
     box-sizing: border-box;
@@ -238,14 +258,19 @@
     font-weight: 500;
   }
 
-  input[type='number'] {
+  input[type='number'],
+  input[type='text'] {
     width: 100%;
     min-width: 0;
     padding: 0 10px;
+  }
+
+  input[type='number'] {
     font-variant-numeric: tabular-nums;
   }
 
   input[type='number']:disabled,
+  input[type='text']:disabled,
   :global(.sheet-dialog .select[data-disabled]) {
     color: var(--faint);
     cursor: default;
