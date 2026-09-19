@@ -1820,9 +1820,9 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
 
 /// The tie end a `<note>` marks, if it marks one.
 ///
-/// A tie's own `placement` is not read: MusicXML allows one on `<tied>`, but
-/// nothing in this reader has ever asked for it and the engraver picks the
-/// side away from the stems.
+/// A tie's side is read from the `<tied>` element that opens it (`start` or,
+/// for a note in the middle of a tie chain, `continue`); `pair` already
+/// prefers the opening end's placement over the closing one's.
 fn tie_end(element: &Element, note: &Note, at: Place) -> Option<SpannerEnd> {
     let (starts, stops) = read_ties(element);
     (starts || stops).then_some(SpannerEnd {
@@ -1830,9 +1830,29 @@ fn tie_end(element: &Element, note: &Note, at: Place) -> Option<SpannerEnd> {
         starts,
         stops,
         key: EndKey::Note(note.placement),
-        placement: None,
+        placement: tie_placement(element),
         at,
     })
+}
+
+/// The side stated on the `<tied>` that opens a tie, if the source stated
+/// one: `placement`, or failing that `orientation` (`over`/`under` describe
+/// the curve's bulge, which is the same side as `above`/`below`). The `<tie>`
+/// sound element carries neither.
+fn tie_placement(element: &Element) -> Option<Placement> {
+    let opens = element
+        .children("notations")
+        .flat_map(|notations| notations.children("tied"))
+        .find(|tied| matches!(tied.attribute("type"), Some("start") | Some("continue")))?;
+    match opens.attribute("placement") {
+        Some("above") => Some(Placement::Above),
+        Some("below") => Some(Placement::Below),
+        _ => match opens.attribute("orientation") {
+            Some("over") => Some(Placement::Above),
+            Some("under") => Some(Placement::Below),
+            _ => None,
+        },
+    }
 }
 
 fn read_beams(element: &Element) -> Vec<BeamAction> {

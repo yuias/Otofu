@@ -331,6 +331,19 @@ fn a_tie_survives_leaving_one_staff_of_a_part_and_landing_on_another() {
 }
 
 #[test]
+fn reads_the_side_a_tie_was_given() {
+    let score = parse(include_str!("fixtures/tie_placement.musicxml"));
+
+    assert_eq!(
+        curves(&score.parts[0]),
+        vec![
+            (SpannerKind::Tie, Some(Placement::Above), (0, 0), (0, 1)),
+            (SpannerKind::Tie, Some(Placement::Below), (0, 1), (0, 2)),
+        ]
+    );
+}
+
+#[test]
 fn reads_articulations_in_the_order_they_were_written() {
     let score = parse(include_str!("fixtures/articulations.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];
