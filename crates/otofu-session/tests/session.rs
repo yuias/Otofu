@@ -1348,7 +1348,11 @@ fn next_and_previous_step_within_and_across_bars_skipping_graces_and_spacers() {
         Some(f),
         "carries into the next bar"
     );
-    assert_eq!(session.adjacent(g, Toward::Next), None, "the end of the score");
+    assert_eq!(
+        session.adjacent(g, Toward::Next),
+        None,
+        "the end of the score"
+    );
 
     assert_eq!(session.adjacent(f, Toward::Previous), Some(e));
     assert_eq!(
@@ -1497,11 +1501,15 @@ fn next_in_voice_two_continues_into_voice_two_or_falls_back_to_voice_one() {
 
     let mut second_bar0 = Voice::new(2);
     second_bar0.events = vec![quarter_at(Step::G), quarter_at(Step::A)];
-    score.parts[0].staves[0].measures[0].voices.push(second_bar0);
+    score.parts[0].staves[0].measures[0]
+        .voices
+        .push(second_bar0);
 
     let mut second_bar1 = Voice::new(2);
     second_bar1.events = vec![quarter_at(Step::B)];
-    score.parts[0].staves[0].measures[1].voices.push(second_bar1);
+    score.parts[0].staves[0].measures[1]
+        .voices
+        .push(second_bar1);
 
     score.assign_ids();
 
@@ -1775,7 +1783,11 @@ fn a_tied_note_and_a_slurred_chord_take_their_curve_with_them() {
 
     session.undo().expect("undoable");
     assert_restored(session.score(), &before);
-    assert_eq!(session.score().parts[0].spanners.len(), 2, "undo brought the curves back too");
+    assert_eq!(
+        session.score().parts[0].spanners.len(),
+        2,
+        "undo brought the curves back too"
+    );
 }
 
 #[test]
@@ -1923,12 +1935,19 @@ fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
         kind: DirectionKind::Dynamic("mf".into()),
         placement: None,
     });
-    let score = scored(vec![vec![first, quarter_at(Step::D), quarter_at(Step::E), last]]);
+    let score = scored(vec![vec![
+        first,
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        last,
+    ]]);
     let before = score.clone();
     let targets = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 3)];
     let mut session = opened(score, font);
 
-    let commands = session.deletion(&targets).expect("both chords are deletable");
+    let commands = session
+        .deletion(&targets)
+        .expect("both chords are deletable");
     session.apply(commands).expect("the batch applies");
 
     let events = voice_events(&session, 0, 0);
@@ -2012,12 +2031,7 @@ fn a_tuplet_member_becomes_a_rest_in_place() {
     };
     chord.tuplet_stop = true;
 
-    let score = scored(vec![vec![
-        first,
-        middle,
-        last,
-        rest_of(NoteValue::Half),
-    ]]);
+    let score = scored(vec![vec![first, middle, last, rest_of(NoteValue::Half)]]);
     let before = score.clone();
     let target = event_id(&score, 0, 0, 1);
     let mut session = opened(score, font);
@@ -2037,7 +2051,10 @@ fn a_tuplet_member_becomes_a_rest_in_place() {
     let Event::Rest(rest) = &events[1] else {
         panic!("the middle became a rest")
     };
-    assert_eq!(rest.duration, triplet_duration, "the tuplet ratio came with it");
+    assert_eq!(
+        rest.duration, triplet_duration,
+        "the tuplet ratio came with it"
+    );
     assert!(!rest.tuplet_start && !rest.tuplet_stop);
     assert!(matches!(events[2], Event::Chord(_)));
 
@@ -2064,7 +2081,9 @@ fn an_emptied_second_voice_disappears_and_the_first_becomes_a_whole_bar_rest() {
     targets.push(event_id(&score, 0, 1, 0));
     let mut session = opened(score, font);
 
-    let commands = session.deletion(&targets).expect("a whole measure is deletable");
+    let commands = session
+        .deletion(&targets)
+        .expect("a whole measure is deletable");
     session.apply(commands).expect("the batch applies");
 
     let measure = &session.score().parts[0].staves[0].measures[0];
@@ -2098,7 +2117,9 @@ fn a_selection_spanning_two_measures_applies_as_one_batch() {
     let targets = [event_id(&score, 0, 0, 1), event_id(&score, 1, 0, 2)];
     let mut session = opened(score, font);
 
-    let commands = session.deletion(&targets).expect("both chords are deletable");
+    let commands = session
+        .deletion(&targets)
+        .expect("both chords are deletable");
     session
         .apply(commands)
         .expect("one batch reaches across both bars");
@@ -2664,7 +2685,10 @@ fn a_tuplet_member_keeps_its_tuplet_duration_through_both_toggles() {
     let Event::Rest(rest) = &events[0] else {
         panic!("the chord became a rest")
     };
-    assert_eq!(rest.duration, triplet_duration, "the tuplet ratio came with it");
+    assert_eq!(
+        rest.duration, triplet_duration,
+        "the tuplet ratio came with it"
+    );
     let rest_id = rest.id;
 
     let commands = session
@@ -2741,8 +2765,14 @@ fn a_mixed_selection_of_a_chord_and_a_rest_toggles_both_in_one_batch() {
     session.apply(commands).expect("the batch applies");
 
     let events = voice_events(&session, 0, 0);
-    assert!(matches!(events[0], Event::Rest(_)), "the chord became a rest");
-    assert!(matches!(events[1], Event::Chord(_)), "the rest became a note");
+    assert!(
+        matches!(events[0], Event::Rest(_)),
+        "the chord became a rest"
+    );
+    assert!(
+        matches!(events[1], Event::Chord(_)),
+        "the rest became a note"
+    );
 
     session.undo().expect("one undo restores both");
     assert_restored(session.score(), &before);

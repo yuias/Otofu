@@ -457,7 +457,10 @@ fn read_score(path: &Path) -> Result<Score> {
     });
     if is_midi {
         let bytes = std::fs::read(path)?;
-        return Ok(otofu_midi::import(&bytes, &otofu_midi::ImportOptions::default())?);
+        return Ok(otofu_midi::import(
+            &bytes,
+            &otofu_midi::ImportOptions::default(),
+        )?);
     }
     Ok(otofu_musicxml::read_file(path)?)
 }

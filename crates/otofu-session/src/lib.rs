@@ -443,9 +443,7 @@ impl Session {
         match self.score.locate(id)? {
             Located::Note { event, note } => Some((event, Some(note))),
             Located::Chord(event) | Located::Rest(event) => Some((event, None)),
-            Located::Grace { event, .. } | Located::GraceNote { event, .. } => {
-                Some((event, None))
-            }
+            Located::Grace { event, .. } | Located::GraceNote { event, .. } => Some((event, None)),
             _ => None,
         }
     }
@@ -585,12 +583,14 @@ impl Session {
     /// started earlier and is still sounding.
     fn staff_event_at_onset(&self, at: EventAt, up: bool) -> Option<EventAt> {
         let (part, staff) = self.adjacent_staff(at.part, at.staff, up)?;
-        let measure = self.score.parts[part].staves[staff].measures.get(at.measure)?;
+        let measure = self.score.parts[part].staves[staff]
+            .measures
+            .get(at.measure)?;
         let voice = measure.voices.iter().position(|held| held.number == 1)?;
 
         let origin_time = self.in_force(at.part, at.staff, at.measure)?.time;
-        let origin_events = &self.score.parts[at.part].staves[at.staff].measures[at.measure]
-            .voices[at.voice]
+        let origin_events = &self.score.parts[at.part].staves[at.staff].measures[at.measure].voices
+            [at.voice]
             .events;
         let onset: Beats = origin_events[..at.event]
             .iter()
@@ -768,7 +768,11 @@ impl Session {
                     if let Some(Event::Chord(chord)) = self.score.event(event)
                         && let Some(group) = chord.graces.get(grace)
                     {
-                        by_event.entry(event).or_default().grace_whole.insert(group.id);
+                        by_event
+                            .entry(event)
+                            .or_default()
+                            .grace_whole
+                            .insert(group.id);
                     }
                 }
                 Some(Located::GraceNote { event, grace, .. }) => {
@@ -913,7 +917,11 @@ impl Session {
         commands.extend(refill_inserts);
         commands.extend(tuplet_inserts);
         commands.extend(removes);
-        commands.extend(note_removals.into_iter().map(|id| Command::RemoveNote { id }));
+        commands.extend(
+            note_removals
+                .into_iter()
+                .map(|id| Command::RemoveNote { id }),
+        );
         commands.extend(
             grace_edits
                 .into_iter()
@@ -1308,7 +1316,9 @@ impl Session {
             .collect();
         let mut removes: Vec<Command> = plain_removed
             .iter()
-            .map(|&idx| Command::RemoveEvent { id: events[idx].id() })
+            .map(|&idx| Command::RemoveEvent {
+                id: events[idx].id(),
+            })
             .collect();
         removes.extend(
             tuplet
@@ -1438,8 +1448,7 @@ impl Session {
                 if spanner.kind != SpannerKind::Tie {
                     continue;
                 }
-                if placements.contains_key(&spanner.from) != placements.contains_key(&spanner.to)
-                {
+                if placements.contains_key(&spanner.from) != placements.contains_key(&spanner.to) {
                     spanner_removals.push(Command::RemoveSpanner { id: spanner.id });
                 }
             }
@@ -1807,10 +1816,16 @@ fn placement_for(force: &InForce, position: i32) -> NotePlacement {
     if force.clef.shape == ClefShape::Percussion {
         let diatonic = position + Clef::TREBLE.bottom_line_position();
         return NotePlacement::Unpitched {
-            display: Some((Step::from_diatonic_index(diatonic), diatonic.div_euclid(7) as i8)),
+            display: Some((
+                Step::from_diatonic_index(diatonic),
+                diatonic.div_euclid(7) as i8,
+            )),
         };
     }
-    NotePlacement::Pitched(spell(position + force.clef.bottom_line_position(), &force.key))
+    NotePlacement::Pitched(spell(
+        position + force.clef.bottom_line_position(),
+        &force.key,
+    ))
 }
 
 /// The written value of at most one dot whose length under `time` is exactly
