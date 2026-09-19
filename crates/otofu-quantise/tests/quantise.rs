@@ -7,7 +7,8 @@
 
 use otofu_model::{Beats, Duration, NoteValue, TimeSignature};
 use otofu_quantise::{
-    MetreMap, NoteAt, Performed, Quantised, Rhythm, Settings, WrittenMeasure, quantise, write,
+    MetreMap, NoteAt, Performed, Quantised, Rhythm, Settings, WrittenMeasure, quantise,
+    quantise_voiced, write,
 };
 
 fn b(n: i64, d: i64) -> Beats {
@@ -72,6 +73,23 @@ fn only_span(events: &[(usize, usize, Beats, Beats, Vec<u32>)], id: u32) -> (Bea
         "note {id} split into more than one piece"
     );
     (*start, *end)
+}
+
+/// Where a note actually sounds among [`flatten`]'s output, tolerant of it
+/// having been split (and tied) into more than one written piece — unlike
+/// [`only_span`], which insists on exactly one.
+fn span_bounds(events: &[(usize, usize, Beats, Beats, Vec<u32>)], id: u32) -> (Beats, Beats) {
+    let mut matches = events
+        .iter()
+        .filter(|(_, _, _, _, notes)| notes.contains(&id));
+    let first = matches.next().expect("note vanished");
+    let mut start = first.2;
+    let mut end = first.3;
+    for (_, _, piece_start, piece_end, _) in matches {
+        start = start.min(*piece_start);
+        end = end.max(*piece_end);
+    }
+    (start, end)
 }
 
 #[test]
@@ -581,4 +599,365 @@ fn property_quantise_never_overlaps_ties_every_surviving_note_and_stays_on_grid(
             }
         }
     }
+}
+
+// Include Voice Two: `quantise_voiced` splits overlapping notes that share no
+// onset into a second voice, ranking by the payload `u32` itself.
+
+fn quantise_voiced_with(
+    time: TimeSignature,
+    notes: Vec<Performed<u32>>,
+    settings: &Settings,
+) -> Vec<Quantised<u32>> {
+    let metres = MetreMap::constant(time);
+    quantise_voiced(&metres, notes, settings, |&id| id).expect("every case here is valid input")
+}
+
+#[test]
+fn include_voice_two_splits_a_held_bass_from_four_quarters_above_it() {
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 1), 1),
+        p(b(0, 1), b(1, 4), 10),
+        p(b(1, 4), b(1, 4), 11),
+        p(b(1, 2), b(1, 4), 12),
+        p(b(3, 4), b(1, 4), 13),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 2);
+    assert_eq!(
+        note_events(&voices[0].measures[0]),
+        vec![
+            (Duration::new(NoteValue::Quarter), vec![10]),
+            (Duration::new(NoteValue::Quarter), vec![11]),
+            (Duration::new(NoteValue::Quarter), vec![12]),
+            (Duration::new(NoteValue::Quarter), vec![13]),
+        ]
+    );
+    assert_eq!(
+        note_events(&voices[1].measures[0]),
+        vec![(Duration::new(NoteValue::Whole), vec![1])]
+    );
+}
+
+#[test]
+fn include_voice_two_puts_the_higher_ranked_held_note_in_voice_one() {
+    // Same shape as above, but the held note now outranks the moving ones —
+    // it should switch places into voice 1.
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 1), 100),
+        p(b(0, 1), b(1, 4), 1),
+        p(b(1, 4), b(1, 4), 2),
+        p(b(1, 2), b(1, 4), 3),
+        p(b(3, 4), b(1, 4), 4),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 2);
+    assert_eq!(
+        note_events(&voices[0].measures[0]),
+        vec![(Duration::new(NoteValue::Whole), vec![100])]
+    );
+    assert_eq!(
+        note_events(&voices[1].measures[0]),
+        vec![
+            (Duration::new(NoteValue::Quarter), vec![1]),
+            (Duration::new(NoteValue::Quarter), vec![2]),
+            (Duration::new(NoteValue::Quarter), vec![3]),
+            (Duration::new(NoteValue::Quarter), vec![4]),
+        ]
+    );
+}
+
+#[test]
+fn include_voice_two_places_three_staggered_lines_by_the_split_rule() {
+    // Three overlapping lines with staggered onsets, only two voices to hold
+    // them. Trace: group 0 (onset 0, only note 1) is a one-chord case, both
+    // voices free, goes to voice 1 — free, both free -> voice 1. Group 1
+    // (onset 1/8, only note 2) is a one-chord case with voice 1 busy (note
+    // 1's end is 1 > 1/8) and voice 2 free -> voice 2. Group 2 (onset 1/4,
+    // only note 3) is the last group, so it counts as short by the split
+    // rule's own "all short when o' is None", still a one-chord case; both
+    // voices are busy (note 1's end 1 > 1/4, note 2's end 1 > 1/4), and
+    // voice 1's last end (1) is not earlier than voice 2's (1), so the tie
+    // goes to voice 1. Note 1, now sharing voice 1 with note 3, is then cut
+    // at note 3's onset by `truncate_to_next_onset`.
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 1), 1),
+        p(b(1, 8), b(7, 8), 2),
+        p(b(1, 4), b(3, 4), 3),
+    ];
+    let voices = quantise_voiced(&metres, notes, &settings, |&id| id)
+        .expect("every case here is valid input");
+    assert_eq!(voices.len(), 2);
+
+    let voice1 = flatten(&voices[0]);
+    assert_eq!(only_span(&voice1, 1), (b(0, 1), b(1, 4)));
+    assert_eq!(span_bounds(&voice1, 3), (b(1, 4), b(1, 1)));
+
+    let voice2 = flatten(&voices[1]);
+    assert_eq!(span_bounds(&voice2, 2), (b(1, 8), b(1, 1)));
+}
+
+#[test]
+fn include_voice_two_cuts_a_busy_voice_when_a_later_two_chord_group_outranks_it() {
+    // Note 1 (bass, low rank) alone takes voice 1 at onset 0 and holds it to
+    // the bar's end — a one-chord case, both voices free, voice 1. At onset
+    // 1/4, note 2 (held to the bar's end, low rank) and note 3 (short, ends
+    // at 1/2, high rank) split two ways: the group's top-ranked note is note
+    // 3, so its chord (itself alone) takes voice 1 regardless of voice 1
+    // already being busy with note 1 — the two-chord rule never consults
+    // free/busy — and note 2's chord takes voice 2. Voice 1's note 1 is then
+    // cut at 1/4 by `truncate_to_next_onset`, the fallback for exactly this
+    // collision. Note 4 (onset 3/4, the piece's last onset, so short by
+    // definition) finds voice 1 free again (its last end, 1/2, is at or
+    // before 3/4) and lands there too.
+    let metres = MetreMap::constant(TimeSignature::new(4, 4));
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 1), 1),
+        p(b(1, 4), b(3, 4), 2),
+        p(b(1, 4), b(1, 4), 3),
+        p(b(3, 4), b(1, 4), 4),
+    ];
+    let voices = quantise_voiced(&metres, notes, &settings, |&id| id)
+        .expect("every case here is valid input");
+    assert_eq!(voices.len(), 2);
+
+    let voice1 = flatten(&voices[0]);
+    assert_eq!(only_span(&voice1, 1), (b(0, 1), b(1, 4)));
+    assert_eq!(only_span(&voice1, 3), (b(1, 4), b(1, 2)));
+    assert_eq!(only_span(&voice1, 4), (b(3, 4), b(1, 1)));
+
+    let voice2 = flatten(&voices[1]);
+    assert_eq!(span_bounds(&voice2, 2), (b(1, 4), b(1, 1)));
+}
+
+#[test]
+fn include_voice_two_ties_a_held_bass_note_that_crosses_a_barline_only_in_voice_two() {
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(2, 1), 1),
+        p(b(0, 1), b(1, 4), 10),
+        p(b(1, 4), b(1, 4), 11),
+        p(b(1, 2), b(1, 4), 12),
+        p(b(3, 4), b(1, 4), 13),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 2);
+    assert!(voices[0].ties.is_empty());
+    assert!(
+        voices[1]
+            .ties
+            .iter()
+            .any(|(from, to)| from.measure == 0 && to.measure == 1),
+        "the held bass note should tie across the barline in voice 2"
+    );
+}
+
+#[test]
+fn include_voice_two_gives_both_voices_the_same_measure_count_and_time_signatures() {
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(2, 1), 1),
+        p(b(0, 1), b(1, 4), 10),
+        p(b(1, 4), b(1, 4), 11),
+        p(b(1, 2), b(1, 4), 12),
+        p(b(3, 4), b(1, 4), 13),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 2);
+    assert_eq!(voices[0].measures.len(), voices[1].measures.len());
+    for (one, two) in voices[0].measures.iter().zip(&voices[1].measures) {
+        assert_eq!(one.time, two.time);
+    }
+}
+
+#[test]
+fn include_voice_two_returns_one_voice_when_nothing_lands_in_voice_two() {
+    let settings = Settings {
+        include_voice_two: true,
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 4), 1),
+        p(b(1, 4), b(1, 4), 2),
+        p(b(1, 2), b(1, 4), 3),
+        p(b(3, 4), b(1, 4), 4),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 1);
+}
+
+#[test]
+fn quantise_voiced_matches_quantise_when_include_voice_two_is_off() {
+    let metres_list = [
+        TimeSignature::new(4, 4),
+        TimeSignature::new(3, 4),
+        TimeSignature::new(6, 8),
+    ];
+    let mut rng = Lcg(0xf01c_e2a5_f01c_e2a5);
+
+    for case in 0..200 {
+        let time = metres_list[rng.below(metres_list.len() as u64) as usize].clone();
+        let notes = jittered_case(&mut rng, 3);
+        let settings = Settings {
+            include_voice_two: false,
+            ..Settings::default()
+        };
+        let metre_map = MetreMap::constant(time);
+
+        let via_quantise = quantise(&metre_map, notes.clone(), &settings)
+            .unwrap_or_else(|error| panic!("case {case}: quantise returned {error}"));
+        let via_voiced = quantise_voiced(&metre_map, notes, &settings, |&id| id)
+            .unwrap_or_else(|error| panic!("case {case}: quantise_voiced returned {error}"));
+
+        assert_eq!(
+            via_voiced,
+            vec![via_quantise],
+            "case {case}: quantise_voiced disagreed with quantise while off"
+        );
+    }
+}
+
+#[test]
+fn property_include_voice_two_never_returns_off_grid_and_places_every_note_exactly_once() {
+    let metres = [
+        TimeSignature::new(4, 4),
+        TimeSignature::new(3, 4),
+        TimeSignature::new(2, 2),
+        TimeSignature::new(6, 8),
+        TimeSignature::new(9, 8),
+        TimeSignature::grouped(vec![3, 2], 8),
+    ];
+    let rhythms = [Rhythm::NoTuplets, Rhythm::MixRhythms];
+    let mut rng = Lcg(0xf1a7_c0de_f1a7_c0de);
+    let mut two_voice_cases = 0;
+
+    for case in 0..500 {
+        let time = metres[rng.below(metres.len() as u64) as usize].clone();
+        let rhythm = rhythms[rng.below(rhythms.len() as u64) as usize];
+        let settings = Settings {
+            rhythm,
+            include_voice_two: true,
+            ..Settings::default()
+        };
+        let notes = jittered_case(&mut rng, 3);
+        let metre_map = MetreMap::constant(time);
+
+        let voices = quantise_voiced(&metre_map, notes.clone(), &settings, |&id| id)
+            .unwrap_or_else(|error| panic!("case {case}: quantise_voiced returned {error}"));
+        assert!(
+            voices.len() <= 2,
+            "case {case}: more than two voices returned"
+        );
+        if voices.len() == 2 {
+            two_voice_cases += 1;
+        }
+
+        for voice in &voices {
+            for measure in &voice.measures {
+                let mut total = Beats::from_integer(0);
+                for event in &measure.events {
+                    total += event.duration.whole_notes(&measure.time);
+                }
+                assert_eq!(
+                    total,
+                    measure.time.measure_length(),
+                    "case {case}: a measure did not tile exactly"
+                );
+            }
+        }
+
+        if voices.len() == 2 {
+            assert_eq!(
+                voices[0].measures.len(),
+                voices[1].measures.len(),
+                "case {case}: voices disagree on measure count"
+            );
+            for (one, two) in voices[0].measures.iter().zip(&voices[1].measures) {
+                assert_eq!(one.time, two.time, "case {case}: voices disagree on metre");
+            }
+        }
+
+        // Every surviving note lands in exactly one voice, never lost, never
+        // duplicated — the invariant a bug in `assign_voices` would break.
+        let flats: Vec<_> = voices.iter().map(flatten).collect();
+        for note in &notes {
+            if note.length < settings.remove_notes_smaller_than {
+                continue;
+            }
+            let owning_voices: Vec<usize> = flats
+                .iter()
+                .enumerate()
+                .filter(|(_, flat)| {
+                    flat.iter()
+                        .any(|(_, _, _, _, notes)| notes.contains(&note.payload))
+                })
+                .map(|(voice_index, _)| voice_index)
+                .collect();
+            assert_eq!(
+                owning_voices.len(),
+                1,
+                "case {case}: note {} landed in {} voices",
+                note.payload,
+                owning_voices.len()
+            );
+
+            let voice_index = owning_voices[0];
+            let flat = &flats[voice_index];
+            let mut pieces: Vec<_> = flat
+                .iter()
+                .filter(|(_, _, _, _, notes)| notes.contains(&note.payload))
+                .collect();
+            pieces.sort_by_key(|(_, _, start, _, _)| *start);
+            for pair in pieces.windows(2) {
+                let from = NoteAt {
+                    measure: pair[0].0,
+                    event: pair[0].1,
+                    note: pair[0].4.iter().position(|id| *id == note.payload).unwrap(),
+                };
+                let to = NoteAt {
+                    measure: pair[1].0,
+                    event: pair[1].1,
+                    note: pair[1].4.iter().position(|id| *id == note.payload).unwrap(),
+                };
+                assert!(
+                    voices[voice_index].ties.contains(&(from, to)),
+                    "case {case}: note {} was not tied across its own pieces",
+                    note.payload
+                );
+            }
+        }
+    }
+
+    // A floor rather than an exact count: guards against the generator
+    // drifting (or a future change to it) leaving this loop exercising only
+    // the single-voice path, where it would stop testing `assign_voices` at
+    // all. 500 cases split into two voices 84 times as this was written.
+    assert!(
+        two_voice_cases >= 50,
+        "only {two_voice_cases} of 500 cases split into two voices; \
+         the invariants above are barely exercised on real splits"
+    );
 }

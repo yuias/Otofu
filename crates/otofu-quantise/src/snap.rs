@@ -26,7 +26,7 @@ use crate::{MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, Spa
 const BETA: Beats = Beats::new_raw(3, 5);
 
 /// Snaps a performance onto the grid [`write`](crate::write::write) accepts,
-/// then writes it.
+/// then writes it in one voice.
 ///
 /// In order: notes performed shorter than
 /// [`Settings::remove_notes_smaller_than`] are dropped; the metre map is
@@ -40,6 +40,10 @@ const BETA: Beats = Beats::new_raw(3, 5);
 /// inside one measure, not starting on the measure's first beat, is closed
 /// by extending the note before it rather than written as a rest of its own.
 ///
+/// Never splits voices, even where [`Settings::include_voice_two`] asks for
+/// it: doing that needs a pitch order to orient the two voices by, which this
+/// signature has no way to take — see [`quantise_voiced`].
+///
 /// An empty `notes` (or one where every note is dropped as too short)
 /// answers no measures at all, unless `metres` was built with
 /// [`MetreMap::with_measures`], in which case it answers that many empty
@@ -50,6 +54,36 @@ pub fn quantise<T: Clone>(
     notes: Vec<Performed<T>>,
     settings: &Settings,
 ) -> Result<Quantised<T>, QuantiseError> {
+    run(metres, notes, settings, None::<&dyn Fn(&T) -> u8>).map(|mut voices| voices.remove(0))
+}
+
+/// Snaps and writes a performance in one or two voices.
+///
+/// Returns voice 1 first. Every voice has the same `measures.len()` and the
+/// same `time` in each measure; a second voice is present only if at least
+/// one note landed in it; a tie never crosses voices. `rank` orders notes by
+/// height (greater = higher); it decides only which of two simultaneous
+/// lines takes voice 1. With `settings.include_voice_two == false` the
+/// result is exactly `vec![quantise(metres, notes, settings)?]`.
+pub fn quantise_voiced<T: Clone, K: Ord>(
+    metres: &MetreMap,
+    notes: Vec<Performed<T>>,
+    settings: &Settings,
+    rank: impl Fn(&T) -> K,
+) -> Result<Vec<Quantised<T>>, QuantiseError> {
+    run(metres, notes, settings, Some(&rank))
+}
+
+/// The pipeline shared by [`quantise`] and [`quantise_voiced`]: everything
+/// through snapping runs once regardless of voicing; `rank` is consulted only
+/// when [`Settings::include_voice_two`] is set, since [`quantise`] has none to
+/// give.
+fn run<T: Clone, K: Ord>(
+    metres: &MetreMap,
+    notes: Vec<Performed<T>>,
+    settings: &Settings,
+    rank: Option<&dyn Fn(&T) -> K>,
+) -> Result<Vec<Quantised<T>>, QuantiseError> {
     for note in &notes {
         if note.onset < Beats::from_integer(0) {
             return Err(QuantiseError::NegativeOnset);
@@ -67,8 +101,9 @@ pub fn quantise<T: Clone>(
         // answers no measures at all, the same as `write` already answers
         // for an empty span list — unless `metres` was built with
         // `MetreMap::with_measures`, in which case `write` pads to that many
-        // instead.
-        return write::write(metres, Vec::new(), settings);
+        // instead. Never splits: an empty performance has nothing to orient
+        // a second voice by either.
+        return Ok(vec![write::write(metres, Vec::new(), settings)?]);
     }
 
     let raw_max_end = notes
@@ -79,15 +114,64 @@ pub fn quantise<T: Clone>(
 
     let beats = build_beats(&times, &starts, &notes, settings);
 
-    let snapped: Vec<Snapped<T>> = notes.iter().map(|note| snap_note(note, &beats)).collect();
+    let snapped: Vec<Snapped<T>> = notes
+        .iter()
+        .enumerate()
+        .map(|(index, note)| snap_note(index, note, &beats))
+        .collect();
 
-    let mut spans = build_spans(snapped);
-    truncate_to_next_onset(&mut spans);
-    if settings.minimize_number_of_rests {
-        fill_short_gaps(&mut spans, &times, &starts);
+    let voices: Vec<Vec<Snapped<T>>> = match rank {
+        Some(rank) if settings.include_voice_two => assign_voices(snapped, rank),
+        _ => vec![snapped],
+    };
+
+    let spans_per_voice: Vec<Vec<Span<T>>> = voices
+        .into_iter()
+        .filter(|voice| !voice.is_empty())
+        .map(|voice| {
+            let mut spans = build_spans(voice);
+            truncate_to_next_onset(&mut spans);
+            if settings.minimize_number_of_rests {
+                fill_short_gaps(&mut spans, &times, &starts);
+            }
+            spans
+        })
+        .collect();
+
+    // The overwhelmingly common case (voicing off, or on but nothing split)
+    // has exactly one voice: move its spans into `write` rather than cloning
+    // them only to immediately discard the clone's source — cloning is only
+    // ever needed below, where a second voice's spans may have to be reused
+    // for a measure-count rewrite.
+    if spans_per_voice.len() == 1 {
+        let spans = spans_per_voice
+            .into_iter()
+            .next()
+            .expect("checked exactly one voice above");
+        return Ok(vec![write::write(metres, spans, settings)?]);
     }
 
-    write::write(metres, spans, settings)
+    let mut results: Vec<Quantised<T>> = spans_per_voice
+        .iter()
+        .map(|spans| write::write(metres, spans.clone(), settings))
+        .collect::<Result<_, _>>()?;
+
+    // A voice with fewer, shorter notes can reach fewer measures than the
+    // other; a caller laying both voices onto one staff needs equal counts,
+    // so pad the shorter one's measure count to match by rewriting it
+    // against a `metres` asking for at least as many.
+    if results.len() == 2 {
+        let len0 = results[0].measures.len();
+        let len1 = results[1].measures.len();
+        if len0 != len1 {
+            let longer = len0.max(len1);
+            let shorter = if len0 < len1 { 0 } else { 1 };
+            let padded = metres.clone().with_measures(longer);
+            results[shorter] = write::write(&padded, spans_per_voice[shorter].clone(), settings)?;
+        }
+    }
+
+    Ok(results)
 }
 
 /// The measure layout out to `raw_max_end`, padded by one more measure of
@@ -314,10 +398,16 @@ fn beat_at(beats: &[BeatInfo], p: Beats) -> usize {
 
 /// One note snapped onto its beats' grids, still carrying its payload for
 /// [`build_spans`] to chord by onset.
+#[derive(Clone)]
 struct Snapped<T> {
     onset: Beats,
     end: Beats,
     payload: T,
+    /// Position in the note list [`run`] snapped, before any voice split
+    /// reorders it — [`assign_voices`] sorts by rank to decide voices, then
+    /// restores this order within each voice so a chord's members stay in
+    /// input order, matching [`build_spans`]' own assumption.
+    index: usize,
 }
 
 /// Snaps one note's onset, then its end, each to the grid of the beat it
@@ -328,7 +418,7 @@ struct Snapped<T> {
 /// own beat's edge into the next one (or the next bar's first), and a step
 /// borrowed from the beat left behind is not guaranteed to stay on that
 /// beat's own grid — see [`QuantiseError::OffGrid`].
-fn snap_note<T: Clone>(note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
+fn snap_note<T: Clone>(index: usize, note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
     let onset_beat = &beats[beat_at(beats, note.onset)];
     let onset = round_to_grid(note.onset, onset_beat.start, onset_beat.grid.step());
 
@@ -344,7 +434,105 @@ fn snap_note<T: Clone>(note: &Performed<T>, beats: &[BeatInfo]) -> Snapped<T> {
         onset,
         end,
         payload: note.payload.clone(),
+        index,
     }
+}
+
+/// Splits snapped notes into voice 1 and voice 2, following the split rule:
+/// stable-sort by (onset ascending, rank descending); walk the resulting
+/// onset groups in order, deciding for each whether it is *held* against
+/// `end > o'` (the next distinct onset) or *short*; a group with both yields
+/// two chords, split by rank between the voices regardless of which is busy;
+/// a group with only one yields a single chord, placed in whichever voice is
+/// free (last placed end `<= o`), or voice 1 on a tie of freedom or busyness.
+///
+/// Returns exactly two voices — `run` drops an empty one afterwards.
+fn assign_voices<T: Clone, K: Ord>(
+    mut snapped: Vec<Snapped<T>>,
+    rank: &dyn Fn(&T) -> K,
+) -> Vec<Vec<Snapped<T>>> {
+    // Cached rather than plain `sort_by`: a comparator calls `rank` up to
+    // twice per comparison, `O(n log n)` times overall, where a cached key
+    // calls it exactly once per note.
+    snapped.sort_by_cached_key(|note| (note.onset, std::cmp::Reverse(rank(&note.payload))));
+
+    let mut voice1: Vec<Snapped<T>> = Vec::new();
+    let mut voice2: Vec<Snapped<T>> = Vec::new();
+    // The last end placed in each voice so far; `None` reads as free against
+    // any onset.
+    let mut last_end: [Option<Beats>; 2] = [None, None];
+
+    let mut start = 0;
+    while start < snapped.len() {
+        let onset = snapped[start].onset;
+        let mut group_end = start + 1;
+        while group_end < snapped.len() && snapped[group_end].onset == onset {
+            group_end += 1;
+        }
+        let group = &snapped[start..group_end];
+        let next_onset = snapped.get(group_end).map(|note| note.onset);
+
+        let is_held = |note: &Snapped<T>| match next_onset {
+            Some(next) => note.end > next,
+            // The last group has no next onset to be held against, so every
+            // member of it is short — matching the split rule's own
+            // "all short when o' is None".
+            None => false,
+        };
+        let held: Vec<&Snapped<T>> = group.iter().filter(|note| is_held(note)).collect();
+        let short: Vec<&Snapped<T>> = group.iter().filter(|note| !is_held(note)).collect();
+
+        if !held.is_empty() && !short.is_empty() {
+            // Two chords: the one holding the top-ranked note (`group[0]`,
+            // since `group` is already sorted by rank descending) takes
+            // voice 1 regardless of which voice is otherwise busy — a
+            // busy voice's earlier note left hanging over is trimmed
+            // afterwards by `truncate_to_next_onset`, the
+            // three-simultaneous-lines fallback nothing else handles.
+            let (winner, loser) = if is_held(&group[0]) {
+                (&held, &short)
+            } else {
+                (&short, &held)
+            };
+            last_end[0] = Some(append_in_order(&mut voice1, winner));
+            last_end[1] = Some(append_in_order(&mut voice2, loser));
+        } else {
+            let chord = if held.is_empty() { &short } else { &held };
+            let free = last_end.map(|end| end.is_none_or(|end| end <= onset));
+            let voice = match free {
+                [true, _] => 0,
+                [false, true] => 1,
+                [false, false] => {
+                    if last_end[1] < last_end[0] {
+                        1
+                    } else {
+                        0
+                    }
+                }
+            };
+            let target = if voice == 0 { &mut voice1 } else { &mut voice2 };
+            last_end[voice] = Some(append_in_order(target, chord));
+        }
+
+        start = group_end;
+    }
+
+    vec![voice1, voice2]
+}
+
+/// Clones `notes` onto the end of `voice`, restored to the order they were
+/// originally given in rather than the rank order [`assign_voices`] sorted by
+/// — matching [`build_spans`]' assumption that a chord's members stay in
+/// input order. Returns the chord's own end, the latest of its members'.
+fn append_in_order<T: Clone>(voice: &mut Vec<Snapped<T>>, notes: &[&Snapped<T>]) -> Beats {
+    let mut ordered: Vec<&Snapped<T>> = notes.to_vec();
+    ordered.sort_unstable_by_key(|note| note.index);
+    let end = ordered
+        .iter()
+        .map(|note| note.end)
+        .fold(Beats::from_integer(0), |a, b| a.max(b));
+    voice.extend(ordered.into_iter().cloned());
+    end
 }
 
 /// Groups snapped notes into chords by equal onset — a stable sort keeps
