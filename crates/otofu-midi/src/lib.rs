@@ -14,16 +14,16 @@
 //!
 //! # What this does not do yet
 //!
-//! * The Track/Channel Mapping dialog's Fixed, Multiple and Hand Width splits
-//!   are not offered; every source that spans both registers is always split
-//!   at F3.
 //! * Continuous data (pitch bend, controllers, aftertouch), markers and
 //!   tempo changes are dropped; only note-on/off and the meta events named
 //!   below are read.
+//! * A Track/Channel Mapping row split Fixed, Multiple or Hand Width is
+//!   refused with [`MidiError::Mapping`]; only None is laid out.
 
 mod build;
 mod group;
 mod infer;
+mod mapping;
 mod metre;
 mod parse;
 mod percussion;

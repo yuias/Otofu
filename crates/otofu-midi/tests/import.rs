@@ -863,24 +863,19 @@ fn inferring_a_c_major_scale_matches_the_files_own_default_key() {
     assert_eq!(infer_score, default_score);
 }
 
-/// A Set Track-to-Staff List with no rows is not resolved yet, so it falls
-/// back to today's Tracks Become Staves behaviour. Temporary: replaced once
-/// rows are resolved.
+/// An empty `SetTrackToStaffList` has no row to match any note, so it yields
+/// the same "nothing to write" error as a silent file — no fallback to
+/// Tracks Become Staves.
 #[test]
-fn a_set_track_to_staff_list_with_no_rows_imports_the_same_score_as_the_default() {
+fn a_set_track_to_staff_list_with_no_rows_yields_no_notes() {
     let data = c_major_scale_bytes();
-
-    let default_score =
-        serde_json::to_value(otofu_midi::import(&data, &ImportOptions::default()).unwrap())
-            .unwrap();
 
     let list_options = ImportOptions {
         layout: StaffLayout::SetTrackToStaffList(vec![]),
         ..ImportOptions::default()
     };
-    let list_score =
-        serde_json::to_value(otofu_midi::import(&data, &list_options).unwrap()).unwrap();
-    assert_eq!(list_score, default_score);
+    let error = otofu_midi::import(&data, &list_options).unwrap_err();
+    assert!(matches!(error, MidiError::NoNotes));
 }
 
 /// `bars` bars of 4/4 quarters cycling through `scale`, on channel 0.
@@ -1245,4 +1240,253 @@ fn a_hi_hat_pattern_outranks_a_held_bass_drum_and_takes_voice_one() {
 
     let problems = otofu_document::lint(&score);
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_row_merges_two_tracks_onto_one_part() {
+    let one = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        end_of_track(0),
+    ];
+    let two = vec![
+        note_on(2 * QUARTER, 0, 64, 80),
+        note_off(QUARTER, 0, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::Parallel, vec![one, two]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            tracks: vec![0, 1],
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("two tracks merged by one row");
+
+    assert_eq!(score.parts.len(), 1);
+    assert_eq!(
+        staff_chords(&score, 0, 0).len(),
+        2,
+        "both tracks' notes land on the merged staff"
+    );
+}
+
+#[test]
+fn a_row_per_channel_splits_a_track_by_channel() {
+    let events = vec![
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        note_on(0, 1, 64, 80),
+        note_off(QUARTER, 1, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::Parallel, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![
+            StaffMapping {
+                channels: vec![0],
+                ..StaffMapping::default()
+            },
+            StaffMapping {
+                channels: vec![1],
+                ..StaffMapping::default()
+            },
+        ]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("one row per channel");
+
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(first_chord_pitch(&score, 0, 0).midi_number(), 60);
+    assert_eq!(first_chord_pitch(&score, 1, 0).midi_number(), 64);
+}
+
+#[test]
+fn a_filter_drops_a_note_outside_its_range() {
+    let events = vec![
+        note_on(0, 0, 48, 80),
+        note_off(QUARTER, 0, 48),
+        note_on(0, 0, 64, 80),
+        note_off(QUARTER, 0, 64),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            filter: Some(KeyRange { low: 60, high: 72 }),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a filtered row");
+
+    let pitches: Vec<_> = chord_pitches(&score, 0, 0)
+        .iter()
+        .map(|pitch| pitch.midi_number())
+        .collect();
+    assert_eq!(
+        pitches,
+        vec![64],
+        "the key below the filter's low bound is dropped"
+    );
+}
+
+#[test]
+fn a_row_matching_nothing_yields_no_part_beside_one_that_matches() {
+    let data = c_major_scale_bytes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![
+            StaffMapping {
+                // Channel 5 matches nothing on a single-channel file.
+                channels: vec![5],
+                ..StaffMapping::default()
+            },
+            StaffMapping::default(),
+        ]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("one empty row beside one full row");
+
+    assert_eq!(score.parts.len(), 1, "the empty row yields no part");
+}
+
+#[test]
+fn an_explicit_clef_is_written_on_measure_zero() {
+    let data = c_major_scale_bytes();
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            clef: ClefChoice::Clef(Clef::ALTO),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a row with an explicit clef");
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::ALTO)
+    );
+}
+
+#[test]
+fn by_register_still_splits_a_wide_range_row_at_f3() {
+    let events = vec![
+        note_on(0, 0, 40, 80),
+        note_off(QUARTER, 0, 40),
+        note_on(0, 0, 76, 80),
+        note_off(QUARTER, 0, 76),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping::default()]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a wide-range row");
+
+    assert_eq!(
+        score.parts[0].staves.len(),
+        2,
+        "ByRegister still splits at F3"
+    );
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::TREBLE)
+    );
+    assert_eq!(
+        score.parts[0].staves[1].measures[0].attributes.clef,
+        Some(Clef::BASS)
+    );
+}
+
+#[test]
+fn a_percussion_row_writes_an_unpitched_staff_with_no_key_signature() {
+    let events = vec![
+        note_on(0, 9, 38, 80),
+        note_off(QUARTER, 9, 38),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    let options = ImportOptions {
+        key: KeyChoice::Set(Key::Fifths(2)),
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            percussion: true,
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a percussion row");
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[0].attributes.clef,
+        Some(Clef::PERCUSSION)
+    );
+    for chord in staff_chords(&score, 0, 0) {
+        assert!(matches!(
+            chord.notes[0].placement,
+            NotePlacement::Unpitched { .. }
+        ));
+    }
+    for measure in &score.parts[0].staves[0].measures {
+        assert_eq!(
+            measure.attributes.key, None,
+            "a percussion staff never carries a key signature"
+        );
+    }
+}
+
+#[test]
+fn a_rows_name_overrides_the_tracks_own() {
+    let mut track = vec![track_name(0, "Violoncello")];
+    track.extend(quarter(0, 48));
+    track.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![track]);
+
+    let options = ImportOptions {
+        layout: StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            name: Some("Cello".to_string()),
+            ..StaffMapping::default()
+        }]),
+        ..ImportOptions::default()
+    };
+    let score = otofu_midi::import(&data, &options).expect("a named row");
+
+    assert_eq!(score.parts[0].name.as_deref(), Some("Cello"));
+}
+
+#[test]
+fn an_invalid_row_fails_with_a_mapping_error() {
+    let data = c_major_scale_bytes();
+
+    let bad_layouts = [
+        StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Fixed(vec![]),
+            ..StaffMapping::default()
+        }]),
+        StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            split: Split::Multiple(1),
+            ..StaffMapping::default()
+        }]),
+        StaffLayout::SetTrackToStaffList(vec![StaffMapping {
+            filter: Some(KeyRange { low: 70, high: 60 }),
+            ..StaffMapping::default()
+        }]),
+    ];
+
+    for layout in bad_layouts {
+        let options = ImportOptions {
+            layout,
+            ..ImportOptions::default()
+        };
+        let error = otofu_midi::import(&data, &options).unwrap_err();
+        assert!(matches!(error, MidiError::Mapping(_)));
+    }
 }

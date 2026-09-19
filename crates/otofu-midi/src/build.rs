@@ -32,7 +32,12 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
         }
     };
 
-    let sources = group::group(&parsed, &options.layout, &options.percussion);
+    let sources = group::group(
+        &parsed,
+        &options.layout,
+        &options.percussion,
+        &options.quantisation,
+    )?;
 
     // Every staff is quantised twice: once against the file's own metre to
     // learn how many measures it reaches, and again once every staff's

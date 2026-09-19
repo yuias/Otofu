@@ -10,7 +10,7 @@ use midly::Format;
 use otofu_model::Clef;
 
 use crate::parse::{NoteEvent, Parsed};
-use crate::{PercussionOptions, StaffLayout};
+use crate::{MidiError, PercussionOptions, StaffLayout};
 
 /// A source is a full staff on its own, or one half of a grand staff split
 /// between two.
@@ -46,20 +46,24 @@ enum GroupKey {
 /// staves under Tracks Become Staves, so that layout groups by channel
 /// instead — the file has no other way to tell one instrument from another.
 ///
-/// Set Track-to-Staff List rows are not resolved yet, so a
-/// `SetTrackToStaffList` lays out by track, exactly as Tracks Become Staves
-/// does.
-///
-/// When `percussion.create`, notes on `percussion.channels` are pulled out
-/// before the pitched sources are built (so the pitched sources keep their
-/// own order untouched) and grouped the same way — by track, or by channel
-/// where the pitched grouping itself falls back to channels — into
-/// percussion sources appended after every pitched one.
+/// Set Track-to-Staff List delegates to [`crate::mapping::resolve`], which
+/// reads its own rows entirely; `percussion.create` plays no part there,
+/// since each row's own `percussion` flag decides instead. Under the other
+/// two layouts, when `percussion.create`, notes on `percussion.channels` are
+/// pulled out before the pitched sources are built (so the pitched sources
+/// keep their own order untouched) and grouped the same way — by track, or
+/// by channel where the pitched grouping itself falls back to channels —
+/// into percussion sources appended after every pitched one.
 pub(crate) fn group(
     parsed: &Parsed,
     layout: &StaffLayout,
     percussion: &PercussionOptions,
-) -> Vec<Source> {
+    quantisation: &otofu_quantise::Settings,
+) -> Result<Vec<Source>, MidiError> {
+    if let StaffLayout::SetTrackToStaffList(rows) = layout {
+        return crate::mapping::resolve(parsed, rows, quantisation);
+    }
+
     let by_channel =
         matches!(layout, StaffLayout::ChannelsBecomeStaves) || parsed.format == Format::SingleTrack;
 
@@ -74,7 +78,7 @@ pub(crate) fn group(
 
     let mut sources = group_pitched(parsed, by_channel, &pitched);
     sources.extend(group_percussion(parsed, by_channel, &drums));
-    sources
+    Ok(sources)
 }
 
 /// Buckets notes by track or channel, in the order each key is first seen.
@@ -149,8 +153,10 @@ fn group_percussion(parsed: &Parsed, by_channel: bool, notes: &[&NoteEvent]) -> 
         .collect()
 }
 
-/// One source's notes as one staff, or as a grand staff split at F3.
-fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
+/// One source's notes as one staff, or as a grand staff split at F3. Also
+/// [`crate::mapping::resolve`]'s rule for a `None` split under
+/// `ClefChoice::ByRegister`.
+pub(crate) fn split(name: Option<String>, notes: Vec<NoteEvent>) -> Source {
     let min = notes
         .iter()
         .map(|note| note.key)
