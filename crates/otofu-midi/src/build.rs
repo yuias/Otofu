@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use otofu_model::{
     Chord, Clef, Event, Id, Key, Measure, MeasureAttributes, Note, Part, Pitch, Rest, Score,
-    Spanner, SpannerKind, Staff, TimeSignature, Voice,
+    Spanner, SpannerKind, Staff, StemDirection, TimeSignature, Voice,
 };
 use otofu_quantise::{MetreMap, NoteAt, Performed, Quantised};
 
@@ -13,8 +13,9 @@ use crate::parse::{NoteEvent, Parsed};
 use crate::{ImportOptions, KeyChoice, MidiError, TimeChoice, metre};
 
 /// A staff's ties still to be resolved into ids, addressed by where they sit:
-/// (part index, staff index, ties within that staff).
-type PendingTies = Vec<(usize, usize, Vec<(NoteAt, NoteAt)>)>;
+/// (part index, staff index, ties within that staff, each tagged with the
+/// voice it lies in — a tie never crosses voices).
+type PendingTies = Vec<(usize, usize, Vec<(u8, NoteAt, NoteAt)>)>;
 
 pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, MidiError> {
     if parsed.notes.is_empty() {
@@ -40,9 +41,14 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     let mut longest = 0usize;
     for source in &sources {
         for notes in &source.staves {
-            let quantised =
-                otofu_quantise::quantise(&base_metre, performed(notes), &options.quantisation)?;
-            longest = longest.max(quantised.measures.len());
+            let quantised = otofu_quantise::quantise_voiced(
+                &base_metre,
+                performed(notes),
+                &options.quantisation,
+                |&key| key,
+            )?;
+            let measures = quantised.iter().map(|voice| voice.measures.len()).max();
+            longest = longest.max(measures.unwrap_or(0));
         }
     }
     let metre = base_metre.with_measures(longest);
@@ -65,8 +71,12 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
             ..Part::default()
         };
         for (notes, clef) in staves.into_iter().zip(clefs) {
-            let quantised =
-                otofu_quantise::quantise(&metre, performed(&notes), &options.quantisation)?;
+            let quantised = otofu_quantise::quantise_voiced(
+                &metre,
+                performed(&notes),
+                &options.quantisation,
+                |&key| key,
+            )?;
             let (staff, ties) = build_staff(quantised, clef, &key_changes);
             pending_ties.push((part_index, part.staves.len(), ties));
             part.staves.push(staff);
@@ -80,9 +90,9 @@ pub(crate) fn build(parsed: Parsed, options: &ImportOptions) -> Result<Score, Mi
     // it.
     let mut tied_continuations: HashSet<Id> = HashSet::new();
     for (part_index, staff_index, ties) in pending_ties {
-        for (from, to) in ties {
-            let from = note_id(&score, part_index, staff_index, from);
-            let to = note_id(&score, part_index, staff_index, to);
+        for (voice_number, from, to) in ties {
+            let from = note_id(&score, part_index, staff_index, voice_number, from);
+            let to = note_id(&score, part_index, staff_index, voice_number, to);
             tied_continuations.insert(to);
             score.parts[part_index]
                 .spanners
@@ -110,66 +120,126 @@ fn performed(notes: &[NoteEvent]) -> Vec<Performed<u8>> {
         .collect()
 }
 
-/// Turns one staff's quantised output into a [`Staff`], spelling each note
-/// under the key in force at its measure. Hands back the ties still to be
-/// resolved into ids, addressed by [`NoteAt`] — the same indices this
-/// staff's own measures were just built with, so they resolve against it
-/// directly.
+/// Turns one staff's quantised output — one voice, or two when Include Voice
+/// Two split the performance — into a [`Staff`], spelling each note under the
+/// key in force at its measure. Hands back the ties still to be resolved into
+/// ids, each tagged with its voice and addressed by [`NoteAt`] — the same
+/// indices this staff's own measures were just built with, so they resolve
+/// against it directly.
 fn build_staff(
-    quantised: Quantised<u8>,
+    quantised: Vec<Quantised<u8>>,
     clef: Clef,
     key_changes: &[(usize, Key)],
-) -> (Staff, Vec<(NoteAt, NoteAt)>) {
-    let mut measures = Vec::with_capacity(quantised.measures.len());
+) -> (Staff, Vec<(u8, NoteAt, NoteAt)>) {
+    let ties = quantised
+        .iter()
+        .enumerate()
+        .flat_map(|(voice_index, voiced)| {
+            voiced
+                .ties
+                .iter()
+                .map(move |&(from, to)| ((voice_index + 1) as u8, from, to))
+        })
+        .collect();
+
+    let measure_count = quantised[0].measures.len();
+    let mut voice_measures: Vec<_> = quantised
+        .into_iter()
+        .map(|voiced| voiced.measures.into_iter())
+        .collect();
+
+    let mut measures = Vec::with_capacity(measure_count);
     let mut previous_time: Option<TimeSignature> = None;
     let mut previous_key: Option<Key> = None;
 
-    for (index, written) in quantised.measures.into_iter().enumerate() {
+    for index in 0..measure_count {
         let key = metre::key_at(key_changes, index);
-        let time_changed = previous_time.as_ref() != Some(&written.time);
+        let written_per_voice: Vec<_> = voice_measures
+            .iter_mut()
+            .map(|measures| {
+                measures
+                    .next()
+                    .expect("quantise_voiced equalises measure counts across voices")
+            })
+            .collect();
+
+        let time = written_per_voice[0].time.clone();
+        let time_changed = previous_time.as_ref() != Some(&time);
         let key_changed = previous_key.as_ref() != Some(&key);
 
         let mut measure = Measure::new((index + 1) as u32);
         measure.attributes = MeasureAttributes {
             clef: (index == 0).then_some(clef),
-            time: time_changed.then(|| written.time.clone()),
+            time: time_changed.then(|| time.clone()),
             key: key_changed.then(|| key.clone()),
         };
-        previous_time = Some(written.time.clone());
+        previous_time = Some(time);
         previous_key = Some(key.clone());
 
-        let mut voice = Voice::new(1);
-        for event in written.events {
-            voice.events.push(if event.notes.is_empty() {
-                Event::Rest(Rest {
-                    tuplet_start: event.tuplet_start,
-                    tuplet_stop: event.tuplet_stop,
-                    ..Rest::new(event.duration)
-                })
+        // Finale's manual: two independent voices per staff, one stems-up
+        // and one stems-down. Force stems apart only where both actually
+        // sound here, so a lone voice 1 keeps the engraver's usual choice.
+        let sounds = |written: &otofu_quantise::WrittenMeasure<u8>| {
+            written.events.iter().any(|event| !event.notes.is_empty())
+        };
+        let both_voices_sound =
+            sounds(&written_per_voice[0]) && written_per_voice.get(1).is_some_and(sounds);
+
+        for (voice_index, written) in written_per_voice.into_iter().enumerate() {
+            // Voice 2 is omitted from any measure where it holds no note.
+            if voice_index == 1 && !sounds(&written) {
+                continue;
+            }
+            let stem = if !both_voices_sound {
+                StemDirection::Automatic
+            } else if voice_index == 0 {
+                StemDirection::Up
             } else {
-                let notes: Vec<Note> = event
-                    .notes
-                    .iter()
-                    .map(|&midi| Note::new(Pitch::from_midi(midi, &key)))
-                    .collect();
-                Event::Chord(Chord {
-                    notes,
-                    tuplet_start: event.tuplet_start,
-                    tuplet_stop: event.tuplet_stop,
-                    ..Chord::single(Pitch::from_midi(event.notes[0], &key), event.duration)
-                })
-            });
+                StemDirection::Down
+            };
+
+            let mut voice = Voice::new((voice_index + 1) as u8);
+            for event in written.events {
+                voice.events.push(if event.notes.is_empty() {
+                    Event::Rest(Rest {
+                        tuplet_start: event.tuplet_start,
+                        tuplet_stop: event.tuplet_stop,
+                        ..Rest::new(event.duration)
+                    })
+                } else {
+                    let notes: Vec<Note> = event
+                        .notes
+                        .iter()
+                        .map(|&midi| Note::new(Pitch::from_midi(midi, &key)))
+                        .collect();
+                    Event::Chord(Chord {
+                        notes,
+                        stem,
+                        tuplet_start: event.tuplet_start,
+                        tuplet_stop: event.tuplet_stop,
+                        ..Chord::single(Pitch::from_midi(event.notes[0], &key), event.duration)
+                    })
+                });
+            }
+            measure.voices.push(voice);
         }
-        measure.voices.push(voice);
         measures.push(measure);
     }
 
-    (Staff::new(measures), quantised.ties)
+    (Staff::new(measures), ties)
 }
 
 /// The id of the note a [`NoteAt`] names, once the score it sits in has ids.
-fn note_id(score: &Score, part: usize, staff: usize, at: NoteAt) -> Id {
-    match &score.parts[part].staves[staff].measures[at.measure].voices[0].events[at.event] {
+/// `voice_number` picks the right voice, since voice 2 is absent from
+/// measures where it holds no note.
+fn note_id(score: &Score, part: usize, staff: usize, voice_number: u8, at: NoteAt) -> Id {
+    let measure = &score.parts[part].staves[staff].measures[at.measure];
+    let voice = measure
+        .voices
+        .iter()
+        .find(|voice| voice.number == voice_number)
+        .expect("a tie names a voice its own measure holds");
+    match &voice.events[at.event] {
         Event::Chord(chord) => chord.notes[at.note].id,
         Event::Rest(_) => unreachable!("a tie names a note, and a rest holds none"),
     }

@@ -5,7 +5,10 @@ use midly::num::{u4, u7, u15, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
 use otofu_midi::{ImportOptions, KeyChoice, MidiError, StaffLayout, TimeChoice};
-use otofu_model::{Accidental, Event, Key, Pitch, Step, TimeSignature};
+use otofu_model::{
+    Accidental, Duration, Event, Key, NoteValue, Pitch, StemDirection, Step, TimeSignature,
+};
+use otofu_quantise::Settings;
 
 const PPQ: u16 = 480;
 const QUARTER: u32 = PPQ as u32;
@@ -124,6 +127,62 @@ fn first_chord_accidental(
         }
     }
     panic!("no chord found");
+}
+
+/// Import options with Include Voice Two turned on.
+fn voice_two_options() -> ImportOptions {
+    ImportOptions {
+        quantisation: Settings {
+            include_voice_two: true,
+            ..Settings::default()
+        },
+        ..ImportOptions::default()
+    }
+}
+
+/// Every chord in one measure of the given voice, in performed order.
+fn chords(
+    score: &otofu_model::Score,
+    part: usize,
+    staff: usize,
+    measure: usize,
+    voice_number: u8,
+) -> Vec<&otofu_model::Chord> {
+    score.parts[part].staves[staff].measures[measure]
+        .voices
+        .iter()
+        .find(|voice| voice.number == voice_number)
+        .map(|voice| {
+            voice
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Chord(chord) => Some(chord),
+                    Event::Rest(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A whole note at key 48 held under four quarters (72, 74, 76, 77), one at a
+/// time, all starting together at the top of a 4/4 bar.
+fn held_bass_under_quarters() -> Vec<u8> {
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 48, 80),
+        note_on(0, 0, 72, 80),
+        note_off(QUARTER, 0, 72),
+        note_on(0, 0, 74, 80),
+        note_off(QUARTER, 0, 74),
+        note_on(0, 0, 76, 80),
+        note_off(QUARTER, 0, 76),
+        note_on(0, 0, 77, 80),
+        note_off(QUARTER, 0, 77),
+        note_off(0, 0, 48),
+        end_of_track(0),
+    ];
+    bytes(Format::SingleTrack, vec![events])
 }
 
 #[test]
@@ -368,4 +427,129 @@ fn smpte_division_is_not_supported() {
 
     let error = otofu_midi::import(&data, &ImportOptions::default()).unwrap_err();
     assert!(matches!(error, MidiError::SmpteTiming));
+}
+
+#[test]
+fn include_voice_two_splits_a_held_bass_from_a_moving_melody() {
+    let data = held_bass_under_quarters();
+    let score = otofu_midi::import(&data, &voice_two_options())
+        .expect("a held bass under four moving quarters");
+
+    assert_eq!(score.parts.len(), 1);
+    assert_eq!(
+        score.parts[0].staves.len(),
+        1,
+        "every key is at or above 48, so this stays one treble staff"
+    );
+
+    let measure = &score.parts[0].staves[0].measures[0];
+    assert_eq!(measure.voices.len(), 2);
+
+    let voice_one = chords(&score, 0, 0, 0, 1);
+    assert_eq!(voice_one.len(), 4, "the four moving quarters");
+    for chord in &voice_one {
+        assert_eq!(chord.stem, StemDirection::Up);
+    }
+
+    let voice_two = chords(&score, 0, 0, 0, 2);
+    assert_eq!(voice_two.len(), 1, "the held bass, unbroken");
+    assert_eq!(voice_two[0].notes[0].pitch().unwrap().midi_number(), 48);
+    assert_eq!(voice_two[0].duration, Duration::new(NoteValue::Whole));
+    assert_eq!(voice_two[0].stem, StemDirection::Down);
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn without_include_voice_two_the_held_bass_stays_one_voice() {
+    let data = held_bass_under_quarters();
+    let score = otofu_midi::import(&data, &ImportOptions::default())
+        .expect("a held bass under four moving quarters, single-voice by default");
+
+    let measure = &score.parts[0].staves[0].measures[0];
+    assert_eq!(measure.voices.len(), 1);
+    for event in &measure.voices[0].events {
+        if let Event::Chord(chord) = event {
+            assert_eq!(chord.stem, StemDirection::Automatic);
+        }
+    }
+}
+
+#[test]
+fn a_held_bass_starting_in_the_second_bar_splits_only_from_there() {
+    // Bar 1 is a single quarter with nothing to overlap it; bar 2 starts a
+    // bass note held across into bar 3 under four moving quarters, so this
+    // also exercises resolving a tie that lies entirely in voice 2.
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 60, 80),
+        note_off(QUARTER, 0, 60),
+        note_on(3 * QUARTER, 0, 48, 80),
+        note_on(0, 0, 72, 80),
+        note_off(QUARTER, 0, 72),
+        note_on(0, 0, 74, 80),
+        note_off(QUARTER, 0, 74),
+        note_on(0, 0, 76, 80),
+        note_off(QUARTER, 0, 76),
+        note_on(0, 0, 77, 80),
+        note_off(QUARTER, 0, 77),
+        note_off(2 * QUARTER, 0, 48),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &voice_two_options())
+        .expect("a bar of melody followed by a bass held under moving quarters");
+
+    let staff = &score.parts[0].staves[0];
+    assert_eq!(
+        staff.measures[0].voices.len(),
+        1,
+        "bar 1 has no overlap yet"
+    );
+    assert_eq!(
+        staff.measures[1].voices.len(),
+        2,
+        "bar 2 splits into two voices"
+    );
+
+    assert_eq!(score.parts[0].spanners.len(), 1);
+    assert_eq!(
+        score.parts[0].spanners[0].kind,
+        otofu_model::SpannerKind::Tie
+    );
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn voice_two_accidentals_are_tracked_independently_of_voice_one() {
+    let events = vec![
+        time_signature(0, 4, 2),
+        note_on(0, 0, 61, 80), // held bass, C#4
+        note_on(0, 0, 73, 80), // melody, C#5
+        note_off(QUARTER, 0, 73),
+        note_on(0, 0, 74, 80), // melody, D5 natural
+        note_off(QUARTER, 0, 74),
+        note_on(0, 0, 73, 80), // melody, C#5 again — already in force
+        note_off(QUARTER, 0, 73),
+        note_on(0, 0, 76, 80), // melody, E5
+        note_off(QUARTER, 0, 76),
+        note_off(0, 0, 61),
+        end_of_track(0),
+    ];
+    let data = bytes(Format::SingleTrack, vec![events]);
+    let score = otofu_midi::import(&data, &voice_two_options())
+        .expect("a held sharp bass under a melody that repeats a sharp");
+
+    let voice_one = chords(&score, 0, 0, 0, 1);
+    let voice_two = chords(&score, 0, 0, 0, 2);
+    assert_eq!(voice_one[0].notes[0].accidental, Some(Accidental::Sharp));
+    assert_eq!(voice_one[1].notes[0].accidental, None);
+    assert_eq!(voice_one[2].notes[0].accidental, None);
+    assert_eq!(voice_two[0].notes[0].accidental, Some(Accidental::Sharp));
+
+    let problems = otofu_document::lint(&score);
+    assert!(problems.is_empty(), "{problems:?}");
 }
