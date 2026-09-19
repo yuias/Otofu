@@ -28,8 +28,11 @@ pub enum GraceNotes {
     Allow,
     /// Such a note is dropped.
     Remove,
-    /// Default: closest to today's import, which widens a short note to one
-    /// grid step rather than turning it into a grace.
+    /// Such a note is lengthened to `smallest_note_value` and then snapped
+    /// like any other. The default, because it writes what snapping alone
+    /// would — a short note widened to one grid step — wherever the grid step
+    /// equals `smallest_note_value`; only a beat whose grid is finer, as in
+    /// an x/32 metre, now gets the longer value.
     #[default]
     ConvertToRealNotes,
 }

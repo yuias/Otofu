@@ -14,11 +14,13 @@
 //! into its neighbour) — exactly the other shape `write` accepts. No third
 //! shape is ever built.
 
+use std::collections::HashMap;
+
 use otofu_model::{Beats, TimeSignature};
 
 use crate::metre::is_simple_ungrouped;
 use crate::write::{self, measure_at, measures_covering};
-use crate::{MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, Span};
+use crate::{GraceNotes, MetreMap, Performed, QuantiseError, Quantised, Rhythm, Settings, Span};
 
 /// How much better a triplet reading must fit a beat's onsets than a dyadic
 /// one before that beat is read as a triplet — a value to tune against real
@@ -74,10 +76,22 @@ pub fn quantise_voiced<T: Clone, K: Ord>(
     run(metres, notes, settings, Some(&rank))
 }
 
+/// One voice's spans alongside the graces to attach to them, keyed by a
+/// span's own position in the `Vec<Span<T>>` — see [`build_spans`].
+type VoiceSpans<T> = (Vec<Span<T>>, HashMap<usize, Vec<T>>);
+
+/// A survivor's own graces, keyed by that survivor's position in
+/// [`extract_graces`]'s output list, each still carrying the onset it was
+/// performed at — see [`merge_graces_by_span`], the only place that onset is
+/// used.
+type GracesByIndex<T> = HashMap<usize, Vec<(Beats, T)>>;
+
 /// The pipeline shared by [`quantise`] and [`quantise_voiced`]: everything
 /// through snapping runs once regardless of voicing; `rank` is consulted only
 /// when [`Settings::include_voice_two`] is set, since [`quantise`] has none to
-/// give.
+/// give. Grace extraction ([`extract_graces`]) runs right after the
+/// remove-threshold filter and before any grid is built, so a removed or
+/// set-aside grace never supplies an onset [`build_beats`] weighs.
 fn run<T: Clone, K: Ord>(
     metres: &MetreMap,
     notes: Vec<Performed<T>>,
@@ -94,6 +108,7 @@ fn run<T: Clone, K: Ord>(
         .into_iter()
         .filter(|note| note.length >= settings.remove_notes_smaller_than)
         .collect();
+    let (notes, graces_by_index) = extract_graces(notes, settings);
 
     if notes.is_empty() {
         // `Span::notes` is never empty, so there is no span this step could
@@ -125,16 +140,21 @@ fn run<T: Clone, K: Ord>(
         _ => vec![snapped],
     };
 
-    let spans_per_voice: Vec<Vec<Span<T>>> = voices
+    // Each voice's spans, paired with that voice's own slice of
+    // `graces_by_index`: `build_spans` reports where each note's own
+    // `Snapped::index` landed, which is the only way left, once `Span` has
+    // dropped it, to find the span a grace's principal ended up in.
+    let spans_per_voice: Vec<VoiceSpans<T>> = voices
         .into_iter()
         .filter(|voice| !voice.is_empty())
         .map(|voice| {
-            let mut spans = build_spans(voice);
+            let (mut spans, index_to_span) = build_spans(voice);
             truncate_to_next_onset(&mut spans);
             if settings.minimize_number_of_rests {
                 fill_short_gaps(&mut spans, &times, &starts);
             }
-            spans
+            let graces_by_span = merge_graces_by_span(index_to_span, &graces_by_index);
+            (spans, graces_by_span)
         })
         .collect();
 
@@ -144,16 +164,23 @@ fn run<T: Clone, K: Ord>(
     // ever needed below, where a second voice's spans may have to be reused
     // for a measure-count rewrite.
     if spans_per_voice.len() == 1 {
-        let spans = spans_per_voice
+        let (spans, graces_by_span) = spans_per_voice
             .into_iter()
             .next()
             .expect("checked exactly one voice above");
-        return Ok(vec![write::write(metres, spans, settings)?]);
+        return Ok(vec![write::write_with_graces(
+            metres,
+            spans,
+            graces_by_span,
+            settings,
+        )?]);
     }
 
     let mut results: Vec<Quantised<T>> = spans_per_voice
         .iter()
-        .map(|spans| write::write(metres, spans.clone(), settings))
+        .map(|(spans, graces_by_span)| {
+            write::write_with_graces(metres, spans.clone(), graces_by_span.clone(), settings)
+        })
         .collect::<Result<_, _>>()?;
 
     // A voice with fewer, shorter notes can reach fewer measures than the
@@ -167,11 +194,134 @@ fn run<T: Clone, K: Ord>(
             let longer = len0.max(len1);
             let shorter = if len0 < len1 { 0 } else { 1 };
             let padded = metres.clone().with_measures(longer);
-            results[shorter] = write::write(&padded, spans_per_voice[shorter].clone(), settings)?;
+            let (spans, graces_by_span) = &spans_per_voice[shorter];
+            results[shorter] =
+                write::write_with_graces(&padded, spans.clone(), graces_by_span.clone(), settings)?;
         }
     }
 
     Ok(results)
+}
+
+/// Splits `notes` (already past the remove-threshold filter) into the notes
+/// [`build_beats`] and [`snap_note`] should still see, and the graces pulled
+/// out of them, keyed by their principal's position in that survivor list —
+/// the same indexing [`Snapped::index`] carries forward, so a grace found
+/// here can still be traced to a span once [`build_spans`] has grouped the
+/// survivors and [`run`] has voiced them. Onset travels with each grace
+/// payload rather than being sorted away here: two principals can still land
+/// in the same chord after snapping, and only [`merge_graces_by_span`], once
+/// it has combined their two lists, can put the result back into performed
+/// order.
+///
+/// A note `g` is a grace candidate iff `g.length` is under
+/// `settings.smallest_note_value` — length alone, no gap test. Its principal
+/// is the surviving non-candidate note with the smallest onset strictly
+/// after `g`'s; a candidate with no principal is not a grace at all and
+/// passes through unchanged, whatever `settings.grace_notes` says. Where a
+/// principal exists: `Allow` sets `g` aside for
+/// [`write::write_with_graces`] to attach after voicing; `Remove` drops it;
+/// `ConvertToRealNotes` lengthens it to `settings.smallest_note_value` and
+/// keeps it in the survivor list to be snapped like any other note.
+fn extract_graces<T: Clone>(
+    notes: Vec<Performed<T>>,
+    settings: &Settings,
+) -> (Vec<Performed<T>>, GracesByIndex<T>) {
+    let smallest = settings.smallest_note_value.whole_notes();
+    let is_candidate: Vec<bool> = notes.iter().map(|note| note.length < smallest).collect();
+
+    let principal_of = |onset: Beats| -> Option<usize> {
+        notes
+            .iter()
+            .enumerate()
+            .filter(|(index, note)| !is_candidate[*index] && note.onset > onset)
+            .min_by_key(|(_, note)| note.onset)
+            .map(|(index, _)| index)
+    };
+
+    let mut survivors = Vec::new();
+    let mut new_index_of: Vec<Option<usize>> = vec![None; notes.len()];
+    // Onset kept alongside each payload only to sort a principal's graces
+    // into performed order once every candidate has been resolved.
+    let mut graces_by_principal: HashMap<usize, Vec<(Beats, T)>> = HashMap::new();
+
+    for (old_index, note) in notes.iter().enumerate() {
+        if !is_candidate[old_index] {
+            new_index_of[old_index] = Some(survivors.len());
+            survivors.push(note.clone());
+            continue;
+        }
+        match principal_of(note.onset) {
+            // Nothing long follows it: not a grace, snapped like any note.
+            None => {
+                new_index_of[old_index] = Some(survivors.len());
+                survivors.push(note.clone());
+            }
+            Some(principal) => match settings.grace_notes {
+                GraceNotes::Allow => {
+                    graces_by_principal
+                        .entry(principal)
+                        .or_default()
+                        .push((note.onset, note.payload.clone()));
+                }
+                GraceNotes::Remove => {}
+                GraceNotes::ConvertToRealNotes => {
+                    new_index_of[old_index] = Some(survivors.len());
+                    survivors.push(Performed {
+                        onset: note.onset,
+                        length: smallest,
+                        payload: note.payload.clone(),
+                    });
+                }
+            },
+        }
+    }
+
+    let graces_by_index = graces_by_principal
+        .into_iter()
+        .map(|(principal, mut graces)| {
+            graces.sort_by_key(|(onset, _)| *onset);
+            let new_index = new_index_of[principal]
+                .expect("a principal is always a non-candidate note, which always survives");
+            (new_index, graces)
+        })
+        .collect();
+
+    (survivors, graces_by_index)
+}
+
+/// Combines every survivor's graces onto the span it landed in.
+///
+/// More than one principal can share a chord (equal snapped onset), so this
+/// cannot simply overwrite one principal's graces with another's the way a
+/// plain `collect` into a `HashMap` would — nondeterministically, since
+/// `index_to_span`'s own iteration order is randomized per `HashMap`
+/// instance. Every principal landing in a span contributes its own graces,
+/// and the merged list is sorted back into performed order by onset, since
+/// two principals' own runs no longer arrive pre-interleaved.
+fn merge_graces_by_span<T: Clone>(
+    index_to_span: HashMap<usize, usize>,
+    graces_by_index: &GracesByIndex<T>,
+) -> HashMap<usize, Vec<T>> {
+    let mut merged: HashMap<usize, Vec<(Beats, T)>> = HashMap::new();
+    for (note_index, span_index) in index_to_span {
+        if let Some(graces) = graces_by_index.get(&note_index) {
+            merged
+                .entry(span_index)
+                .or_default()
+                .extend(graces.iter().cloned());
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(span_index, mut graces)| {
+            graces.sort_by_key(|(onset, _)| *onset);
+            (
+                span_index,
+                graces.into_iter().map(|(_, payload)| payload).collect(),
+            )
+        })
+        .collect()
 }
 
 /// The measure layout out to `raw_max_end`, padded by one more measure of
@@ -537,24 +687,30 @@ fn append_in_order<T: Clone>(voice: &mut Vec<Snapped<T>>, notes: &[&Snapped<T>])
 
 /// Groups snapped notes into chords by equal onset — a stable sort keeps
 /// each chord's members in the input order they were given in — with each
-/// chord ending where its longest member does.
-fn build_spans<T: Clone>(mut snapped: Vec<Snapped<T>>) -> Vec<Span<T>> {
+/// chord ending where its longest member does. Alongside the spans, maps
+/// each note's own [`Snapped::index`] to the position of the span it landed
+/// in, since [`Span`] itself carries nothing to find that by — [`run`] needs
+/// it to attach a grace's payload to the right span.
+fn build_spans<T: Clone>(mut snapped: Vec<Snapped<T>>) -> (Vec<Span<T>>, HashMap<usize, usize>) {
     snapped.sort_by_key(|note| note.onset);
     let mut spans = Vec::new();
+    let mut index_to_span = HashMap::new();
     let mut index = 0;
     while index < snapped.len() {
         let onset = snapped[index].onset;
         let mut end = snapped[index].end;
         let mut notes = vec![snapped[index].payload.clone()];
+        index_to_span.insert(snapped[index].index, spans.len());
         index += 1;
         while index < snapped.len() && snapped[index].onset == onset {
             end = end.max(snapped[index].end);
             notes.push(snapped[index].payload.clone());
+            index_to_span.insert(snapped[index].index, spans.len());
             index += 1;
         }
         spans.push(Span { onset, end, notes });
     }
-    spans
+    (spans, index_to_span)
 }
 
 /// One voice never overlaps itself: a chord's end never reaches past the

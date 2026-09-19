@@ -5,9 +5,11 @@
 //! only note events (via [`note_events`]) and, where a test cares about
 //! exact placement, the flattened absolute position of every event.
 
+use std::collections::HashMap;
+
 use otofu_model::{Beats, Duration, NoteValue, TimeSignature};
 use otofu_quantise::{
-    MetreMap, NoteAt, Performed, Quantised, Rhythm, Settings, WrittenMeasure, quantise,
+    GraceNotes, MetreMap, NoteAt, Performed, Quantised, Rhythm, Settings, WrittenMeasure, quantise,
     quantise_voiced, write,
 };
 
@@ -960,4 +962,354 @@ fn property_include_voice_two_never_returns_off_grid_and_places_every_note_exact
         "only {two_voice_cases} of 500 cases split into two voices; \
          the invariants above are barely exercised on real splits"
     );
+}
+
+// Grace notes: a note performed shorter than `smallest_note_value` is a
+// candidate; paired with the first non-candidate note after it, `grace_notes`
+// decides whether it is kept as a grace, dropped, or lengthened into a real
+// note. All four tests below turn `remove_notes_smaller_than` off so the
+// crushed note under test is never dropped before candidate detection runs.
+
+#[test]
+fn grace_notes_allow_attaches_a_short_note_before_a_quarter_as_a_grace() {
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    // A 1/64 note at 15/64, just before a quarter at 1/4.
+    let notes = vec![p(b(15, 64), b(1, 64), 1), p(b(1, 4), b(1, 4), 2)];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(Duration::new(NoteValue::Quarter), vec![2])],
+        "no extra note event should exist for the grace"
+    );
+    let quarter = result.measures[0]
+        .events
+        .iter()
+        .find(|event| event.notes == vec![2])
+        .expect("the quarter survives");
+    assert_eq!(quarter.graces, vec![1]);
+}
+
+#[test]
+fn grace_notes_remove_drops_a_short_note_before_its_principal() {
+    let settings = Settings {
+        grace_notes: GraceNotes::Remove,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let notes = vec![p(b(15, 64), b(1, 64), 1), p(b(1, 4), b(1, 4), 2)];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(Duration::new(NoteValue::Quarter), vec![2])]
+    );
+}
+
+#[test]
+fn grace_notes_convert_to_real_notes_lengthens_then_snaps_like_any_note() {
+    let settings = Settings {
+        grace_notes: GraceNotes::ConvertToRealNotes,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let notes = vec![p(b(15, 64), b(1, 64), 1), p(b(1, 4), b(1, 4), 2)];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    // Lengthened to a sixteenth (1/16), then snapped like any note: 15/64 is
+    // nearer the sixteenth grid point at 1/4 than the one at 3/16, so it
+    // lands on the same onset as the quarter and chords with it.
+    assert_eq!(
+        note_events(&result.measures[0]),
+        vec![(Duration::new(NoteValue::Quarter), vec![1, 2])]
+    );
+    let chord = &result.measures[0].events[0];
+    assert!(
+        chord.graces.is_empty(),
+        "Convert to Real Notes never produces a grace"
+    );
+}
+
+#[test]
+fn grace_notes_allow_keeps_several_graces_before_one_principal_in_performed_order() {
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    // Given out of onset order, to check the graces are sorted by when they
+    // sound rather than by their position in the input.
+    let notes = vec![
+        p(b(3, 32), b(1, 128), 2),
+        p(b(1, 32), b(1, 128), 1),
+        p(b(1, 4), b(1, 4), 3),
+    ];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    let principal = result.measures[0]
+        .events
+        .iter()
+        .find(|event| event.notes == vec![3])
+        .expect("the principal survives");
+    assert_eq!(principal.graces, vec![1, 2]);
+}
+
+#[test]
+fn a_short_isolated_note_with_no_principal_is_still_widened_to_one_step() {
+    // Nothing follows it, so it is not a grace under any `grace_notes`
+    // setting — today's default (Convert) widening behaviour must hold.
+    let settings = Settings {
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let notes = vec![p(b(15, 16), b(1, 128), 1)];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    let events = flatten(&result);
+    let (start, end) = only_span(&events, 1);
+    assert_eq!(start, b(15, 16));
+    assert_eq!(end - start, b(1, 16));
+}
+
+#[test]
+fn a_grace_whose_principal_snaps_into_a_triplet_beat_is_still_ok() {
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    // Same triplet-reading beat as the dedicated grid test above, with a
+    // grace crushed in just before the first triplet onset.
+    let notes = vec![
+        p(b(1, 3) - b(1, 128), b(1, 128), 1),
+        p(b(1, 3), b(1, 12), 2),
+        p(b(5, 12), b(1, 12), 3),
+    ];
+    let result = quantise_with(TimeSignature::new(4, 4), notes, &settings);
+    assert!(
+        result
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.events)
+            .any(|event| event.duration.tuplet().is_some()),
+        "expected a triplet reading"
+    );
+    let principal = result
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.events)
+        .find(|event| event.notes == vec![2])
+        .expect("the principal survives");
+    assert_eq!(principal.graces, vec![1]);
+}
+
+#[test]
+fn grace_notes_allow_merges_two_principals_sharing_one_chord_without_losing_either_list() {
+    // Two candidates each pick a different principal, but both principals
+    // snap onto the same onset and chord together: a plain `collect` into a
+    // `HashMap` keyed by span would let one principal's graces silently
+    // overwrite the other's, nondeterministically (`HashMap` iteration order
+    // is randomized per instance, so re-running the pipeline can pick either
+    // survivor). Run several times to catch that instead of getting lucky
+    // once.
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(1, 4) - b(1, 128), b(1, 128), 10), // grace, principal note 1
+        p(b(1, 4), b(1, 8), 1),
+        p(b(1, 4) + b(1, 256), b(1, 256), 20), // grace, principal note 2
+        p(b(1, 4) + b(1, 128), b(1, 8), 2),
+    ];
+    for attempt in 0..20 {
+        let result = quantise_with(TimeSignature::new(4, 4), notes.clone(), &settings);
+        let chord = result.measures[0]
+            .events
+            .iter()
+            .find(|event| event.notes == vec![1, 2])
+            .expect("note 1 and note 2 chord together");
+        assert_eq!(
+            chord.graces,
+            vec![10, 20],
+            "attempt {attempt}: lost one principal's graces to the other's"
+        );
+    }
+}
+
+/// A handful of notes, some crushed as small as 1/1920 of a whole note, to
+/// exercise every `extract_graces` path: an ordinary note, a candidate with
+/// no principal, and a candidate with one.
+fn tiny_note_case(rng: &mut Lcg) -> Vec<Performed<u32>> {
+    let denominators = [16, 32, 64, 128, 384, 1920];
+    let count = 1 + rng.below(6);
+    let mut notes = Vec::new();
+    let mut cursor = Beats::from_integer(0);
+    for id in 0..count {
+        let jitter_denom = denominators[rng.below(denominators.len() as u64) as usize];
+        cursor += Beats::new(rng.below(4) as i64, jitter_denom);
+        let length_denom = denominators[rng.below(denominators.len() as u64) as usize];
+        let length = Beats::new(1 + rng.below(3) as i64, length_denom);
+        notes.push(p(cursor, length, id as u32));
+        cursor += length;
+    }
+    notes
+}
+
+#[test]
+fn property_grace_notes_never_returns_err_and_never_puts_a_grace_on_a_rest() {
+    let metres = [
+        TimeSignature::new(4, 4),
+        TimeSignature::new(3, 4),
+        TimeSignature::new(6, 8),
+    ];
+    let grace_settings = [
+        GraceNotes::Allow,
+        GraceNotes::Remove,
+        GraceNotes::ConvertToRealNotes,
+    ];
+    let mut rng = Lcg(0x9ace_c0de_9ace_c0de);
+
+    for case in 0..300 {
+        let time = metres[rng.below(metres.len() as u64) as usize].clone();
+        let grace_notes = grace_settings[rng.below(grace_settings.len() as u64) as usize];
+        let settings = Settings {
+            grace_notes,
+            remove_notes_smaller_than: Beats::from_integer(0),
+            ..Settings::default()
+        };
+        let notes = tiny_note_case(&mut rng);
+        let metre_map = MetreMap::constant(time);
+
+        let result = quantise(&metre_map, notes, &settings);
+        assert!(result.is_ok(), "case {case}: expected Ok, got {result:?}");
+        let result = result.unwrap();
+        for measure in &result.measures {
+            for event in &measure.events {
+                if event.notes.is_empty() {
+                    assert!(
+                        event.graces.is_empty(),
+                        "case {case}: a rest carried a grace"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn property_grace_notes_allow_places_every_grace_exactly_once_and_never_on_a_tied_continuation() {
+    let metres = [
+        TimeSignature::new(4, 4),
+        TimeSignature::new(3, 4),
+        TimeSignature::new(6, 8),
+    ];
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let mut rng = Lcg(0xa11c_e5ee_da11_ce5e);
+
+    for case in 0..300 {
+        let time = metres[rng.below(metres.len() as u64) as usize].clone();
+        let notes = tiny_note_case(&mut rng);
+        let metre_map = MetreMap::constant(time);
+
+        let result = quantise(&metre_map, notes.clone(), &settings)
+            .unwrap_or_else(|error| panic!("case {case}: {error}"));
+
+        // A grace only ever sits on an event that also carries a note.
+        for measure in &result.measures {
+            for event in &measure.events {
+                if !event.graces.is_empty() {
+                    assert!(
+                        !event.notes.is_empty(),
+                        "case {case}: a rest carried a grace"
+                    );
+                }
+            }
+        }
+
+        // Graces are never tied: only a span's first piece ever carries
+        // them, and a tie's `to` side is always a later piece.
+        for (_, to) in &result.ties {
+            assert!(
+                result.measures[to.measure].events[to.event]
+                    .graces
+                    .is_empty(),
+                "case {case}: a tied continuation piece carried a grace"
+            );
+        }
+
+        // Every id from the input ends up either as a note (possibly more
+        // than once, if its span was split and tied) or as a grace exactly
+        // once — never both, never neither.
+        let mut note_count: HashMap<u32, usize> = HashMap::new();
+        let mut grace_count: HashMap<u32, usize> = HashMap::new();
+        for measure in &result.measures {
+            for event in &measure.events {
+                for &id in &event.notes {
+                    *note_count.entry(id).or_default() += 1;
+                }
+                for &id in &event.graces {
+                    *grace_count.entry(id).or_default() += 1;
+                }
+            }
+        }
+        for note in &notes {
+            let id = note.payload;
+            let notes_seen = *note_count.get(&id).unwrap_or(&0);
+            let graces_seen = *grace_count.get(&id).unwrap_or(&0);
+            assert!(
+                graces_seen <= 1,
+                "case {case}: note {id} appears as a grace {graces_seen} times"
+            );
+            assert!(
+                notes_seen == 0 || graces_seen == 0,
+                "case {case}: note {id} is both a note and a grace"
+            );
+            assert!(
+                notes_seen > 0 || graces_seen > 0,
+                "case {case}: note {id} vanished entirely"
+            );
+        }
+    }
+}
+
+#[test]
+fn grace_notes_allow_attaches_to_a_principal_that_lands_in_voice_two() {
+    // Same shape as
+    // `include_voice_two_cuts_a_busy_voice_when_a_later_two_chord_group_outranks_it`,
+    // with a grace crushed in just before note 2, whose chord lands in
+    // voice 2 there (traced in that test's own doc comment).
+    let settings = Settings {
+        grace_notes: GraceNotes::Allow,
+        include_voice_two: true,
+        remove_notes_smaller_than: Beats::from_integer(0),
+        ..Settings::default()
+    };
+    let notes = vec![
+        p(b(0, 1), b(1, 1), 1),
+        p(b(1, 4) - b(1, 128), b(1, 128), 99),
+        p(b(1, 4), b(3, 4), 2),
+        p(b(1, 4), b(1, 4), 3),
+        p(b(3, 4), b(1, 4), 4),
+    ];
+    let voices = quantise_voiced_with(TimeSignature::new(4, 4), notes, &settings);
+    assert_eq!(voices.len(), 2);
+
+    let principal = voices[1]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.events)
+        .find(|event| event.notes == vec![2])
+        .expect("note 2 lands in voice 2");
+    assert_eq!(principal.graces, vec![99]);
+
+    for measure in &voices[0].measures {
+        for event in &measure.events {
+            assert!(event.graces.is_empty(), "the grace leaked into voice 1");
+        }
+    }
 }

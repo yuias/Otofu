@@ -53,6 +53,20 @@ pub fn write<T: Clone>(
     spans: Vec<Span<T>>,
     settings: &Settings,
 ) -> Result<Quantised<T>, QuantiseError> {
+    write_with_graces(metres, spans, HashMap::new(), settings)
+}
+
+/// As [`write`], but attaches each span's graces — keyed by the span's own
+/// position in `spans` — to the first piece that span was split into, the
+/// same piece a grace visually sits before. Crate-private: only stage 2's
+/// grace handling in `snap.rs` ever has a non-empty `graces_by_span` to
+/// give; [`write`] itself always passes an empty one.
+pub(crate) fn write_with_graces<T: Clone>(
+    metres: &MetreMap,
+    spans: Vec<Span<T>>,
+    graces_by_span: HashMap<usize, Vec<T>>,
+    settings: &Settings,
+) -> Result<Quantised<T>, QuantiseError> {
     for span in &spans {
         if span.onset < Beats::from_integer(0) {
             return Err(QuantiseError::NegativeOnset);
@@ -103,7 +117,14 @@ pub fn write<T: Clone>(
         &triplet_beats,
         settings,
     );
-    let (measures, positions) = assemble(&times, &pieces, &boundaries, &triplet_beats, settings);
+    let (measures, positions) = assemble(
+        &times,
+        &pieces,
+        &boundaries,
+        &triplet_beats,
+        settings,
+        &graces_by_span,
+    );
     let ties = tie_pieces(&spans, &pieces, &positions);
 
     Ok(Quantised { measures, ties })
@@ -643,13 +664,16 @@ struct MeasureContext<'a> {
 }
 
 /// Lays every piece into its measure alongside rests for the silence around
-/// it, and records where each piece landed for [`tie_pieces`].
+/// it, and records where each piece landed for [`tie_pieces`]. A span's
+/// graces (`graces_by_span`, keyed by its own index into the spans `write`
+/// was given) land only on the first piece it was split into.
 fn assemble<T: Clone>(
     times: &[TimeSignature],
     pieces: &[Piece<T>],
     boundaries: &[Vec<(Beats, u8)>],
     triplet_beats: &[Vec<(Beats, Beats)>],
     settings: &Settings,
+    graces_by_span: &HashMap<usize, Vec<T>>,
 ) -> (Vec<WrittenMeasure<T>>, PiecePositions) {
     // Bucketing every piece by its measure once, rather than filtering the
     // whole list again for each measure, keeps this proportional to the
@@ -695,10 +719,18 @@ fn assemble<T: Clone>(
                     push_rest_segments(&mut events, &mut spans, &context, cursor, piece.start);
                 }
                 spans.push((piece.start, piece.end));
+                // Graces sit before a span's own first piece only — a piece
+                // split off later by a barline or an interior boundary is a
+                // continuation, not where the grace was performed.
+                let graces = if piece.order == 0 {
+                    graces_by_span.get(&piece.span).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 events.push(WrittenEvent {
                     duration: piece.duration,
                     notes: piece.notes.clone(),
-                    graces: Vec::new(),
+                    graces,
                     tuplet_start: false,
                     tuplet_stop: false,
                 });
