@@ -42,6 +42,14 @@
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and
 //!   quantisation does not exist yet.
+//! * A chord whose heads are split across two staves — a voicing that crosses
+//!   a piano's hands — is read as one chord per staff rather than as a single
+//!   chord with a stem on each staff; the model has no notion of a chord that
+//!   spans staves. A head that cannot share the voice its source named at
+//!   that moment, because that voice already holds something else there,
+//!   goes into another voice of the same staff instead. An own note written
+//!   at the same moment as a crossed head becomes a second voice rather than
+//!   joining it.
 //!
 //! Anything else the reader does not understand is skipped rather than
 //! rejected, so unknown or future elements do not fail an import. Malformed XML

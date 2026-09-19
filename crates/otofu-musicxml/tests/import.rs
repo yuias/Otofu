@@ -1054,6 +1054,593 @@ fn several_attribute_blocks_in_one_bar_merge() {
 }
 
 #[test]
+fn a_chord_note_on_the_other_staff_joins_nothing_it_should_not() {
+    let score = parse(include_str!("fixtures/cross_staff_chord.musicxml"));
+    let part = &score.parts[0];
+
+    // Measure 1: C3 opens the lower staff, E4 the upper staff, then <chord/>
+    // G3 lands back on the lower staff — the head it continues, E4, sits on
+    // the other staff, so G3 gets an event of its own on the lower staff, at
+    // E4's onset and after C3, rather than merging into C3's chord or
+    // advancing the cursor.
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 2);
+    for event in &lower.events {
+        assert_eq!(chord(event).notes.len(), 1);
+    }
+    let steps: Vec<Step> = lower
+        .events
+        .iter()
+        .map(|event| pitched(&chord(event).notes[0]).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::G]);
+    assert_eq!(lower.length(&common()), Beats::new(1, 2));
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 3);
+    assert!(!rest(&upper.events[0]).visible);
+    assert_eq!(pitched(&chord(&upper.events[1]).notes[0]).step, Step::E);
+    assert_eq!(pitched(&chord(&upper.events[2]).notes[0]).step, Step::F);
+    assert_eq!(upper.length(&common()), Beats::new(1, 1));
+
+    // Measure 2: the upper staff opens this time, so the cross-staff join
+    // must not depend on which staff is read first in the bar.
+    let upper = &part.staves[0].measures[1].voices[0];
+    let steps: Vec<Step> = upper
+        .events
+        .iter()
+        .map(|event| pitched(&chord(event).notes[0]).step)
+        .collect();
+    assert_eq!(steps, vec![Step::E, Step::F]);
+    assert_eq!(upper.length(&common()), Beats::new(1, 2));
+
+    let lower = &part.staves[1].measures[1].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    assert_eq!(pitched(&chord(&lower.events[0]).notes[0]).step, Step::C);
+}
+
+#[test]
+fn a_second_head_returning_to_a_staff_joins_the_one_the_chord_already_put_there() {
+    // A voicing split 2 and 2 across the hands: C3+G3 on the lower staff,
+    // E4+G4 on the upper one. The upper staff's first head, E4, has no event
+    // of its own to join and starts one; G4 must join that event rather than
+    // starting a second one beside it, or the upper staff would run to twice
+    // the bar's length and push D4 a quarter late.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    let steps: Vec<Step> = chord(&lower.events[0])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::G]);
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 2);
+    let steps: Vec<Step> = chord(&upper.events[0])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::E, Step::G]);
+    assert_eq!(pitched(&chord(&upper.events[1]).notes[0]).step, Step::D);
+    assert_eq!(upper.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_head_returning_to_a_different_voice_does_not_fall_through_to_the_cursor() {
+    // The chord's three heads land in three different (staff, voice) pairs:
+    // E4 opens staff 1 voice 1; G3 crosses to staff 2 voice 5, a voice this
+    // bar has not used before; C3 crosses to staff 2 voice 1 instead — a
+    // voice number the chord has not put a head on yet either, even though
+    // its own staff already has (via G3). None of that may fall through to
+    // the ordinary, cursor-driven path, which would pad staff 2 voice 1 with
+    // a spacer it does not need and leave the bar too long.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>5</voice><type>quarter</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 2);
+    assert_eq!(pitched(&chord(&upper.events[0]).notes[0]).step, Step::E);
+    let steps: Vec<Step> = chord(&upper.events[1])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::F, Step::G]);
+    assert_eq!(upper.length(&common()), Beats::new(1, 2));
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    // No spacer: the head landed exactly where it sounds, not after a
+    // cursor-driven gap.
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 4));
+
+    let voice_five = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 5)
+        .expect("voice 5 on the lower staff");
+    assert_eq!(voice_five.events.len(), 1);
+    assert_eq!(
+        pitched(&chord(&voice_five.events[0]).notes[0]).step,
+        Step::G
+    );
+    assert_eq!(voice_five.length(&common()), Beats::new(1, 4));
+}
+
+#[test]
+fn a_head_landing_inside_another_note_of_its_voice_takes_a_free_voice() {
+    // C3 (half) already occupies the lower staff's own voice 1 for the whole
+    // bar when a `<backup>` rewinds to let the upper staff write E4 and F4;
+    // the chord's second head, G3, is written back on the lower staff at
+    // F4's onset (beat 2), which sits inside C3's still-sounding half. That
+    // voice is not free there, so the head takes a voice of its own on the
+    // same staff instead of overlapping C3 or displacing it.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>2</staff></note>\
+        <backup><duration>2</duration></backup>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 2);
+    assert_eq!(upper.length(&common()), Beats::new(1, 2));
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 2));
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice");
+    assert_eq!(voice_two.events.len(), 2);
+    assert!(!rest(&voice_two.events[0]).visible);
+    assert_eq!(pitched(&chord(&voice_two.events[1]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_head_at_the_onset_of_an_equal_note_in_its_voice_joins_it_and_otherwise_takes_a_free_voice() {
+    // m1: C3 is a whole note, so its voice is not free anywhere in the bar,
+    // but the chord's other head, E4, opens at beat 1 on the upper staff —
+    // exactly where C3 itself starts — so the crossing head joins C3 rather
+    // than needing a voice of its own. m2 repeats the shape with E4 and G3
+    // as quarters instead: G3 now lands at beat 1 too, but C3's own event
+    // has already claimed that voice at that same onset with a different
+    // length, so joining does not apply and the head takes a free voice.
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        </measure>\
+        <measure number=\"2\">\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0];
+    assert_eq!(lower.voices.len(), 1);
+    let voice_one = &lower.voices[0];
+    assert_eq!(voice_one.events.len(), 1);
+    let steps: Vec<Step> = chord(&voice_one.events[0])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::G]);
+    assert_eq!(
+        chord(&voice_one.events[0]).duration,
+        Duration::new(NoteValue::Whole)
+    );
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 1));
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(pitched(&chord(&upper.events[0]).notes[0]).step, Step::E);
+
+    let lower = &part.staves[1].measures[1];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert_eq!(
+        chord(&voice_one.events[0]).duration,
+        Duration::new(NoteValue::Whole)
+    );
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice");
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 4));
+
+    let upper = &part.staves[0].measures[1].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(upper.length(&common()), Beats::new(1, 4));
+}
+
+#[test]
+fn a_head_crossing_onto_a_rest_leaves_the_rest_and_the_cursor_alone() {
+    // The upper staff's own voice 1 opens with a whole rest, which occupies
+    // the whole bar. The lower staff's chord — base E3, with heads G4 and B3
+    // — crosses two heads there: the first, G4, lands on the same staff as
+    // the rest and must not join it — a rest never accepts a chord note —
+    // nor may it displace the rest by moving the cursor, so it takes a free
+    // voice instead. The second, B3, returns to the same onset as E3 on the
+    // lower staff's own voice and joins it normally.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><rest/><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>B</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0];
+    let voice_one = upper
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the upper staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert!(rest(&voice_one.events[0]).visible);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 1));
+
+    let voice_two = upper
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice rather than the rest");
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 1));
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    let steps: Vec<Step> = chord(&lower.events[0])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::E, Step::B]);
+    assert_eq!(lower.length(&common()), Beats::new(1, 1));
+}
+
+#[test]
+fn a_head_joins_the_chord_at_its_onset_not_the_last_one_in_the_voice() {
+    // m1: staff 1 voice 1 writes four quarters before the chord's crossing
+    // head, G4, returns to that staff at C4's onset — the first of the four,
+    // not the last — so it must find and join that first event rather than
+    // whichever one happens to be last in the voice. m2 repeats the shape at
+    // the same onset but with a longer head, which no longer matches C4's
+    // ticks and so takes a free voice instead of joining it.
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        </measure>\
+        <measure number=\"2\">\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 4);
+    let steps: Vec<Step> = chord(&upper.events[0])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::G]);
+    assert_eq!(pitched(&chord(&upper.events[1]).notes[0]).step, Step::D);
+    assert_eq!(pitched(&chord(&upper.events[2]).notes[0]).step, Step::E);
+    assert_eq!(pitched(&chord(&upper.events[3]).notes[0]).step, Step::F);
+    assert_eq!(upper.length(&common()), Beats::new(1, 1));
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    assert_eq!(pitched(&chord(&lower.events[0]).notes[0]).step, Step::E);
+
+    let upper = &part.staves[0].measures[1];
+    let voice_one = upper
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the upper staff");
+    assert_eq!(voice_one.events.len(), 4);
+    for event in &voice_one.events {
+        assert_eq!(chord(event).notes.len(), 1);
+    }
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 1));
+
+    let voice_two = upper
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the longer head to have taken a free voice instead of joining C4");
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 1));
+
+    let lower = &part.staves[1].measures[1].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    assert_eq!(pitched(&chord(&lower.events[0]).notes[0]).step, Step::E);
+    assert_eq!(lower.length(&common()), Beats::new(1, 1));
+}
+
+#[test]
+fn a_head_placed_before_its_staff_writes_its_own_note_leaves_that_note_room() {
+    // m1: the chord's head crosses onto the lower staff before that staff
+    // has written anything of its own this bar; only the pre-scan can say
+    // that its own voice 1 will hold C3 at that same onset once the
+    // `<backup>` lets it write it, so the head must take a free voice rather
+    // than the one C3 is about to need. m2 repeats the shape with a head and
+    // an own note both lasting a half, to prove the room is left for a
+    // length, not just a point.
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <backup><duration>1</duration></backup>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure>\
+        <measure number=\"2\">\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>2</staff></note>\
+        <backup><duration>2</duration></backup>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><pitch><step>D</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure>\
+        </part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(upper.length(&common()), Beats::new(1, 4));
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 4));
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have left room for the staff's own note");
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 4));
+
+    let lower = &part.staves[1].measures[1];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 2);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert_eq!(pitched(&chord(&voice_one.events[1]).notes[0]).step, Step::D);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 2));
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have left room for the staff's own notes");
+    assert_eq!(voice_two.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_two.events[0]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(1, 2));
+
+    let upper = &part.staves[0].measures[1].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(upper.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_crossed_head_leaves_room_for_an_own_note_that_sounds_earlier_but_is_read_later() {
+    // The base chord sits on staff 1 at beat 3; its crossing head, G3, lands
+    // on staff 2, where a `<backup>` lets C3 write at beat 1 — before the
+    // head's own onset, but only read afterwards, since events are only ever
+    // appended. Placing G3 in staff 2's own voice 1 would not, on its own,
+    // overlap C3's span, but it would still put G3 ahead of C3 in that
+    // voice's event order once C3 is finally read — behind where it sounds.
+    // The head must take a free voice instead, leaving voice 1 exactly what
+    // C3 itself wrote.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 4));
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice");
+    assert_eq!(voice_two.events.len(), 2);
+    assert!(!rest(&voice_two.events[0]).visible);
+    assert_eq!(pitched(&chord(&voice_two.events[1]).notes[0]).step, Step::G);
+    // No voice, including the one the head took, runs longer than the bar.
+    assert_eq!(voice_two.length(&common()), Beats::new(3, 4));
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.length(&common()), Beats::new(1, 1));
+}
+
+#[test]
+fn a_crossed_head_leaves_room_for_an_own_note_read_later_even_when_a_second_one_follows_it() {
+    // The same shape as the previous test, except staff 2's own voice 1
+    // writes a second note, D3, after a `<forward>` — both C3 and D3 sound
+    // before the crossing head is done being placed but are read after it.
+    // The head must still find them both unread and take a free voice,
+    // leaving voice 1 to hold C3 and D3 exactly as their own onsets say.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <backup><duration>4</duration></backup>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <forward><duration>2</duration></forward>\
+        <note><pitch><step>D</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 3);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+    assert!(!rest(&voice_one.events[1]).visible);
+    assert_eq!(pitched(&chord(&voice_one.events[2]).notes[0]).step, Step::D);
+    assert_eq!(voice_one.length(&common()), Beats::new(1, 1));
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice");
+    assert_eq!(voice_two.events.len(), 2);
+    assert!(!rest(&voice_two.events[0]).visible);
+    assert_eq!(pitched(&chord(&voice_two.events[1]).notes[0]).step, Step::G);
+    assert_eq!(voice_two.length(&common()), Beats::new(3, 4));
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.length(&common()), Beats::new(1, 1));
+}
+
+#[test]
+fn a_direction_left_after_a_crossed_head_lands_on_it_at_the_end_of_the_bar() {
+    // The lower staff's only event this bar is a head that crossed from the
+    // upper staff's chord; a direction written on the lower staff afterwards,
+    // with nothing else there to take it, must still land on that event by
+    // the end-of-measure rule rather than carrying into the next bar as if
+    // the staff had produced nothing at all.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <direction><direction-type><words>niente</words></direction-type><staff>2</staff></direction>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[1].measures[0].voices[0];
+
+    assert_eq!(voice.events.len(), 1);
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "niente".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: None,
+        }]
+    );
+}
+
+#[test]
 fn a_chord_note_after_a_backup_joins_its_own_voice() {
     let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
         <attributes><divisions>1</divisions></attributes>\
@@ -1076,6 +1663,89 @@ fn a_chord_note_after_a_backup_joins_its_own_voice() {
         .collect();
     assert_eq!(steps, vec![Step::D, Step::F]);
     assert_eq!(voice.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_chord_note_after_a_rest_starts_a_new_chord_and_a_second_head_joins_it() {
+    // A `<chord/>` whose base turned out to be a rest has nothing to join,
+    // so — same voice as the rest or not — it starts a fresh event of its
+    // own, at the cursor. Falling through never updates `placed`, so a
+    // second head returning to the same voice still sees the rest as the
+    // last thing it placed, tries to join it the same way, fails the same
+    // way, and falls through to the cursor again — which by now sits on the
+    // chord the first head started, not the rest, so it joins that instead.
+    // The result is one new chord holding both notes, not two chords of one
+    // note each.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><rest/><duration>1</duration><type>quarter</type></note>\
+        <note><chord/><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert_eq!(voice.events.len(), 2);
+    assert!(matches!(voice.events[0], Event::Rest(_)));
+    let steps: Vec<Step> = chord(&voice.events[1])
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::E]);
+    assert_eq!(voice.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_crossed_heads_grace_and_its_tie_follow_it_to_the_free_voice_it_takes() {
+    // The base of the chord, E4, is on staff 1; its crossing head, G3, is
+    // written on staff 2 voice 1 — the same voice a grace immediately before
+    // it also names — but staff 2 voice 1 is not free there: C3 already
+    // occupies it for the whole span the head would need. The head must
+    // take voice 2 instead, and its grace, which was waiting on voice 1
+    // where the source wrote it, has to follow it there, tie and all, or
+    // the tie's end would resolve nowhere and the curve would vanish.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>2</staff></note>\
+        <backup><duration>2</duration></backup>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><grace/><pitch><step>G</step><octave>3</octave></pitch><voice>1</voice><type>eighth</type><staff>2</staff><tie type=\"start\"/></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>2</voice><type>quarter</type><staff>2</staff><tie type=\"stop\"/></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+
+    let lower = &part.staves[1].measures[0];
+    let voice_one = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(voice_one.events.len(), 1);
+    assert_eq!(pitched(&chord(&voice_one.events[0]).notes[0]).step, Step::C);
+
+    let voice_two = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("the head to have taken a free voice");
+    assert_eq!(voice_two.events.len(), 2);
+    let head = chord(&voice_two.events[0]);
+    assert_eq!(pitched(&head.notes[0]).step, Step::G);
+    assert_eq!(head.graces.len(), 1);
+    let grace_note = &head.graces[0].notes[0];
+    assert_eq!(pitched(grace_note).step, Step::G);
+    assert_eq!(pitched(grace_note).octave, 3);
+
+    // The tie the grace started resolves to the later, explicitly-written
+    // G3 in the same voice, proving the grace followed the head to voice 2
+    // rather than being left behind on voice 1 with nothing to hang on.
+    assert_eq!(curves(part), vec![(SpannerKind::Tie, None, (1, 0), (1, 1))]);
 }
 
 #[test]

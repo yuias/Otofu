@@ -220,6 +220,56 @@ struct PendingDirection {
     direction: Direction,
 }
 
+/// The note or rest a following `<chord/>` continues: where it went and when.
+#[derive(Clone, Copy)]
+struct Placed {
+    staff: usize,
+    voice: u8,
+    onset: Beats,
+}
+
+/// Per-`(staff, voice)` events pushed this bar: onset, ticks and event index,
+/// in push order.
+type Starts = BTreeMap<(usize, u8), Vec<(Beats, Beats, usize)>>;
+
+/// State scoped to one measure, reset every bar: a chord never spans a
+/// barline, and neither does anything that decides where one lands.
+#[derive(Default)]
+struct BarState {
+    cursor: Cursor,
+    /// The event with the greatest onset placed so far on each staff this
+    /// bar, for the end-of-measure pending-direction rule below.
+    latest: BTreeMap<usize, (u8, usize, Beats)>,
+    /// Graces wait for the note they ornament, which is the next one of
+    /// their own voice. One left waiting at the end of the measure had
+    /// nothing to ornament: MusicXML can write graces after a note as well
+    /// as before it, and those are not read.
+    graces: BTreeMap<(usize, u8), Vec<Grace>>,
+    /// A curve ending on a grace note cannot say which event it sits in
+    /// until the note that grace ornaments arrives, so it waits with it.
+    grace_ends: BTreeMap<(usize, u8), Vec<SpannerEnd>>,
+    placed: Option<Placed>,
+    /// One entry per event pushed this bar, by the voice it went to: a
+    /// crossed head searches this to find a chord already placed at its
+    /// onset, on whichever staff and voice it looks at, before falling back
+    /// to a voice of its own. Filled only where an event is pushed, never by
+    /// `pad` and never by a note that produced nothing.
+    starts: Starts,
+    /// Where each voice's own notes and rests sound this bar, from a
+    /// pre-scan run once at the top of `read_measure`. A crossed head must
+    /// avoid a voice whose own material overlaps the moment it sounds, past
+    /// or future, which `Cursor::ends` alone cannot say.
+    own: BTreeMap<(usize, u8), Vec<(Beats, Beats)>>,
+    /// How many of `own`'s spans for each `(staff, voice)` the main pass has
+    /// already read, in the same non-grace, non-`<chord/>` count `own_spans`
+    /// used to record them. A candidate voice's *already-read* own notes are
+    /// no risk — they are already pushed, in order — but an *unread* one
+    /// that sounds before or under a crossed head would have to be pushed
+    /// after it, behind where it actually sounds, since events are only ever
+    /// appended.
+    consumed: BTreeMap<(usize, u8), usize>,
+}
+
 /// The per-part state that MusicXML carries implicitly from measure to measure.
 struct PartReader<'a> {
     id: &'a str,
@@ -261,19 +311,10 @@ impl<'a> PartReader<'a> {
         let mut measures = Vec::new();
         ensure_staves(&mut measures, self.staff_count);
 
-        let mut cursor = Cursor::default();
-        // The event with the greatest onset placed so far on each staff this
-        // bar, for the end-of-measure rule below. Reset every bar: only
-        // `pending` itself carries across a measure boundary.
-        let mut latest: BTreeMap<usize, (u8, usize, Beats)> = BTreeMap::new();
-        // Graces wait for the note they ornament, which is the next one of
-        // their own voice. One left waiting at the end of the measure had
-        // nothing to ornament: MusicXML can write graces after a note as well
-        // as before it, and those are not read.
-        let mut graces: BTreeMap<(usize, u8), Vec<Grace>> = BTreeMap::new();
-        // A curve ending on a grace note cannot say which event it sits in
-        // until the note that grace ornaments arrives, so it waits with it.
-        let mut grace_ends: BTreeMap<(usize, u8), Vec<SpannerEnd>> = BTreeMap::new();
+        let mut bar = BarState {
+            own: self.own_spans(element),
+            ..BarState::default()
+        };
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => self.read_attributes(child, &mut measures)?,
@@ -282,9 +323,9 @@ impl<'a> PartReader<'a> {
                     let directions = read_directions(child);
                     if !directions.is_empty() {
                         let offset = self.read_offset(child);
-                        let mut at = cursor.at + offset;
+                        let mut at = bar.cursor.at + offset;
                         if at < Beats::from_integer(0) {
-                            at = cursor.at;
+                            at = bar.cursor.at;
                         }
                         self.pending.extend(directions.into_iter().map(|direction| {
                             PendingDirection {
@@ -295,17 +336,10 @@ impl<'a> PartReader<'a> {
                         }));
                     }
                 }
-                "note" => self.read_note(
-                    child,
-                    &mut measures,
-                    &mut cursor,
-                    &mut latest,
-                    &mut graces,
-                    &mut grace_ends,
-                )?,
+                "note" => self.read_note(child, &mut measures, &mut bar)?,
                 "backup" | "forward" => {
                     if let Some(ticks) = self.read_ticks(child)? {
-                        cursor.moved_by(if child.name == "backup" {
+                        bar.cursor.moved_by(if child.name == "backup" {
                             -ticks
                         } else {
                             ticks
@@ -325,7 +359,7 @@ impl<'a> PartReader<'a> {
         let carried = std::mem::take(&mut self.pending);
         self.pending = carried
             .into_iter()
-            .filter_map(|mut entry| match latest.get(&entry.staff) {
+            .filter_map(|mut entry| match bar.latest.get(&entry.staff) {
                 Some(&(voice, event, _)) => {
                     if let Some(directions) = measures
                         .get_mut(entry.staff)
@@ -421,15 +455,76 @@ impl<'a> PartReader<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Where each voice's own notes and rests sound this bar — every `<note>`
+    /// except graces and `<chord/>` continuations — as `[onset, end)` spans.
+    ///
+    /// Run once before the main pass, so that a crossed head can tell whether
+    /// a voice's own material will occupy the moment it sounds even where
+    /// that material has not been read yet — the read order of the staves
+    /// says nothing about which one the source meant to come "first". Divisions
+    /// are tracked locally rather than through `self`, and never advance it:
+    /// this walk must not have side effects on the state the main pass reads.
+    ///
+    /// Accepted divergence from the main pass: a `<chord/>` note that ends up
+    /// going through `Cursor::take` rather than being placed by onset — a
+    /// `<chord/>` rest, one this reader does not recognise, one with no
+    /// `placed` to continue, or a same-voice one whose base turned out to be
+    /// a rest — is not counted here, because it carries no `<chord/>`-free
+    /// duration of its own to record a span for. The main pass still reads
+    /// it correctly; only this pre-scan's picture of it differs.
+    fn own_spans(&self, element: &Element) -> BTreeMap<(usize, u8), Vec<(Beats, Beats)>> {
+        let mut spans: BTreeMap<(usize, u8), Vec<(Beats, Beats)>> = BTreeMap::new();
+        let mut at = Beats::from_integer(0);
+        let mut divisions = self.divisions;
+        let ticks_of = |element: &Element, divisions: Option<i64>| {
+            element
+                .child_text("duration")
+                .and_then(|text| text.parse::<i64>().ok())
+                .zip(divisions)
+                .and_then(|(ticks, divisions)| ticks_to_whole_notes(ticks, divisions))
+                .unwrap_or_default()
+        };
+        for child in &element.children {
+            match child.name.as_str() {
+                "attributes" => {
+                    if let Some(read) = child
+                        .child_text("divisions")
+                        .and_then(|text| text.parse::<i64>().ok())
+                        .filter(|&value| value > 0)
+                    {
+                        divisions = Some(read);
+                    }
+                }
+                "backup" | "forward" => {
+                    let ticks = ticks_of(child, divisions);
+                    let delta = if child.name == "backup" {
+                        -ticks
+                    } else {
+                        ticks
+                    };
+                    at = (at + delta).max(Beats::from_integer(0));
+                }
+                "note" if child.child("grace").is_none() && child.child("chord").is_none() => {
+                    let staff = staff_index(child.child_text("staff"));
+                    let voice = voice_number(child.child_text("voice"));
+                    let ticks = ticks_of(child, divisions);
+                    spans
+                        .entry((staff, voice))
+                        .or_default()
+                        .push((at, at + ticks));
+                    at += ticks;
+                }
+                _ => {}
+            }
+        }
+        spans
+    }
+
     fn read_note(
         &mut self,
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
-        cursor: &mut Cursor,
-        latest: &mut BTreeMap<usize, (u8, usize, Beats)>,
-        graces: &mut BTreeMap<(usize, u8), Vec<Grace>>,
-        grace_ends: &mut BTreeMap<(usize, u8), Vec<SpannerEnd>>,
+        bar: &mut BarState,
     ) -> Result<(), MusicXmlError> {
         let staff = staff_index(element.child_text("staff"));
         ensure_staves(measures, staff + 1);
@@ -443,7 +538,7 @@ impl<'a> PartReader<'a> {
         // note it ornaments instead, which folds it in.
         if let Some(grace) = element.child("grace") {
             if let Some(note) = read_note(element) {
-                let waiting = graces.entry((staff, voice)).or_default();
+                let waiting = bar.graces.entry((staff, voice)).or_default();
                 let chord_note = element.child("chord").is_some();
                 let last = waiting.len().saturating_sub(1);
                 let within = match waiting.last_mut().filter(|_| chord_note) {
@@ -475,7 +570,7 @@ impl<'a> PartReader<'a> {
                     grace: Some(within.0),
                     note: Some(within.1),
                 };
-                grace_ends
+                bar.grace_ends
                     .entry((staff, voice))
                     .or_default()
                     .extend(tie_end(element, &note, at));
@@ -488,96 +583,269 @@ impl<'a> PartReader<'a> {
             Some(_) => None,
             None => read_note(element),
         };
+        let is_chord_continuation = element.child("chord").is_some();
+
+        // Every non-grace note this bar counts against its own `(staff,
+        // voice)`, chord continuations aside — the same criterion
+        // `own_spans` used to record it, which a crossed head's placement
+        // rule needs to tell an unread future span from one already pushed.
+        if !is_chord_continuation {
+            *bar.consumed.entry((staff, voice)).or_default() += 1;
+        }
 
         // A chord note continues the event before it instead of starting one.
-        let chord_note = sounded
-            .as_ref()
-            .filter(|_| element.child("chord").is_some());
-        if let Some(note) = chord_note {
-            let target = measures[staff].voice_mut(voice);
-            let event = target.events.len().saturating_sub(1);
-            if let Some(Event::Chord(chord)) = target.events.last_mut() {
-                chord.notes.push(note.clone());
-                // Beaming belongs to the chord as a whole, and an exporter may
-                // write it on any of its notes.
-                if chord.beams.is_empty() {
-                    chord.beams = read_beams(element);
+        let chord_note = sounded.as_ref().filter(|_| is_chord_continuation);
+        if let (Some(note), Some(placed)) = (chord_note, bar.placed) {
+            if (staff, voice) == (placed.staff, placed.voice) {
+                // The head continues the note or chord its own staff and
+                // voice most recently placed — nothing has been pushed there
+                // since, so that is always the last event.
+                let target = measures[staff].voice_mut(voice);
+                let event = target.events.len().saturating_sub(1);
+                if let Some(Event::Chord(chord)) = target.events.last_mut() {
+                    chord.notes.push(note.clone());
+                    // Beaming belongs to the chord as a whole, and an
+                    // exporter may write it on any of its notes.
+                    if chord.beams.is_empty() {
+                        chord.beams = read_beams(element);
+                    }
+                    let at = Place {
+                        measure,
+                        staff,
+                        voice,
+                        event,
+                        grace: None,
+                        note: Some(chord.notes.len() - 1),
+                    };
+                    self.ends.extend(tie_end(element, note, at));
+                    return Ok(());
                 }
-                let at = Place {
-                    measure,
-                    staff,
-                    voice,
-                    event,
-                    grace: None,
-                    note: Some(chord.notes.len() - 1),
-                };
-                self.ends.extend(tie_end(element, note, at));
+                // Nothing there to join (a rest) — falls through to the
+                // cursor-driven path below.
+            } else {
+                // The head crosses to another staff, or to another voice of
+                // its own staff: it must land at the base chord's onset
+                // rather than wherever this staff's own cursor stands, and it
+                // must never move that cursor.
+                let ticks = ticks.unwrap_or_default();
+                let span = (placed.onset, placed.onset + ticks);
+                let own_voice = voice;
+                let candidates = std::iter::once(own_voice)
+                    .chain((1..=u8::MAX).filter(move |&number| number != own_voice));
+                for candidate in candidates {
+                    let key = (staff, candidate);
+                    let joins = bar.starts.get(&key).and_then(|starts| {
+                        starts
+                            .iter()
+                            .rev()
+                            .find(|&&(onset, at_ticks, _)| {
+                                onset == placed.onset && at_ticks == ticks
+                            })
+                            .map(|&(_, _, event)| event)
+                    });
+                    if let Some(event_index) = joins {
+                        let target = measures[staff].voice_mut(candidate);
+                        if let Some(Event::Chord(chord)) = target.events.get_mut(event_index) {
+                            chord.notes.push(note.clone());
+                            if chord.beams.is_empty() {
+                                chord.beams = read_beams(element);
+                            }
+                            let at = Place {
+                                measure,
+                                staff,
+                                voice: candidate,
+                                event: event_index,
+                                grace: None,
+                                note: Some(chord.notes.len() - 1),
+                            };
+                            self.ends.extend(tie_end(element, note, at));
+                            return Ok(());
+                        }
+                        // A rest at that onset does not qualify — try placing
+                        // this candidate instead, below.
+                    }
+                    let clear = bar.cursor.ends.get(&key).copied().unwrap_or_default() <= span.0;
+                    // A span already read is already pushed, in order, and no
+                    // risk; an unread one must start at or after this head's
+                    // end, or it would have to be pushed behind where it
+                    // actually sounds once the main pass finally reads it.
+                    let consumed = bar.consumed.get(&key).copied().unwrap_or(0);
+                    let overlaps_unread = bar.own.get(&key).is_some_and(|spans| {
+                        spans[consumed.min(spans.len())..].iter().any(|&(a, _)| {
+                            if ticks == Beats::from_integer(0) {
+                                a <= span.0
+                            } else {
+                                a < span.1
+                            }
+                        })
+                    });
+                    if clear && !overlaps_unread {
+                        let gap = bar.cursor.place(staff, candidate, span.0, ticks);
+                        self.push_chord(
+                            measures,
+                            bar,
+                            element,
+                            note,
+                            staff,
+                            candidate,
+                            voice,
+                            span.0,
+                            Some(ticks),
+                            gap,
+                        )?;
+                        return Ok(());
+                    }
+                }
+                // Unreachable in practice: a voice number the bar never used
+                // has no spans and no recorded end, so the search above
+                // always terminates at or before it.
                 return Ok(());
             }
-            // A `<chord/>` with nothing in front of it starts a new event.
         }
 
         // The onset has to be read before `cursor.take` moves the cursor past
         // it, both to decide which pending directions this event is early
-        // enough to take and to record it in `latest` below.
-        let onset = cursor.at;
-        let gap = cursor.take(staff, voice, ticks);
+        // enough to take and to record it in `bar.latest` below.
+        let onset = bar.cursor.at;
+        let gap = bar.cursor.take(staff, voice, ticks);
 
         // A note that is neither a rest nor anything this reader recognises —
         // a figured bass line, say — still moves the cursor, but produces no
         // event; its staff's pending directions must keep waiting for one
-        // that does, rather than being taken and dropped here.
+        // that does, rather than being taken and dropped here. It also has no
+        // moment of its own for a later `<chord/>` to join.
         if rest.is_none() && sounded.is_none() {
+            bar.placed = None;
             return Ok(());
         }
-        let directions = self.take_pending(staff, onset);
 
-        let duration = self.read_duration(element, ticks)?;
-        let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
-        let event = match rest {
-            Some(rest) => Event::Rest(Rest {
-                id: Id::UNASSIGNED,
-                // `measure="yes"` is the source saying the rest lasts the bar,
-                // which is a length in its own right; whatever `<type>` it also
-                // carried would only be a value standing in for that length.
-                duration: if rest.attribute("measure") == Some("yes") {
-                    Duration::Measure
-                } else {
-                    duration
-                },
-                visible: element.attribute("print-object") != Some("no"),
-                tuplet_start,
-                tuplet_stop,
-                directions,
-            }),
-            // Unreachable: the early return above already sent back anything
-            // that is neither a rest nor a note this reader recognises.
-            None => match &sounded {
-                Some(note) => Event::Chord(Chord {
+        match rest {
+            Some(rest) => {
+                // A rest never joins a chord, so it is built and pushed here
+                // rather than through `push_chord`, which only ever creates
+                // `Event::Chord`.
+                let directions = self.take_pending(staff, onset);
+                let duration = self.read_duration(element, ticks)?;
+                let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
+                let target = measures[staff].voice_mut(voice);
+                pad(target, gap);
+                target.events.push(Event::Rest(Rest {
                     id: Id::UNASSIGNED,
-                    duration,
-                    notes: vec![note.clone()],
-                    graces: graces.remove(&(staff, voice)).unwrap_or_default(),
-                    stem: read_stem(element),
-                    beams: read_beams(element),
+                    // `measure="yes"` is the source saying the rest lasts the
+                    // bar, which is a length in its own right; whatever
+                    // `<type>` it also carried would only be a value standing
+                    // in for that length.
+                    duration: if rest.attribute("measure") == Some("yes") {
+                        Duration::Measure
+                    } else {
+                        duration
+                    },
+                    visible: element.attribute("print-object") != Some("no"),
                     tuplet_start,
                     tuplet_stop,
-                    articulations: read_articulations(element),
                     directions,
-                    lyrics: read_lyrics(element),
-                }),
-                None => return Ok(()),
-            },
-        };
+                }));
+                let event = target.events.len() - 1;
+                bar.starts.entry((staff, voice)).or_default().push((
+                    onset,
+                    ticks.unwrap_or_default(),
+                    event,
+                ));
+                // Only the first event at the greatest onset keeps the slot:
+                // voice 1 is read before voice 2, and an equal onset should
+                // not let voice 2 steal a direction that belongs to voice 1.
+                bar.latest
+                    .entry(staff)
+                    .and_modify(|recorded| {
+                        if onset > recorded.2 {
+                            *recorded = (voice, event, onset);
+                        }
+                    })
+                    .or_insert((voice, event, onset));
+            }
+            // Unreachable: the early return above already sent back anything
+            // that is neither a rest nor a note this reader recognises.
+            None => {
+                let Some(note) = sounded.as_ref() else {
+                    return Ok(());
+                };
+                self.push_chord(
+                    measures, bar, element, note, staff, voice, voice, onset, ticks, gap,
+                )?;
+            }
+        }
+
+        // A later `<chord/>` joins this event by its onset; a grace or a
+        // chord continuation never updates `placed`, since neither starts a
+        // moment of its own for one to join.
+        if !is_chord_continuation {
+            bar.placed = Some(Placed {
+                staff,
+                voice,
+                onset,
+            });
+        }
+        Ok(())
+    }
+
+    /// Pushes the chord `element` describes for `note` into `(staff, voice)`
+    /// at `onset`, after a hole of `gap`, and records everything that hangs
+    /// off it.
+    ///
+    /// The one path both an ordinary event and a crossed `<chord/>` head push
+    /// through, since both need the same directions, tuplet marks, graces,
+    /// lyrics and curve bookkeeping — just at a caller-chosen place rather
+    /// than always at the cursor. `source_voice` is where waiting graces and
+    /// grace-end curves are taken from; it differs from `voice` only for a
+    /// crossed head, whose graces belong to the voice the source wrote it in,
+    /// not the one it lands in — every other caller passes the same voice
+    /// for both. `ticks` is passed in rather than read again, since the
+    /// caller already needed it to place the note.
+    #[allow(clippy::too_many_arguments)]
+    fn push_chord(
+        &mut self,
+        measures: &mut [StaffMeasure],
+        bar: &mut BarState,
+        element: &Element,
+        note: &Note,
+        staff: usize,
+        voice: u8,
+        source_voice: u8,
+        onset: Beats,
+        ticks: Option<Beats>,
+        gap: Beats,
+    ) -> Result<(), MusicXmlError> {
+        let measure = self.numbers.len();
+        let directions = self.take_pending(staff, onset);
+        let duration = self.read_duration(element, ticks)?;
+        let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
+        let graces = bar
+            .graces
+            .remove(&(staff, source_voice))
+            .unwrap_or_default();
+        let lyrics = read_lyrics(element);
         let target = measures[staff].voice_mut(voice);
         pad(target, gap);
-        target.events.push(event);
-
+        target.events.push(Event::Chord(Chord {
+            id: Id::UNASSIGNED,
+            duration,
+            notes: vec![note.clone()],
+            graces,
+            stem: read_stem(element),
+            beams: read_beams(element),
+            tuplet_start,
+            tuplet_stop,
+            articulations: read_articulations(element),
+            directions,
+            lyrics,
+        }));
         let event = target.events.len() - 1;
-        // Only the first event at the greatest onset keeps the slot: voice 1
-        // is read before voice 2, and an equal onset should not let voice 2
-        // steal a direction that belongs to voice 1.
-        latest
+        bar.starts.entry((staff, voice)).or_default().push((
+            onset,
+            ticks.unwrap_or_default(),
+            event,
+        ));
+        bar.latest
             .entry(staff)
             .and_modify(|recorded| {
                 if onset > recorded.2 {
@@ -585,23 +853,40 @@ impl<'a> PartReader<'a> {
                 }
             })
             .or_insert((voice, event, onset));
-        let at = |grace, note| Place {
-            measure,
-            staff,
-            voice,
-            event,
-            grace,
+        self.ends.extend(tie_end(
+            element,
             note,
-        };
-        if let Some(note) = &sounded {
-            self.ends.extend(tie_end(element, note, at(None, Some(0))));
-            self.ends.extend(read_slurs(element, at(None, None)));
-            // The graces this note took carry ends of their own, which only
-            // now know which event they sit in.
-            for mut end in grace_ends.remove(&(staff, voice)).unwrap_or_default() {
-                end.at.event = event;
-                self.ends.push(end);
-            }
+            Place {
+                measure,
+                staff,
+                voice,
+                event,
+                grace: None,
+                note: Some(0),
+            },
+        ));
+        self.ends.extend(read_slurs(
+            element,
+            Place {
+                measure,
+                staff,
+                voice,
+                event,
+                grace: None,
+                note: None,
+            },
+        ));
+        // A grace waiting on `source_voice` was placed there under the
+        // source's own voice, but the note it ornaments has just landed in
+        // `voice` instead: its curve end must follow.
+        for mut end in bar
+            .grace_ends
+            .remove(&(staff, source_voice))
+            .unwrap_or_default()
+        {
+            end.at.voice = voice;
+            end.at.event = event;
+            self.ends.push(end);
         }
         Ok(())
     }
@@ -1079,6 +1364,23 @@ impl Cursor {
         let ticks = ticks.unwrap_or_default();
         *end = self.at + ticks;
         self.at += ticks;
+        gap
+    }
+
+    /// Places a note of `ticks` at `onset` rather than at the cursor, and
+    /// leaves the cursor itself untouched.
+    ///
+    /// A `<chord/>` note on the other staff sounds at the same moment as the
+    /// note it joins, not wherever that other staff's own cursor happens to
+    /// stand; using it to advance the cursor would displace whatever comes
+    /// next on that staff. The caller only calls this where `onset` is at or
+    /// after the voice's current end, so `end` moving to `onset + ticks` is
+    /// already forward-only; the `max` guards that invariant explicitly
+    /// rather than relying on the caller never to change.
+    fn place(&mut self, staff: usize, voice: u8, onset: Beats, ticks: Beats) -> Beats {
+        let end = self.ends.entry((staff, voice)).or_default();
+        let gap = (onset - *end).max(Beats::from_integer(0));
+        *end = (onset + ticks).max(*end);
         gap
     }
 }
