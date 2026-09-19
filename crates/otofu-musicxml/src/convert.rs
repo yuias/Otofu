@@ -176,21 +176,68 @@ fn read_info(root: &Element) -> ScoreInfo {
     // A `<credit>` is what the exporter actually laid out on the page, so a
     // typed one overrides what the semantic fields said. An untyped one says
     // only where some text sat, which is not enough to know what it was.
-    for credit in root.children("credit") {
-        let Some(text) = credit.child_text("credit-words").map(str::to_owned) else {
-            continue;
-        };
-        match credit.child_text("credit-type") {
-            Some("title") => info.title = Some(text),
-            Some("subtitle") => info.subtitle = Some(text),
-            Some("composer") => info.composer = Some(text),
-            Some("arranger") => info.arranger = Some(text),
-            Some("lyricist") => info.lyricist = Some(text),
-            Some("rights") => info.copyright = Some(text),
+    // Page 1 is the only page a title/composer/etc. credit can state; later
+    // pages repeat it as a running head.
+    let credits: Vec<(&str, Vec<String>)> = root
+        .children("credit")
+        .filter(|credit| matches!(credit.attribute("page"), None | Some("1")))
+        .filter_map(|credit| {
+            let credit_type = credit.child_text("credit-type")?;
+            let lines = credit_lines(credit);
+            (!lines.is_empty()).then_some((credit_type, lines))
+        })
+        .collect();
+    let has_subtitle_credit = credits.iter().any(|(kind, _)| *kind == "subtitle");
+    // A title credit's second line is Finale's way of stacking a subtitle
+    // under the title in one text block; an explicit `subtitle` credit, if
+    // the file has one, is what the source actually meant and wins.
+    let mut subtitle_from_title = None;
+    for (credit_type, lines) in credits {
+        let joined = || lines.join(" ");
+        match credit_type {
+            "title" => {
+                info.title = Some(lines[0].clone());
+                if lines.len() > 1 {
+                    subtitle_from_title = Some(lines[1..].join(" "));
+                }
+            }
+            "subtitle" => info.subtitle = Some(joined()),
+            "composer" => info.composer = Some(joined()),
+            "arranger" => info.arranger = Some(joined()),
+            "lyricist" => info.lyricist = Some(joined()),
+            "rights" => info.copyright = Some(joined()),
             _ => {}
         }
     }
+    if !has_subtitle_credit && let Some(subtitle) = subtitle_from_title {
+        info.subtitle = Some(subtitle);
+    }
     info
+}
+
+/// A credit's text, as the lines its runs spell out.
+///
+/// Runs are read raw (not [`Element::text`]'s trimmed form) because a run can
+/// be nothing but a line break, which is how an exporter stacks a subtitle
+/// under a title in one `<credit>`. The raw runs are joined into one string,
+/// a space inserted at any run boundary that has no whitespace of its own, and
+/// the result is split into lines and trimmed.
+fn credit_lines(credit: &Element) -> Vec<String> {
+    let mut text = String::new();
+    for run in credit.children("credit-words") {
+        let raw = run.raw_text();
+        let joins_without_gap = text.chars().next_back().is_none_or(char::is_whitespace)
+            || raw.chars().next().is_none_or(char::is_whitespace);
+        if !text.is_empty() && !joins_without_gap {
+            text.push(' ');
+        }
+        text.push_str(raw);
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, MusicXmlError> {
@@ -1434,6 +1481,9 @@ fn read_directions(element: &Element) -> Vec<Direction> {
     };
     let mut directions = Vec::new();
     for group in element.children("direction-type") {
+        // Finale splits one line of words across several `<words>` runs to
+        // change font partway through; they are one direction, not several.
+        let mut words = Vec::new();
         for item in &group.children {
             match item.name.as_str() {
                 "dynamics" => {
@@ -1484,20 +1534,24 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                     };
                     directions.push(Direction { kind, placement });
                 }
-                "words" => {
-                    if let Some(text) = item.text() {
-                        directions.push(Direction {
-                            kind: DirectionKind::Words {
-                                text: text.to_owned(),
-                                italic: item.attribute("font-style") == Some("italic"),
-                                bold: is_bold(item.attribute("font-weight")),
-                            },
-                            placement,
-                        });
-                    }
-                }
+                "words" => words.push(item),
                 _ => {}
             }
+        }
+        let texts: Vec<&str> = words.iter().filter_map(|item| item.text()).collect();
+        if let Some(text) = (!texts.is_empty()).then(|| texts.join(" ")) {
+            // Style comes from the first run that actually has text: an empty
+            // run carries no font of its own worth reading.
+            let styled = words.iter().find(|item| item.text().is_some());
+            directions.push(Direction {
+                kind: DirectionKind::Words {
+                    text,
+                    italic: styled
+                        .is_some_and(|item| item.attribute("font-style") == Some("italic")),
+                    bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
+                },
+                placement,
+            });
         }
     }
     directions

@@ -83,6 +83,16 @@ impl Element {
     pub(crate) fn child_text(&self, name: &str) -> Option<&str> {
         self.child(name).and_then(Element::text)
     }
+
+    /// The element's own text, exactly as written: not trimmed, and with
+    /// whitespace-only text kept rather than reported as absent.
+    ///
+    /// A credit run that is nothing but a line break relies on this: trimming
+    /// or hiding it, as [`Element::text`] does, would erase the line break a
+    /// title and its subtitle were split across.
+    pub(crate) fn raw_text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Reads a whole document and returns its root element.

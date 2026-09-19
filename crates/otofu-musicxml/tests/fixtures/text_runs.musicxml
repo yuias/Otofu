@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A title split across two runs and a tempo mark split across two runs
+     with a font change partway through: one line of text spelled as several
+     runs, which the reader must join back into one. The page-2 credit is not
+     a split run but a running head repeating the title; the reader must
+     ignore it, since only page 1 is the score's own title. -->
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1">
+      <part-name>Piano</part-name>
+    </score-part>
+  </part-list>
+  <credit page="1">
+    <credit-type>title</credit-type>
+    <credit-words>Sonata</credit-words>
+    <credit-words>in C</credit-words>
+  </credit>
+  <credit page="2">
+    <credit-type>title</credit-type>
+    <credit-words>Sonata (running head)</credit-words>
+  </credit>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time>
+          <beats>4</beats>
+          <beat-type>4</beat-type>
+        </time>
+        <clef>
+          <sign>G</sign>
+          <line>2</line>
+        </clef>
+      </attributes>
+      <direction>
+        <direction-type>
+          <words font-weight="bold">Allegro</words>
+          <words>ma non troppo</words>
+        </direction-type>
+      </direction>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>whole</type>
+      </note>
+    </measure>
+  </part>
+</score-partwise>

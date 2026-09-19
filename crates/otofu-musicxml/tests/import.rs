@@ -1834,3 +1834,48 @@ fn unknown_spellings_fall_back_without_failing() {
     assert!(note.beams.is_empty());
     assert_eq!(measure.right_barline, Barline::Regular);
 }
+
+#[test]
+fn joins_text_runs_and_ignores_later_pages() {
+    let score = parse(include_str!("fixtures/text_runs.musicxml"));
+
+    // The page-2 credit repeats the title as a running head; only page 1 is
+    // the score's own title, split here across two runs joined by a space.
+    assert_eq!(score.info.title.as_deref(), Some("Sonata in C"));
+
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(
+        chord(&voice.events[0]).directions,
+        vec![Direction {
+            kind: DirectionKind::Words {
+                text: "Allegro ma non troppo".into(),
+                italic: false,
+                bold: true,
+            },
+            placement: None,
+        }]
+    );
+}
+
+#[test]
+fn a_line_break_in_a_title_credit_starts_the_subtitle() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
+        <credit page=\"1\">\
+        <credit-type>title</credit-type>\
+        <credit-words>An die ferne Geliebte</credit-words>\
+        <credit-words xml:space=\"preserve\">&#160;\n</credit-words>\
+        <credit-words>Op. 98</credit-words>\
+        </credit>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    // The middle run is nothing but a non-breaking space and a line break —
+    // Finale's way of putting the subtitle on its own line inside one
+    // `<credit>`. Joining every run with a space, as a plain title is, would
+    // have swallowed that break.
+    assert_eq!(score.info.title.as_deref(), Some("An die ferne Geliebte"));
+    assert_eq!(score.info.subtitle.as_deref(), Some("Op. 98"));
+}
