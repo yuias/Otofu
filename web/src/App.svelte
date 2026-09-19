@@ -24,7 +24,13 @@
     quantisationDefaults,
     type Otofu,
   } from './lib/engine';
-  import { defaultMapping, keepQuantisation, recallQuantisation } from './lib/midi';
+  import {
+    defaultMapping,
+    keepQuantisation,
+    recallMidiImport,
+    recallQuantisation,
+    toChoice,
+  } from './lib/midi';
   import {
     actionFor,
     keysFor,
@@ -136,14 +142,24 @@
   /// The picker File › Import › MusicXML opens, limited to MusicXML files so
   /// it cannot be mistaken for the general Open dialog.
   let importing: HTMLInputElement | null = $state(null);
+  /// The picker MIDI › Import MIDI File… opens; its `onchange` goes through
+  /// `chooseMidiFromMenu`, which forces the dialog open even when "Don't
+  /// show this during File Open" is on.
+  let importingMidi: HTMLInputElement | null = $state(null);
+  /// Set by `chooseMidiFromMenu` once the picker has a file, read and
+  /// cleared at the top of `choose`. Not `$state`: nothing renders it. Set on
+  /// `onchange` rather than the click that opens the picker, so a cancelled
+  /// picker leaves no stale flag for the next File › Open.
+  let forceMidiDialog = false;
   let creating = $state(false);
   let infoOpen = $state(false);
   /// The title block `FileInfoDialog` opens with, read fresh from the engine
   /// each time it is asked to open. Nothing while there is no engine to ask.
   let editingInfo: ScoreInfo | null = $state(null);
-  /// The file `choose` found to be a MIDI file, kept between opening the
-  /// Import MIDI File Options dialog on it and actually importing it once
-  /// that dialog's own OK fires.
+  /// The file `choose` found to be a MIDI file. Kept between opening the
+  /// Import MIDI File Options dialog on it and that dialog's own OK; or, when
+  /// "Don't show this during File Open" is on, set and consumed at once by
+  /// `importMidiFile` without the dialog ever opening.
   let pendingMidi: File | null = $state(null);
   let midiOpen = $state(false);
   /// What `midiSummary` answered for the pending file, for the Track/Channel
@@ -265,27 +281,50 @@
     if (!file) return;
     // Cleared so that opening the same file twice in a row still fires.
     input.value = '';
+    // One-shot: only the click that opened this very picker forces the
+    // dialog, not a later File › Open of another MIDI file.
+    const forced = forceMidiDialog;
+    forceMidiDialog = false;
     if (isMusicXml(file.name)) {
       await importXml(file);
     } else if (isMidi(file.name)) {
-      // Opens the Import MIDI File Options dialog rather than importing
-      // straight away — unlike a saved document or a MusicXML file, a MIDI
-      // file carries no notation of its own for the engine to read as is.
-      pendingMidi = file;
-      midiOpen = true;
-      midiFileSummary = null;
-      mappingRows = [];
-      try {
-        midiFileSummary = await midiSummary(new Uint8Array(await file.arrayBuffer()));
-        mappingRows = defaultMapping(midiFileSummary);
-      } catch {
-        // The list radio is left usable: `toChoice` falls back to tracks
-        // while the rows stay empty.
+      const stored = recallMidiImport();
+      if (stored.skipDialog && !forced) {
+        // Don't show this during File Open: import at once with the
+        // remembered options. Mapping rows belong to a file and are never
+        // stored, so a skipped import of the list layout falls back to one
+        // staff per track, the same fallback `toChoice` gives for an empty
+        // list.
+        pendingMidi = file;
+        await importMidiFile(toChoice(stored, []));
+      } else {
+        // Opens the Import MIDI File Options dialog rather than importing
+        // straight away — unlike a saved document or a MusicXML file, a MIDI
+        // file carries no notation of its own for the engine to read as is.
+        pendingMidi = file;
+        midiOpen = true;
+        midiFileSummary = null;
+        mappingRows = [];
+        try {
+          midiFileSummary = await midiSummary(new Uint8Array(await file.arrayBuffer()));
+          mappingRows = defaultMapping(midiFileSummary);
+        } catch {
+          // The list radio is left usable: `toChoice` falls back to tracks
+          // while the rows stay empty.
+        }
       }
     } else {
       status = m.status_opening({ name: file.name });
       await began(await file.text(), file.name);
     }
+  }
+
+  /// `choose`, but first forces the Import MIDI File Options dialog open even
+  /// when "Don't show this during File Open" is on — MIDI › Import MIDI
+  /// File…'s own picker uses this instead of `choose` directly.
+  function chooseMidiFromMenu(event: Event) {
+    forceMidiDialog = true;
+    choose(event);
   }
 
   /// Whether a file name is one `importMusicXml` reads rather than a saved
@@ -327,8 +366,10 @@
     return `${base}.otofu`;
   }
 
-  /// Imports the pending MIDI file with the options the Import MIDI File
-  /// Options dialog's OK sent, and opens the document it converts to.
+  /// Imports the pending MIDI file with the given options and opens the
+  /// document it converts to. Called either with what the Import MIDI File
+  /// Options dialog's OK sent, or, when "Don't show this during File Open"
+  /// skips that dialog, straight from `choose` with the remembered options.
   ///
   /// The quantisation half of those options comes from wherever the
   /// Quantization Settings dialog last left it — local storage, or the
@@ -1277,6 +1318,17 @@
   onchange={choose}
 />
 
+<!-- A third input, limited to MIDI, for MIDI › Import MIDI File… — the one
+     path back to the dialog once "Don't show this during File Open" is on,
+     since its own handler forces that dialog open regardless. -->
+<input
+  bind:this={importingMidi}
+  class="hidden"
+  type="file"
+  accept=".mid,.midi"
+  onchange={chooseMidiFromMenu}
+/>
+
 <Tooltip.Provider delayDuration={500}>
   <div class="app">
     <TopBar
@@ -1295,6 +1347,7 @@
       oninfo={openInfo}
       onundo={undo}
       onredo={redo}
+      onimportmidi={() => importingMidi?.click()}
       onquantisation={openQuantisation}
       onpage={show}
       onzoom={zoomBy}

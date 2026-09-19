@@ -186,6 +186,13 @@
           </label>
         </div>
 
+        <div class="section">
+          <label class="checkbox-row">
+            <input type="checkbox" bind:checked={wanted.skipDialog} />
+            {m.midi_skip_dialog()}
+          </label>
+        </div>
+
         <div class="actions">
           <button type="button" class="button quiet" onclick={onquant}>
             {m.midi_quant_button()}

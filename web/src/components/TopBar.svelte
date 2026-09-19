@@ -28,6 +28,7 @@
     oninfo,
     onundo,
     onredo,
+    onimportmidi,
     onquantisation,
     onpage,
     onzoom,
@@ -52,6 +53,10 @@
     oninfo: () => void;
     onundo: () => void;
     onredo: () => void;
+    /// Opens a file picker limited to MIDI, always showing the Import MIDI
+    /// File Options dialog even when "Don't show this during File Open" is
+    /// on — the one path back to that checkbox once it is ticked.
+    onimportmidi: () => void;
     /// Opens the Quantization Settings dialog, shared with MIDI import's own
     /// Quant Settings button — Finale's MIDI/Audio menu, named "MIDI" here
     /// since there is no audio menu to share it with.
@@ -132,6 +137,7 @@
       <Menubar.Trigger class="menu-trigger">{m.menu_midi()}</Menubar.Trigger>
       <Menubar.Portal>
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
+          {@render item(m.menu_import_midi(), false, onimportmidi)}
           {@render item(m.menu_quantisation(), false, onquantisation)}
         </Menubar.Content>
       </Menubar.Portal>

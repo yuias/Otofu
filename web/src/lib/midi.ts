@@ -29,7 +29,9 @@ export type StoredLayout = 'TracksBecomeStaves' | 'ChannelsBecomeStaves' | 'SetT
 /// `fifths` is a string, the way the New Score dialog holds it too: it is
 /// bound straight to a `Select`, which speaks in strings.
 ///
-/// `skipDialog` has no control on the dialog yet.
+/// `skipDialog` also decides File › Open's own behaviour for a `.mid` file
+/// (`App.svelte`'s `choose`); the MIDI menu's Import MIDI File… ignores it,
+/// so the dialog stays reachable to turn it back off.
 export type StoredMidiImport = {
   layout: StoredLayout;
   keyChoice: 'file' | 'infer' | 'set';
