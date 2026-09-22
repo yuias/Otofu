@@ -350,6 +350,52 @@ pub fn place(
     line
 }
 
+/// Places a flat beam between two staves, for a group whose stems point both
+/// ways.
+///
+/// Every other beam is measured from its shortest stem outward; a mixed group
+/// has no single "shortest" side to measure from, since a down-stem and an
+/// up-stem lengthen away from each other. Instead the beam sits midway between
+/// the lowest tip a down-stem needs and the highest an up-stem needs — the
+/// same target each stem in `place` would reach on its own, taken as the
+/// midpoint between the two rather than an average over every stem. Where
+/// the two staves leave no room for that, the stems on both sides come out
+/// shorter than `min_stem`, which is what a reader expects of a cross-staff
+/// group: the beam still sits between the staves, only closer to the notes
+/// than an ordinary beam would allow.
+pub fn place_between(stems: &[Stem], up: &[bool], min_stem: f32, beam_step: f32) -> BeamLine {
+    let mut down_tip: Option<f32> = None;
+    let mut up_tip: Option<f32> = None;
+    for (stem, stem_up) in stems.iter().zip(up) {
+        let length = min_stem + f32::from(stem.levels.saturating_sub(1)) * beam_step;
+        if *stem_up {
+            let tip = stem.reference_y - length;
+            up_tip = Some(up_tip.map_or(tip, |current: f32| current.min(tip)));
+        } else {
+            let tip = stem.reference_y + length;
+            down_tip = Some(down_tip.map_or(tip, |current: f32| current.max(tip)));
+        }
+    }
+
+    let first = stems.first().copied().unwrap_or(Stem {
+        x: 0.0,
+        reference_y: 0.0,
+        levels: 1,
+    });
+    let y = match (down_tip, up_tip) {
+        (Some(down), Some(up)) => 0.5 * (down + up),
+        (Some(down), None) => down,
+        (None, Some(up)) => up,
+        (None, None) => first.reference_y,
+    };
+    let stem_up = up.first().copied().unwrap_or(true);
+    BeamLine {
+        x0: first.x,
+        y0: on_grid(y, first.reference_y, stem_up),
+        slope: 0.0,
+    }
+}
+
 /// A stub drawn on one side of a stem where a full beam has nowhere to go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hook {
@@ -742,6 +788,36 @@ mod tests {
                 hook: Some(Hook::Backward)
             }
         );
+    }
+
+    #[test]
+    fn a_beam_between_staves_sits_midway_between_what_each_stem_needs() {
+        let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
+        let line = place_between(&stems, &[true, false], 3.5, 0.75);
+        assert_eq!(line.y0, 5.0);
+        assert_eq!(line.slope, 0.0);
+    }
+
+    #[test]
+    fn a_beam_between_staves_with_room_to_spare_shortens_neither_stem() {
+        // Twenty spaces apart is far more than either stem asks for, and the
+        // up stem carries a second beam, so it needs `min_stem` plus one more
+        // `beam_step`; both come out with room left over.
+        let stems = [stem(0.0, 20.0, 2), stem(4.0, 0.0, 1)];
+        let line = place_between(&stems, &[true, false], 3.5, 0.75);
+        assert!(20.0 - line.y0 >= 4.25, "the up-stem is not shortened");
+        assert!(line.y0 - 0.0 >= 3.5, "the down-stem is not shortened");
+    }
+
+    #[test]
+    fn a_beam_between_staves_that_sit_close_shortens_both_stems() {
+        // The two references are less than two stem lengths apart, so the
+        // midpoint leaves each stem shorter than `min_stem`.
+        let stems = [stem(0.0, 5.0, 1), stem(4.0, 4.0, 1)];
+        let line = place_between(&stems, &[true, false], 3.5, 0.75);
+        assert_eq!(line.y0, 4.5);
+        assert!((line.y0 - 5.0).abs() < 3.5, "the up-stem comes out short");
+        assert!((line.y0 - 4.0).abs() < 3.5, "the down-stem comes out short");
     }
 
     #[test]

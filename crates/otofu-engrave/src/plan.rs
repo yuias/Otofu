@@ -5699,7 +5699,9 @@ struct BeamContext<'a> {
 
 /// The geometry shared by everything a beam group draws.
 struct BeamGeometry {
-    stem_up: bool,
+    /// One direction per stem, parallel to `stems`. A group with no shifted
+    /// chord has every entry equal; a group crossing staves may not.
+    stems_up: Vec<bool>,
     line: beam::BeamLine,
     stems: Vec<beam::Stem>,
 }
@@ -5714,21 +5716,22 @@ fn beam_geometry(
         voice,
         positions,
         readings,
-        staff_top,
         voice_index,
         voice_count,
         slope,
+        ..
     } = *context;
 
-    let stem_up = group_stem_up(voice, readings, group, voice_index, voice_count)?;
+    let stems_up = group_stems(voice, readings, group, voice_index, voice_count)?;
 
-    let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
     let mut stems = Vec::with_capacity(group.events.len());
-    for index in &group.events {
+    for (slot, index) in group.events.iter().enumerate() {
         let Some(event @ Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
         };
         let reading = readings.get(*index)?;
+        let stem_up = stems_up[slot];
+        let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
         let glyph = chord_head(metrics, chord);
         let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
         // The beam has to clear the note furthest along the stem, so that is
@@ -5745,20 +5748,22 @@ fn beam_geometry(
         );
         stems.push(beam::Stem {
             x: stem_x(metrics, anchor_x, positions[*index], stem_up),
-            reference_y: staff_top + staffpos::offset(outer),
+            // From this stem's own reading rather than the context's shared
+            // one: a chord drawn on the other staff needs its own top.
+            reference_y: reading.staff_top + staffpos::offset(outer),
             levels: beam::levels(event).max(1),
         });
     }
 
-    let line = beam::place(
-        &stems,
-        stem_up,
-        STEM_LENGTH,
-        metrics.beam + metrics.beam_gap,
-        slope,
-    );
+    let beam_step = metrics.beam + metrics.beam_gap;
+    let unanimous = stems_up.iter().all(|&up| up == stems_up[0]);
+    let line = if unanimous {
+        beam::place(&stems, stems_up[0], STEM_LENGTH, beam_step, slope)
+    } else {
+        beam::place_between(&stems, &stems_up, STEM_LENGTH, beam_step)
+    };
     Some(BeamGeometry {
-        stem_up,
+        stems_up,
         line,
         stems,
     })
@@ -5779,7 +5784,7 @@ fn plan_beams(
             tips.insert(
                 *index,
                 BeamTip {
-                    stem_up: geometry.stem_up,
+                    stem_up: geometry.stems_up[slot],
                     y: geometry.line.y_at(geometry.stems[slot].x),
                 },
             );
@@ -5807,7 +5812,7 @@ fn emit_beams(
     let step = thickness + metrics.beam_gap;
     // Deeper beams stack towards the noteheads, so the outermost one always
     // stays flush with the stem ends.
-    let inward = if geometry.stem_up { 1.0 } else { -1.0 };
+    let inward = if geometry.stems_up[0] { 1.0 } else { -1.0 };
     let half_stem = metrics.stem * 0.5;
 
     for segment in beam::segments(&geometry.stems) {
@@ -5997,21 +6002,31 @@ fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
     }
 }
 
-/// Which way a beam group's stems go.
+/// Which way each stem of a beamed group points.
 ///
-/// The whole group commits to one direction; mixing them inside a beam is not
-/// something notation allows, so a chord's own request is overruled by the run
-/// it is beamed into. Read off the notes' staff positions and nothing else, so
-/// anything spacing a measure can ask before a beam has been planned.
-fn group_stem_up(
+/// A group with no chord drawn on another staff commits to one direction for
+/// all of it, exactly as it always has: mixing stems inside a beam that stays
+/// on one staff is not something notation allows, so a chord's own request is
+/// overruled by the run it is beamed into, and the direction is read off the
+/// notes' staff positions and nothing else.
+///
+/// A group that crosses staves has no single staff to read positions from, so
+/// each stem answers for its own chord instead: an explicit `Up`/`Down` is
+/// kept, an `Automatic`/`None` chord shifted onto another staff points toward
+/// the staff it came from (so its stem reaches back across the gap), and an
+/// unshifted chord points toward whichever side the shifted chords sit on (so
+/// its stem reaches out to meet them).
+fn group_stems(
     voice: &Voice,
     readings: &[Reading],
     group: &beam::Group,
     voice_index: usize,
     voice_count: usize,
-) -> Option<bool> {
+) -> Option<Vec<bool>> {
+    let mut chords = Vec::with_capacity(group.events.len());
     let mut highest = i32::MIN;
     let mut lowest = i32::MAX;
+    let mut shifted = false;
     for index in &group.events {
         let Some(Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
@@ -6022,12 +6037,36 @@ fn group_stem_up(
             highest = highest.max(position);
             lowest = lowest.min(position);
         }
+        shifted |= chord.staff_shift != 0;
+        chords.push(chord);
     }
     if highest == i32::MIN {
         return None;
     }
-    let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
-    Some(chord_stem_up(requested, highest, lowest))
+
+    if !shifted {
+        let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
+        let up = chord_stem_up(requested, highest, lowest);
+        return Some(vec![up; group.events.len()]);
+    }
+
+    // `staff_shift` is negative above the chord's own staff, so a group with
+    // any negative shift has shifted notes above the rest of it.
+    let shifted_above = chords.iter().any(|chord| chord.staff_shift < 0);
+    Some(
+        chords
+            .iter()
+            .map(|chord| match chord.stem {
+                StemDirection::Up => true,
+                StemDirection::Down => false,
+                StemDirection::Automatic | StemDirection::None => match chord.staff_shift.cmp(&0) {
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => shifted_above,
+                },
+            })
+            .collect(),
+    )
 }
 
 /// The direction a beam settles on each event of a measure, and nothing where
@@ -6049,10 +6088,14 @@ fn beamed_stems(
         .map(|(voice_index, voice)| {
             let mut settled = vec![None; voice.events.len()];
             for group in beam::groups(voice, time) {
-                let up = group_stem_up(voice, &readings[voice_index], &group, voice_index, count);
-                for index in &group.events {
+                let Some(up) =
+                    group_stems(voice, &readings[voice_index], &group, voice_index, count)
+                else {
+                    continue;
+                };
+                for (index, direction) in group.events.iter().zip(up) {
                     if let Some(slot) = settled.get_mut(*index) {
-                        *slot = up;
+                        *slot = Some(direction);
                     }
                 }
             }
@@ -6496,6 +6539,51 @@ mod tests {
     #[test]
     fn the_order_of_the_notes_does_not_change_the_outcome() {
         assert_eq!(second_displacements(&[1, 0], true), vec![true, false]);
+    }
+
+    #[test]
+    fn group_stems_repeats_one_direction_when_nothing_is_shifted() {
+        let mut voice = Voice::new(1);
+        for _ in 0..2 {
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::C, 0, 5),
+                Duration::new(NoteValue::Eighth),
+            )));
+        }
+        let reading = Reading {
+            clef: Clef::TREBLE,
+            staff_top: 0.0,
+            octaves: 0,
+        };
+        let readings = vec![reading; voice.events.len()];
+        let group = beam::Group { events: vec![0, 1] };
+        let up = group_stems(&voice, &readings, &group, 0, 1).unwrap();
+        assert_eq!(up, vec![up[0]; 2], "one direction covers the whole group");
+    }
+
+    #[test]
+    fn group_stems_gives_mixed_directions_for_a_chord_shifted_off_its_staff() {
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Eighth),
+        )));
+        let mut shifted =
+            Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Eighth));
+        // Below its own staff, so its stem reaches up to meet the beam.
+        shifted.staff_shift = 1;
+        voice.events.push(Event::Chord(shifted));
+        let reading = Reading {
+            clef: Clef::TREBLE,
+            staff_top: 0.0,
+            octaves: 0,
+        };
+        let readings = vec![reading; voice.events.len()];
+        let group = beam::Group { events: vec![0, 1] };
+        let up = group_stems(&voice, &readings, &group, 0, 1).unwrap();
+        // The shifted chord points up toward the beam; the unshifted chord,
+        // with nothing shifted above it, points down to meet it.
+        assert_eq!(up, vec![false, true]);
     }
 
     fn two_voice_measure(upper: &[(Step, i8)], lower: &[(Step, i8)]) -> Measure {
