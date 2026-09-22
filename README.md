@@ -1,16 +1,34 @@
 # Otofu
 
-A music engraving engine and, eventually, a notation editor.
+A music engraving engine, a command line that prints from it, and a notation
+editor in the browser built on the same engine.
 
-The value of the project is in the engraving: the quality of the printed page.
-The engine is therefore built as a library with no user interface dependency at
-all, and interfaces are layered on top of it later. Today the only front end is
-a command line tool that turns MusicXML into PDF or SVG.
+## Goals
+
+Two, and the project is aimed at both:
+
+1. **Print a high-quality score as PDF.** A command line reads MusicXML or
+   MIDI and engraves it; the measure of success is the printed page, against
+   what a professional engraver would set.
+2. **A notation editor in the browser, in the shape of Finale.** One
+   application — the model and the engraver in Rust compiled to WebAssembly,
+   the page drawn in the browser — rather than a web version beside a native
+   one.
+
+They share everything below the interface. The engine is a library with no user
+interface dependency at all: the engraver knows nothing about PDF, and neither
+knows anything about the editor. That is what lets the same layout serve a
+print run and a page being edited.
 
 ```sh
 ./scripts/fetch-assets.sh
 cargo run -p otofu-cli -- render score.musicxml -o score.pdf
+cargo run -p otofu-cli -- render performance.mid -o performance.pdf
 ```
+
+A MIDI file is a performance rather than a score, so it is quantised on the way
+in. What that decides, and every default it decides it with, is in
+[docs/midi-import.md](docs/midi-import.md).
 
 ## Crates
 
@@ -18,6 +36,8 @@ cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 | --- | --- |
 | `otofu-model` | Score data model: parts, measures, voices, chords, durations, pitches |
 | `otofu-musicxml` | MusicXML import |
+| `otofu-quantise` | Writing a performance's onsets and lengths as notated rhythm |
+| `otofu-midi` | MIDI file import, on top of the quantiser |
 | `otofu-font` | Font loading: SMuFL metadata, glyph metrics, anchors, outlines |
 | `otofu-engrave` | Layout engine: spacing, staff placement, line and page breaking |
 | `otofu-drawlist` | Backend-agnostic drawing primitives |
@@ -193,7 +213,7 @@ font's own rules, so kerning pairs close up and ligatures are substituted. A
 marking keeps the italic or bold the source asked for. A glyph that stands for
 several letters still spells all of them when the text is copied out.
 
-Not yet: consolidating runs of rests. Quantising an unmetred performance
-capture into written note values is also out of scope, so a file exported from
-a MIDI recording imports but does not notate meaningfully. Playback, notation
-recognition and MIDI input remain out of scope.
+Not yet: consolidating runs of rests, a clef change inside a measure, a beam
+across two staves, octave lines, fermatas, arpeggio signs, tremolos and chord
+names. Playback, notation recognition and live MIDI input remain out of
+scope.
