@@ -32,9 +32,9 @@ use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_dr
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
-    EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
-    Step, TimeSignature, VoiceRef,
+    EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Measure, Note,
+    NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind,
+    StemDirection, Step, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -341,7 +341,8 @@ impl Session {
     /// itself, written the way an unpitched note is written: a step and an
     /// octave read against a treble clef.
     pub fn placement_at(&self, spot: Spot) -> Option<NotePlacement> {
-        let force = self.in_force(spot.part, spot.staff, spot.measure)?;
+        let mut force = self.in_force(spot.part, spot.staff, spot.measure)?;
+        force.clef = self.clef_at(spot.part, spot.staff, spot.measure, spot.before)?;
         Some(placement_for(&force, spot.position))
     }
 
@@ -1010,17 +1011,22 @@ impl Session {
                     if !rest.visible {
                         continue;
                     }
+                    let mut force = self.in_force(at.part, at.staff, at.measure)?;
                     let duration = match rest.duration.value() {
                         Some(_) => rest.duration,
                         None => {
-                            let time = self.in_force(at.part, at.staff, at.measure)?.time;
-                            match filled_value(rest.duration.whole_notes(&time), &time) {
+                            match filled_value(rest.duration.whole_notes(&force.time), &force.time)
+                            {
                                 Some(duration) => duration,
                                 None => continue,
                             }
                         }
                     };
-                    let force = self.in_force(at.part, at.staff, at.measure)?;
+                    let onset: Beats = measure.voices[at.voice].events[..at.event]
+                        .iter()
+                        .map(|event| event.whole_notes(&force.time))
+                        .sum();
+                    force.clef = self.clef_at(at.part, at.staff, at.measure, onset)?;
                     let placement = placement_for(&force, staffpos::MIDDLE_POSITION);
                     let chord = Chord {
                         id: Id::UNASSIGNED,
@@ -1129,7 +1135,26 @@ impl Session {
             // refilled so the bar it stands in keeps its length. `Free` has
             // no length to refill to, so it disappears the same way.
             if voice.number != 1 || free {
+                // A change in this voice still governs every voice of the
+                // staff from its onset on; dropping it silently along with
+                // the voice would switch what a surviving voice reads at and
+                // after that moment with nothing shown for it.
+                let mut direction_sets = Vec::new();
+                let mut onset = Beats::default();
+                for event in events {
+                    if let Some(clef) = event.clef_change()
+                        && let Some(target) =
+                            sibling_event_at_onset(measure, voice_index, onset, &time)
+                    {
+                        direction_sets.push(Command::SetClefChange {
+                            event: target,
+                            clef: Some(clef),
+                        });
+                    }
+                    onset += event.whole_notes(&time);
+                }
                 return VoicePlan {
+                    directions: direction_sets,
                     removes: events
                         .iter()
                         .map(|event| Command::RemoveEvent { id: event.id() })
@@ -1141,6 +1166,9 @@ impl Session {
                 .iter()
                 .flat_map(|event| event.directions().to_vec())
                 .collect();
+            // The clef in force at the end of what is gone is what the
+            // refill should read in, so the closest (last) change wins.
+            let onto_refill_clef = events.iter().rev().find_map(|event| event.clef_change());
             let is_spacer = events
                 .iter()
                 .all(|event| matches!(event, Event::Rest(rest) if !rest.visible));
@@ -1150,6 +1178,11 @@ impl Session {
                 .map(|duration| Event::Rest(silence_rest(is_spacer, duration)))
                 .collect();
             prepend_directions(&mut result, &onto_refill);
+            if let Some(clef) = onto_refill_clef
+                && let Some(first) = result.first_mut()
+            {
+                *first.clef_change_mut() = Some(clef);
+            }
             if result == *events {
                 return VoicePlan::default();
             }
@@ -1213,9 +1246,30 @@ impl Session {
                 rest.tuplet_start = chord.tuplet_start;
                 rest.tuplet_stop = chord.tuplet_stop;
                 rest.directions = chord.directions.clone();
+                rest.clef_change = chord.clef_change;
                 (idx, rest)
             })
             .collect();
+
+        // A clef change is a single fact rather than a list of directions
+        // that accumulate, so a survivor already carrying one keeps its own
+        // instead of an incoming one overwriting it. Unlike a direction, one
+        // with nothing after it under `Free` has no sensible place to travel
+        // to and is simply dropped rather than moving backward.
+        let mut carried_clef: BTreeMap<usize, Clef> = BTreeMap::new();
+        let mut onto_refill_clef: Option<Clef> = None;
+        for &idx in &plain_removed {
+            let Some(clef) = events[idx].clef_change() else {
+                continue;
+            };
+            match survivors.iter().find(|&&later| later > idx) {
+                Some(&later) => {
+                    carried_clef.insert(later, clef);
+                }
+                None if free => {}
+                None => onto_refill_clef = Some(clef),
+            }
+        }
 
         // A survivor's final directions are what carried in ahead of its own,
         // followed by what trailed in behind them.
@@ -1239,12 +1293,25 @@ impl Session {
                 if let Some(merged) = directions_for(idx, &rest.directions) {
                     rest.directions = merged;
                 }
+                if rest.clef_change.is_none()
+                    && let Some(&clef) = carried_clef.get(&idx)
+                {
+                    rest.clef_change = Some(clef);
+                }
                 continue;
             }
             if let Some(merged) = directions_for(idx, events[idx].directions()) {
                 direction_sets.push(Command::SetDirections {
                     event: events[idx].id(),
                     directions: merged,
+                });
+            }
+            if events[idx].clef_change().is_none()
+                && let Some(&clef) = carried_clef.get(&idx)
+            {
+                direction_sets.push(Command::SetClefChange {
+                    event: events[idx].id(),
+                    clef: Some(clef),
                 });
             }
         }
@@ -1272,6 +1339,11 @@ impl Session {
         if !free {
             prepend_directions(&mut refill_events, &onto_refill);
         }
+        if let Some(clef) = onto_refill_clef
+            && let Some(first) = refill_events.first_mut()
+        {
+            *first.clef_change_mut() = Some(clef);
+        }
 
         let mut result: Vec<Event> = Vec::with_capacity(survivors.len() + refill_events.len());
         for &idx in &survivors {
@@ -1282,6 +1354,11 @@ impl Session {
             let mut event = events[idx].clone();
             if let Some(merged) = directions_for(idx, event.directions()) {
                 *event.directions_mut() = merged;
+            }
+            if event.clef_change().is_none()
+                && let Some(&clef) = carried_clef.get(&idx)
+            {
+                *event.clef_change_mut() = Some(clef);
             }
             result.push(event);
         }
@@ -1540,22 +1617,39 @@ impl Session {
             None => {
                 // A tie goes to the earlier boundary, since the comparison is
                 // strict.
-                let mut nearest = (wanted.abs(), None, Beats::default());
-                for (index, event) in events.iter().enumerate() {
-                    let boundary = onsets[index] + event.whole_notes(&time);
+                let mut nearest = (wanted.abs(), None, Beats::default(), None);
+                for (index, candidate) in events.iter().enumerate() {
+                    let boundary = onsets[index] + candidate.whole_notes(&time);
                     let gap = (as_length(boundary) - wanted).abs();
                     if gap < nearest.0 {
-                        nearest = (gap, Some(event.id()), boundary);
+                        nearest = (gap, Some(candidate.id()), boundary, Some(index));
                     }
                 }
-                Some(Entry {
-                    onset: nearest.2,
-                    commands: vec![Command::InsertEvent {
-                        voice: at,
-                        after: nearest.1,
-                        event,
-                    }],
-                })
+                let (_, after, onset, index) = nearest;
+                let mut event = event;
+                // The event right after the boundary may carry a change that
+                // starts exactly there. Landing the new event ahead of it
+                // without moving the change would read the new note under the
+                // clef being left rather than the one it introduces.
+                let following_change = index
+                    .and_then(|index| events.get(index + 1))
+                    .and_then(|follower| follower.clef_change().map(|clef| (follower.id(), clef)));
+                let mut commands = Vec::new();
+                if let Some((_, clef)) = following_change {
+                    *event.clef_change_mut() = Some(clef);
+                }
+                commands.push(Command::InsertEvent {
+                    voice: at,
+                    after,
+                    event,
+                });
+                if let Some((follower, _)) = following_change {
+                    commands.push(Command::SetClefChange {
+                        event: follower,
+                        clef: None,
+                    });
+                }
+                Some(Entry { onset, commands })
             }
         }
     }
@@ -1604,6 +1698,21 @@ impl Session {
             *first.directions_mut() = kept;
         }
 
+        // A change is a single fact rather than a list, so it only lands on
+        // what now stands first where that event has none of its own; the
+        // last one among what is replaced is the one that was governing this
+        // stretch of silence right up to where the new event begins.
+        let onto_written = events[run.first..run.last]
+            .iter()
+            .rev()
+            .find_map(Event::clef_change);
+        if let Some(clef) = onto_written
+            && let Some(first) = standing.first_mut()
+            && first.clef_change().is_none()
+        {
+            *first.clef_change_mut() = Some(clef);
+        }
+
         // The replacements go in before the rests they replace come out, so
         // the voice never empties and is never rebuilt around them. They share
         // one `after` and so go in backwards, each landing in front of the one
@@ -1628,6 +1737,12 @@ impl Session {
 
     /// What a measure is read under, which is whatever was last written at or
     /// before it.
+    ///
+    /// A clef stated mid-measure outlives the measure it stands in: a later
+    /// measure with no clef of its own inherits what that change left in
+    /// force, not the measure's own opening clef. This mirrors the
+    /// engraver's `resolve_attributes` exactly, so the two agree on where a
+    /// following measure's prefix clef comes from.
     fn in_force(&self, part: usize, staff: usize, measure: usize) -> Option<InForce> {
         let staff = self.score.parts.get(part)?.staves.get(staff)?;
         let mut force = InForce {
@@ -1635,18 +1750,49 @@ impl Session {
             key: Key::C_MAJOR,
             time: TimeSignature::new(4, 4),
         };
-        for written in staff.measures.iter().take(measure + 1) {
-            if let Some(written) = written.attributes.clef {
-                force.clef = written;
+        for (index, written) in staff.measures.iter().take(measure + 1).enumerate() {
+            if let Some(clef) = written.attributes.clef {
+                force.clef = clef;
             }
-            if let Some(written) = &written.attributes.key {
-                force.key = written.clone();
+            if let Some(key) = &written.attributes.key {
+                force.key = key.clone();
             }
-            if let Some(written) = &written.attributes.time {
-                force.time = written.clone();
+            if let Some(time) = &written.attributes.time {
+                force.time = time.clone();
+            }
+            // Only an earlier measure's changes carry into this one's start;
+            // `measure`'s own are read mid-measure by `clef_at`, not folded
+            // into what stands at its opening.
+            if index < measure
+                && let Some((_, clef)) = measure_clef_changes(written, &force.time).last()
+            {
+                force.clef = *clef;
             }
         }
         Some(force)
+    }
+
+    /// The clef in force at `onset` within a measure: the measure's own, or
+    /// the last change at or before that moment in any voice, the first
+    /// voice in `measure.voices` order winning a tie at one onset — the same
+    /// rule the engraver's `StaffAttributes::clef_at` applies.
+    fn clef_at(&self, part: usize, staff: usize, measure: usize, onset: Beats) -> Option<Clef> {
+        let force = self.in_force(part, staff, measure)?;
+        let written = self
+            .score
+            .parts
+            .get(part)?
+            .staves
+            .get(staff)?
+            .measures
+            .get(measure)?;
+        Some(
+            measure_clef_changes(written, &force.time)
+                .into_iter()
+                .rev()
+                .find(|(at, _)| *at <= onset)
+                .map_or(force.clef, |(_, clef)| clef),
+        )
     }
 
     /// Applies a batch of commands as one gesture, and says what to redraw.
@@ -1797,6 +1943,59 @@ fn lowest(chord: &Chord) -> &Note {
 /// [`Session::step`] passes over rather than stopping on.
 fn is_spacer(event: &Event) -> bool {
     matches!(event, Event::Rest(rest) if !rest.visible)
+}
+
+/// Every clef change inside a measure, in ascending onset order; the first
+/// voice in `measure.voices` order wins a tie at one onset.
+///
+/// Kept identical to the engraver's own accounting (`plan.rs`'s
+/// `measure_clef_changes`) so `Session::in_force` and `Session::clef_at`
+/// agree with what is drawn.
+fn measure_clef_changes(measure: &Measure, time: &TimeSignature) -> Vec<(Beats, Clef)> {
+    let mut changes: Vec<(Beats, Clef)> = Vec::new();
+    for voice in &measure.voices {
+        let mut onset = Beats::from_integer(0);
+        for event in &voice.events {
+            if let Some(clef) = event.clef_change() {
+                changes.push((onset, clef));
+            }
+            onset += event.whole_notes(time);
+        }
+    }
+    changes.sort_by_key(|(onset, _)| *onset);
+    changes.dedup_by_key(|(onset, _)| *onset);
+    changes
+}
+
+/// The event of another voice of `measure` that starts at `onset` and holds
+/// no change of its own, the first such voice in `measure.voices` order —
+/// where a whole voice carrying a change is removed, this is what the change
+/// moves onto instead of the reading of every other voice silently switching.
+fn sibling_event_at_onset(
+    measure: &Measure,
+    skip: usize,
+    onset: Beats,
+    time: &TimeSignature,
+) -> Option<Id> {
+    for (index, voice) in measure.voices.iter().enumerate() {
+        if index == skip {
+            continue;
+        }
+        let mut acc = Beats::default();
+        for event in &voice.events {
+            if acc == onset {
+                if event.clef_change().is_none() {
+                    return Some(event.id());
+                }
+                break;
+            }
+            if acc > onset {
+                break;
+            }
+            acc += event.whole_notes(time);
+        }
+    }
+    None
 }
 
 /// The pitch a place on the diatonic ladder spells under a key.

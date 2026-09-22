@@ -2777,3 +2777,613 @@ fn a_mixed_selection_of_a_chord_and_a_rest_toggles_both_in_one_batch() {
     session.undo().expect("one undo restores both");
     assert_restored(session.score(), &before);
 }
+
+#[test]
+fn a_clef_change_stays_on_the_replacement_through_both_toggles() {
+    let font = font_or_skip!();
+    let mut chord = quarter_at(Step::E);
+    *chord.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![chord]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a chord toggles to a rest");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the chord became a rest")
+    };
+    assert_eq!(
+        rest.clef_change,
+        Some(Clef::TREBLE),
+        "the change moved to the rest"
+    );
+    let rest_id = rest.id;
+
+    let commands = session
+        .rest_toggle(&[rest_id])
+        .expect("the rest toggles back to a note");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.clef_change,
+        Some(Clef::TREBLE),
+        "the change stayed through both toggles"
+    );
+
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn entering_after_a_clef_change_spells_in_the_new_clef() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::E),
+            quarter_at(Step::G),
+            quarter_at(Step::A),
+        ]],
+    );
+    // The change stands in voice 2 alone, at beat 3: a spot named in voice
+    // 1's terms proves the change governs every voice of the staff rather
+    // than only the one that carries it.
+    let mut change = quarter_at(Step::B);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let mut second = Voice::new(2);
+    second.events.push(rest_of(NoteValue::Half));
+    second.events.push(change);
+    second.events.push(quarter_at(Step::A));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    let session = opened(score, font);
+
+    // Before the change, the middle line is still read under the bass clef.
+    let before_change = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::new(1, 4),
+        after: Beats::new(1, 2),
+        across: 0.0,
+    };
+    assert_eq!(
+        session.placement_at(before_change),
+        Some(NotePlacement::Pitched(Pitch::new(Step::D, 0, 3))),
+        "the bass clef's middle line is D3"
+    );
+
+    // From the change's own onset on, the same line reads under the treble
+    // clef it introduces — at voice 1's third onset, where voice 1 itself
+    // carries no change of its own.
+    let after_change = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::new(1, 2),
+        after: Beats::new(3, 4),
+        across: 0.0,
+    };
+    assert_eq!(
+        session.placement_at(after_change),
+        Some(NotePlacement::Pitched(Pitch::new(Step::B, 0, 4))),
+        "a change carried by voice 2 alone still governs voice 1's reading"
+    );
+}
+
+#[test]
+fn a_clef_change_left_in_force_carries_into_the_next_measure() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![
+            vec![
+                quarter_at(Step::C),
+                change,
+                quarter_at(Step::G),
+                quarter_at(Step::A),
+            ],
+            // No clef stated: it inherits whatever the first measure's
+            // change left in force, exactly as the engraver reads it.
+            vec![
+                quarter_at(Step::A),
+                rest_of(NoteValue::Half),
+                rest_of(NoteValue::Quarter),
+            ],
+        ],
+    );
+    let session = opened(score, font);
+
+    let start_of_bar_two = Spot {
+        part: 0,
+        staff: 0,
+        measure: 1,
+        position: MIDDLE_POSITION,
+        before: Beats::default(),
+        after: Beats::new(1, 4),
+        across: 0.0,
+    };
+    assert_eq!(
+        session.placement_at(start_of_bar_two),
+        Some(NotePlacement::Pitched(Pitch::new(Step::B, 0, 4))),
+        "the second bar opens in the clef the first bar's change left in force"
+    );
+}
+
+#[test]
+fn deleting_the_note_a_clef_change_stands_before_moves_it_to_the_next() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            change,
+            quarter_at(Step::G),
+            quarter_at(Step::A),
+        ]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let next = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    assert!(
+        commands.contains(&Command::SetClefChange {
+            event: next,
+            clef: Some(Clef::TREBLE)
+        }),
+        "the change moved onto the note that took the deleted one's place"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let total_changes = events
+        .iter()
+        .filter(|event| event.clef_change().is_some())
+        .count();
+    assert_eq!(total_changes, 1, "the change moved rather than doubling");
+    assert_eq!(events[1].clef_change(), Some(Clef::TREBLE));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_a_clef_change_with_nothing_after_it_moves_to_the_refill_rest() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::C), quarter_at(Step::D), change]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(rest) = events.last().expect("a refill rest was added") else {
+        panic!("the refill is a rest")
+    };
+    assert_eq!(
+        rest.clef_change,
+        Some(Clef::TREBLE),
+        "the change moved onto the rest that refilled its place"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn entering_in_front_of_a_clef_change_moves_it_onto_the_entered_note() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            change,
+            quarter_at(Step::G),
+            quarter_at(Step::A),
+        ]],
+    );
+    let before = score.clone();
+    let preceding = event_id(&score, 0, 0, 0);
+    let change_id = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    // A click right where the change stands: no silence there, so `entry`
+    // snaps to the boundary in front of the change and would otherwise insert
+    // ahead of it, under the clef being left rather than the one it brings in.
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::new(1, 4),
+        after: Beats::new(1, 2),
+        across: 0.0,
+    };
+    let placement = session.placement_at(spot).expect("the spot names a staff");
+    assert_eq!(
+        placement,
+        NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
+        "the click is spelled under the clef the change brings in"
+    );
+    let NotePlacement::Pitched(pitch) = placement else {
+        panic!("a pitched staff spells a pitch")
+    };
+    let event = Event::Chord(Chord::single(pitch, Duration::new(NoteValue::Quarter)));
+
+    let entry = session
+        .entry(spot, None, event)
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, Beats::new(1, 4));
+
+    let mut inserted_after = None;
+    let mut inserted_clef = None;
+    let mut cleared = None;
+    for command in &entry.commands {
+        match command {
+            Command::InsertEvent { after, event, .. } => {
+                inserted_after = Some(*after);
+                inserted_clef = Some(event.clef_change());
+            }
+            Command::SetClefChange { event, clef } => cleared = Some((*event, *clef)),
+            other => panic!("unexpected command in the batch: {other:?}"),
+        }
+    }
+    assert_eq!(
+        inserted_after,
+        Some(Some(preceding)),
+        "still lands right after the boundary"
+    );
+    assert_eq!(
+        inserted_clef,
+        Some(Some(Clef::TREBLE)),
+        "the change moved onto the entered note"
+    );
+    assert_eq!(
+        cleared,
+        Some((change_id, None)),
+        "and off the note it used to precede"
+    );
+
+    session.apply(entry.commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 5);
+    assert_eq!(events[1].clef_change(), Some(Clef::TREBLE));
+    assert_eq!(
+        events[2].clef_change(),
+        None,
+        "the note it stood before lost it"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.clef_change().is_some())
+            .count(),
+        1,
+        "the change moved rather than doubling"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn entering_over_a_refill_rest_keeps_the_change_it_carries() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![quarter_at(Step::C), quarter_at(Step::D), change]],
+    );
+    let target = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    session.apply(commands).expect("the batch applies");
+    assert_eq!(
+        voice_events(&session, 0, 0)[2].clef_change(),
+        Some(Clef::TREBLE),
+        "the change moved onto the refill rest"
+    );
+
+    // Writing a quarter exactly over that refill rest is the same rewrite
+    // `write_over` does for any note entered into silence.
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::new(1, 2),
+        after: Beats::new(3, 4),
+        across: 0.0,
+    };
+    let entry = session
+        .entry(
+            spot,
+            None,
+            Event::Chord(Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(NoteValue::Quarter),
+            )),
+        )
+        .expect("the point is on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[2].clef_change(),
+        Some(Clef::TREBLE),
+        "the change carried by the rest survived onto the note that replaced it"
+    );
+}
+
+#[test]
+fn removing_a_whole_voice_moves_its_clef_change_onto_a_surviving_voice() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ]],
+    );
+    let mut change = quarter_at(Step::A);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let mut second = Voice::new(2);
+    second.events.push(quarter_at(Step::G));
+    second.events.push(change);
+    second.events.push(quarter_at(Step::B));
+    second.events.push(quarter_at(Step::A));
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let before = score.clone();
+
+    let doomed: Vec<Id> = (0..4).map(|index| event_id(&score, 0, 1, index)).collect();
+    // Voice 1's second event starts at the same onset the change does, and
+    // carries none of its own: what the change should land on.
+    let survivor_at_onset = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&doomed)
+        .expect("a whole voice is deletable");
+    assert!(
+        commands.contains(&Command::SetClefChange {
+            event: survivor_at_onset,
+            clef: Some(Clef::TREBLE),
+        }),
+        "the change moved onto the other voice's note starting at the same onset"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events[1].clef_change(), Some(Clef::TREBLE));
+    assert_eq!(
+        session.score().parts[0].staves[0].measures[0].voices.len(),
+        1,
+        "the emptied second voice is gone"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_rest_standing_after_a_clef_change_toggles_to_a_note_in_the_new_clef() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            change,
+            rest_of(NoteValue::Quarter),
+            quarter_at(Step::A),
+        ]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("a visible rest toggles");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(chord) = &events[2] else {
+        panic!("the rest became a chord")
+    };
+    assert_eq!(
+        chord.notes[0].placement,
+        NotePlacement::Pitched(Pitch::new(Step::B, 0, 4)),
+        "past the change the middle line is the treble clef's B4"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_survivor_with_its_own_change_keeps_it_over_one_carried_onto_it() {
+    let font = font_or_skip!();
+    let mut removed_change = quarter_at(Step::D);
+    *removed_change.clef_change_mut() = Some(Clef::TREBLE);
+    let mut own_change = quarter_at(Step::F);
+    *own_change.clef_change_mut() = Some(Clef::ALTO);
+    let score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            removed_change,
+            own_change,
+            quarter_at(Step::G),
+        ]],
+    );
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let survivor = event_id(&score, 0, 0, 2);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    assert!(
+        !commands.iter().any(|command| matches!(
+            command,
+            Command::SetClefChange { event, .. } if *event == survivor
+        )),
+        "a survivor already carrying a change is left alone"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(
+        events[1].clef_change(),
+        Some(Clef::ALTO),
+        "its own change is unchanged"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_bars_own_clef_wins_over_an_earlier_bars_change() {
+    let font = font_or_skip!();
+    let mut change = quarter_at(Step::E);
+    *change.clef_change_mut() = Some(Clef::TREBLE);
+    let mut score = scored_full(
+        vec![Clef::BASS],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![
+            vec![
+                quarter_at(Step::C),
+                change,
+                quarter_at(Step::G),
+                quarter_at(Step::A),
+            ],
+            vec![
+                quarter_at(Step::A),
+                rest_of(NoteValue::Half),
+                rest_of(NoteValue::Quarter),
+            ],
+        ],
+    );
+    score.parts[0].staves[0].measures[1].attributes.clef = Some(Clef::ALTO);
+    let session = opened(score, font);
+
+    let start_of_bar_two = Spot {
+        part: 0,
+        staff: 0,
+        measure: 1,
+        position: MIDDLE_POSITION,
+        before: Beats::default(),
+        after: Beats::new(1, 4),
+        across: 0.0,
+    };
+    assert_eq!(
+        session.placement_at(start_of_bar_two),
+        Some(NotePlacement::Pitched(Pitch::new(Step::C, 0, 4))),
+        "the bar states its own clef, so it does not inherit the earlier change"
+    );
+}
+
+#[test]
+fn deleting_several_changes_at_once_the_last_one_wins() {
+    let font = font_or_skip!();
+    let mut first_change = quarter_at(Step::D);
+    *first_change.clef_change_mut() = Some(Clef::TREBLE);
+    let mut second_change = quarter_at(Step::E);
+    *second_change.clef_change_mut() = Some(Clef::BASS);
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            first_change,
+            second_change,
+            quarter_at(Step::F),
+        ]],
+    );
+    let before = score.clone();
+    let removed: Vec<Id> = [1, 2]
+        .into_iter()
+        .map(|index| event_id(&score, 0, 0, index))
+        .collect();
+    let survivor = event_id(&score, 0, 0, 3);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&removed)
+        .expect("two chords are deletable");
+    assert!(
+        commands.contains(&Command::SetClefChange {
+            event: survivor,
+            clef: Some(Clef::BASS),
+        }),
+        "the change removed last, nearer the survivor, is what carries onto it"
+    );
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events[1].clef_change(), Some(Clef::BASS));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
