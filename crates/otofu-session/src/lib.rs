@@ -1040,6 +1040,9 @@ impl Session {
                         articulations: Vec::new(),
                         directions: rest.directions.clone(),
                         clef_change: rest.clef_change,
+                        fermata: None,
+                        arpeggio: None,
+                        tremolo: None,
                         lyrics: Vec::new(),
                         graces: Vec::new(),
                     };

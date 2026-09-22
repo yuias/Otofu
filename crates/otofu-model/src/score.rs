@@ -676,6 +676,80 @@ impl Note {
     }
 }
 
+/// The shape of a fermata. MusicXML's `double-dot`, `half-curve`, `curlew`
+/// and anything unknown read as `Normal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FermataShape {
+    #[default]
+    Normal,
+    /// `angled` in MusicXML: a shorter pause.
+    Short,
+    /// `square`: a longer pause.
+    Long,
+    /// `double-angled`.
+    VeryShort,
+    /// `double-square`.
+    VeryLong,
+}
+
+impl FermataShape {
+    /// The SMuFL glyph for this shape on the given side.
+    pub const fn glyph_name(self, above: bool) -> &'static str {
+        match (self, above) {
+            (Self::Normal, true) => "fermataAbove",
+            (Self::Normal, false) => "fermataBelow",
+            (Self::Short, true) => "fermataShortAbove",
+            (Self::Short, false) => "fermataShortBelow",
+            (Self::Long, true) => "fermataLongAbove",
+            (Self::Long, false) => "fermataLongBelow",
+            (Self::VeryShort, true) => "fermataVeryShortAbove",
+            (Self::VeryShort, false) => "fermataVeryShortBelow",
+            (Self::VeryLong, true) => "fermataVeryLongAbove",
+            (Self::VeryLong, false) => "fermataVeryLongBelow",
+        }
+    }
+}
+
+/// A pause held over one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Fermata {
+    #[serde(default)]
+    pub shape: FermataShape,
+    /// `Some` when the source said which way up: MusicXML's `upright` is
+    /// `Above`, `inverted` is `Below`. `None` leaves it to the engraver,
+    /// which draws it above.
+    #[serde(default)]
+    pub placement: Option<Placement>,
+}
+
+/// How a rolled chord is marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Arpeggio {
+    /// A wavy line: roll the chord, bottom note first unless an arrow says
+    /// otherwise. `direction` is `Some` only when the source drew an arrow.
+    Rolled { direction: Option<RollDirection> },
+    /// A square bracket: play the notes together, in a passage where
+    /// neighbouring chords are rolled.
+    Together,
+}
+
+/// Which way an arrow on a rolled chord points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RollDirection {
+    /// The arrow points up: play the roll bottom note first, as an
+    /// undirected roll does, with the arrow drawn to say so.
+    Up,
+    /// The arrow points down: play the roll top note first.
+    Down,
+}
+
+/// Strokes through a stem saying the note is repeated fast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Tremolo {
+    /// How many strokes, 1 to 5. The engraver clamps anything outside.
+    pub strokes: u8,
+}
+
 /// One or more noteheads sharing a stem and a duration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chord {
@@ -726,6 +800,20 @@ pub struct Chord {
     /// voice in `measure.voices` order wins.
     #[serde(default)]
     pub clef_change: Option<Clef>,
+    /// A fermata over this event. One per event: a source that writes both
+    /// an upright and an inverted one on a single note keeps the first.
+    #[serde(default)]
+    pub fermata: Option<Fermata>,
+    /// How the chord is rolled, if at all. Belongs to the one chord: a roll
+    /// through both staves of a piano part is drawn as one line per staff.
+    #[serde(default)]
+    pub arpeggio: Option<Arpeggio>,
+    /// A single-note tremolo. The chord's duration is its written and its
+    /// sounding length; only the drawing and the way it is played change.
+    /// Strokes are not moved clear of a flag or beam, and the stem is not
+    /// lengthened for them.
+    #[serde(default)]
+    pub tremolo: Option<Tremolo>,
     /// Syllables sung on this chord, one per verse.
     #[serde(default)]
     pub lyrics: Vec<Lyric>,
@@ -773,6 +861,9 @@ impl Chord {
             articulations: Vec::new(),
             directions: Vec::new(),
             clef_change: None,
+            fermata: None,
+            arpeggio: None,
+            tremolo: None,
             lyrics: Vec::new(),
             graces: Vec::new(),
         }
@@ -824,6 +915,9 @@ pub struct Rest {
     /// See [`Chord::clef_change`].
     #[serde(default)]
     pub clef_change: Option<Clef>,
+    /// See [`Chord::fermata`].
+    #[serde(default)]
+    pub fermata: Option<Fermata>,
 }
 
 impl Rest {
@@ -836,6 +930,7 @@ impl Rest {
             tuplet_stop: false,
             directions: Vec::new(),
             clef_change: None,
+            fermata: None,
         }
     }
 
@@ -900,6 +995,23 @@ impl Event {
         match self {
             Self::Chord(chord) => &mut chord.clef_change,
             Self::Rest(rest) => &mut rest.clef_change,
+        }
+    }
+
+    /// The fermata held over this event, if any. See [`Chord::fermata`].
+    pub fn fermata(&self) -> Option<Fermata> {
+        match self {
+            Self::Chord(chord) => chord.fermata,
+            Self::Rest(rest) => rest.fermata,
+        }
+    }
+
+    /// Mutable access to [`Event::fermata`], for an edit that sets or clears
+    /// it.
+    pub fn fermata_mut(&mut self) -> &mut Option<Fermata> {
+        match self {
+            Self::Chord(chord) => &mut chord.fermata,
+            Self::Rest(rest) => &mut rest.fermata,
         }
     }
 
@@ -1399,6 +1511,9 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.articulations == b.articulations
     && a.directions == b.directions
     && a.clef_change == b.clef_change
+    && a.fermata == b.fermata
+    && a.arpeggio == b.arpeggio
+    && a.tremolo == b.tremolo
     && a.lyrics == b.lyrics
     && a.graces == b.graces);
 
@@ -1411,7 +1526,8 @@ eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
     && a.directions == b.directions
-    && a.clef_change == b.clef_change);
+    && a.clef_change == b.clef_change
+    && a.fermata == b.fermata);
 
 eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.attributes == b.attributes
@@ -2139,5 +2255,96 @@ mod tests {
             ..Blank::default()
         });
         assert_eq!(score.parts[0].staves[0].measures.len(), 1);
+    }
+
+    #[test]
+    fn a_fermata_round_trips_through_json() {
+        let mut rest = Rest::new(Duration::new(NoteValue::Half));
+        rest.fermata = Some(Fermata {
+            shape: FermataShape::Long,
+            placement: Some(Placement::Below),
+        });
+        let json = serde_json::to_string(&rest).expect("a rest serialises");
+        let read: Rest = serde_json::from_str(&json).expect("a rest reads back");
+        assert_eq!(read.fermata, rest.fermata);
+
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.fermata = Some(Fermata::default());
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.fermata, Some(Fermata::default()));
+
+        // An older save never wrote the key at all, on either kind of event.
+        let mut chord_without_key: serde_json::Value =
+            serde_json::to_value(&chord).expect("a chord serialises to a value");
+        chord_without_key
+            .as_object_mut()
+            .expect("a chord serialises as an object")
+            .remove("fermata");
+        let read: Chord =
+            serde_json::from_value(chord_without_key).expect("a chord without the key reads back");
+        assert_eq!(read.fermata, None);
+
+        let mut rest_without_key: serde_json::Value =
+            serde_json::to_value(&rest).expect("a rest serialises to a value");
+        rest_without_key
+            .as_object_mut()
+            .expect("a rest serialises as an object")
+            .remove("fermata");
+        let read: Rest =
+            serde_json::from_value(rest_without_key).expect("a rest without the key reads back");
+        assert_eq!(read.fermata, None);
+    }
+
+    #[test]
+    fn an_arpeggio_and_a_tremolo_round_trip_through_json() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.arpeggio = Some(Arpeggio::Rolled {
+            direction: Some(RollDirection::Down),
+        });
+        chord.tremolo = Some(Tremolo { strokes: 3 });
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.arpeggio, chord.arpeggio);
+        assert_eq!(read.tremolo, chord.tremolo);
+
+        // An older save never wrote either key.
+        let mut without_keys: serde_json::Value =
+            serde_json::to_value(&chord).expect("a chord serialises to a value");
+        let object = without_keys
+            .as_object_mut()
+            .expect("a chord serialises as an object");
+        object.remove("arpeggio");
+        object.remove("tremolo");
+        let read: Chord =
+            serde_json::from_value(without_keys).expect("a chord without the keys reads back");
+        assert_eq!(read.arpeggio, None);
+        assert_eq!(read.tremolo, None);
+    }
+
+    #[test]
+    fn fermata_glyphs_name_both_sides() {
+        assert_eq!(FermataShape::Normal.glyph_name(true), "fermataAbove");
+        assert_eq!(FermataShape::Normal.glyph_name(false), "fermataBelow");
+        assert_eq!(FermataShape::Short.glyph_name(true), "fermataShortAbove");
+        assert_eq!(FermataShape::Short.glyph_name(false), "fermataShortBelow");
+        assert_eq!(FermataShape::Long.glyph_name(true), "fermataLongAbove");
+        assert_eq!(FermataShape::Long.glyph_name(false), "fermataLongBelow");
+        assert_eq!(
+            FermataShape::VeryShort.glyph_name(true),
+            "fermataVeryShortAbove"
+        );
+        assert_eq!(
+            FermataShape::VeryShort.glyph_name(false),
+            "fermataVeryShortBelow"
+        );
+        assert_eq!(
+            FermataShape::VeryLong.glyph_name(true),
+            "fermataVeryLongAbove"
+        );
+        assert_eq!(
+            FermataShape::VeryLong.glyph_name(false),
+            "fermataVeryLongBelow"
+        );
     }
 }
