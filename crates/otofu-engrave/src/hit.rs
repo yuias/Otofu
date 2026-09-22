@@ -69,7 +69,8 @@ fn rank(role: MarkRole) -> u8 {
         | MarkRole::Rest
         | MarkRole::Accidental
         | MarkRole::AugmentationDot
-        | MarkRole::Articulation => 0,
+        | MarkRole::Articulation
+        | MarkRole::Fermata => 0,
         // Words, which are picked to be retyped.
         MarkRole::Lyric
         | MarkRole::Direction

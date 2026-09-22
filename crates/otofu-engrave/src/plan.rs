@@ -4666,7 +4666,7 @@ fn emit_chord(
             metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
         )
     };
-    emit_articulations(
+    let articulation_ink = emit_articulations(
         marks,
         metrics,
         chord,
@@ -4708,7 +4708,7 @@ fn emit_chord(
         .map(|(index, _)| note_x(index))
         .fold(x, f32::min);
     let ledger_right = dot_column;
-    for ledger in ledgers {
+    for &ledger in &ledgers {
         let y = staff_top + staffpos::offset(ledger);
         marks.push(LineMark {
             role: MarkRole::LedgerLine,
@@ -4750,10 +4750,54 @@ fn emit_chord(
     emit_graces(marks, metrics, chord, reading, x);
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
+        emit_fermata(
+            marks,
+            metrics,
+            chord,
+            x + head_width * 0.5,
+            staff_top,
+            chord_ink(
+                metrics,
+                chord,
+                glyph,
+                &reading,
+                &positions,
+                &ledgers,
+                staff_top,
+                None,
+                stem_up,
+                None,
+                articulation_ink,
+            ),
+            stem_up,
+            None,
+        );
         return;
     }
     emit_stem(
         marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
+    );
+    emit_fermata(
+        marks,
+        metrics,
+        chord,
+        x + head_width * 0.5,
+        staff_top,
+        chord_ink(
+            metrics,
+            chord,
+            glyph,
+            &reading,
+            &positions,
+            &ledgers,
+            staff_top,
+            stem_tip,
+            stem_up,
+            beam_tip,
+            articulation_ink,
+        ),
+        stem_up,
+        beam_tip,
     );
 }
 
@@ -4973,7 +5017,10 @@ struct TieAnchor {
 /// Gap between a notehead and the first articulation beyond it.
 const ARTICULATION_GAP: f32 = 0.25;
 
-/// Draws the marks written against a chord.
+/// Draws the marks written against a chord, returning the vertical reach of
+/// what it drew (`(top, bottom)`, `y` down) so a fermata drawn afterwards can
+/// clear them; `(f32::MAX, f32::MIN)` when there was nothing to draw, which
+/// leaves a `min`/`max` combining it with other ink unaffected.
 ///
 /// They sit beyond the outermost notehead on the side the stem is not, stacked
 /// outwards in the order the source wrote them, and never on a staff line: a
@@ -4988,31 +5035,145 @@ fn emit_articulations(
     staff_top: f32,
     outer: i32,
     above: bool,
-) {
+) -> (f32, f32) {
     if chord.articulations.is_empty() {
-        return;
+        return (f32::MAX, f32::MIN);
     }
     let step = if above { 1 } else { -1 };
     let mut position = outer + step;
     if position.rem_euclid(2) == 0 {
         position += step;
     }
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
         let glyph = articulation.glyph_name(above);
+        let y = staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP;
+        let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+        top = top.min(y + glyph_above);
+        bottom = bottom.max(y + glyph_below);
         marks
             .on(Source::nth(chord.id, index as u16))
             .push(GlyphMark {
                 role: MarkRole::Articulation,
                 glyph,
-                position: Point::new(
-                    centre - metrics.width(glyph) * 0.5,
-                    // y grows downwards, so stepping away from the notes subtracts.
-                    staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP,
-                ),
+                position: Point::new(centre - metrics.width(glyph) * 0.5, y),
                 scale: 1.0,
             });
         position += 2 * step;
     }
+    (top, bottom)
+}
+
+/// Clearance between a fermata's ink and whatever it sits over.
+const FERMATA_GAP: f32 = 0.5;
+
+/// The vertical reach of a chord's own drawing (its noteheads, ledger lines,
+/// augmentation dots, stem tip, flag and articulations), which a fermata
+/// clears. Recomputed from the chord's geometry rather than read back from
+/// `Marks`, which does not expose what has already been pushed for it.
+#[allow(clippy::too_many_arguments)]
+fn chord_ink(
+    metrics: &Metrics,
+    chord: &Chord,
+    glyph: &str,
+    reading: &Reading,
+    positions: &[i32],
+    ledgers: &[i32],
+    staff_top: f32,
+    stem_tip: Option<Point>,
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+    articulation_ink: (f32, f32),
+) -> (f32, f32) {
+    let (head_above, head_below) = metrics.vertical_extent(glyph);
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for note in &chord.notes {
+        let y = reading.y(note);
+        top = top.min(y + head_above);
+        bottom = bottom.max(y + head_below);
+    }
+    for &ledger in ledgers {
+        let y = staff_top + staffpos::offset(ledger);
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    if chord.duration.dots() > 0 {
+        let (dot_above, dot_below) = metrics.vertical_extent("augmentationDot");
+        for &position in positions {
+            // A dot never sits on a staff line; see the loop that draws them.
+            let dot_position = if position % 2 == 0 {
+                position + 1
+            } else {
+                position
+            };
+            let y = staff_top + staffpos::offset(dot_position);
+            top = top.min(y + dot_above);
+            bottom = bottom.max(y + dot_below);
+        }
+    }
+    if let Some(tip) = stem_tip {
+        // A beam is drawn after every chord, so only the stem's own tip is
+        // known here; `emit_fermata` adds the beam's thickness back in.
+        top = top.min(tip.y);
+        bottom = bottom.max(tip.y);
+        if beam_tip.is_none()
+            && let Some(flag) = flag_glyph(drawn_value(&chord.duration), stem_up)
+        {
+            let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
+            if let Some((_, ay)) = metrics.anchor(flag, flag_anchor) {
+                let flag_y = tip.y - ay;
+                let (flag_above, flag_below) = metrics.vertical_extent(flag);
+                top = top.min(flag_y + flag_above);
+                bottom = bottom.max(flag_y + flag_below);
+            }
+        }
+    }
+    let (article_top, article_bottom) = articulation_ink;
+    (top.min(article_top), bottom.max(article_bottom))
+}
+
+/// Draws a fermata over a chord, on the side its source asked for (above,
+/// unless it named the other), clearing everything else drawn for it.
+#[allow(clippy::too_many_arguments)]
+fn emit_fermata(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+) {
+    let Some(fermata) = chord.fermata else {
+        return;
+    };
+    let above = fermata.placement != Some(Placement::Below);
+    let glyph = fermata.shape.glyph_name(above);
+    let (top, bottom) = ink;
+    // The beam itself is drawn only after every chord, so its thickness at
+    // this stem is not yet reflected in `ink`.
+    let beam_clearance = if beam_tip.is_some() && stem_up == above {
+        metrics.beam
+    } else {
+        0.0
+    };
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    let y = if above {
+        let limit = staff_top.min(top - beam_clearance);
+        limit - FERMATA_GAP - glyph_below
+    } else {
+        let limit = (staff_top + STAFF_SPAN).max(bottom + beam_clearance);
+        limit + FERMATA_GAP - glyph_above
+    };
+    marks.on(Source::new(chord.id)).push(GlyphMark {
+        role: MarkRole::Fermata,
+        glyph,
+        position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+        scale: 1.0,
+    });
 }
 
 /// One end of a slur, remembered while the measures are laid out.

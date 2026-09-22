@@ -36,6 +36,7 @@ pub enum MarkRole {
     Brace,
     Bracket,
     Articulation,
+    Fermata,
     Tie,
     Slur,
     Tuplet,

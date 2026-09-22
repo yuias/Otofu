@@ -25,9 +25,9 @@ use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
-    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin,
+    Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TimeSignature, TupletRatio, Voice,
 };
 
@@ -4465,6 +4465,187 @@ fn the_larger_magnitude_octave_line_wins_where_two_overlap() {
     }
 }
 
+/// A fermata on a note that carries a staccato to clear, one that needs a
+/// ledger line cleared, one below the staff with a longer shape, one on a
+/// second voice, and one on a chord shifted onto the other staff.
+fn fermata_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+
+    let mut voice1 = Voice::new(1);
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+    g4.stem = StemDirection::Up;
+    g4.articulations = vec![Articulation::Staccato];
+    g4.fermata = Some(Fermata::default());
+    voice1.events.push(Event::Chord(g4));
+
+    let mut c6 = Chord::single(Pitch::new(Step::C, 0, 6), Duration::new(NoteValue::Quarter));
+    c6.stem = StemDirection::Down;
+    c6.fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: Some(Placement::Above),
+    });
+    voice1.events.push(Event::Chord(c6));
+
+    let mut e5 = Chord::single(Pitch::new(Step::E, 0, 5), Duration::new(NoteValue::Half));
+    e5.fermata = Some(Fermata {
+        shape: FermataShape::Long,
+        placement: Some(Placement::Below),
+    });
+    voice1.events.push(Event::Chord(e5));
+    upper.voices.push(voice1);
+
+    let mut voice2 = Voice::new(2);
+    voice2
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    let mut c4 = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+    c4.stem = StemDirection::Down;
+    c4.fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: Some(Placement::Below),
+    });
+    voice2.events.push(Event::Chord(c4));
+    upper.voices.push(voice2);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut e4 = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    e4.staff_shift = -1;
+    e4.fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: Some(Placement::Above),
+    });
+    voice.events.push(Event::Chord(e4));
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 3),
+        Duration::dotted(NoteValue::Half, 1),
+    )));
+    lower.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+/// The mark of `role` sourced by `id`, wherever on `staff` it was drawn.
+fn mark_of(staff: &StaffLayout, role: MarkRole, id: Id) -> &Mark {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .find(|mark| mark.role() == role && mark.source == Some(Source::new(id)))
+        .unwrap_or_else(|| panic!("no {role:?} sourced by id {}", id.number()))
+}
+
+/// The canonical glyph name of a `GlyphMark`.
+fn glyph_name(mark: &Mark) -> &'static str {
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.glyph,
+        _ => panic!("expected a glyph mark"),
+    }
+}
+
+#[test]
+fn fermatas_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = fermata_score();
+    score.assign_ids();
+    check("fermatas", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+    let g4 = chord_at(&score, 0, 0, 0, 0);
+    let c6 = chord_at(&score, 0, 0, 0, 1);
+    let e5 = chord_at(&score, 0, 0, 0, 2);
+    let c4 = chord_at(&score, 0, 0, 1, 1);
+    let e4 = chord_at(&score, 1, 0, 0, 0);
+
+    for chord in [g4, c6, e5, c4, e4] {
+        let mark = mark_of(upper, MarkRole::Fermata, chord.id);
+        assert_eq!(mark.source, Some(Source::new(chord.id)));
+    }
+
+    // The default placement draws above, on the side its own staccato was
+    // pushed to as well (two voices force the upper one's marks outward);
+    // the fermata must still clear it.
+    let fermata = mark_of(upper, MarkRole::Fermata, g4.id);
+    assert_eq!(glyph_name(fermata), "fermataAbove");
+    let staccato = mark_of(upper, MarkRole::Articulation, g4.id);
+    assert!(
+        bounds(fermata, &metrics).bottom < upper.top,
+        "the fermata should clear the staff top"
+    );
+    assert!(
+        bounds(fermata, &metrics).bottom < bounds(staccato, &metrics).top,
+        "the fermata should clear the staccato above it"
+    );
+
+    // C6 sits above the staff on ledger lines the fermata has to clear too.
+    let fermata = mark_of(upper, MarkRole::Fermata, c6.id);
+    let top_ledger = upper
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| {
+            mark.role() == MarkRole::LedgerLine && mark.source == Some(Source::new(c6.id))
+        })
+        .min_by(|a, b| {
+            bounds(a, &metrics)
+                .top
+                .partial_cmp(&bounds(b, &metrics).top)
+                .unwrap()
+        })
+        .expect("a ledger line was not drawn for C6");
+    assert!(
+        bounds(fermata, &metrics).bottom < bounds(top_ledger, &metrics).top,
+        "the fermata should clear the top ledger line"
+    );
+
+    // E5's fermata is inverted and sits below the staff.
+    let fermata = mark_of(upper, MarkRole::Fermata, e5.id);
+    assert_eq!(glyph_name(fermata), "fermataLongBelow");
+    let staff_bottom = upper.top + staffpos::offset(0);
+    assert!(
+        bounds(fermata, &metrics).top > staff_bottom,
+        "the fermata should sit below the staff"
+    );
+
+    // The second voice's fermata is drawn too, inverted as its source said.
+    let fermata = mark_of(upper, MarkRole::Fermata, c4.id);
+    assert_eq!(glyph_name(fermata), "fermataBelow");
+
+    // The shifted chord's fermata moved to the upper staff along with it,
+    // and clears that staff rather than the lower one it was written on.
+    let fermata = mark_of(upper, MarkRole::Fermata, e4.id);
+    assert!(
+        bounds(fermata, &metrics).bottom < upper.top,
+        "the shifted chord's fermata should clear the upper staff"
+    );
+    assert!(
+        lower.measures[0]
+            .marks
+            .iter()
+            .all(|mark| !(mark.role() == MarkRole::Fermata
+                && mark.source == Some(Source::new(e4.id)))),
+        "the shifted chord's fermata should have moved off the lower staff"
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -4489,6 +4670,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("clef change", mid_measure_clef_score()),
         ("cross-staff beams", cross_staff_score()),
         ("octave lines", octave_line_score()),
+        ("fermatas", fermata_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -4565,7 +4747,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 29] = [
+const ALL_ROLES: [MarkRole; 30] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -4582,6 +4764,7 @@ const ALL_ROLES: [MarkRole; 29] = [
     MarkRole::Brace,
     MarkRole::Bracket,
     MarkRole::Articulation,
+    MarkRole::Fermata,
     MarkRole::Tie,
     MarkRole::Slur,
     MarkRole::Tuplet,
