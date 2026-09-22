@@ -620,6 +620,63 @@ struct StaffKey {
     staff: usize,
 }
 
+/// How one event is read and where it is drawn: the clef in force at its
+/// onset, the top of the staff it is drawn on, and how many octaves an
+/// octave line displaces its notes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reading {
+    clef: Clef,
+    staff_top: f32,
+    /// Positive: drawn that many octaves lower than written (an 8va line).
+    octaves: i8,
+}
+
+impl Reading {
+    fn position(&self, note: &Note) -> i32 {
+        staffpos::note_position(&self.clef, note) - 7 * i32::from(self.octaves)
+    }
+    fn y(&self, note: &Note) -> f32 {
+        self.staff_top + staffpos::offset(self.position(note))
+    }
+}
+
+/// What building the table needs from the system being laid out.
+struct ReadingContext<'a> {
+    staves: &'a [StaffKey],
+    attributes: &'a [Vec<StaffAttributes>],
+    /// Index of the staff whose measure is read, within `staves`.
+    staff_index: usize,
+    /// Index of the measure within the score.
+    index: usize,
+    /// Top of every staff of the system, by `staves` index; empty where the
+    /// caller has no vertical layout yet (`plan_measure`), in which case
+    /// `staff_top` is 0.0 and only positions may be read.
+    staff_tops: &'a [f32],
+}
+
+/// One `Reading` per event, voice by voice, in `measure.voices` order.
+///
+/// Every clef-dependent site reads from this table instead of a measure's own
+/// attributes, so a later change of clef or staff mid-measure only has to be
+/// taught to the table once.
+fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Reading>> {
+    debug_assert!(context.staff_index < context.staves.len());
+    let reading = Reading {
+        clef: context.attributes[context.staff_index][context.index].clef,
+        staff_top: context
+            .staff_tops
+            .get(context.staff_index)
+            .copied()
+            .unwrap_or(0.0),
+        octaves: 0,
+    };
+    measure
+        .voices
+        .iter()
+        .map(|voice| vec![reading; voice.events.len()])
+        .collect()
+}
+
 /// One rhythmic position within a measure, shared by every staff so that
 /// simultaneous notes line up vertically.
 #[derive(Debug, Clone, Copy)]
@@ -1377,8 +1434,17 @@ fn plan_measure(
         let time = &attributes[staff_index][index].time;
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, time);
-        let accidentals =
-            accidental_stacks(measure, metrics, time, &attributes[staff_index][index].clef);
+        let readings = event_readings(
+            &ReadingContext {
+                staves,
+                attributes,
+                staff_index,
+                index,
+                staff_tops: &[],
+            },
+            measure,
+        );
+        let accidentals = accidental_stacks(measure, metrics, time, &readings);
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -1952,9 +2018,9 @@ fn accidental_stacks(
     measure: &Measure,
     metrics: &Metrics,
     time: &TimeSignature,
-    clef: &Clef,
+    readings: &[Vec<Reading>],
 ) -> AccidentalStacks {
-    let beamed = beamed_stems(measure, time, clef);
+    let beamed = beamed_stems(measure, time, readings);
     let mut stacks = AccidentalStacks {
         columns: measure
             .voices
@@ -3592,7 +3658,20 @@ fn emit_measure(
     } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, &attributes.time);
-        let accidentals = accidental_stacks(measure, metrics, &attributes.time, &attributes.clef);
+        // A staff is emitted on its own, with no view of the rest of the
+        // system, so the table it reads is built over that one staff: its own
+        // top at index 0, nothing to say about any other.
+        let readings = event_readings(
+            &ReadingContext {
+                staves: std::slice::from_ref(&key),
+                attributes: &context.attributes[staff_index..=staff_index],
+                staff_index: 0,
+                index: score_index,
+                staff_tops: std::slice::from_ref(&staff_top),
+            },
+            measure,
+        );
+        let accidentals = accidental_stacks(measure, metrics, &attributes.time, &readings);
 
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
@@ -3631,7 +3710,7 @@ fn emit_measure(
             let beams = BeamContext {
                 voice,
                 positions,
-                clef: &attributes.clef,
+                readings: &readings[voice_index],
                 staff_top,
                 voice_index,
                 voice_count,
@@ -3645,8 +3724,7 @@ fn emit_measure(
                         &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
                         metrics,
                         chord,
-                        &attributes.clef,
-                        staff_top,
+                        readings[voice_index][index],
                         &ChordPlacement {
                             x: positions[index],
                             displacement: if displaced[voice_index][index] {
@@ -3915,8 +3993,7 @@ fn emit_chord(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
-    clef: &Clef,
-    staff_top: f32,
+    reading: Reading,
     placement: &ChordPlacement,
     curves: &mut SpanCollector,
 ) {
@@ -3931,13 +4008,14 @@ fn emit_chord(
         beam_tip,
         ..
     } = *placement;
+    let staff_top = reading.staff_top;
     let glyph = chord_head(metrics, chord);
     let head_width = metrics.width(glyph);
 
     let positions: Vec<i32> = chord
         .notes
         .iter()
-        .map(|note| staffpos::note_position(clef, note))
+        .map(|note| reading.position(note))
         .collect();
     let highest = *positions.iter().max().unwrap_or(&0);
     let lowest = *positions.iter().min().unwrap_or(&0);
@@ -3971,9 +4049,9 @@ fn emit_chord(
 
     let mut ledgers: Vec<i32> = Vec::new();
     for (index, position) in positions.iter().copied().enumerate() {
-        let y = staff_top + staffpos::offset(position);
-        let head_x = note_x(index);
         let note = &chord.notes[index];
+        let y = reading.y(note);
+        let head_x = note_x(index);
         // A notehead, its accidental and its dots are the note; the stem, the
         // flag and the ledger lines are the chord's, because one of each is
         // drawn however many notes there are.
@@ -4116,7 +4194,7 @@ fn emit_chord(
             });
     }
 
-    emit_graces(marks, metrics, chord, clef, x, staff_top);
+    emit_graces(marks, metrics, chord, reading, x);
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         return;
@@ -4132,17 +4210,11 @@ fn emit_chord(
 /// also keeps a grace out of the argument the voices are having about stem
 /// direction. The slur to the principal is drawn whether or not the source
 /// wrote one, since it belongs to the notation rather than to the source.
-fn emit_graces(
-    marks: &mut Marks<'_>,
-    metrics: &Metrics,
-    chord: &Chord,
-    clef: &Clef,
-    x: f32,
-    staff_top: f32,
-) {
+fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading: Reading, x: f32) {
     if chord.graces.is_empty() {
         return;
     }
+    let staff_top = reading.staff_top;
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
@@ -4157,7 +4229,7 @@ fn emit_graces(
             let highest = grace
                 .notes
                 .iter()
-                .map(|note| staffpos::note_position(clef, note))
+                .map(|note| reading.position(note))
                 .max()
                 .unwrap_or(0);
             staff_top + staffpos::offset(highest) - stem_length
@@ -4177,12 +4249,12 @@ fn emit_graces(
         let highest = grace
             .notes
             .iter()
-            .map(|note| staffpos::note_position(clef, note))
+            .map(|note| reading.position(note))
             .max()
             .unwrap_or(0);
 
         for note in &grace.notes {
-            let position = staffpos::note_position(clef, note);
+            let position = reading.position(note);
             let y = staff_top + staffpos::offset(position);
             let mut marks = marks.on(Source::new(note.id));
             if let Some(accidental) = note.accidental {
@@ -4214,7 +4286,7 @@ fn emit_graces(
         let lowest = grace
             .notes
             .iter()
-            .map(|note| staffpos::note_position(clef, note))
+            .map(|note| reading.position(note))
             .min()
             .unwrap_or(0);
         let mut marks = marks.on(Source::new(leader));
@@ -4292,7 +4364,7 @@ fn emit_graces(
         .map_or(chord.id, |note| note.id);
     let from = Point::new(
         first,
-        staff_top + staffpos::offset(grace_top(chord, clef)) - SLUR_GAP,
+        staff_top + staffpos::offset(grace_top(chord, &reading)) - SLUR_GAP,
     );
     let to = Point::new(x, from.y);
     push_curve(
@@ -4308,12 +4380,12 @@ fn emit_graces(
 
 /// The highest note any of a chord's graces reaches, which is what their slur
 /// has to clear.
-fn grace_top(chord: &Chord, clef: &Clef) -> i32 {
+fn grace_top(chord: &Chord, reading: &Reading) -> i32 {
     chord
         .graces
         .iter()
         .flat_map(|grace| grace.notes.iter())
-        .map(|note| staffpos::note_position(clef, note))
+        .map(|note| reading.position(note))
         .max()
         .unwrap_or(0)
 }
@@ -5459,7 +5531,7 @@ fn stem_x(metrics: &Metrics, anchor_x: f32, x: f32, stem_up: bool) -> f32 {
 struct BeamContext<'a> {
     voice: &'a Voice,
     positions: &'a [f32],
-    clef: &'a Clef,
+    readings: &'a [Reading],
     staff_top: f32,
     voice_index: usize,
     voice_count: usize,
@@ -5482,14 +5554,14 @@ fn beam_geometry(
     let BeamContext {
         voice,
         positions,
-        clef,
+        readings,
         staff_top,
         voice_index,
         voice_count,
         slope,
     } = *context;
 
-    let stem_up = group_stem_up(voice, clef, group, voice_index, voice_count)?;
+    let stem_up = group_stem_up(voice, readings, group, voice_index, voice_count)?;
 
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
     let mut stems = Vec::with_capacity(group.events.len());
@@ -5497,24 +5569,21 @@ fn beam_geometry(
         let Some(event @ Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
         };
+        let reading = readings.get(*index)?;
         let glyph = chord_head(metrics, chord);
         let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
         // The beam has to clear the note furthest along the stem, so that is
         // the one its distance is measured from.
-        let outer = chord
-            .notes
-            .iter()
-            .map(|note| staffpos::note_position(clef, note))
-            .fold(
-                if stem_up { i32::MIN } else { i32::MAX },
-                |acc, position| {
-                    if stem_up {
-                        acc.max(position)
-                    } else {
-                        acc.min(position)
-                    }
-                },
-            );
+        let outer = chord.notes.iter().map(|note| reading.position(note)).fold(
+            if stem_up { i32::MIN } else { i32::MAX },
+            |acc, position| {
+                if stem_up {
+                    acc.max(position)
+                } else {
+                    acc.min(position)
+                }
+            },
+        );
         stems.push(beam::Stem {
             x: stem_x(metrics, anchor_x, positions[*index], stem_up),
             reference_y: staff_top + staffpos::offset(outer),
@@ -5704,7 +5773,7 @@ fn tuplet_side(
             let up = match tips.get(index) {
                 Some(tip) => tip.stem_up,
                 None => {
-                    let (highest, lowest) = chord_range(chord, context.clef);
+                    let (highest, lowest) = chord_range(chord, context.readings.get(*index)?);
                     chord_stem_up(
                         voice_stem(chord.stem, context.voice_index, context.voice_count),
                         highest,
@@ -5723,7 +5792,7 @@ fn tuplet_side(
     for index in &group.events {
         let reach = match context.voice.events.get(*index)? {
             Event::Chord(chord) => {
-                let (highest, lowest) = chord_range(chord, context.clef);
+                let (highest, lowest) = chord_range(chord, context.readings.get(*index)?);
                 let head =
                     context.staff_top + staffpos::offset(if stem_up { highest } else { lowest });
                 match tips.get(index) {
@@ -5746,11 +5815,11 @@ fn tuplet_side(
 }
 
 /// The outer staff positions of a chord.
-fn chord_range(chord: &Chord, clef: &Clef) -> (i32, i32) {
+fn chord_range(chord: &Chord, reading: &Reading) -> (i32, i32) {
     let mut highest = i32::MIN;
     let mut lowest = i32::MAX;
     for note in &chord.notes {
-        let position = staffpos::note_position(clef, note);
+        let position = reading.position(note);
         highest = highest.max(position);
         lowest = lowest.min(position);
     }
@@ -5777,7 +5846,7 @@ fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
 /// anything spacing a measure can ask before a beam has been planned.
 fn group_stem_up(
     voice: &Voice,
-    clef: &Clef,
+    readings: &[Reading],
     group: &beam::Group,
     voice_index: usize,
     voice_count: usize,
@@ -5788,8 +5857,9 @@ fn group_stem_up(
         let Some(Event::Chord(chord)) = voice.events.get(*index) else {
             return None;
         };
+        let reading = readings.get(*index)?;
         for note in &chord.notes {
-            let position = staffpos::note_position(clef, note);
+            let position = reading.position(note);
             highest = highest.max(position);
             lowest = lowest.min(position);
         }
@@ -5807,7 +5877,11 @@ fn group_stem_up(
 /// Worked out once for the measure rather than per accidental: the grouping is
 /// a walk of the whole voice, and a measure of chords would otherwise walk it
 /// once for each of them.
-fn beamed_stems(measure: &Measure, time: &TimeSignature, clef: &Clef) -> Vec<Vec<Option<bool>>> {
+fn beamed_stems(
+    measure: &Measure,
+    time: &TimeSignature,
+    readings: &[Vec<Reading>],
+) -> Vec<Vec<Option<bool>>> {
     let count = measure.voices.len();
     measure
         .voices
@@ -5816,7 +5890,7 @@ fn beamed_stems(measure: &Measure, time: &TimeSignature, clef: &Clef) -> Vec<Vec
         .map(|(voice_index, voice)| {
             let mut settled = vec![None; voice.events.len()];
             for group in beam::groups(voice, time) {
-                let up = group_stem_up(voice, clef, &group, voice_index, count);
+                let up = group_stem_up(voice, &readings[voice_index], &group, voice_index, count);
                 for index in &group.events {
                     if let Some(slot) = settled.get_mut(*index) {
                         *slot = up;
