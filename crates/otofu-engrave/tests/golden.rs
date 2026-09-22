@@ -24,11 +24,11 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, Barline, Blank, Chord, Clef, ClefShape, Direction, DirectionKind,
-    Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score,
-    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
-    TupletRatio, Voice,
+    Accidental, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape, Direction,
+    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
+    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -3413,6 +3413,587 @@ fn a_clef_change_on_a_spacer_rest_stands_inside_the_measure() {
     }
 }
 
+/// Piano, one bar of a written beam whose middle notes are shifted onto the
+/// bass staff, followed by a second bar beamed the same way but with every
+/// stem forced `Down`.
+///
+/// The first bar's group has no single direction: the middle four chords sit
+/// low enough to belong on the bass staff and are shifted there, so `Reading`
+/// draws them against it while the beam stays one gesture reaching across the
+/// gap. The second bar settles every stem the same way regardless of the
+/// shift, which is what sends it through the unanimous path (`beam::place`)
+/// instead of the between-staves one.
+fn cross_staff_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.key = Some(Key::C_MAJOR);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let pitches = [
+        (Step::C, 5),
+        (Step::D, 5),
+        (Step::C, 3),
+        (Step::D, 3),
+        (Step::E, 3),
+        (Step::F, 3),
+        (Step::E, 5),
+        (Step::F, 5),
+    ];
+    for (index, &(step, octave)) in pitches.iter().enumerate() {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Eighth),
+        );
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            7 => BeamAction::End,
+            _ => BeamAction::Continue,
+        }];
+        if (2..6).contains(&index) {
+            chord.staff_shift = 1;
+        }
+        voice.events.push(Event::Chord(chord));
+    }
+    upper.voices.push(voice);
+
+    let mut upper_second = Measure::new(2);
+    upper_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for (index, &(step, octave)) in pitches.iter().enumerate() {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Eighth),
+        );
+        chord.stem = StemDirection::Down;
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            7 => BeamAction::End,
+            _ => BeamAction::Continue,
+        }];
+        // Only one chord of this bar is shifted, which is enough to prove an
+        // explicit stem direction overrules the shift on every one of them.
+        if index == 3 {
+            chord.staff_shift = 1;
+        }
+        voice.events.push(Event::Chord(chord));
+    }
+    upper_second.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    lower.voices.push(voice);
+
+    let mut lower_second = Measure::new(2);
+    lower_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    lower_second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![
+                Staff::new(vec![upper, upper_second]),
+                Staff::new(vec![lower, lower_second]),
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn cross_staff_beams_engrave_as_expected() {
+    let font = font_or_skip!();
+    // Without assigned ids every event answers to `Id(0)`, which trivially
+    // "belongs" to every shifted chord's id list and moves marks that should
+    // have stayed home along with the ones that should not.
+    let mut score = cross_staff_score();
+    score.assign_ids();
+    check("cross_staff_beams", &score, &font);
+}
+
+/// A beam whose group crosses staves draws its shifted chords on the staff
+/// they are shifted to, with one flat beam reaching across the gap and every
+/// stem of the group — whichever staff it belongs to — ending on it.
+#[test]
+fn a_beam_crossing_staves_draws_its_shifted_chords_on_the_other_staff() {
+    let font = font_or_skip!();
+    let mut score = cross_staff_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+    let staff_span = (staffpos::STAFF_LINES - 1) as f32;
+
+    // Every id a shifted chord's marks may be sourced by: its own and its
+    // note's (each chord here holds a single note).
+    let shifted_ids: Vec<Id> = (2..6)
+        .flat_map(|index| {
+            let chord = chord_at(&score, 0, 0, 0, index);
+            [chord.id, chord.notes[0].id]
+        })
+        .collect();
+
+    // Every mark of a shifted chord left the home staff's first measure for
+    // the target staff's, so nothing sourced by one of them remains behind.
+    for mark in &upper.measures[0].marks {
+        if let Some(source) = mark.source {
+            assert!(
+                !shifted_ids.contains(&source.id),
+                "a shifted chord's {:?} is still on its home staff",
+                mark.role()
+            );
+        }
+    }
+
+    let shifted_noteheads: Vec<f32> = lower.measures[0]
+        .marks
+        .iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if glyph.role == MarkRole::Notehead
+                    && mark
+                        .source
+                        .is_some_and(|source| shifted_ids.contains(&source.id)) =>
+            {
+                Some(glyph.position.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shifted_noteheads.len(),
+        4,
+        "expected the four shifted chords' noteheads on the bass staff"
+    );
+    // C3-F3 sit inside the bass staff itself, not merely below the treble
+    // staff above it, so the check has to bound the range on both sides.
+    for y in shifted_noteheads {
+        assert!(
+            y >= lower.top - 1e-4 && y <= lower.top + staff_span + 1e-4,
+            "a shifted notehead at {y} should sit within the lower staff [{}, {}]",
+            lower.top,
+            lower.top + staff_span
+        );
+    }
+
+    // The four shifted chords' own stems, and none of their ledger lines: the
+    // notes they hold sit inside the bass staff and need none.
+    let lower_stems = lower.measures[0]
+        .marks
+        .iter()
+        .filter(|mark| {
+            mark.role() == MarkRole::Stem
+                && mark
+                    .source
+                    .is_some_and(|source| shifted_ids.contains(&source.id))
+        })
+        .count();
+    assert_eq!(lower_stems, 4, "expected one stem per shifted chord");
+    let lower_ledgers = lower.measures[0]
+        .marks
+        .iter()
+        .filter(|mark| {
+            mark.role() == MarkRole::LedgerLine
+                && mark
+                    .source
+                    .is_some_and(|source| shifted_ids.contains(&source.id))
+        })
+        .count();
+    assert_eq!(
+        lower_ledgers, 0,
+        "C3-F3 sit inside the bass staff, so none of them need a ledger"
+    );
+
+    // The group is one gesture: one beam path, sourced by the first chord,
+    // which was never shifted and so stays on the staff its voice lives on.
+    let first = chord_at(&score, 0, 0, 0, 0).id;
+    let beams: Vec<&Mark> = upper.measures[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Beam)
+        .collect();
+    assert_eq!(beams.len(), 1, "expected one beam path for the one level");
+    assert_eq!(beams[0].source, Some(Source::new(first)));
+
+    // A flat beam ends every stem, on both staves, at the same y.
+    let stem_tips: Vec<f32> = upper.measures[0]
+        .marks
+        .iter()
+        .chain(&lower.measures[0].marks)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Stem => Some(line.to.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stem_tips.len(),
+        8,
+        "expected one stem per chord of the group"
+    );
+    let first_tip = stem_tips[0];
+    for tip in &stem_tips {
+        assert!(
+            (tip - first_tip).abs() < 1e-4,
+            "a beam between two staves should be flat: {stem_tips:?}"
+        );
+    }
+
+    // The second bar forces every stem `Down` explicitly, so the group goes
+    // through the unanimous path (`beam::place`) rather than the
+    // between-staves one, and every stem — on either staff — points down and
+    // ends below the lower staff.
+    let bar2_stems: Vec<(f32, f32)> = upper.measures[1]
+        .marks
+        .iter()
+        .chain(&lower.measures[1].marks)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Stem => Some((line.from.y, line.to.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bar2_stems.len(), 8, "expected one stem per chord of bar 2");
+    for (from, to) in &bar2_stems {
+        assert!(
+            to > from,
+            "bar 2 forces every stem down explicitly: from {from} to {to}"
+        );
+        assert!(
+            *to > lower.top + staff_span,
+            "bar 2's beam should sit below the lower staff, tip {to} vs {}",
+            lower.top + staff_span
+        );
+    }
+}
+
+/// A one-staff part with a beamed pair of eighths, the second one carrying
+/// `staff_shift`. On a single staff the target is always out of range, so the
+/// shift never actually moves anything; only whether the beam direction logic
+/// notices the difference is under test.
+fn effective_shift_score(shift: i8) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(2, 8));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut first = Chord::single(Pitch::new(Step::A, 0, 4), Duration::new(NoteValue::Eighth));
+    first.beams = vec![BeamAction::Begin];
+    voice.events.push(Event::Chord(first));
+    let mut second = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Eighth));
+    second.beams = vec![BeamAction::End];
+    second.staff_shift = shift;
+    voice.events.push(Event::Chord(second));
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A shift that leaves the part must engrave exactly as no shift at all: the
+/// beam direction logic has to read the effective shift `event_readings`
+/// worked out, not the chord's raw field, or a shift a single-staff part can
+/// never honour would still bend the stems as if it had.
+#[test]
+fn a_shift_leaving_the_part_engraves_like_no_shift_at_all() {
+    let font = font_or_skip!();
+    let shifted = dump(&engrave(
+        &effective_shift_score(1),
+        &font,
+        &NominalText,
+        &options(),
+    ));
+    let unshifted = dump(&engrave(
+        &effective_shift_score(0),
+        &font,
+        &NominalText,
+        &options(),
+    ));
+    assert_eq!(
+        normalise(&unshifted),
+        normalise(&shifted),
+        "a shift that leaves the part should not change the beam's geometry"
+    );
+}
+
+/// A piano part whose upper staff sings while a beamed pair of its chords is
+/// shifted down onto the lower staff, pitched low enough that drawing them on
+/// the upper staff (their home) would need several ledger lines.
+fn lyrics_after_shift_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.key = Some(Key::C_MAJOR);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+
+    let mut sung = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    sung.lyrics.push(Lyric {
+        number: 1,
+        text: "la".into(),
+        syllabic: Syllabic::Single,
+        extend: false,
+    });
+    voice.events.push(Event::Chord(sung));
+
+    // Plain (unbeamed) shifted chords: a beam sourced by a shifted chord
+    // stays on the home staff by design (it is one mark for a whole group,
+    // which may straddle both staves), which would confuse this test's
+    // question of when the *rest* of a shifted chord's marks leave home.
+    let mut low1 = Chord::single(Pitch::new(Step::C, 0, 2), Duration::new(NoteValue::Quarter));
+    low1.staff_shift = 1;
+    voice.events.push(Event::Chord(low1));
+
+    let mut low2 = Chord::single(Pitch::new(Step::D, 0, 2), Duration::new(NoteValue::Quarter));
+    low2.staff_shift = 1;
+    voice.events.push(Event::Chord(low2));
+
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    lower.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// The lyric baseline is set from the staff's ink after a shifted chord has
+/// left it, not before: measuring earlier would read the low notes' ledger
+/// lines as if they still belonged to the singing staff and push the words
+/// far below where the reader's eye actually finds them.
+#[test]
+fn lyrics_measure_the_staff_after_a_shift_has_moved() {
+    let font = font_or_skip!();
+    let score = lyrics_after_shift_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+    let baseline = upper
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::Lyric => Some(text.position.y),
+            _ => None,
+        })
+        .expect("expected a lyric mark on the upper staff");
+    assert!(
+        baseline < lower.top,
+        "the lyric baseline at {baseline} should sit above the lower staff's top at {}; it \
+         should not be pushed down by chords a shift has moved off the upper staff",
+        lower.top
+    );
+}
+
+/// A lower-staff chord shifted up onto the upper staff, carrying both a
+/// mid-measure clef change and a two-grace run. Not a golden fixture: it
+/// exists only to pin where the clef and the grace run's marks land, not the
+/// geometry, so no drawlist is pinned for it.
+fn shifted_clef_and_grace_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut chord = Chord::single(Pitch::new(Step::E, 0, 3), Duration::new(NoteValue::Whole));
+    chord.staff_shift = -1;
+    chord.clef_change = Some(Clef::TREBLE);
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::F, 0, 4), NoteValue::Eighth));
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::G, 0, 4), NoteValue::Eighth));
+    voice.events.push(Event::Chord(chord));
+    lower.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A clef change stays put on the home staff even when the chord it precedes
+/// is shifted onto another one, since a clef names the staff, not the chord;
+/// the chord's own grace run, having no place on the home staff at all, moves
+/// with the rest of the chord.
+#[test]
+fn a_shifted_chords_clef_stays_home_while_its_graces_move() {
+    let font = font_or_skip!();
+    let score = shifted_clef_and_grace_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+    let chord = chord_at(&score, 1, 0, 0, 0);
+    let clef_marks: Vec<&Mark> = lower.measures[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Clef && mark.source == Some(Source::new(chord.id)))
+        .collect();
+    assert_eq!(
+        clef_marks.len(),
+        1,
+        "the clef change should stay on the home (lower) staff's measure"
+    );
+    assert!(
+        upper.measures[0].marks.iter().all(|mark| {
+            mark.role() != MarkRole::Clef || mark.source != Some(Source::new(chord.id))
+        }),
+        "the shifted chord's clef must not follow it to the target staff"
+    );
+
+    let grace_ids: Vec<Id> = chord
+        .graces
+        .iter()
+        .flat_map(|grace| std::iter::once(grace.id).chain(grace.notes.iter().map(|note| note.id)))
+        .collect();
+    let grace_marks_on = |staff: &StaffLayout| {
+        staff.measures[0]
+            .marks
+            .iter()
+            .filter(|mark| {
+                mark.source
+                    .is_some_and(|source| grace_ids.contains(&source.id))
+            })
+            .count()
+    };
+    assert_eq!(
+        grace_marks_on(lower),
+        0,
+        "none of the grace run's marks should stay on the home staff"
+    );
+    // Two noteheads, two stems and (at least) one beam level.
+    assert!(
+        grace_marks_on(upper) >= 5,
+        "the grace run's noteheads, stems and beam should all land on the target staff"
+    );
+}
+
+/// A group of sixteenths, alternating staff by staff, so its stems alternate
+/// direction and its secondary beam has to break where a stem crosses to the
+/// other side. Not a golden fixture: there is no pinned expectation for the
+/// secondary beam's shape yet, only that laying it out does not panic.
+fn mixed_cross_staff_sixteenths_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(1, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let pitches = [(Step::C, 5), (Step::C, 3), (Step::D, 5), (Step::D, 3)];
+    for (index, &(step, octave)) in pitches.iter().enumerate() {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Sixteenth),
+        );
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            3 => BeamAction::End,
+            _ => BeamAction::Continue,
+        }];
+        if index % 2 == 1 {
+            chord.staff_shift = 1;
+        }
+        voice.events.push(Event::Chord(chord));
+    }
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.attributes.time = Some(TimeSignature::new(1, 4));
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    lower.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A cross-staff group need not agree on direction pairwise: two consecutive
+/// stems on opposite sides of the group is enough to force the between-staves
+/// path for every pair of neighbours, not only the group as a whole. This
+/// only checks that the layout does not panic; see the reviewer note in the
+/// test body for what the secondary beam actually does.
+#[test]
+fn a_mixed_cross_staff_group_of_sixteenths_does_not_panic() {
+    let font = font_or_skip!();
+    let score = mixed_cross_staff_sixteenths_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let beams: Vec<&Mark> = system
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures[0].marks)
+        .filter(|mark| mark.role() == MarkRole::Beam)
+        .collect();
+    // A sixteenth run has two beam levels; whether the secondary one is drawn
+    // as one broken segment or several depends on how `beam::segments` treats
+    // a stem that switches staff mid-run, which is not pinned here.
+    assert!(
+        !beams.is_empty(),
+        "expected at least the primary beam level to be drawn"
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -3435,6 +4016,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("tacet", tacet_score()),
         ("percussion", percussion_score()),
         ("clef change", mid_measure_clef_score()),
+        ("cross-staff beams", cross_staff_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();

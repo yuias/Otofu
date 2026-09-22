@@ -643,6 +643,12 @@ struct Reading {
     staff_top: f32,
     /// Positive: drawn that many octaves lower than written (an 8va line).
     octaves: i8,
+    /// The chord's `staff_shift` as it actually took effect: 0 for a rest, for
+    /// an unshifted chord, and for a shift [`shift_target`] refused (it leaves
+    /// the part). Every site that cares whether a chord is drawn on another
+    /// staff reads this rather than `Chord::staff_shift` directly, so a
+    /// refused shift is treated as no shift everywhere, not just in `staff_top`.
+    shift: i8,
 }
 
 impl Reading {
@@ -668,15 +674,32 @@ struct ReadingContext<'a> {
     staff_tops: &'a [f32],
 }
 
+/// The staff a chord shifted by `shift` away from `staff_index` is drawn on,
+/// or `None` when the shift is zero or lands outside `staves` or outside the
+/// part `staff_index` belongs to — a shift that leaves the part draws as if
+/// it were zero, per [`Chord::staff_shift`].
+fn shift_target(staves: &[StaffKey], staff_index: usize, shift: i8) -> Option<usize> {
+    if shift == 0 {
+        return None;
+    }
+    let target = staff_index as isize + isize::from(shift);
+    let target = usize::try_from(target).ok()?;
+    let home = staves.get(staff_index)?;
+    let candidate = staves.get(target)?;
+    (candidate.part == home.part).then_some(target)
+}
+
 /// One `Reading` per event, voice by voice, in `measure.voices` order.
 ///
 /// Every clef-dependent site reads from this table instead of a measure's own
 /// attributes, so a later change of clef or staff mid-measure only has to be
-/// taught to the table once.
+/// taught to the table once. A chord whose `staff_shift` lands on another
+/// staff of the part reads the clef and top of that staff instead of its own,
+/// so it is drawn there; its rhythm still comes from its own staff's time
+/// signature, since the shift only ever moves where a chord is drawn.
 fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Reading>> {
-    debug_assert!(context.staff_index < context.staves.len());
-    let attributes = &context.attributes[context.staff_index][context.index];
-    let staff_top = context
+    let home_attributes = &context.attributes[context.staff_index][context.index];
+    let home_top = context
         .staff_tops
         .get(context.staff_index)
         .copied()
@@ -690,12 +713,31 @@ fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Readin
                 .events
                 .iter()
                 .map(|event| {
+                    let requested_shift = match event {
+                        Event::Chord(chord) => chord.staff_shift,
+                        Event::Rest(_) => 0,
+                    };
+                    let target = shift_target(context.staves, context.staff_index, requested_shift);
+                    let (attributes, staff_top) = match target {
+                        Some(target) => (
+                            context
+                                .attributes
+                                .get(target)
+                                .and_then(|staff| staff.get(context.index))
+                                .unwrap_or(home_attributes),
+                            context.staff_tops.get(target).copied().unwrap_or(0.0),
+                        ),
+                        None => (home_attributes, home_top),
+                    };
                     let reading = Reading {
                         clef: attributes.clef_at(onset),
                         staff_top,
                         octaves: 0,
+                        // Zero unless the shift actually took effect, so a
+                        // shift that left the part reads exactly as unshifted.
+                        shift: if target.is_some() { requested_shift } else { 0 },
                     };
-                    onset += event.whole_notes(&attributes.time);
+                    onset += event.whole_notes(&home_attributes.time);
                     reading
                 })
                 .collect()
@@ -2523,6 +2565,10 @@ fn emit_system(
             .map_or(0.0, |plan| plan.prefix_at_system_start);
 
     let offsets = staff_offsets(score, staves, options);
+    // A chord shifted onto another staff needs that staff's top before its own
+    // measure is emitted, so this is worked out once for the whole system
+    // rather than as each staff comes up in the loop below.
+    let staff_tops: Vec<f32> = offsets.iter().map(|offset| top + offset).collect();
     // Directions wait until every staff is drawn: a dynamic under one staff of
     // a grand staff belongs in the gap above the next one, so where its row
     // goes depends on a staff that has not been engraved yet.
@@ -2533,6 +2579,13 @@ fn emit_system(
     // joined until both staves have been placed.
     let mut ties: Vec<Vec<TieAnchor>> = Vec::with_capacity(staves.len());
     let mut slurs: Vec<Vec<SlurAnchor>> = Vec::with_capacity(staves.len());
+    // A shifted chord's marks are gathered here as each staff is emitted, and
+    // moved to their target staff once every staff exists to move them into.
+    let mut shifted: Vec<Vec<Shifted>> = Vec::with_capacity(staves.len());
+    // Held until every staff's shifted marks have moved, so the lyrics' own
+    // measure of the staff's ink is taken after a shifted chord has left (or
+    // arrived), not before.
+    let mut lyrics_by_staff: Vec<PendingLyrics> = Vec::with_capacity(staves.len());
     let mut system = SystemLayout {
         left,
         right,
@@ -2581,9 +2634,11 @@ fn emit_system(
             score,
             ends: &ends,
             key: *key,
+            staves,
             attributes,
             staff_index,
             staff_top,
+            staff_tops: &staff_tops,
             barline_bottom,
             options,
         };
@@ -2596,6 +2651,7 @@ fn emit_system(
                 &context,
                 metrics,
                 plan,
+                index,
                 edges[index],
                 edges[index + 1],
                 index == 0,
@@ -2605,27 +2661,46 @@ fn emit_system(
             ));
         }
         // The words are set before the directions are placed, so that a row
-        // of dynamics measures against them rather than through them.
+        // of dynamics measures against them rather than through them; the
+        // emitting itself waits until every staff's shifted marks have moved
+        // (see `lyrics_by_staff` below), since `staff_ink` has to measure the
+        // staff as it will actually be drawn.
         let carried = carried_lyrics(score, *key, plans.first().map_or(0, |plan| plan.index));
-        if !spans.lyrics.is_empty() || !carried.is_empty() {
-            let lowest = staff_ink(&staff, metrics, staff_top).1;
-            let lyrics = std::mem::take(&mut spans.lyrics);
-            emit_lyrics(
-                &mut Marks::new(&mut staff.marks),
-                metrics,
-                options,
-                &lyrics,
-                &carried,
-                lowest,
-                music_left,
-                right,
-            );
-        }
+        lyrics_by_staff.push(PendingLyrics {
+            anchors: std::mem::take(&mut spans.lyrics),
+            carried,
+        });
         ties.push(std::mem::take(&mut spans.ties));
         slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
+        shifted.push(std::mem::take(&mut spans.shifted));
 
         system.staves.push(staff);
+    }
+
+    // Every staff now exists to move a shifted chord's marks into, which
+    // nothing before this point could say: the target staff of an early one
+    // may not yet have been emitted while the loop above is still running.
+    move_shifted_marks(&mut system, shifted);
+
+    // Only now does a staff's ink include what a shift moved onto or off of
+    // it, so the lyrics' baseline is measured after the move rather than
+    // before, once for each staff.
+    for (staff, pending) in system.staves.iter_mut().zip(lyrics_by_staff) {
+        if pending.anchors.is_empty() && pending.carried.is_empty() {
+            continue;
+        }
+        let lowest = staff_ink(staff, metrics, staff.top).1;
+        emit_lyrics(
+            &mut Marks::new(&mut staff.marks),
+            metrics,
+            options,
+            &pending.anchors,
+            &pending.carried,
+            lowest,
+            music_left,
+            right,
+        );
     }
 
     // Before the directions, so that a row of dynamics measures against the
@@ -2913,6 +2988,14 @@ fn emit_labels(
 /// The id the score gives the staff a key names.
 fn staff_id(score: &Score, key: StaffKey) -> Id {
     score.parts[key.part].staves[key.staff].id
+}
+
+/// One staff's lyrics, held between the staff loop and the post-pass that
+/// moves a shifted chord's marks, since the baseline must be measured after
+/// that move.
+struct PendingLyrics {
+    anchors: Vec<LyricAnchor>,
+    carried: Vec<(u8, Carried, Source)>,
 }
 
 /// What a verse carries into a system from the one before.
@@ -3624,9 +3707,15 @@ struct StaffContext<'a> {
     /// The curves touching this score's events, turned round once per system.
     ends: &'a Ends,
     key: StaffKey,
+    /// Every staff of the system, so a chord shifted onto another one of the
+    /// same part can be found.
+    staves: &'a [StaffKey],
     attributes: &'a [Vec<StaffAttributes>],
     staff_index: usize,
     staff_top: f32,
+    /// Top of every staff of the system, by `staves` index, so a shifted
+    /// chord reads the top it is actually drawn against.
+    staff_tops: &'a [f32],
     /// Where this staff's barlines stop, which reaches the next staff when the
     /// two belong to one part.
     barline_bottom: f32,
@@ -3638,6 +3727,7 @@ fn emit_measure(
     context: &StaffContext,
     metrics: &Metrics,
     plan: &MeasurePlan,
+    slot: usize,
     left: f32,
     right: f32,
     at_system_start: bool,
@@ -3648,6 +3738,7 @@ fn emit_measure(
     let StaffContext {
         score,
         key,
+        staves,
         staff_index,
         staff_top,
         options,
@@ -3789,16 +3880,15 @@ fn emit_measure(
     } else if let Some(measure) = measure_of(score, key, score_index) {
         let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, &attributes.time);
-        // A staff is emitted on its own, with no view of the rest of the
-        // system, so the table it reads is built over that one staff: its own
-        // top at index 0, nothing to say about any other.
+        // Built over the whole system's staves, so a chord shifted onto
+        // another one of the same part reads that staff's clef and top.
         let readings = event_readings(
             &ReadingContext {
-                staves: std::slice::from_ref(&key),
-                attributes: &context.attributes[staff_index..=staff_index],
-                staff_index: 0,
+                staves,
+                attributes: context.attributes,
+                staff_index,
                 index: score_index,
-                staff_tops: std::slice::from_ref(&staff_top),
+                staff_tops: context.staff_tops,
             },
             measure,
         );
@@ -3878,31 +3968,45 @@ fn emit_measure(
                     });
                 }
                 match event {
-                    Event::Chord(chord) => emit_chord(
-                        &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
-                        metrics,
-                        chord,
-                        readings[voice_index][index],
-                        &ChordPlacement {
-                            x: positions[index],
-                            displacement: if displaced[voice_index][index] {
-                                voice_displacement(metrics, chord)
-                            } else {
-                                0.0
+                    Event::Chord(chord) => {
+                        // A shifted chord's marks land here, on its own
+                        // voice's staff, like any other chord's; `emit_system`
+                        // moves them to the target staff once every staff of
+                        // the system has been emitted.
+                        if let Some(target) = shift_target(staves, staff_index, chord.staff_shift) {
+                            spans.shifted.push(Shifted {
+                                chord: chord.id,
+                                ids: event.ids(),
+                                target,
+                                slot,
+                            });
+                        }
+                        emit_chord(
+                            &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
+                            metrics,
+                            chord,
+                            readings[voice_index][index],
+                            &ChordPlacement {
+                                x: positions[index],
+                                displacement: if displaced[voice_index][index] {
+                                    voice_displacement(metrics, chord)
+                                } else {
+                                    0.0
+                                },
+                                stem: voice_stem(chord.stem, voice_index, voice_count),
+                                voices: voice_count,
+                                beam_tip: tips.get(&index).copied(),
+                                accidentals: accidentals.of(voice_index, index),
+                                accidental_step: accidentals.grid(voice_index, index).1,
+                                accidental_inset: accidentals.inset(voice_index, index),
                             },
-                            stem: voice_stem(chord.stem, voice_index, voice_count),
-                            voices: voice_count,
-                            beam_tip: tips.get(&index).copied(),
-                            accidentals: accidentals.of(voice_index, index),
-                            accidental_step: accidentals.grid(voice_index, index).1,
-                            accidental_inset: accidentals.inset(voice_index, index),
-                        },
-                        &mut SpanCollector {
-                            staff: context.staff_index,
-                            ends: context.ends,
-                            spans,
-                        },
-                    ),
+                            &mut SpanCollector {
+                                staff: context.staff_index,
+                                ends: context.ends,
+                                spans,
+                            },
+                        );
+                    }
                     Event::Rest(rest) => {
                         let fills = rest_fills_measure(rest, voice, voice_count);
                         collect_directions(
@@ -4683,6 +4787,30 @@ struct DirectionAnchor {
     below: bool,
 }
 
+/// A shifted chord's marks, waiting to move from the home staff they were
+/// emitted on to the staff they are actually drawn on.
+///
+/// A staff is emitted with no view of the staves around it, so a shifted
+/// chord's marks are pushed into its own staff's measure like any other and
+/// the move happens afterwards, once every staff of the system exists to
+/// receive them; see [`move_shifted_marks`].
+#[derive(Debug)]
+struct Shifted {
+    /// The chord's own id, which is what a group's own beam or tuplet bracket
+    /// is sourced by when the group happens to start on this chord. That is
+    /// the only case where a `Beam`/`Tuplet` mark in `ids` below must stay
+    /// home rather than move: see [`move_shifted_marks`].
+    chord: Id,
+    /// Every id the chord's marks may be sourced by: its own, its notes' and
+    /// its graces'. See [`Event::ids`].
+    ids: Vec<Id>,
+    /// Index, within the system's staves, the marks move to.
+    target: usize,
+    /// Index of the measure within the system, which is the same as its
+    /// position in `StaffLayout.measures`.
+    slot: usize,
+}
+
 /// The curves gathered while one staff of a system is laid out.
 ///
 /// Ties and slurs both routinely cross a barline, so neither can be drawn while
@@ -4697,6 +4825,61 @@ struct Spans {
     ties: Vec<TieAnchor>,
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
+    shifted: Vec<Shifted>,
+}
+
+/// Moves a shifted chord's marks from the home staff's measure they were
+/// emitted into to the target staff's, so that `staff_ink` and everything
+/// that reads a staff's marks sees what is actually drawn on it.
+///
+/// A group's own beam or tuplet bracket — sourced by the group's first
+/// chord — stays on the home staff regardless: it is one mark standing for a
+/// whole group, which may straddle both staves, so it has no single target
+/// to move to and is left where the voice that owns the group put it. That
+/// only applies when the mark is sourced by *this* chord's own id, though: a
+/// run of graces has its own beam, sourced by a grace id, and that one is
+/// drawn at the target staff's y alongside the graces it belongs to, so it
+/// has to move with them rather than be caught by the same exclusion.
+///
+/// A clef change also stays home: it is printed in front of the note on the
+/// staff the reader's clef changes for, which is the home staff regardless of
+/// where the chord itself is drawn.
+fn move_shifted_marks(system: &mut SystemLayout, shifted: Vec<Vec<Shifted>>) {
+    for (home, moves) in shifted.into_iter().enumerate() {
+        for shift in moves {
+            let Some(measure) = system.staves[home].measures.get_mut(shift.slot) else {
+                continue;
+            };
+            let mut kept = Vec::with_capacity(measure.marks.len());
+            let mut moved = Vec::new();
+            for mark in std::mem::take(&mut measure.marks) {
+                let belongs = mark
+                    .source
+                    .is_some_and(|source| shift.ids.contains(&source.id));
+                let stays_with_the_group = matches!(mark.role(), MarkRole::Beam | MarkRole::Tuplet)
+                    && mark.source.is_some_and(|source| source.id == shift.chord);
+                let stays_with_the_clef = mark.role() == MarkRole::Clef;
+                if belongs && !stays_with_the_group && !stays_with_the_clef {
+                    moved.push(mark);
+                } else {
+                    kept.push(mark);
+                }
+            }
+            measure.marks = kept;
+            let target = system
+                .staves
+                .get_mut(shift.target)
+                .and_then(|staff| staff.measures.get_mut(shift.slot));
+            match target {
+                Some(target) => target.marks.extend(moved),
+                // The target staff or slot does not exist (should not happen:
+                // `shift_target` already checked the staff exists before this
+                // `Shifted` was ever recorded) — put the marks back rather
+                // than silently lose what was taken off the home staff.
+                None => system.staves[home].measures[shift.slot].marks.extend(moved),
+            }
+        }
+    }
 }
 
 /// Gathers curve ends from the chords of one voice.
@@ -6037,8 +6220,11 @@ fn group_stems(
             highest = highest.max(position);
             lowest = lowest.min(position);
         }
-        shifted |= chord.staff_shift != 0;
-        chords.push(chord);
+        // `reading.shift` is what the chord's shift actually drew, unlike
+        // `chord.staff_shift`, which still reads nonzero for a shift that
+        // left the part and was drawn as if it were zero.
+        shifted |= reading.shift != 0;
+        chords.push((chord, reading.shift));
     }
     if highest == i32::MIN {
         return None;
@@ -6050,16 +6236,16 @@ fn group_stems(
         return Some(vec![up; group.events.len()]);
     }
 
-    // `staff_shift` is negative above the chord's own staff, so a group with
-    // any negative shift has shifted notes above the rest of it.
-    let shifted_above = chords.iter().any(|chord| chord.staff_shift < 0);
+    // A shift is negative above the chord's own staff, so a group with any
+    // negative shift has shifted notes above the rest of it.
+    let shifted_above = chords.iter().any(|(_, shift)| *shift < 0);
     Some(
         chords
             .iter()
-            .map(|chord| match chord.stem {
+            .map(|(chord, shift)| match chord.stem {
                 StemDirection::Up => true,
                 StemDirection::Down => false,
-                StemDirection::Automatic | StemDirection::None => match chord.staff_shift.cmp(&0) {
+                StemDirection::Automatic | StemDirection::None => match shift.cmp(&0) {
                     std::cmp::Ordering::Less => false,
                     std::cmp::Ordering::Greater => true,
                     std::cmp::Ordering::Equal => shifted_above,
@@ -6554,6 +6740,7 @@ mod tests {
             clef: Clef::TREBLE,
             staff_top: 0.0,
             octaves: 0,
+            shift: 0,
         };
         let readings = vec![reading; voice.events.len()];
         let group = beam::Group { events: vec![0, 1] };
@@ -6573,17 +6760,57 @@ mod tests {
         // Below its own staff, so its stem reaches up to meet the beam.
         shifted.staff_shift = 1;
         voice.events.push(Event::Chord(shifted));
-        let reading = Reading {
+        let unshifted_reading = Reading {
             clef: Clef::TREBLE,
             staff_top: 0.0,
             octaves: 0,
+            shift: 0,
         };
-        let readings = vec![reading; voice.events.len()];
+        let readings = vec![
+            unshifted_reading,
+            Reading {
+                shift: 1,
+                ..unshifted_reading
+            },
+        ];
         let group = beam::Group { events: vec![0, 1] };
         let up = group_stems(&voice, &readings, &group, 0, 1).unwrap();
         // The shifted chord points up toward the beam; the unshifted chord,
         // with nothing shifted above it, points down to meet it.
         assert_eq!(up, vec![false, true]);
+    }
+
+    #[test]
+    fn group_stems_treats_a_shift_leaving_the_part_as_no_shift() {
+        // A shift is only ever effective within `Reading.shift`, which is what
+        // `group_stems` must read: a chord's raw `staff_shift` still reads
+        // nonzero even when `shift_target` refused it, and using that instead
+        // would wrongly split the group's stems and flatten its beam.
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Eighth),
+        )));
+        let mut off_part =
+            Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Eighth));
+        // A shift with nothing on the other side of it to land on: refused,
+        // so it must be read exactly as if it were 0.
+        off_part.staff_shift = 1;
+        voice.events.push(Event::Chord(off_part));
+        let reading = Reading {
+            clef: Clef::TREBLE,
+            staff_top: 0.0,
+            octaves: 0,
+            shift: 0,
+        };
+        let readings = vec![reading; voice.events.len()];
+        let group = beam::Group { events: vec![0, 1] };
+        let up = group_stems(&voice, &readings, &group, 0, 1).unwrap();
+        assert_eq!(
+            up,
+            vec![up[0]; 2],
+            "a refused shift must beam like an unshifted chord, one direction for the group"
+        );
     }
 
     fn two_voice_measure(upper: &[(Step, i8)], lower: &[(Step, i8)]) -> Measure {
