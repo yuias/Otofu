@@ -20,9 +20,9 @@ pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
-    Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape, Direction, DirectionKind,
-    EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Instrument, Key, Lyric, Measure,
-    MeasureAttributes, Note, NotePlacement, Part, PartGroup, Placement, Rest, Score, ScoreInfo,
-    Spanner, SpannerKind, Staff, StemDirection, Syllabic, TimeSignature, TimeSymbol, Transpose,
-    Voice,
+    Arpeggio, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape, Direction,
+    DirectionKind, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Id,
+    Instrument, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup,
+    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection,
+    Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, Voice,
 };
