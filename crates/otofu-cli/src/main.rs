@@ -22,9 +22,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Engrave a MusicXML file to PDF or SVG.
+    /// Engrave a MusicXML or MIDI file to PDF or SVG.
     Render(RenderArgs),
-    /// Report what Otofu reads from a MusicXML file, without engraving it.
+    /// Report what Otofu reads from a MusicXML or MIDI file, without
+    /// engraving it.
     Inspect(InspectArgs),
     /// Write an empty Otofu document to start writing music in.
     ///
@@ -54,7 +55,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RenderArgs {
-    /// MusicXML file to engrave.
+    /// MusicXML or MIDI file to engrave.
     input: PathBuf,
     /// Output file. The format is taken from its extension unless
     /// `--format` says otherwise.
@@ -79,6 +80,7 @@ struct RenderArgs {
 
 #[derive(Debug, Args)]
 struct InspectArgs {
+    /// MusicXML or MIDI file to read.
     input: PathBuf,
 }
 
@@ -315,7 +317,7 @@ fn render(args: RenderArgs) -> Result<()> {
         None => format_from_extension(&args.output)?,
     };
 
-    let score = otofu_musicxml::read_file(&args.input)
+    let score = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
@@ -480,7 +482,7 @@ fn save(args: SaveArgs) -> Result<()> {
 }
 
 fn inspect(args: InspectArgs) -> Result<()> {
-    let score = otofu_musicxml::read_file(&args.input)
+    let score = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     if let Some(title) = &score.info.title {
         println!("title    {title}");
