@@ -1181,7 +1181,16 @@ fn several_attribute_blocks_in_one_bar_merge() {
     let score = parse(xml);
     let part = &score.parts[0];
     assert_eq!(part.staves.len(), 2);
+    // Read past the bar's start, but the staff has no clef yet, so it is the
+    // staff's opening clef rather than a change.
     assert_eq!(part.staves[1].measures[0].attributes.clef, Some(Clef::BASS));
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert!(
+        lower
+            .events
+            .iter()
+            .all(|event| event.clef_change().is_none())
+    );
 
     // The note read before the second <attributes> block is still there.
     let upper = &part.staves[0].measures[0].voices[0];
@@ -2016,4 +2025,43 @@ fn untyped_centred_credits_extend_a_typed_title() {
         score.info.subtitle.as_deref(),
         Some("(Ellen's Gesang III) D. 839")
     );
+}
+
+#[test]
+fn a_clef_change_inside_a_bar_lands_on_the_note_after_it() {
+    let score = parse(include_str!("fixtures/mid_measure_clef.musicxml"));
+    let lower = &score.parts[0].staves[1].measures[0];
+
+    assert_eq!(lower.attributes.clef, Some(Clef::BASS));
+    assert_eq!(lower.voices[0].events[0].clef_change(), None);
+    assert_eq!(lower.voices[0].events[1].clef_change(), Some(Clef::TREBLE));
+}
+
+#[test]
+fn a_clef_change_after_the_last_note_opens_the_next_bar() {
+    let score = parse(include_str!("fixtures/mid_measure_clef.musicxml"));
+    let lower_bar2 = &score.parts[0].staves[1].measures[1];
+    let lower_bar3 = &score.parts[0].staves[1].measures[2];
+
+    for event in &lower_bar2.voices[0].events {
+        assert_eq!(event.clef_change(), None);
+    }
+    assert_eq!(lower_bar3.attributes.clef, Some(Clef::BASS));
+}
+
+#[test]
+fn a_clef_at_the_bars_start_is_still_the_bars_clef() {
+    // A `<clef>` read at cursor 0 keeps setting the measure's own clef, exactly
+    // as before this reader learned to hold one mid-measure.
+    let score = parse(include_str!("fixtures/piano_two_staves.musicxml"));
+    let upper = &score.parts[0].staves[0].measures[0];
+    let lower = &score.parts[0].staves[1].measures[0];
+
+    assert_eq!(upper.attributes.clef, Some(Clef::TREBLE));
+    assert_eq!(lower.attributes.clef, Some(Clef::BASS));
+    for voice in &upper.voices {
+        for event in &voice.events {
+            assert_eq!(event.clef_change(), None);
+        }
+    }
 }

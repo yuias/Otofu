@@ -410,6 +410,15 @@ fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, Musi
     Ok(reader.ends)
 }
 
+/// A `<clef>` read at a cursor past the measure's start, waiting for the
+/// event on its staff that it stands in front of.
+struct PendingClef {
+    staff: usize,
+    /// Position in the measure, in whole notes from its start.
+    at: Beats,
+    clef: Clef,
+}
+
 /// A direction waiting for the event it stands in front of.
 ///
 /// A direction stands in front of the music it marks, so it waits here until
@@ -500,6 +509,11 @@ struct PartReader<'a> {
     /// Directions not yet attached to an event, carried across a measure
     /// boundary when the staff they name produced no event at all in the bar.
     pending: Vec<PendingDirection>,
+    /// Clefs read past cursor 0 this bar, waiting for an event on their staff.
+    pending_clefs: Vec<PendingClef>,
+    /// A clef still pending at the end of a bar, to be written into the next
+    /// bar's `attributes.clef` before its children are read.
+    next_clef: BTreeMap<usize, Clef>,
 }
 
 impl<'a> PartReader<'a> {
@@ -515,6 +529,8 @@ impl<'a> PartReader<'a> {
             counter: 0,
             ends: Vec::new(),
             pending: Vec::new(),
+            pending_clefs: Vec::new(),
+            next_clef: BTreeMap::new(),
         }
     }
 
@@ -522,6 +538,12 @@ impl<'a> PartReader<'a> {
         let number = self.next_number(element.attribute("number"));
         let mut measures = Vec::new();
         ensure_staves(&mut measures, self.staff_count);
+        // A clef left pending at the previous bar's end opens this one, unless
+        // an explicit `<clef>` at cursor 0 below overwrites it.
+        for (staff, clef) in std::mem::take(&mut self.next_clef) {
+            ensure_staves(&mut measures, staff + 1);
+            measures[staff].attributes.clef = Some(clef);
+        }
 
         let mut bar = BarState {
             own: self.own_spans(element),
@@ -529,7 +551,7 @@ impl<'a> PartReader<'a> {
         };
         for child in &element.children {
             match child.name.as_str() {
-                "attributes" => self.read_attributes(child, &mut measures)?,
+                "attributes" => self.read_attributes(child, &mut measures, bar.cursor.at)?,
                 "direction" => {
                     let staff = staff_index(child.child_text("staff"));
                     let directions = read_directions(child);
@@ -595,6 +617,15 @@ impl<'a> PartReader<'a> {
             })
             .collect();
 
+        // A clef nothing followed this bar opens the next one instead, since
+        // there is no event left to print it in front of. Inserting in read
+        // order means the last one a staff saw is what stands, matching
+        // `take_pending_clef`'s own rule.
+        self.next_clef = std::mem::take(&mut self.pending_clefs)
+            .into_iter()
+            .map(|entry| (entry.staff, entry.clef))
+            .collect();
+
         self.push_measure(number, measures);
         Ok(())
     }
@@ -614,6 +645,7 @@ impl<'a> PartReader<'a> {
         &mut self,
         element: &Element,
         measures: &mut Vec<StaffMeasure>,
+        at: Beats,
     ) -> Result<(), MusicXmlError> {
         if let Some(text) = element.child_text("divisions") {
             let divisions = parse_decimal(text).ok_or_else(|| invalid_value("divisions", text))?;
@@ -662,7 +694,14 @@ impl<'a> PartReader<'a> {
             let staff = staff_index(declaration.attribute("number"));
             ensure_staves(measures, staff + 1);
             if let Some(clef) = read_clef(declaration) {
-                measures[staff].attributes.clef = Some(clef);
+                // A staff with no clef in force yet has nothing before this one
+                // to be read in, so it is the staff's opening clef wherever the
+                // exporter happened to write it.
+                if at == Beats::from_integer(0) || !self.has_clef(staff, measures) {
+                    measures[staff].attributes.clef = Some(clef);
+                } else {
+                    self.pending_clefs.push(PendingClef { staff, at, clef });
+                }
             }
         }
         Ok(())
@@ -942,6 +981,7 @@ impl<'a> PartReader<'a> {
                 // rather than through `push_chord`, which only ever creates
                 // `Event::Chord`.
                 let directions = self.take_pending(staff, onset);
+                let clef_change = self.take_pending_clef(staff, onset);
                 let duration = self.read_duration(element, ticks)?;
                 let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
                 let target = measures[staff].voice_mut(voice);
@@ -963,7 +1003,7 @@ impl<'a> PartReader<'a> {
                     tuplet_start,
                     tuplet_stop,
                     directions,
-                    clef_change: None,
+                    clef_change,
                 }));
                 let event = target.events.len() - 1;
                 bar.starts.entry((staff, voice)).or_default().push((
@@ -1038,6 +1078,7 @@ impl<'a> PartReader<'a> {
         let measure = self.numbers.len();
         let mut directions = self.take_pending(staff, onset);
         directions.extend(read_notation_dynamics(element));
+        let clef_change = self.take_pending_clef(staff, onset);
         let duration = self.read_duration(element, ticks)?;
         let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
         let graces = bar
@@ -1058,7 +1099,7 @@ impl<'a> PartReader<'a> {
             tuplet_stop,
             articulations: read_articulations(element),
             directions,
-            clef_change: None,
+            clef_change,
             lyrics,
         }));
         let event = target.events.len() - 1;
@@ -1227,6 +1268,38 @@ impl<'a> PartReader<'a> {
         }
         self.pending = waiting;
         taken
+    }
+
+    /// Removes the clefs pending on `staff` that a note or rest starting at
+    /// `onset` is far enough along to take, keeping the last of them where
+    /// more than one qualifies.
+    fn take_pending_clef(&mut self, staff: usize, onset: Beats) -> Option<Clef> {
+        let mut taken = None;
+        let mut waiting = Vec::with_capacity(self.pending_clefs.len());
+        for entry in std::mem::take(&mut self.pending_clefs) {
+            if entry.staff == staff && entry.at <= onset {
+                taken = Some(entry.clef);
+            } else {
+                waiting.push(entry);
+            }
+        }
+        self.pending_clefs = waiting;
+        taken
+    }
+
+    /// Whether `staff` already reads in some clef: stated by this bar, left
+    /// pending in it, or stated by an earlier one.
+    fn has_clef(&self, staff: usize, measures: &[StaffMeasure]) -> bool {
+        measures
+            .get(staff)
+            .is_some_and(|measure| measure.attributes.clef.is_some())
+            || self.pending_clefs.iter().any(|entry| entry.staff == staff)
+            || self.staves.get(staff).is_some_and(|earlier| {
+                earlier
+                    .measures
+                    .iter()
+                    .any(|measure| measure.attributes.clef.is_some())
+            })
     }
 
     fn push_measure(&mut self, number: u32, mut measures: Vec<StaffMeasure>) {
