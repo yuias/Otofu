@@ -1,6 +1,7 @@
 //! Interpretation of a MusicXML element tree as a score.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
@@ -436,6 +437,25 @@ struct PendingDirection {
     direction: Direction,
 }
 
+/// An `<octave-shift>` start waiting for the chord it applies from.
+///
+/// Unlike a direction or a clef, an entry left waiting at a bar's end is
+/// never attached to whatever the staff last produced: the line begins on
+/// the *next* chord that staff sounds, in whichever bar that turns out to
+/// be, so only its position is reset to the new bar's start.
+struct PendingOctave {
+    staff: usize,
+    /// Position in the measure, in whole notes from its start.
+    at: Beats,
+    /// How many octaves nearer the staff the covered notes are drawn; see
+    /// `SpannerKind::OctaveLine`.
+    octaves: i8,
+    /// The `<octave-shift>` `number`, kept in `EndKey::Octave` so that two
+    /// lines (or a line and a slur sharing a number) do not pair with each
+    /// other.
+    number: u8,
+}
+
 /// The note or rest a following `<chord/>` continues: where it went and when.
 #[derive(Clone, Copy)]
 struct Placed {
@@ -522,6 +542,18 @@ struct PartReader<'a> {
     /// A clef still pending at the end of a bar, to be written into the next
     /// bar's `attributes.clef` before its children are read.
     next_clef: BTreeMap<usize, Clef>,
+    /// Octave-shift starts not yet attached to a chord, carried across as
+    /// many bar boundaries as it takes to find one.
+    pending_octaves: Vec<PendingOctave>,
+    /// The last chord each staff sounded, by the time the bar it is in was
+    /// finished reading: the fallback for a stop that names no chord of its
+    /// own bar.
+    last_chord: BTreeMap<usize, Place>,
+    /// The voice a still-open `<octave-shift>` start landed on, by staff and
+    /// `number`: what a closing stop searches first, so a start on one voice
+    /// and a stop resolved from another do not scramble `gather`'s ordering
+    /// (`Place` sorts by voice, not by when either end was read).
+    open_octaves: BTreeMap<(usize, u8), u8>,
 }
 
 impl<'a> PartReader<'a> {
@@ -539,6 +571,9 @@ impl<'a> PartReader<'a> {
             pending: Vec::new(),
             pending_clefs: Vec::new(),
             next_clef: BTreeMap::new(),
+            pending_octaves: Vec::new(),
+            last_chord: BTreeMap::new(),
+            open_octaves: BTreeMap::new(),
         }
     }
 
@@ -564,12 +599,34 @@ impl<'a> PartReader<'a> {
                 "attributes" => self.read_attributes(child, &mut measures, bar.cursor.at)?,
                 "direction" => {
                     let staff = staff_index(child.child_text("staff"));
+                    let octave_shifts = read_octave_shifts(child);
                     let directions = read_directions(child);
-                    if !directions.is_empty() {
+                    if !directions.is_empty() || !octave_shifts.is_empty() {
                         let offset = self.read_offset(child);
                         let mut at = bar.cursor.at + offset;
                         if at < Beats::from_integer(0) {
                             at = bar.cursor.at;
+                        }
+                        // An octave line clamps at zero rather than falling back
+                        // to the cursor: a negative offset still reaches as far
+                        // back as it can, instead of losing the offset entirely.
+                        let octave_at = (bar.cursor.at + offset).max(Beats::from_integer(0));
+                        for shift in octave_shifts {
+                            match shift {
+                                OctaveShiftEvent::Start { octaves, number } => {
+                                    self.pending_octaves.push(PendingOctave {
+                                        staff,
+                                        at: octave_at,
+                                        octaves,
+                                        number,
+                                    });
+                                }
+                                OctaveShiftEvent::Stop { number } => {
+                                    self.close_octave_shift(
+                                        &bar, &measures, staff, octave_at, number,
+                                    );
+                                }
+                            }
                         }
                         self.pending.extend(directions.into_iter().map(|direction| {
                             PendingDirection {
@@ -635,6 +692,38 @@ impl<'a> PartReader<'a> {
             .into_iter()
             .map(|entry| (entry.staff, entry.clef))
             .collect();
+
+        // An octave-shift start nothing followed keeps waiting rather than
+        // landing on whatever the staff last produced — the line begins on
+        // the first chord that staff produces, in whichever bar that turns
+        // out to be — so only its position is reset for the new bar.
+        for entry in &mut self.pending_octaves {
+            entry.at = Beats::from_integer(0);
+        }
+
+        // The chord a stop falls back on when nothing in its own bar
+        // qualifies: the last chord this staff sounded, across every voice —
+        // not just whichever voice produced the bar's very last event, since
+        // that one may be a trailing rest while an earlier voice, or an
+        // earlier event of the same voice, still ended on a chord.
+        let measure = self.numbers.len();
+        let staves_with_events: BTreeSet<usize> =
+            bar.starts.keys().map(|&(staff, _)| staff).collect();
+        for staff in staves_with_events {
+            if let Some((_, voice, event)) = Self::bar_chord(&bar, &measures, staff, None, None) {
+                self.last_chord.insert(
+                    staff,
+                    Place {
+                        measure,
+                        staff,
+                        voice,
+                        event,
+                        grace: None,
+                        note: None,
+                    },
+                );
+            }
+        }
 
         self.push_measure(number, measures);
         Ok(())
@@ -1179,6 +1268,18 @@ impl<'a> PartReader<'a> {
                 note: None,
             },
         ));
+        self.take_pending_octaves(
+            staff,
+            onset,
+            Place {
+                measure,
+                staff,
+                voice,
+                event,
+                grace: None,
+                note: None,
+            },
+        );
         // A grace waiting on `source_voice` was placed there under the
         // source's own voice, but the note it ornaments has just landed in
         // `voice` instead: its curve end must follow.
@@ -1325,6 +1426,141 @@ impl<'a> PartReader<'a> {
         }
         self.pending_clefs = waiting;
         taken
+    }
+
+    /// Attaches the octave-shift starts pending on `staff` that a chord
+    /// starting at `onset` is far enough along to take, as `SpannerEnd`s at
+    /// `place` — the chord itself, since that is what an octave line's ends
+    /// name. A grace note never reaches here: it takes no place in a voice
+    /// of its own, so it never calls this.
+    fn take_pending_octaves(&mut self, staff: usize, onset: Beats, place: Place) {
+        let mut waiting = Vec::with_capacity(self.pending_octaves.len());
+        for entry in std::mem::take(&mut self.pending_octaves) {
+            if entry.staff == staff && entry.at <= onset {
+                self.open_octaves.insert((staff, entry.number), place.voice);
+                self.ends.push(SpannerEnd {
+                    kind: SpannerKind::OctaveLine {
+                        octaves: entry.octaves,
+                    },
+                    starts: true,
+                    stops: false,
+                    key: EndKey::Octave(entry.number),
+                    placement: None,
+                    at: place,
+                });
+            } else {
+                waiting.push(entry);
+            }
+        }
+        self.pending_octaves = waiting;
+    }
+
+    /// The chord on `staff`, restricted to `voice` when given and no later
+    /// than `before` when given, with the greatest onset among this bar's
+    /// own events (`bar.starts`, which records rests too — only a chord
+    /// qualifies).
+    ///
+    /// Ties — two candidates at the same onset — keep whichever is found
+    /// first, since a strictly greater onset is needed to replace `best`:
+    /// with no `voice` filter that means the lower `(staff, voice)` key
+    /// (`bar.starts` is a `BTreeMap`), and within one voice the one pushed
+    /// first. Not "first pushed" in general: a later-pushed voice's chord at
+    /// an earlier onset still wins over an earlier-pushed voice's chord at a
+    /// later one, since onset is what orders a score, not read order.
+    fn bar_chord(
+        bar: &BarState,
+        measures: &[StaffMeasure],
+        staff: usize,
+        voice: Option<u8>,
+        before: Option<Beats>,
+    ) -> Option<(Beats, u8, usize)> {
+        let is_chord = |voice: u8, event: usize| {
+            measures
+                .get(staff)
+                .and_then(|staff_measure| {
+                    staff_measure
+                        .voices
+                        .iter()
+                        .find(|voice_ref| voice_ref.number == voice)
+                })
+                .and_then(|voice_ref| voice_ref.events.get(event))
+                .is_some_and(|event| matches!(event, Event::Chord(_)))
+        };
+        let mut best: Option<(Beats, u8, usize)> = None;
+        for (&(candidate_staff, candidate_voice), starts) in &bar.starts {
+            if candidate_staff != staff {
+                continue;
+            }
+            if voice.is_some_and(|voice| voice != candidate_voice) {
+                continue;
+            }
+            for &(onset, _, event) in starts {
+                if before.is_some_and(|before| onset > before) || !is_chord(candidate_voice, event)
+                {
+                    continue;
+                }
+                if best.is_none_or(|(best_onset, ..)| onset > best_onset) {
+                    best = Some((onset, candidate_voice, event));
+                }
+            }
+        }
+        best
+    }
+
+    /// Attaches a closing `<octave-shift>` to the chord it covers.
+    ///
+    /// The chord sounding at `at`: `bar_chord` searched first in the voice
+    /// the matching start landed on (`open_octaves`), so that a stop whose
+    /// greatest-onset candidate happens to sit in another voice does not
+    /// resolve there and scramble `gather`'s ordering (`Place` sorts by
+    /// voice, and a start and its stop in different voices of one bar would
+    /// otherwise risk the stop sorting before the start it belongs to).
+    /// Only where that voice has no chord of its own — or no start is being
+    /// tracked for this `number` — does the search widen to every voice.
+    /// Nothing in the bar qualifies where the stop stands before any chord
+    /// has sounded yet — including, deliberately, a start still waiting in
+    /// `pending_octaves` at the same position as this very stop, which is
+    /// how a source that opens and closes a line with no note between them
+    /// ends up dropped rather than spanning backwards: the fallback below
+    /// only ever reaches further into the past. Then the fallback is
+    /// `last_chord`, the most recent chord this staff sounded in an earlier
+    /// bar; failing that, the stop is dropped, exactly like a slur whose
+    /// partner never arrives.
+    fn close_octave_shift(
+        &mut self,
+        bar: &BarState,
+        measures: &[StaffMeasure],
+        staff: usize,
+        at: Beats,
+        number: u8,
+    ) {
+        let measure = self.numbers.len();
+        let preferred_voice = self.open_octaves.remove(&(staff, number));
+        let best = preferred_voice
+            .and_then(|voice| Self::bar_chord(bar, measures, staff, Some(voice), Some(at)))
+            .or_else(|| Self::bar_chord(bar, measures, staff, None, Some(at)));
+        let place = best
+            .map(|(_, voice, event)| Place {
+                measure,
+                staff,
+                voice,
+                event,
+                grace: None,
+                note: None,
+            })
+            .or_else(|| self.last_chord.get(&staff).copied());
+        if let Some(place) = place {
+            self.ends.push(SpannerEnd {
+                // `octaves` is never read from a closing end: `gather` takes
+                // it from the end that opened the line.
+                kind: SpannerKind::OctaveLine { octaves: 0 },
+                starts: false,
+                stops: true,
+                key: EndKey::Octave(number),
+                placement: None,
+                at: place,
+            });
+        }
     }
 
     /// Whether `staff` already reads in some clef: stated by this bar, left
@@ -1793,6 +2029,54 @@ fn event_directions_mut(event: &mut Event) -> &mut Vec<Direction> {
         Event::Chord(chord) => &mut chord.directions,
         Event::Rest(rest) => &mut rest.directions,
     }
+}
+
+/// One `<octave-shift>` as a `<direction>` writes it, before it is placed:
+/// either the start of a line, carrying how many octaves the notes under it
+/// are drawn nearer the staff, or the close of one, named only by its
+/// `number`.
+enum OctaveShiftEvent {
+    Start { octaves: i8, number: u8 },
+    Stop { number: u8 },
+}
+
+/// The `<octave-shift>`s one `<direction>` carries.
+///
+/// `continue`, which a source writes on a line resuming after a system
+/// break, needs no new spanner end — the model has no notion of a system
+/// break to resume across in the first place — and is skipped along with any
+/// `type` this reader does not recognise.
+fn read_octave_shifts(element: &Element) -> Vec<OctaveShiftEvent> {
+    let mut shifts = Vec::new();
+    for group in element.children("direction-type") {
+        for item in group.children("octave-shift") {
+            let number = item
+                .attribute("number")
+                .and_then(|number| number.parse().ok())
+                .unwrap_or(1);
+            match item.attribute("type") {
+                Some("stop") => shifts.push(OctaveShiftEvent::Stop { number }),
+                Some(kind @ ("up" | "down")) => {
+                    let size: i8 = match item
+                        .attribute("size")
+                        .and_then(|size| size.parse::<u32>().ok())
+                    {
+                        Some(15) => 2,
+                        Some(22) => 3,
+                        _ => 1,
+                    };
+                    // MusicXML's `down` moves the staff line down, which is
+                    // the 8va case: the notes sound higher than written, so
+                    // they are drawn an octave lower still — `octaves`
+                    // positive.
+                    let octaves = if kind == "down" { size } else { -size };
+                    shifts.push(OctaveShiftEvent::Start { octaves, number });
+                }
+                _ => {}
+            }
+        }
+    }
+    shifts
 }
 
 /// The directions one `<direction>` carries.

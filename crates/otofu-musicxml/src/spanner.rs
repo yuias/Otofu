@@ -1,10 +1,11 @@
 //! Joining the ends of curves into spanners after import.
 //!
-//! MusicXML writes a tie or a slur as a mark at each of its ends and links the
-//! two by nothing at all, so the pairing has to be worked out here. It cannot
-//! be done while reading: a `Spanner` names its ends by `Id`, and nothing
-//! carries one until the score adopts it. Ends are therefore recorded as where
-//! they sit, and turned into spanners once the ids exist.
+//! MusicXML writes a tie, a slur or an octave line as a mark at each of its
+//! ends and links the two by nothing at all, so the pairing has to be worked
+//! out here. It cannot be done while reading: a `Spanner` names its ends by
+//! `Id`, and nothing carries one until the score adopts it. Ends are
+//! therefore recorded as where they sit, and turned into spanners once the
+//! ids exist.
 //!
 //! Pairing is scoped to the part rather than to a staff, which is what lets a
 //! tie leave one hand of a keyboard part and land on the other. Within a part,
@@ -45,6 +46,10 @@ pub(crate) enum EndKey {
     /// A slur, and the number the source gave it. Sources that never overlap
     /// slurs write 1 throughout.
     Number(u8),
+    /// An octave line, and the `<octave-shift>` `number` the source gave it.
+    /// Kept apart from `Number`, which a slur also writes as 1 throughout,
+    /// so a line and a slur sharing a number never pair with each other.
+    Octave(u8),
 }
 
 /// Where an end sits inside a part.

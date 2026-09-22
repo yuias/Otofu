@@ -6,8 +6,8 @@ use std::path::Path;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
     DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Id, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score, SpannerKind, StemDirection,
-    Step, TimeSignature, TimeSymbol, Transpose,
+    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score, Spanner, SpannerKind,
+    StemDirection, Step, TimeSignature, TimeSymbol, Transpose,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -2293,4 +2293,139 @@ fn a_grace_before_a_crossed_note_waits_under_the_homes_staff() {
     assert_eq!(pitched(&second.notes[0]).step, Step::D);
     assert_eq!(second.graces.len(), 1);
     assert_eq!(pitched(&second.graces[0].notes[0]).step, Step::G);
+}
+
+/// The octave line among a part's spanners whose `from` is `from`, if any.
+fn octave_line(part: &Part, from: Id) -> Option<&Spanner> {
+    part.spanners.iter().find(|spanner| {
+        matches!(spanner.kind, SpannerKind::OctaveLine { .. }) && spanner.from == from
+    })
+}
+
+#[test]
+fn an_octave_shift_spans_the_chords_it_covers() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar1 = &part.staves[0].measures[0].voices[0];
+    let d5 = chord(&bar1.events[1]).id;
+    let a5 = chord(&bar1.events[5]).id;
+
+    // The eighth rest at the bar's start is read before the shift's start
+    // even exists (the `<direction>` follows it), so there is nothing yet
+    // for it to take; the D5 chord after it is the first candidate. The
+    // closing direction stands after the bar's last note (B5) with a
+    // negative offset that lands back inside the note before it (A5), the
+    // shape Finale writes; B5 follows A5 precisely so that ignoring the
+    // offset would resolve the stop to B5 instead of A5.
+    let line = octave_line(part, d5).expect("an octave line starting on the D5 chord");
+    assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: 1 });
+    assert_eq!(line.to, a5);
+}
+
+#[test]
+fn an_octave_shift_stopped_before_a_note_ends_on_the_one_before() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar2 = &part.staves[0].measures[1].voices[0];
+    let c4 = chord(&bar2.events[0]).id;
+    let d4 = chord(&bar2.events[1]).id;
+    let e4 = chord(&bar2.events[2]).id;
+    let f4 = chord(&bar2.events[3]).id;
+
+    // The stop is written before the fourth note (F4) with no offset of its
+    // own; read at that point F4 has not sounded yet, so `<=` picks the
+    // greatest onset still below it — E4 — instead. The slur reuses the same
+    // `number` as the line but is a different `EndKey` variant, so the two
+    // pair independently: 1st note to 4th for the slur, 2nd to 3rd for the
+    // line.
+    let line = octave_line(part, d4).expect("an octave line starting on the D4 chord");
+    assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: -2 });
+    assert_eq!(line.to, e4);
+
+    let slur = part
+        .spanners
+        .iter()
+        .find(|spanner| spanner.kind == SpannerKind::Slur)
+        .expect("the slur from the 1st note to the 4th");
+    assert_eq!(slur.from, c4);
+    assert_eq!(slur.to, f4);
+}
+
+#[test]
+fn an_octave_shift_waits_for_the_next_chord() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar4 = &part.staves[0].measures[3].voices[0];
+    let c5 = chord(&bar4.events[0]).id;
+    let d5 = chord(&bar4.events[1]).id;
+
+    // Bar 3 opens the line over nothing but rests; it carries forward,
+    // untouched, until the first chord of bar 4 finally takes it, rather
+    // than being dropped for want of a chord in its own bar or wrongly
+    // landing on the rest that precedes it.
+    let line = octave_line(part, c5).expect("an octave line starting on bar 4's first chord");
+    assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: 1 });
+    assert_eq!(line.to, d5);
+}
+
+#[test]
+fn an_octave_shift_prefers_the_voice_it_started_in() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar5 = &part.staves[0].measures[4];
+    let voice2 = bar5
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("voice 2");
+    let c4 = chord(&voice2.events[0]).id;
+    let d4 = chord(&voice2.events[1]).id;
+
+    // Read across every voice, the stop's greatest onset falls in voice 1
+    // (its last quarter, E6, sounds no earlier than voice 2's own D4); the
+    // search must prefer voice 2, where the line actually opened, so the
+    // stop resolves to D4 rather than crossing into a lower-numbered voice
+    // and scrambling `gather`'s `Place` ordering.
+    let line = octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
+    assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: 1 });
+    assert_eq!(line.to, d4);
+}
+
+#[test]
+fn an_octave_shift_stop_falls_back_to_the_previous_bars_last_chord() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar6 = &part.staves[0].measures[5].voices[0];
+    let f5 = chord(&bar6.events[0]).id;
+    let g5 = chord(&bar6.events[1]).id;
+
+    // Bar 6's own last event is a rest, not the G5 chord before it, so the
+    // fallback this staff offers must be found by searching the bar's own
+    // chords rather than trusting whichever event happened to be pushed
+    // last. The stop, written at the very start of bar 7 before anything
+    // there has sounded, resolves to G5 rather than a chord left over from
+    // bar 5's unrelated line.
+    let line = octave_line(part, f5).expect("an octave line starting on the F5 chord");
+    assert_eq!(line.kind, SpannerKind::OctaveLine { octaves: 1 });
+    assert_eq!(line.to, g5);
+}
+
+#[test]
+fn an_octave_shift_offset_clamps_at_the_bars_start() {
+    let score = parse(include_str!("fixtures/octave_shift.musicxml"));
+    let part = &score.parts[0];
+    let bar8 = &part.staves[0].measures[7];
+    let voice2 = bar8
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("voice 2");
+    let c4 = chord(&voice2.events[0]).id;
+
+    // The offset is negative enough to push the shift's start before the
+    // bar even begins; clamped at zero rather than reset to where the
+    // direction stood (after B5), it still waits at the bar's start and the
+    // `<backup>` that follows reveals voice 2's C4, still early enough to
+    // take it.
+    octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
 }
