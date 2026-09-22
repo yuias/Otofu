@@ -17,9 +17,10 @@ use std::mem;
 use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
-    Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event, Grace, Id, Lyric,
-    Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup, Placement, Rest, Score,
-    ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose, Voice,
+    Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
+    Fermata, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose, Tremolo,
+    Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -400,6 +401,24 @@ pub enum Command {
         event: Id,
         clef: Option<Clef>,
     },
+    /// A pause held over this event, or `None` to remove it. Refuses on
+    /// anything but a chord or a rest.
+    SetFermata {
+        event: Id,
+        fermata: Option<Fermata>,
+    },
+    /// How this chord is rolled, or `None` to take the mark off. Refuses on
+    /// anything but a chord.
+    SetArpeggio {
+        chord: Id,
+        arpeggio: Option<Arpeggio>,
+    },
+    /// This chord's tremolo, or `None` to remove it. Refuses on anything but
+    /// a chord.
+    SetTremolo {
+        chord: Id,
+        tremolo: Option<Tremolo>,
+    },
     SetTuplet {
         event: Id,
         start: bool,
@@ -585,6 +604,21 @@ impl Score {
                 let was = mem::replace(self.event_mut(event)?.clef_change_mut(), clef);
                 Ok(Command::SetClefChange { event, clef: was })
             }
+            Command::SetFermata { event, fermata } => {
+                let was = mem::replace(self.event_mut(event)?.fermata_mut(), fermata);
+                Ok(Command::SetFermata {
+                    event,
+                    fermata: was,
+                })
+            }
+            Command::SetArpeggio { chord, arpeggio } => Ok(Command::SetArpeggio {
+                chord,
+                arpeggio: mem::replace(&mut self.chord_mut(chord)?.arpeggio, arpeggio),
+            }),
+            Command::SetTremolo { chord, tremolo } => Ok(Command::SetTremolo {
+                chord,
+                tremolo: mem::replace(&mut self.chord_mut(chord)?.tremolo, tremolo),
+            }),
             Command::SetTuplet { event, start, stop } => {
                 let (was_start, was_stop) = match self.event_mut(event)? {
                     Event::Chord(chord) => (
@@ -1087,9 +1121,9 @@ mod tests {
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
-        Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, PartGroup, Placement, Rest,
-        ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic, TimeSignature, Transpose,
-        Voice,
+        FermataShape, Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, PartGroup,
+        Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic,
+        TimeSignature, Transpose, Voice,
     };
 
     /// One voice holding one event.
@@ -1396,6 +1430,27 @@ mod tests {
                 Command::SetClefChange {
                     event: at.chord,
                     clef: Some(Clef::BASS),
+                },
+            ),
+            (
+                "SetFermata",
+                Command::SetFermata {
+                    event: at.chord,
+                    fermata: Some(Fermata::default()),
+                },
+            ),
+            (
+                "SetArpeggio",
+                Command::SetArpeggio {
+                    chord: at.chord,
+                    arpeggio: Some(Arpeggio::Together),
+                },
+            ),
+            (
+                "SetTremolo",
+                Command::SetTremolo {
+                    chord: at.chord,
+                    tremolo: Some(Tremolo { strokes: 3 }),
                 },
             ),
             (
@@ -1915,6 +1970,110 @@ mod tests {
         let refused = score.apply(Command::SetClefChange {
             event: at.note,
             clef: Some(Clef::TREBLE),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn set_fermata_inverts() {
+        // A fermata sits on a chord or a rest, so both are exercised here
+        // rather than in `every_command`, which only ever touches the chord.
+        let mut score = score();
+        let at = named(&score);
+        let fermata_of = |score: &Score, event: Id| -> Option<Fermata> {
+            match score.locate(event) {
+                Some(Located::Chord(pos) | Located::Rest(pos)) => {
+                    score.event(pos).and_then(Event::fermata)
+                }
+                _ => unreachable!("the event is still there"),
+            }
+        };
+        let mark = Fermata {
+            shape: FermataShape::Long,
+            placement: Some(Placement::Below),
+        };
+
+        let inverse = score
+            .apply(Command::SetFermata {
+                event: at.chord,
+                fermata: Some(mark),
+            })
+            .expect("a chord takes a fermata");
+        assert_eq!(fermata_of(&score, at.chord), Some(mark));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(fermata_of(&score, at.chord), None);
+
+        let inverse = score
+            .apply(Command::SetFermata {
+                event: at.rest,
+                fermata: Some(mark),
+            })
+            .expect("a rest takes a fermata");
+        assert_eq!(fermata_of(&score, at.rest), Some(mark));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(fermata_of(&score, at.rest), None);
+
+        let refused = score.apply(Command::SetFermata {
+            event: at.note,
+            fermata: Some(mark),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn set_arpeggio_inverts() {
+        let mut score = score();
+        let at = named(&score);
+        let roll = Arpeggio::Rolled { direction: None };
+
+        let inverse = score
+            .apply(Command::SetArpeggio {
+                chord: at.chord,
+                arpeggio: Some(roll),
+            })
+            .expect("a chord takes an arpeggio");
+        assert_eq!(chord_of(&score).arpeggio, Some(roll));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(chord_of(&score).arpeggio, None);
+
+        let refused = score.apply(Command::SetArpeggio {
+            chord: at.rest,
+            arpeggio: Some(roll),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+
+        let refused = score.apply(Command::SetArpeggio {
+            chord: at.note,
+            arpeggio: Some(roll),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn set_tremolo_inverts() {
+        let mut score = score();
+        let at = named(&score);
+        let tremolo = Tremolo { strokes: 4 };
+
+        let inverse = score
+            .apply(Command::SetTremolo {
+                chord: at.chord,
+                tremolo: Some(tremolo),
+            })
+            .expect("a chord takes a tremolo");
+        assert_eq!(chord_of(&score).tremolo, Some(tremolo));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(chord_of(&score).tremolo, None);
+
+        let refused = score.apply(Command::SetTremolo {
+            chord: at.rest,
+            tremolo: Some(tremolo),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+
+        let refused = score.apply(Command::SetTremolo {
+            chord: at.note,
+            tremolo: Some(tremolo),
         });
         assert!(matches!(refused, Err(EditError::WrongKind { .. })));
     }
