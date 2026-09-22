@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event,
-    Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note, NoteValue, Part,
-    PartGroup, Placement, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Syllabic,
-    TimeSignature, TimeSymbol, Voice,
+    Accidental, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
+    EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note,
+    NoteValue, Part, PartGroup, Placement, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
+    Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -611,6 +611,20 @@ struct StaffAttributes {
     clef_changed: bool,
     key_changed: bool,
     time_changed: bool,
+    /// Clef changes inside the measure, by onset, ascending; the measure's own
+    /// `clef` is what stands before the first of them.
+    changes: Vec<(Beats, Clef)>,
+}
+
+impl StaffAttributes {
+    /// The clef a note starting at `onset` is read in.
+    fn clef_at(&self, onset: Beats) -> Clef {
+        self.changes
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= onset)
+            .map_or(self.clef, |(_, clef)| *clef)
+    }
 }
 
 /// Identifies one staff of one part.
@@ -661,19 +675,31 @@ struct ReadingContext<'a> {
 /// taught to the table once.
 fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Reading>> {
     debug_assert!(context.staff_index < context.staves.len());
-    let reading = Reading {
-        clef: context.attributes[context.staff_index][context.index].clef,
-        staff_top: context
-            .staff_tops
-            .get(context.staff_index)
-            .copied()
-            .unwrap_or(0.0),
-        octaves: 0,
-    };
+    let attributes = &context.attributes[context.staff_index][context.index];
+    let staff_top = context
+        .staff_tops
+        .get(context.staff_index)
+        .copied()
+        .unwrap_or(0.0);
     measure
         .voices
         .iter()
-        .map(|voice| vec![reading; voice.events.len()])
+        .map(|voice| {
+            let mut onset = Beats::from_integer(0);
+            voice
+                .events
+                .iter()
+                .map(|event| {
+                    let reading = Reading {
+                        clef: attributes.clef_at(onset),
+                        staff_top,
+                        octaves: 0,
+                    };
+                    onset += event.whole_notes(&attributes.time);
+                    reading
+                })
+                .collect()
+        })
         .collect()
 }
 
@@ -1136,14 +1162,17 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                 clef_changed: true,
                 key_changed: false,
                 time_changed: true,
+                changes: Vec::new(),
             };
             (0..measure_count)
                 .map(|index| {
-                    let attributes = measure_of(score, *key, index).map(|m| &m.attributes);
+                    let measure = measure_of(score, *key, index);
+                    let attributes = measure.map(|m| &m.attributes);
                     let mut next = current.clone();
                     next.clef_changed = false;
                     next.key_changed = false;
                     next.time_changed = false;
+                    next.changes = Vec::new();
                     if index == 0 {
                         next.clef_changed = true;
                         next.time_changed = true;
@@ -1169,12 +1198,64 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             next.time_changed = true;
                         }
                     }
+                    if let Some(measure) = measure {
+                        next.changes = measure_clef_changes(measure, &next.time);
+                    }
                     current = next.clone();
+                    // This measure's prefix still prints its opening clef;
+                    // the next measure starts from the clef the last change
+                    // left in force, so a stated clef equal to it is not
+                    // reprinted.
+                    if let Some((_, clef)) = next.changes.last() {
+                        current.clef = *clef;
+                    }
                     next
                 })
                 .collect()
         })
         .collect()
+}
+
+/// Every clef change inside a measure, in ascending onset order.
+///
+/// Two voices at the same onset is a source contradicting itself; the first
+/// voice in `measure.voices` order is kept and the rest are dropped, which is
+/// what the stable sort followed by `dedup_by_key` gives for free.
+fn measure_clef_changes(measure: &Measure, time: &TimeSignature) -> Vec<(Beats, Clef)> {
+    let mut changes: Vec<(Beats, Clef)> = Vec::new();
+    for voice in &measure.voices {
+        let mut onset = Beats::from_integer(0);
+        for event in &voice.events {
+            if let Some(clef) = event.clef_change() {
+                changes.push((onset, clef));
+            }
+            onset += event.whole_notes(time);
+        }
+    }
+    changes.sort_by_key(|(onset, _)| *onset);
+    changes.dedup_by_key(|(onset, _)| *onset);
+    changes
+}
+
+/// Gap between a mid-measure clef and whatever stands to its right.
+const CLEF_CHANGE_GAP: f32 = 0.5;
+
+/// How much smaller a percussion clef is drawn mid-measure, since Bravura has
+/// no small form of its own for it and the full glyph would crowd the note.
+const PERCUSSION_CLEF_CHANGE_SCALE: f32 = 0.8;
+
+/// The scale a mid-measure clef of this shape is drawn at.
+fn clef_change_scale(shape: ClefShape) -> f32 {
+    if shape == ClefShape::Percussion {
+        PERCUSSION_CLEF_CHANGE_SCALE
+    } else {
+        1.0
+    }
+}
+
+/// Room a clef change needs to the left of the event carrying it.
+fn clef_change_lead(metrics: &Metrics, clef: &Clef) -> f32 {
+    metrics.width(clef.shape.change_glyph_name()) * clef_change_scale(clef.shape) + CLEF_CHANGE_GAP
 }
 
 fn clef_width(metrics: &Metrics, clef: &Clef) -> f32 {
@@ -1400,6 +1481,7 @@ fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_cou
                     voice.events.as_slice(),
                     [Event::Rest(rest)]
                         if rest.directions.is_empty()
+                            && rest.clef_change.is_none()
                             && rest_fills_measure(rest, voice, measure.voices.len())
                 )
             })
@@ -1450,9 +1532,12 @@ fn plan_measure(
             for (event_index, event) in voice.events.iter().enumerate() {
                 // A rest that is not printed needs no column: nothing is drawn
                 // there, and giving it one would push the notes on either side
-                // apart to make room for nothing.
+                // apart to make room for nothing. One that carries a clef
+                // change still needs a column for the change itself, even
+                // though `event_extent` gives it no ink of its own.
                 if let Event::Rest(rest) = event
                     && !rest.visible
+                    && event.clef_change().is_none()
                 {
                     onset += event.whole_notes(time);
                     continue;
@@ -1461,7 +1546,7 @@ fn plan_measure(
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
                 };
-                let (lead, mut body) = event_extent(
+                let (mut lead, mut body) = event_extent(
                     metrics,
                     options,
                     event,
@@ -1472,6 +1557,15 @@ fn plan_measure(
                     && displaced[voice_index][event_index]
                 {
                     body += voice_displacement(metrics, chord);
+                }
+                if let Some(clef) = event.clef_change() {
+                    // Reserved against every voice sounding at this onset, not
+                    // only this event's own ink (see `onset_ink_lead`); the
+                    // measure's own lead may already ask for more, e.g. a wide
+                    // lyric syllable, so the two are combined rather than one
+                    // replacing the other.
+                    let staff_ink = onset_ink_lead(metrics, measure, time, &accidentals, onset);
+                    lead = lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                 }
                 merge_column(&mut columns, onset, lead, body);
                 onset += event.whole_notes(time);
@@ -1492,7 +1586,10 @@ fn plan_measure(
     // Every voice deferred, so the measure is silent and its width is the one
     // thing nothing else will say. A measure with no voices at all takes this
     // path too, and the metre is as good an answer for an empty bar as for a
-    // bar of rest.
+    // bar of rest. A whole-measure rest that carries a clef change still
+    // lands here: it is the sole event of its voice, so its column sits at
+    // onset zero like the rest of this path expects, and the change's lead
+    // rides along on that column.
     if let Some(time) = columns
         .iter()
         .all(|column| column.onset == Beats::from_integer(0))
@@ -1593,6 +1690,65 @@ fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model:
     metrics.text.width(&lyric.text, false, false) * options.lyrics.size
 }
 
+/// How far a chord's own ink reaches left of its column: accidentals, grace
+/// notes and a displaced notehead. A clef change stands left of all of it.
+fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32 {
+    // The graces are crushed in before the chord, so they take room on the
+    // same side its accidentals do.
+    let mut lead = accidental_lead + graces_width(metrics, chord);
+    if has_seconds(chord) {
+        // Which side a displaced notehead lands on depends on the stem, and
+        // the stem is not known here because the column is shared by every
+        // staff. Room is left on both sides rather than risking a collision
+        // on the one that turns out to be used.
+        lead += metrics.width(chord_head(metrics, chord)) - metrics.stem;
+    }
+    lead
+}
+
+/// How far any voice's ink reaches left of one onset: accidentals, graces and
+/// a displaced notehead, whichever voice needs the most room.
+///
+/// A clef change at that onset stands left of every voice sounding there, not
+/// only the one that carries it: another voice's accidental, or one pushed
+/// further left by `AccidentalStacks::inset` to share a stack's origin, would
+/// otherwise collide with the clef.
+fn onset_ink_lead(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    accidentals: &AccidentalStacks,
+    onset: Beats,
+) -> f32 {
+    measure
+        .voices
+        .iter()
+        .enumerate()
+        .map(|(voice_index, voice)| {
+            let mut voice_onset = Beats::from_integer(0);
+            for (event_index, event) in voice.events.iter().enumerate() {
+                if voice_onset == onset {
+                    return match event {
+                        Event::Chord(chord) => {
+                            chord_ink_lead(
+                                metrics,
+                                chord,
+                                accidentals.lead(voice_index, event_index),
+                            ) + accidentals.inset(voice_index, event_index)
+                        }
+                        Event::Rest(_) => 0.0,
+                    };
+                }
+                if voice_onset > onset {
+                    break;
+                }
+                voice_onset += event.whole_notes(time);
+            }
+            0.0
+        })
+        .fold(0.0f32, f32::max)
+}
+
 /// How much room an event needs on each side of its column position.
 fn event_extent(
     metrics: &Metrics,
@@ -1604,18 +1760,14 @@ fn event_extent(
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord_head(metrics, chord));
-            // The graces are crushed in before the chord, so they take room on
-            // the same side its accidentals do.
-            let mut lead = accidental_lead + graces_width(metrics, chord);
+            let mut lead = chord_ink_lead(metrics, chord, accidental_lead);
             let mut body = head + dots_width(metrics, chord.duration.dots());
             if has_seconds(chord) {
-                // Which side a displaced notehead lands on depends on the stem,
-                // and the stem is not known here because the column is shared
-                // by every staff. Room is left on both sides rather than
-                // risking a collision on the one that turns out to be used.
-                let displacement = head - metrics.stem;
-                lead += displacement;
-                body += displacement;
+                // Mirrors `chord_ink_lead`'s allowance on the other side: room
+                // for a displaced notehead is kept on both sides, since the
+                // stem direction that decides which one is used is not known
+                // here.
+                body += head - metrics.stem;
             }
             // A syllable is centred on its notehead and is usually wider than
             // it, so the column has to hold the words as well as the music or
@@ -3676,30 +3828,36 @@ fn emit_measure(
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
         // beam would be left behind by the stem it belongs to.
-        let placements: Vec<Vec<f32>> = measure
+        // The clef of a mid-measure change is drawn against the column
+        // position, before voice displacement is added to it, so that column
+        // is kept alongside the position the note is actually drawn at.
+        let (placements, column_positions): (Vec<Vec<f32>>, Vec<Vec<f32>>) = measure
             .voices
             .iter()
             .enumerate()
             .map(|(voice_index, voice)| {
                 let mut positions = Vec::with_capacity(voice.events.len());
+                let mut column_xs = Vec::with_capacity(voice.events.len());
                 let mut onset = Beats::from_integer(0);
                 for (event_index, event) in voice.events.iter().enumerate() {
                     let column = plan.columns.iter().position(|column| column.onset == onset);
-                    let mut x = match column {
+                    let column_x = match column {
                         Some(index) => content_start + offsets[index],
                         None => content_start,
                     };
+                    let mut x = column_x;
                     if let Event::Chord(chord) = event
                         && displaced[voice_index][event_index]
                     {
                         x += voice_displacement(metrics, chord);
                     }
                     positions.push(x);
+                    column_xs.push(column_x);
                     onset += event.whole_notes(&attributes.time);
                 }
-                positions
+                (positions, column_xs)
             })
-            .collect();
+            .unzip();
 
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let positions = &placements[voice_index];
@@ -3718,7 +3876,28 @@ fn emit_measure(
             };
             let tips = plan_beams(metrics, &beams, &groups);
 
+            let mut onset = Beats::from_integer(0);
             for (index, event) in voice.events.iter().enumerate() {
+                if let Some(clef) = event.clef_change() {
+                    // Left of every voice's accidentals and graces at this
+                    // onset, not only this event's own (see `onset_ink_lead`),
+                    // since an accidental between the clef and its note would
+                    // read as belonging to the old clef whichever voice it
+                    // sounds in.
+                    let staff_ink =
+                        onset_ink_lead(metrics, measure, &attributes.time, &accidentals, onset);
+                    let lead = staff_ink + clef_change_lead(metrics, &clef);
+                    let line_position = (i32::from(clef.line) - 1) * 2;
+                    Marks::of(&mut layout.marks, Source::new(event.id())).push(GlyphMark {
+                        role: MarkRole::Clef,
+                        glyph: clef.shape.change_glyph_name(),
+                        position: Point::new(
+                            column_positions[voice_index][index] - lead,
+                            staff_top + staffpos::offset(line_position),
+                        ),
+                        scale: clef_change_scale(clef.shape),
+                    });
+                }
                 match event {
                     Event::Chord(chord) => emit_chord(
                         &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
@@ -3771,6 +3950,7 @@ fn emit_measure(
                         );
                     }
                 }
+                onset += event.whole_notes(&attributes.time);
             }
 
             // A beam and a tuplet bracket are one mark over several events,

@@ -12,8 +12,11 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use otofu_drawlist::{PageSize, Point, Rect};
-use otofu_engrave::layout::{Mark, MarkKind, MarkRole, PathCommand, Source, SystemLayout};
+use otofu_engrave::layout::{
+    Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
+};
 use otofu_engrave::metrics::Metrics;
+use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, LyricStyle, Margins,
     MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemStyle, engrave, to_drawlist,
@@ -22,7 +25,7 @@ use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, Barline, Blank, Chord, Clef, ClefShape, Direction, DirectionKind,
-    Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Key, Lyric, Measure, Note,
+    Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, Score,
     ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
     TupletRatio, Voice,
@@ -3033,6 +3036,383 @@ fn an_empty_measure_takes_as_much_room_as_a_silent_one() {
     assert!(empty > 0.0, "an empty bar collapsed to nothing: {empty}");
 }
 
+/// A clef printed part-way through a measure, on a piano's lower staff.
+///
+/// A second voice starts after the change on a beat the change's own voice
+/// never reaches, which is what proves the change is read by the staff as a
+/// whole rather than only by the voice that carries it. The second measure
+/// states no clef of its own, so it has to inherit the one the change left in
+/// force rather than reprinting the bar's original opening clef.
+fn mid_measure_clef_score() -> Score {
+    let mut upper_first = Measure::new(1);
+    upper_first.attributes.clef = Some(Clef::TREBLE);
+    upper_first.attributes.key = Some(Key::C_MAJOR);
+    upper_first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::F, 5, NoteValue::Quarter));
+    upper_first.voices.push(voice);
+
+    let mut upper_second = Measure::new(2);
+    upper_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::G, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::F, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    upper_second.voices.push(voice);
+
+    let mut lower_first = Measure::new(1);
+    lower_first.attributes.clef = Some(Clef::BASS);
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 3, NoteValue::Quarter));
+    let mut changed = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    changed.clef_change = Some(Clef::TREBLE);
+    voice.events.push(Event::Chord(changed));
+    lower_first.voices.push(voice);
+
+    let mut second_voice = Voice::new(2);
+    second_voice
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Half))));
+    second_voice
+        .events
+        .push(note(Step::G, 4, NoteValue::Quarter));
+    second_voice
+        .events
+        .push(note(Step::A, 4, NoteValue::Quarter));
+    lower_first.voices.push(second_voice);
+
+    let mut lower_second = Measure::new(2);
+    lower_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::F, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::G, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::A, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::B, 4, NoteValue::Quarter));
+    lower_second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            abbreviation: None,
+            staves: vec![
+                Staff::new(vec![upper_first, upper_second]),
+                Staff::new(vec![lower_first, lower_second]),
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+/// The position of the notehead belonging to one note, wherever on the staff
+/// it was drawn.
+fn notehead_position(staff: &StaffLayout, note_id: Id) -> Point {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if glyph.role == MarkRole::Notehead
+                    && mark.source == Some(Source::new(note_id)) =>
+            {
+                Some(glyph.position)
+            }
+            _ => None,
+        })
+        .expect("the note's head was not drawn")
+}
+
+/// Every `Clef` mark of a staff, in the order it was drawn.
+fn clef_marks(staff: &StaffLayout) -> Vec<&Mark> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| mark.role() == MarkRole::Clef)
+        .collect()
+}
+
+/// The position of the mark of one role belonging to one id, wherever on the
+/// staff it was drawn.
+fn glyph_mark_position(staff: &StaffLayout, role: MarkRole, source: Id) -> Point {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if glyph.role == role && mark.source == Some(Source::new(source)) =>
+            {
+                Some(glyph.position)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {role:?} mark drawn for that id"))
+}
+
+#[test]
+fn a_mid_measure_clef_engraves_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = mid_measure_clef_score();
+    score.assign_ids();
+    check("mid_measure_clef", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let lower = &system.staves[1];
+
+    let clef_marks = clef_marks(lower);
+    assert_eq!(
+        clef_marks.len(),
+        2,
+        "expected the opening clef and the mid-measure change, got {}",
+        clef_marks.len()
+    );
+
+    let e4 = chord_at(&score, 1, 0, 0, 1);
+    let e4_head = notehead_position(lower, e4.notes[0].id);
+    assert_eq!(clef_marks[1].source, Some(Source::new(e4.id)));
+    match &clef_marks[1].kind {
+        MarkKind::Glyph(glyph) => {
+            assert_eq!(glyph.glyph, "gClefChange");
+            // A real clearance check, not just "somewhere to the left": the
+            // change's own right edge has to clear the note's head, not
+            // merely start before its x.
+            assert!(
+                glyph.position.x + metrics.width(glyph.glyph) <= e4_head.x,
+                "the change should stand clear of the note it precedes"
+            );
+        }
+        other => panic!("a clef should be drawn as a glyph, got {other:?}"),
+    }
+
+    let c3 = chord_at(&score, 1, 0, 0, 0);
+    let bass_y = lower.top + staffpos::offset(staffpos::note_position(&Clef::BASS, &c3.notes[0]));
+    assert!(
+        (notehead_position(lower, c3.notes[0].id).y - bass_y).abs() < 1e-4,
+        "the note before the change should still read in the old clef"
+    );
+
+    let g4 = chord_at(&score, 1, 0, 1, 1);
+    let treble_y =
+        lower.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &g4.notes[0]));
+    assert!(
+        (notehead_position(lower, g4.notes[0].id).y - treble_y).abs() < 1e-4,
+        "a later voice should read the change too, from its own onset"
+    );
+
+    // Bar 2 states no clef of its own, so its first note reads in whatever
+    // the change left in force — checked by y, not only by the absence of a
+    // mark, since a mark is also absent if the inheritance silently fell back
+    // to the wrong clef.
+    let f4 = chord_at(&score, 1, 1, 0, 0);
+    let inherited_y =
+        lower.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &f4.notes[0]));
+    assert!(
+        (notehead_position(lower, f4.notes[0].id).y - inherited_y).abs() < 1e-4,
+        "the second bar should read in the clef the change left in force"
+    );
+
+    let second_bar_clefs = lower.measures[1]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Clef)
+        .count();
+    assert_eq!(
+        second_bar_clefs, 0,
+        "the second bar opens in the clef the change left in force, so it prints nothing"
+    );
+}
+
+/// A rest carrying a clef change stops a run of silent measures from being
+/// gathered into a multi-measure rest, since a gathered rest has nowhere to
+/// put the change.
+fn interrupted_tacet_score() -> Score {
+    let silent = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut measures: Vec<Measure> = (1..=3).map(silent).collect();
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[1].voices[0].events[0] = Event::Rest(Rest {
+        clef_change: Some(Clef::BASS),
+        ..Rest::new(Duration::Measure)
+    });
+    measures[2].right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn a_clef_change_keeps_a_measure_out_of_a_multi_measure_rest() {
+    let font = font_or_skip!();
+    let mut score = interrupted_tacet_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let measures = &layout.pages[0].systems[0].staves[0].measures;
+    assert_eq!(
+        measures.len(),
+        3,
+        "a measure holding a clef change should not be folded into a multi-measure rest"
+    );
+}
+
+/// A clef change with, at the same onset in a second voice, a chord holding
+/// an accidental — proves the change is reserved against every voice sounding
+/// there, not only the one that carries it.
+fn mid_measure_clef_collision_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::BASS);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 3, NoteValue::Quarter));
+    let mut changed = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    changed.clef_change = Some(Clef::TREBLE);
+    voice.events.push(Event::Chord(changed));
+    voice.events.push(note(Step::G, 4, NoteValue::Half));
+    measure.voices.push(voice);
+
+    let mut second = Voice::new(2);
+    second
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))));
+    let mut sharped = Chord::single(Pitch::new(Step::F, 1, 4), Duration::new(NoteValue::Quarter));
+    sharped.notes[0].accidental = Some(Accidental::Sharp);
+    second.events.push(Event::Chord(sharped));
+    second
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Half))));
+    measure.voices.push(second);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn a_mid_measure_clef_clears_another_voices_accidental() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = mid_measure_clef_collision_score();
+    score.assign_ids();
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = clef_marks(staff);
+    assert_eq!(
+        marks.len(),
+        2,
+        "expected the opening clef and the mid-measure change"
+    );
+    let change = match &marks[1].kind {
+        MarkKind::Glyph(glyph) => glyph,
+        other => panic!("a clef should be drawn as a glyph, got {other:?}"),
+    };
+
+    let sharped = chord_at(&score, 0, 0, 1, 1).notes[0].id;
+    let accidental = glyph_mark_position(staff, MarkRole::Accidental, sharped);
+    assert!(
+        change.position.x + metrics.width(change.glyph) * change.scale <= accidental.x,
+        "the clef should clear the other voice's accidental at the same onset"
+    );
+}
+
+/// A clef change on an invisible spacer rest, at an onset no visible event
+/// occupies.
+fn mid_measure_clef_on_a_spacer_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::BASS);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::D, Step::E, Step::F] {
+        voice.events.push(note(step, 4, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+
+    let mut spacer = Voice::new(2);
+    spacer
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))));
+    spacer.events.push(Event::Rest(Rest {
+        clef_change: Some(Clef::TREBLE),
+        ..Rest::spacer(Duration::new(NoteValue::Eighth))
+    }));
+    spacer
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter))));
+    spacer
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Half))));
+    measure.voices.push(spacer);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn a_clef_change_on_a_spacer_rest_stands_inside_the_measure() {
+    let font = font_or_skip!();
+    let mut score = mid_measure_clef_on_a_spacer_score();
+    score.assign_ids();
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let measure = &staff.measures[0];
+
+    let marks = clef_marks(staff);
+    assert_eq!(
+        marks.len(),
+        2,
+        "expected the opening clef and the change on the spacer"
+    );
+
+    let content_start = measure
+        .columns
+        .first()
+        .expect("the measure should have at least one column")
+        .x;
+    match &marks[1].kind {
+        MarkKind::Glyph(glyph) => {
+            assert!(
+                glyph.position.x > content_start,
+                "a change at an onset no visible event occupies should still stand \
+                 inside the measure, not over its prefix or barline"
+            );
+        }
+        other => panic!("a clef should be drawn as a glyph, got {other:?}"),
+    }
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -3054,6 +3434,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("many measures", many_measure_score()),
         ("tacet", tacet_score()),
         ("percussion", percussion_score()),
+        ("clef change", mid_measure_clef_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
