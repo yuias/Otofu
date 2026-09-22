@@ -121,6 +121,7 @@
   "role_Direction": "指示",
   "role_Hairpin": "ヘアピン",
   "role_Pedal": "ペダル",
+  "role_OctaveLine": "オクターブ線",
   "new_title": "新しい楽譜",
   "new_description": "音符を入れるまで、すべての小節は休符です。",
   "new_staves": "譜表",
