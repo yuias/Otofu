@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
-    EndingStop, Event, EventAt, Grace, GroupSymbol, Hairpin, Id, Key, Located, Measure,
+    EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located, Measure,
     MeasureAttributes, Note, NoteValue, Part, PartGroup, Placement, Rest, Score, ScoreInfo,
     SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
@@ -1679,6 +1679,7 @@ fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_cou
                     [Event::Rest(rest)]
                         if rest.directions.is_empty()
                             && rest.clef_change.is_none()
+                            && rest.fermata.is_none()
                             && rest_fills_measure(rest, voice, measure.voices.len())
                 )
             })
@@ -4753,7 +4754,8 @@ fn emit_chord(
         emit_fermata(
             marks,
             metrics,
-            chord,
+            chord.id,
+            chord.fermata,
             x + head_width * 0.5,
             staff_top,
             chord_ink(
@@ -4780,7 +4782,8 @@ fn emit_chord(
     emit_fermata(
         marks,
         metrics,
-        chord,
+        chord.id,
+        chord.fermata,
         x + head_width * 0.5,
         staff_top,
         chord_ink(
@@ -5134,20 +5137,26 @@ fn chord_ink(
     (top.min(article_top), bottom.max(article_bottom))
 }
 
-/// Draws a fermata over a chord, on the side its source asked for (above,
-/// unless it named the other), clearing everything else drawn for it.
+/// Draws a fermata over a chord or a rest, on the side its source asked for
+/// (above, unless it named the other), clearing everything else drawn for it.
+///
+/// Takes the event's id and fermata separately from `ink`, which the caller
+/// computes from the event's own geometry, so the same drawing rule serves a
+/// chord (whose ink includes its stem, beam and articulations) and a rest
+/// (whose ink is just its glyph): neither has anything the other needs.
 #[allow(clippy::too_many_arguments)]
 fn emit_fermata(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
-    chord: &Chord,
+    id: Id,
+    fermata: Option<Fermata>,
     centre: f32,
     staff_top: f32,
     ink: (f32, f32),
     stem_up: bool,
     beam_tip: Option<BeamTip>,
 ) {
-    let Some(fermata) = chord.fermata else {
+    let Some(fermata) = fermata else {
         return;
     };
     let above = fermata.placement != Some(Placement::Below);
@@ -5168,7 +5177,7 @@ fn emit_fermata(
         let limit = (staff_top + STAFF_SPAN).max(bottom + beam_clearance);
         limit + FERMATA_GAP - glyph_above
     };
-    marks.on(Source::new(chord.id)).push(GlyphMark {
+    marks.on(Source::new(id)).push(GlyphMark {
         role: MarkRole::Fermata,
         glyph,
         position: Point::new(centre - metrics.width(glyph) * 0.5, y),
@@ -7048,6 +7057,19 @@ fn emit_rest(
             scale: 1.0,
         });
     }
+
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    emit_fermata(
+        marks,
+        metrics,
+        rest.id,
+        rest.fermata,
+        position_x + metrics.width(glyph) * 0.5,
+        staff_top,
+        (y + glyph_above, y + glyph_below),
+        false,
+        None,
+    );
 }
 
 /// The barline actually drawn at one measure boundary.

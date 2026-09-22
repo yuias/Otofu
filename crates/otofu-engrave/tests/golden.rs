@@ -105,6 +105,14 @@ fn chord_at(score: &Score, staff: usize, measure: usize, voice: usize, event: us
     }
 }
 
+/// The rest at a (staff, measure, voice, event) path in a score's first part.
+fn rest_at(score: &Score, staff: usize, measure: usize, voice: usize, event: usize) -> &Rest {
+    match &score.parts[0].staves[staff].measures[measure].voices[voice].events[event] {
+        Event::Rest(rest) => rest,
+        Event::Chord(_) => panic!("expected a rest at ({staff}, {measure}, {voice}, {event})"),
+    }
+}
+
 /// Ties, slurs or an octave line between two events of a score's first part,
 /// by their path.
 ///
@@ -4643,6 +4651,122 @@ fn fermatas_engrave_as_expected() {
             .all(|mark| !(mark.role() == MarkRole::Fermata
                 && mark.source == Some(Source::new(e4.id)))),
         "the shifted chord's fermata should have moved off the lower staff"
+    );
+}
+
+/// A fermata on a rest inside a bar, one on an invisible spacer that must
+/// draw nothing, and one over a whole-bar rest that must keep its bar out of
+/// the multi-measure rest gathered around it.
+fn fermata_rest_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let mut voice1 = Voice::new(1);
+    voice1.events.push(Event::Rest(Rest {
+        fermata: Some(Fermata::default()),
+        ..Rest::new(Duration::new(NoteValue::Quarter))
+    }));
+    voice1.events.push(note(Step::C, 4, NoteValue::Quarter));
+    voice1.events.push(note(Step::D, 4, NoteValue::Quarter));
+    voice1.events.push(note(Step::E, 4, NoteValue::Quarter));
+    bar1.voices.push(voice1);
+
+    let mut voice2 = Voice::new(2);
+    voice2.events.push(Event::Rest(Rest {
+        fermata: Some(Fermata::default()),
+        ..Rest::spacer(Duration::new(NoteValue::Whole))
+    }));
+    bar1.voices.push(voice2);
+
+    let silent = |number: u32| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let mut bar4 = Measure::new(4);
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Rest(Rest {
+        fermata: Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: Some(Placement::Above),
+        }),
+        ..Rest::new(Duration::Measure)
+    }));
+    bar4.voices.push(voice);
+    bar4.right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, silent(2), silent(3), bar4])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn fermatas_on_rests_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = fermata_rest_score();
+    score.assign_ids();
+    check("fermata_rests", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // Bars 2-3 gather into one multi-measure rest; bar 4's fermata keeps it
+    // out, so it stands on its own beside that gathered rest and bar 1.
+    assert_eq!(
+        staff.measures.len(),
+        3,
+        "a bar holding a fermata should not be folded into a multi-measure rest"
+    );
+    assert_eq!(
+        staff.measures[1].number, 2,
+        "bars 2-3 should gather together"
+    );
+    assert_eq!(
+        staff.measures[2].number, 4,
+        "bar 4 should stand apart, kept out by its fermata"
+    );
+
+    let quarter_rest = rest_at(&score, 0, 0, 0, 0);
+    let fermata = mark_of(staff, MarkRole::Fermata, quarter_rest.id);
+    assert_eq!(fermata.source, Some(Source::new(quarter_rest.id)));
+
+    let spacer = rest_at(&score, 0, 0, 1, 0);
+    assert!(
+        staff
+            .measures
+            .iter()
+            .flat_map(|measure| measure.marks.iter())
+            .all(|mark| !(mark.role() == MarkRole::Fermata
+                && mark.source == Some(Source::new(spacer.id)))),
+        "an invisible rest should draw no fermata"
+    );
+
+    let whole_rest = rest_at(&score, 0, 3, 0, 0);
+    let fermata = mark_of(staff, MarkRole::Fermata, whole_rest.id);
+    let whole_rest_mark = staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .find(|mark| {
+            mark.role() == MarkRole::Rest && mark.source == Some(Source::new(whole_rest.id))
+        })
+        .expect("the whole rest was not drawn");
+    let (fermata_glyph, rest_glyph) = match (&fermata.kind, &whole_rest_mark.kind) {
+        (MarkKind::Glyph(fermata), MarkKind::Glyph(rest)) => (fermata, rest),
+        _ => panic!("expected glyph marks"),
+    };
+    let fermata_centre = fermata_glyph.position.x + metrics.width(fermata_glyph.glyph) * 0.5;
+    let rest_centre = rest_glyph.position.x + metrics.width(rest_glyph.glyph) * 0.5;
+    assert!(
+        (fermata_centre - rest_centre).abs() < 0.01,
+        "the fermata should be centred on the whole rest, got {fermata_centre} vs {rest_centre}"
     );
 }
 
