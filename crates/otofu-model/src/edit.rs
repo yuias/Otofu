@@ -1029,7 +1029,8 @@ impl Score {
         let wants = |id: Id, found: Located| match (spanner.kind, found) {
             (SpannerKind::Tie, Located::Note { event, .. })
             | (SpannerKind::Tie, Located::GraceNote { event, .. }) => Ok(event.part),
-            (SpannerKind::Slur, Located::Chord(event)) => Ok(event.part),
+            (SpannerKind::Slur, Located::Chord(event))
+            | (SpannerKind::OctaveLine { .. }, Located::Chord(event)) => Ok(event.part),
             (_, found) => Err(EditError::WrongKind { id, found }),
         };
         let from = wants(spanner.from, self.found(spanner.from)?)?;

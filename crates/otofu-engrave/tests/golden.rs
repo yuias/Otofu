@@ -105,10 +105,11 @@ fn chord_at(score: &Score, staff: usize, measure: usize, voice: usize, event: us
     }
 }
 
-/// Ties or slurs two events of a score's first part, by their path.
+/// Ties, slurs or an octave line between two events of a score's first part,
+/// by their path.
 ///
-/// A tie names two notes and a slur names two chords, so the ids read back
-/// depend on `kind`. Ids only exist once assigned, and the spanner itself
+/// A tie names two notes; a slur or an octave line names two chords. So the
+/// ids read back depend on `kind`. Ids only exist once assigned, and the spanner itself
 /// needs one too, so this brackets the push between two calls to
 /// `assign_ids`; the second is a no-op for everything but the spanner just
 /// added.
@@ -123,7 +124,7 @@ fn span(
         let chord = chord_at(score, staff, measure, voice, event);
         match kind {
             SpannerKind::Tie => chord.notes[0].id,
-            SpannerKind::Slur => chord.id,
+            SpannerKind::Slur | SpannerKind::OctaveLine { .. } => chord.id,
         }
     };
     let spanner = Spanner::new(kind, id_of(score, from), id_of(score, to));

@@ -160,6 +160,27 @@ fn a_slur_ending_on_a_note_rather_than_a_chord_is_refused() {
 }
 
 #[test]
+fn an_octave_line_ends_on_chords() {
+    let mut score = imported();
+    score.parts[0].spanners[0].kind = SpannerKind::OctaveLine { octaves: 1 };
+    assert!(
+        lint(&score).is_empty(),
+        "an octave line ending on chords is accepted"
+    );
+
+    let note = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("a chord opens the fixture"),
+    };
+    score.parts[0].spanners[0].from = note;
+
+    assert!(matches!(
+        only_problem(&score).trouble,
+        Trouble::WrongEnd { .. }
+    ));
+}
+
+#[test]
 fn two_things_answering_to_one_id_are_refused() {
     let mut score = imported();
     let measure = score.parts[0].staves[0].measures[0].id;

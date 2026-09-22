@@ -498,6 +498,12 @@ pub enum SpannerKind {
     Tie,
     /// Draws a phrase over a run of chords, so its ends are chords.
     Slur,
+    /// An 8va/8vb/15ma/15mb line over a run of chords. `octaves` is how
+    /// many octaves nearer the staff the notes are drawn than their pitch
+    /// would place them: +1 is 8va (line above, notes drawn an octave
+    /// lower), −1 is 8vb. The notes keep the pitch they sound at, so
+    /// removing the line puts them back where that pitch belongs.
+    OctaveLine { octaves: i8 },
 }
 
 /// A curve running between two events, held as one thing.
@@ -1975,6 +1981,15 @@ mod tests {
         let json = serde_json::to_string(&chord).expect("a chord serialises");
         let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
         assert_eq!(read.staff_shift, 1);
+    }
+
+    #[test]
+    fn an_octave_line_round_trips_through_json() {
+        let kind = SpannerKind::OctaveLine { octaves: 1 };
+        let json = serde_json::to_string(&kind).expect("a spanner kind serialises");
+        assert_eq!(json, r#"{"OctaveLine":{"octaves":1}}"#);
+        let read: SpannerKind = serde_json::from_str(&json).expect("it reads back");
+        assert_eq!(read, kind);
     }
 
     #[test]

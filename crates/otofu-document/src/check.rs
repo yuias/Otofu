@@ -152,6 +152,7 @@ fn suits(kind: SpannerKind, found: &Located) -> bool {
             SpannerKind::Tie,
             Located::Note { .. } | Located::GraceNote { .. }
         ) | (SpannerKind::Slur, Located::Chord(_))
+            | (SpannerKind::OctaveLine { .. }, Located::Chord(_))
     )
 }
 
