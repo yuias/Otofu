@@ -1764,7 +1764,7 @@ impl Session {
             // `measure`'s own are read mid-measure by `clef_at`, not folded
             // into what stands at its opening.
             if index < measure
-                && let Some((_, clef)) = measure_clef_changes(written, &force.time).last()
+                && let Some((_, clef)) = written.clef_changes(&force.time).last()
             {
                 force.clef = *clef;
             }
@@ -1787,7 +1787,8 @@ impl Session {
             .measures
             .get(measure)?;
         Some(
-            measure_clef_changes(written, &force.time)
+            written
+                .clef_changes(&force.time)
                 .into_iter()
                 .rev()
                 .find(|(at, _)| *at <= onset)
@@ -1943,28 +1944,6 @@ fn lowest(chord: &Chord) -> &Note {
 /// [`Session::step`] passes over rather than stopping on.
 fn is_spacer(event: &Event) -> bool {
     matches!(event, Event::Rest(rest) if !rest.visible)
-}
-
-/// Every clef change inside a measure, in ascending onset order; the first
-/// voice in `measure.voices` order wins a tie at one onset.
-///
-/// Kept identical to the engraver's own accounting (`plan.rs`'s
-/// `measure_clef_changes`) so `Session::in_force` and `Session::clef_at`
-/// agree with what is drawn.
-fn measure_clef_changes(measure: &Measure, time: &TimeSignature) -> Vec<(Beats, Clef)> {
-    let mut changes: Vec<(Beats, Clef)> = Vec::new();
-    for voice in &measure.voices {
-        let mut onset = Beats::from_integer(0);
-        for event in &voice.events {
-            if let Some(clef) = event.clef_change() {
-                changes.push((onset, clef));
-            }
-            onset += event.whole_notes(time);
-        }
-    }
-    changes.sort_by_key(|(onset, _)| *onset);
-    changes.dedup_by_key(|(onset, _)| *onset);
-    changes
 }
 
 /// The event of another voice of `measure` that starts at `onset` and holds

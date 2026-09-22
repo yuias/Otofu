@@ -1005,6 +1005,28 @@ impl Measure {
         }
     }
 
+    /// Every clef change inside the measure, by onset, ascending.
+    ///
+    /// Two voices changing at one onset is a source contradicting itself; the
+    /// first voice in `voices` order is kept, so the engraver and the editor
+    /// read the same clef from the same measure.
+    pub fn clef_changes(&self, time: &TimeSignature) -> Vec<(Beats, Clef)> {
+        let mut changes = Vec::new();
+        for voice in &self.voices {
+            let mut onset = Beats::from_integer(0);
+            for event in &voice.events {
+                if let Some(clef) = event.clef_change() {
+                    changes.push((onset, clef));
+                }
+                onset += event.whole_notes(time);
+            }
+        }
+        // Stable, so the first voice's entry stays first at a tie.
+        changes.sort_by_key(|(onset, _)| *onset);
+        changes.dedup_by_key(|(onset, _)| *onset);
+        changes
+    }
+
     /// The longest voice, which is what the measure's width must accommodate.
     pub fn length(&self, time: &TimeSignature) -> Beats {
         self.voices

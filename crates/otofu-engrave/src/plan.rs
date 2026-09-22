@@ -1199,7 +1199,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                         }
                     }
                     if let Some(measure) = measure {
-                        next.changes = measure_clef_changes(measure, &next.time);
+                        next.changes = measure.clef_changes(&next.time);
                     }
                     current = next.clone();
                     // This measure's prefix still prints its opening clef;
@@ -1214,27 +1214,6 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                 .collect()
         })
         .collect()
-}
-
-/// Every clef change inside a measure, in ascending onset order.
-///
-/// Two voices at the same onset is a source contradicting itself; the first
-/// voice in `measure.voices` order is kept and the rest are dropped, which is
-/// what the stable sort followed by `dedup_by_key` gives for free.
-fn measure_clef_changes(measure: &Measure, time: &TimeSignature) -> Vec<(Beats, Clef)> {
-    let mut changes: Vec<(Beats, Clef)> = Vec::new();
-    for voice in &measure.voices {
-        let mut onset = Beats::from_integer(0);
-        for event in &voice.events {
-            if let Some(clef) = event.clef_change() {
-                changes.push((onset, clef));
-            }
-            onset += event.whole_notes(time);
-        }
-    }
-    changes.sort_by_key(|(onset, _)| *onset);
-    changes.dedup_by_key(|(onset, _)| *onset);
-    changes
 }
 
 /// Gap between a mid-measure clef and whatever stands to its right.
