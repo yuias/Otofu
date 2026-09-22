@@ -17,7 +17,7 @@ use std::mem;
 use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
-    Articulation, Barline, BeamAction, Chord, Direction, EndingStop, Event, Grace, Id, Lyric,
+    Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event, Grace, Id, Lyric,
     Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup, Placement, Rest, Score,
     ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose, Voice,
 };
@@ -394,6 +394,12 @@ pub enum Command {
         event: Id,
         directions: Vec<Direction>,
     },
+    /// The clef printed in front of this event, or `None` to stop printing
+    /// one. Refuses on anything but a chord or a rest.
+    SetClefChange {
+        event: Id,
+        clef: Option<Clef>,
+    },
     SetTuplet {
         event: Id,
         start: bool,
@@ -574,6 +580,10 @@ impl Score {
                     event,
                     directions: was,
                 })
+            }
+            Command::SetClefChange { event, clef } => {
+                let was = mem::replace(self.event_mut(event)?.clef_change_mut(), clef);
+                Ok(Command::SetClefChange { event, clef: was })
             }
             Command::SetTuplet { event, start, stop } => {
                 let (was_start, was_stop) = match self.event_mut(event)? {
@@ -1381,6 +1391,13 @@ mod tests {
                 },
             ),
             (
+                "SetClefChange",
+                Command::SetClefChange {
+                    event: at.chord,
+                    clef: Some(Clef::BASS),
+                },
+            ),
+            (
                 "SetTuplet",
                 Command::SetTuplet {
                     event: at.chord,
@@ -1866,5 +1883,38 @@ mod tests {
         // is: the score promises never to hand it out again.
         let fresh = score.mint();
         assert_eq!(score.locate(fresh), None);
+    }
+
+    #[test]
+    fn set_clef_change_inverts() {
+        let mut score = score();
+        let at = named(&score);
+        let clef_change = |score: &Score| -> Option<Clef> {
+            match score.locate(at.chord) {
+                Some(Located::Chord(pos)) => match score.event(pos) {
+                    Some(Event::Chord(chord)) => chord.clef_change,
+                    _ => unreachable!("a chord was put there"),
+                },
+                _ => unreachable!("the chord is still there"),
+            }
+        };
+        assert_eq!(clef_change(&score), None);
+
+        let inverse = score
+            .apply(Command::SetClefChange {
+                event: at.chord,
+                clef: Some(Clef::BASS),
+            })
+            .expect("a chord takes a clef change");
+        assert_eq!(clef_change(&score), Some(Clef::BASS));
+
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(clef_change(&score), None);
+
+        let refused = score.apply(Command::SetClefChange {
+            event: at.note,
+            clef: Some(Clef::TREBLE),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
     }
 }

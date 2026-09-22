@@ -81,6 +81,19 @@ impl ClefShape {
             Self::Percussion => "unpitchedPercussionClef1",
         }
     }
+
+    /// The small glyph Bravura draws for a clef printed mid-measure.
+    ///
+    /// Percussion has no change form of its own, so the ordinary glyph
+    /// stands in for it.
+    pub const fn change_glyph_name(self) -> &'static str {
+        match self {
+            Self::G => "gClefChange",
+            Self::F => "fClefChange",
+            Self::C => "cClefChange",
+            Self::Percussion => "unpitchedPercussionClef1",
+        }
+    }
 }
 
 /// A clef placed on a specific staff line.
@@ -688,6 +701,14 @@ pub struct Chord {
     /// Directions printed at this chord.
     #[serde(default)]
     pub directions: Vec<Direction>,
+    /// A clef printed in front of this event. The staff reads in it from
+    /// this event's onset on, in every voice, until the next change or
+    /// measure that states one. `None` for nearly every event.
+    ///
+    /// Two voices carrying different changes at the same onset: the first
+    /// voice in `measure.voices` order wins.
+    #[serde(default)]
+    pub clef_change: Option<Clef>,
     /// Syllables sung on this chord, one per verse.
     #[serde(default)]
     pub lyrics: Vec<Lyric>,
@@ -733,6 +754,7 @@ impl Chord {
             tuplet_stop: false,
             articulations: Vec::new(),
             directions: Vec::new(),
+            clef_change: None,
             lyrics: Vec::new(),
             graces: Vec::new(),
         }
@@ -781,6 +803,9 @@ pub struct Rest {
     /// Directions printed at this rest.
     #[serde(default)]
     pub directions: Vec<Direction>,
+    /// See [`Chord::clef_change`].
+    #[serde(default)]
+    pub clef_change: Option<Clef>,
 }
 
 impl Rest {
@@ -792,6 +817,7 @@ impl Rest {
             tuplet_start: false,
             tuplet_stop: false,
             directions: Vec::new(),
+            clef_change: None,
         }
     }
 
@@ -838,6 +864,24 @@ impl Event {
         match self {
             Self::Chord(chord) => &mut chord.directions,
             Self::Rest(rest) => &mut rest.directions,
+        }
+    }
+
+    /// The clef printed in front of this event, if any. See
+    /// [`Chord::clef_change`].
+    pub fn clef_change(&self) -> Option<Clef> {
+        match self {
+            Self::Chord(chord) => chord.clef_change,
+            Self::Rest(rest) => rest.clef_change,
+        }
+    }
+
+    /// Mutable access to [`Event::clef_change`], for an edit that replaces
+    /// it.
+    pub fn clef_change_mut(&mut self) -> &mut Option<Clef> {
+        match self {
+            Self::Chord(chord) => &mut chord.clef_change,
+            Self::Rest(rest) => &mut rest.clef_change,
         }
     }
 
@@ -1314,6 +1358,7 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.tuplet_stop == b.tuplet_stop
     && a.articulations == b.articulations
     && a.directions == b.directions
+    && a.clef_change == b.clef_change
     && a.lyrics == b.lyrics
     && a.graces == b.graces);
 
@@ -1325,7 +1370,8 @@ eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.visible == b.visible
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
-    && a.directions == b.directions);
+    && a.directions == b.directions
+    && a.clef_change == b.clef_change);
 
 eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.attributes == b.attributes
@@ -1854,6 +1900,26 @@ mod tests {
     fn bass_clef_puts_g2_on_the_bottom_line() {
         let bottom = Clef::BASS.bottom_line_position();
         assert_eq!(bottom, Pitch::new(Step::G, 0, 2).diatonic_position());
+    }
+
+    #[test]
+    fn a_clef_change_round_trips_through_json() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.clef_change = Some(Clef::BASS);
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.clef_change, Some(Clef::BASS));
+
+        // An older save never wrote the key at all.
+        let mut without_key: serde_json::Value =
+            serde_json::to_value(&chord).expect("a chord serialises to a value");
+        without_key
+            .as_object_mut()
+            .expect("a chord serialises as an object")
+            .remove("clef_change");
+        let read: Chord =
+            serde_json::from_value(without_key).expect("a chord without the key reads back");
+        assert_eq!(read.clef_change, None);
     }
 
     #[test]

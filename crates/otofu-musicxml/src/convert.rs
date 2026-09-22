@@ -963,6 +963,7 @@ impl<'a> PartReader<'a> {
                     tuplet_start,
                     tuplet_stop,
                     directions,
+                    clef_change: None,
                 }));
                 let event = target.events.len() - 1;
                 bar.starts.entry((staff, voice)).or_default().push((
@@ -1057,6 +1058,7 @@ impl<'a> PartReader<'a> {
             tuplet_stop,
             articulations: read_articulations(element),
             directions,
+            clef_change: None,
             lyrics,
         }));
         let event = target.events.len() - 1;

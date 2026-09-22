@@ -998,6 +998,7 @@ impl Session {
                     rest.tuplet_start = chord.tuplet_start;
                     rest.tuplet_stop = chord.tuplet_stop;
                     rest.directions = chord.directions.clone();
+                    rest.clef_change = chord.clef_change;
                     inserts.push(Command::InsertEvent {
                         voice,
                         after: Some(chord.id),
@@ -1031,6 +1032,7 @@ impl Session {
                         tuplet_stop: rest.tuplet_stop,
                         articulations: Vec::new(),
                         directions: rest.directions.clone(),
+                        clef_change: rest.clef_change,
                         lyrics: Vec::new(),
                         graces: Vec::new(),
                     };
