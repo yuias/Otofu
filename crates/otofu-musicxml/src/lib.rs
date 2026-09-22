@@ -49,6 +49,13 @@
 //!   goes into another voice of the same staff instead. An own note written
 //!   at the same moment as a crossed head becomes a second voice rather than
 //!   joining it.
+//! * A beam written across the two staves is read into the voice of the
+//!   staff its first member is written on, its crossed notes marked to be
+//!   drawn on the other. Only the notes move: a crossed note's ties, slurs
+//!   and directions stay anchored on the staff whose voice holds it. A rest
+//!   inside such a group stays on its own written staff unless it carries a
+//!   `<beam>` itself; then it is read into the group's voice and drawn on
+//!   that voice's staff, since a rest is never shifted.
 //!
 //! Anything else the reader does not understand is skipped rather than
 //! rejected, so unknown or future elements do not fail an import. Malformed XML

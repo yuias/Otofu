@@ -484,6 +484,14 @@ struct BarState {
     /// after it, behind where it actually sounds, since events are only ever
     /// appended.
     consumed: BTreeMap<(usize, u8), usize>,
+    /// Notes a written beam carries onto another staff this bar, from
+    /// `crossed_notes` run once at the top of `read_measure`, keyed by the
+    /// `<note>` ordinal `note_ordinal` counts. See `staff_of`.
+    crossed: BTreeMap<usize, (usize, i8)>,
+    /// The ordinal `read_note` will give the next `<note>` child it sees,
+    /// counting graces — the same count `crossed_notes` and `own_spans` key
+    /// their answers on.
+    note_ordinal: usize,
 }
 
 /// The per-part state that MusicXML carries implicitly from measure to measure.
@@ -545,8 +553,10 @@ impl<'a> PartReader<'a> {
             measures[staff].attributes.clef = Some(clef);
         }
 
+        let crossed = crossed_notes(element);
         let mut bar = BarState {
-            own: self.own_spans(element),
+            own: self.own_spans(element, &crossed),
+            crossed,
             ..BarState::default()
         };
         for child in &element.children {
@@ -724,10 +734,19 @@ impl<'a> PartReader<'a> {
     /// a rest — is not counted here, because it carries no `<chord/>`-free
     /// duration of its own to record a span for. The main pass still reads
     /// it correctly; only this pre-scan's picture of it differs.
-    fn own_spans(&self, element: &Element) -> BTreeMap<(usize, u8), Vec<(Beats, Beats)>> {
+    ///
+    /// Keyed on `staff_of(crossed, ..)` rather than the note's written
+    /// `<staff>`, so that a voice's "own" material is judged against the
+    /// staff a crossed head's placement rule actually reads it on.
+    fn own_spans(
+        &self,
+        element: &Element,
+        crossed: &BTreeMap<usize, (usize, i8)>,
+    ) -> BTreeMap<(usize, u8), Vec<(Beats, Beats)>> {
         let mut spans: BTreeMap<(usize, u8), Vec<(Beats, Beats)>> = BTreeMap::new();
         let mut at = Beats::from_integer(0);
         let mut divisions = self.divisions;
+        let mut ordinal = 0usize;
         // Uses the same `parse_decimal`/`ticks_to_whole_notes` pair as the
         // main pass's `read_ticks`, so a decimal duration or divisions value
         // converts identically here and there — the pre-scan and the main
@@ -760,8 +779,15 @@ impl<'a> PartReader<'a> {
                     };
                     at = (at + delta).max(Beats::from_integer(0));
                 }
-                "note" if child.child("grace").is_none() && child.child("chord").is_none() => {
-                    let staff = staff_index(child.child_text("staff"));
+                "note" => {
+                    // Every `<note>` child advances the ordinal, matching
+                    // `read_note`, even where it is skipped below.
+                    let this_ordinal = ordinal;
+                    ordinal += 1;
+                    if child.child("grace").is_some() || child.child("chord").is_some() {
+                        continue;
+                    }
+                    let (staff, _) = staff_of(crossed, this_ordinal, child);
                     let voice = voice_number(child.child_text("voice"));
                     let ticks = ticks_of(child, divisions);
                     spans
@@ -782,7 +808,17 @@ impl<'a> PartReader<'a> {
         measures: &mut Vec<StaffMeasure>,
         bar: &mut BarState,
     ) -> Result<(), MusicXmlError> {
-        let staff = staff_index(element.child_text("staff"));
+        // Every `<note>` child counts, graces included, so that this ordinal
+        // lines up with the one `crossed_notes` and `own_spans` keyed on.
+        let ordinal = bar.note_ordinal;
+        bar.note_ordinal += 1;
+        // `staff` is the staff whose voice this note is read into — its home
+        // staff if a written beam carries it onto another one, its own
+        // otherwise — which is also the staff a pending clef or direction on
+        // it is taken from: the clef stands in front of the event in that
+        // staff's voice, even though the notehead itself is drawn on the
+        // other staff.
+        let (staff, shift) = staff_of(&bar.crossed, ordinal, element);
         ensure_staves(measures, staff + 1);
         let voice = voice_number(element.child_text("voice"));
         // The measure being read is the one after every measure already
@@ -948,6 +984,7 @@ impl<'a> PartReader<'a> {
                             span.0,
                             Some(ticks),
                             gap,
+                            shift,
                         )?;
                         return Ok(());
                     }
@@ -1030,7 +1067,7 @@ impl<'a> PartReader<'a> {
                     return Ok(());
                 };
                 self.push_chord(
-                    measures, bar, element, note, staff, voice, voice, onset, ticks, gap,
+                    measures, bar, element, note, staff, voice, voice, onset, ticks, gap, shift,
                 )?;
             }
         }
@@ -1060,7 +1097,8 @@ impl<'a> PartReader<'a> {
     /// crossed head, whose graces belong to the voice the source wrote it in,
     /// not the one it lands in — every other caller passes the same voice
     /// for both. `ticks` is passed in rather than read again, since the
-    /// caller already needed it to place the note.
+    /// caller already needed it to place the note. `shift` becomes the
+    /// chord's `staff_shift`, from `staff_of` at the caller.
     #[allow(clippy::too_many_arguments)]
     fn push_chord(
         &mut self,
@@ -1074,6 +1112,7 @@ impl<'a> PartReader<'a> {
         onset: Beats,
         ticks: Option<Beats>,
         gap: Beats,
+        shift: i8,
     ) -> Result<(), MusicXmlError> {
         let measure = self.numbers.len();
         let mut directions = self.take_pending(staff, onset);
@@ -1094,7 +1133,7 @@ impl<'a> PartReader<'a> {
             notes: vec![note.clone()],
             graces,
             stem: read_stem(element),
-            staff_shift: 0,
+            staff_shift: shift,
             beams: read_beams(element),
             tuplet_start,
             tuplet_stop,
@@ -2185,6 +2224,135 @@ fn voice_number(text: Option<&str>) -> u8 {
     text.and_then(|text| text.parse::<u8>().ok())
         .filter(|&number| number > 0)
         .unwrap_or(1)
+}
+
+/// Notes a written beam carries onto another staff, keyed by their ordinal
+/// among the bar's `<note>` children (graces counted): the staff whose voice
+/// holds the group, and the shift the note is drawn with.
+///
+/// Walks every voice's level-1 `<beam>` in document order: `begin` opens a
+/// group (closing any left open for that voice), `continue`/a hook extend it,
+/// `end` extends it and closes it, and a note with no level-1 `<beam>` at all
+/// (Finale writes a rest inside a beam this way) neither extends nor closes
+/// the group — it belongs to no group, and the group stays open across it. A
+/// group still open at the bar's end is closed exactly like one `end` closed:
+/// it is finalised here regardless, since nothing distinguishes the two cases
+/// once every member is known. Group membership is decided from
+/// non-`<chord/>` notes only: on closing a group naming more than one
+/// `<staff>` among those, the first one's staff becomes home and every other
+/// non-`<chord/>` member is recorded against it. A `<chord/>` note takes its
+/// base's — the previous non-`<chord/>` note of that voice — mapping only if
+/// the base itself crossed; a chord head that merely happens to name a
+/// different staff from an uncrossed base is left out, so `read_note`'s own
+/// crossed-head placement rule still handles it. A grace note takes the
+/// mapping of the next non-grace note of its voice, if that note has one, so
+/// it waits under the same `(staff, voice)` key `push_chord` drains once that
+/// note lands; a grace whose note never crosses gets none, exactly as if it
+/// were not looked up here at all.
+fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
+    // A group's non-`<chord/>` members as (ordinal, staff), and its chord
+    // heads as (ordinal, base ordinal) — resolved against the base's own
+    // mapping only after the group's home staff is known.
+    type Group = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+
+    let mut current: BTreeMap<u8, usize> = BTreeMap::new();
+    let mut last_base: BTreeMap<u8, usize> = BTreeMap::new();
+    let mut groups: Vec<Group> = Vec::new();
+    // Graces waiting on the next non-grace note of their voice, resolved the
+    // same way once that note's own mapping is known.
+    let mut pending_graces: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    let mut grace_targets: Vec<(usize, usize)> = Vec::new();
+    let mut ordinal = 0usize;
+    for child in &element.children {
+        if child.name != "note" {
+            continue;
+        }
+        let this_ordinal = ordinal;
+        ordinal += 1;
+        if child.child("grace").is_some() {
+            let voice = voice_number(child.child_text("voice"));
+            pending_graces.entry(voice).or_default().push(this_ordinal);
+            continue;
+        }
+        let voice = voice_number(child.child_text("voice"));
+        let staff = staff_index(child.child_text("staff"));
+        if let Some(waiting) = pending_graces.remove(&voice) {
+            grace_targets.extend(waiting.into_iter().map(|grace| (grace, this_ordinal)));
+        }
+        if child.child("chord").is_some() {
+            if let (Some(&index), Some(&base)) = (current.get(&voice), last_base.get(&voice)) {
+                groups[index].1.push((this_ordinal, base));
+            }
+            continue;
+        }
+        last_base.insert(voice, this_ordinal);
+        match read_beams(child).first() {
+            Some(BeamAction::Begin) => {
+                groups.push((vec![(this_ordinal, staff)], Vec::new()));
+                current.insert(voice, groups.len() - 1);
+            }
+            Some(BeamAction::End) => {
+                let index = *current.entry(voice).or_insert_with(|| {
+                    groups.push((Vec::new(), Vec::new()));
+                    groups.len() - 1
+                });
+                groups[index].0.push((this_ordinal, staff));
+                current.remove(&voice);
+            }
+            Some(_) => {
+                let index = *current.entry(voice).or_insert_with(|| {
+                    groups.push((Vec::new(), Vec::new()));
+                    groups.len() - 1
+                });
+                groups[index].0.push((this_ordinal, staff));
+            }
+            None => {}
+        }
+    }
+    let mut crossed = BTreeMap::new();
+    for (members, chord_heads) in groups {
+        let Some(&(_, home)) = members.first() else {
+            continue;
+        };
+        let mut shifted: BTreeMap<usize, i8> = BTreeMap::new();
+        for &(ordinal, staff) in &members {
+            if staff != home {
+                let shift = staff as i8 - home as i8;
+                crossed.insert(ordinal, (home, shift));
+                shifted.insert(ordinal, shift);
+            }
+        }
+        for &(ordinal, base) in &chord_heads {
+            if let Some(&shift) = shifted.get(&base) {
+                crossed.insert(ordinal, (home, shift));
+            }
+        }
+    }
+    for (grace, target) in grace_targets {
+        if let Some(&mapping) = crossed.get(&target) {
+            crossed.insert(grace, mapping);
+        }
+    }
+    crossed
+}
+
+/// The staff `read_note`, `own_spans` and the `consumed` count key the note
+/// at `ordinal` on, and the shift it is drawn with: the group's home staff
+/// from `crossed_notes` if a written beam carried it there, else the note's
+/// own `<staff>` with no shift.
+///
+/// A pending clef or direction on a crossed note is taken from this staff,
+/// not the one it is drawn on: it stands in front of the event in this
+/// staff's voice, and the notehead moves without it.
+fn staff_of(
+    crossed: &BTreeMap<usize, (usize, i8)>,
+    ordinal: usize,
+    element: &Element,
+) -> (usize, i8) {
+    match crossed.get(&ordinal) {
+        Some(&(home, shift)) => (home, shift),
+        None => (staff_index(element.child_text("staff")), 0),
+    }
 }
 
 /// Parses a MusicXML decimal tick count (`<divisions>`, `<duration>`,

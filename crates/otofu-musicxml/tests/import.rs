@@ -2065,3 +2065,232 @@ fn a_clef_at_the_bars_start_is_still_the_bars_clef() {
         }
     }
 }
+
+#[test]
+fn a_beam_crossing_staves_stays_in_one_voice() {
+    let score = parse(include_str!("fixtures/cross_staff_beam.musicxml"));
+    let part = &score.parts[0];
+
+    // The first group's base is written on the upper staff; two of its four
+    // members cross to the lower one, but the whole group stays in the
+    // upper staff's own voice 1 rather than splitting across staves.
+    let upper = part.staves[0].measures[0]
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the upper staff");
+    assert_eq!(upper.events.len(), 4);
+    let shifts: Vec<i8> = upper
+        .events
+        .iter()
+        .map(|event| chord(event).staff_shift)
+        .collect();
+    assert_eq!(shifts, vec![0, 1, 1, 0]);
+    let beams: Vec<Vec<BeamAction>> = upper
+        .events
+        .iter()
+        .map(|event| chord(event).beams.clone())
+        .collect();
+    assert_eq!(
+        beams,
+        vec![
+            vec![BeamAction::Begin],
+            vec![BeamAction::Continue],
+            vec![BeamAction::Continue],
+            vec![BeamAction::End],
+        ]
+    );
+
+    // The second group's base is written on the lower staff and starts a
+    // half note later than the first — the bar's first half belongs to the
+    // first group even though two of its notes are drawn here — and its own
+    // 3rd member crosses the other way.
+    let lower = &part.staves[1].measures[0];
+    let lower_v1 = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    assert_eq!(lower_v1.events.len(), 5);
+    assert!(!rest(&lower_v1.events[0]).visible);
+    assert_eq!(
+        rest(&lower_v1.events[0]).duration,
+        Duration::new(NoteValue::Half)
+    );
+    let shifts: Vec<i8> = lower_v1.events[1..]
+        .iter()
+        .map(|event| chord(event).staff_shift)
+        .collect();
+    assert_eq!(shifts, vec![0, 0, -1, 0]);
+
+    // The backed-up whole note in the lower staff's own voice 2 is read
+    // exactly as it would be without any crossing nearby.
+    let lower_v2 = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 2)
+        .expect("voice 2 on the lower staff");
+    assert_eq!(lower_v2.events.len(), 1);
+    assert_eq!(chord(&lower_v2.events[0]).staff_shift, 0);
+}
+
+#[test]
+fn a_group_left_open_at_the_bar_end_still_crosses() {
+    let score = parse(include_str!("fixtures/cross_staff_beam.musicxml"));
+    let lower = &score.parts[0].staves[1].measures[1];
+    let voice = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    // The bar's last group begins on the lower staff and is closed only by
+    // the bar's end, with no `<beam>` ever saying `end`; its crossed member
+    // still gets the shift it would have gotten from an explicit close.
+    assert_eq!(voice.events.len(), 4);
+    let shifts: Vec<i8> = voice
+        .events
+        .iter()
+        .map(|event| chord(event).staff_shift)
+        .collect();
+    assert_eq!(shifts, vec![0, -1, 0, -1]);
+}
+
+#[test]
+fn a_crossed_head_inside_a_crossed_group_follows_its_base() {
+    let score = parse(include_str!("fixtures/cross_staff_beam.musicxml"));
+    let lower = &score.parts[0].staves[1].measures[1];
+    let voice = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    // The base is read into the lower staff's voice and drawn on the upper
+    // one; the `<chord/>` head under it is written on the lower staff
+    // itself, so read independently it would look unshifted, but it joins
+    // the base's event and so is drawn with the base's own shift.
+    let base = chord(&voice.events[1]);
+    assert_eq!(base.notes.len(), 2);
+    assert_eq!(base.staff_shift, -1);
+    assert_eq!(pitched(&base.notes[0]).step, Step::C);
+    assert_eq!(pitched(&base.notes[1]).step, Step::G);
+}
+
+#[test]
+fn a_rest_with_no_beam_inside_a_crossed_group_neither_extends_nor_closes_it() {
+    let score = parse(include_str!("fixtures/cross_staff_beam.musicxml"));
+    let part = &score.parts[0];
+
+    // The group still runs from its first note to its last: the rest in the
+    // middle, carrying no `<beam>`, neither joins it nor cuts it short. (The
+    // model still pads the home voice for the time the rest occupies
+    // elsewhere, so an invisible rest lands between the two chords.)
+    let upper = &part.staves[0].measures[2];
+    let voice = upper
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the upper staff");
+    let chords: Vec<&Chord> = voice
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Chord(chord) => Some(chord),
+            Event::Rest(_) => None,
+        })
+        .collect();
+    assert_eq!(chords.len(), 3);
+    assert_eq!(
+        chords
+            .iter()
+            .map(|chord| chord.staff_shift)
+            .collect::<Vec<_>>(),
+        vec![0, 1, 1]
+    );
+    assert_eq!(
+        chords
+            .iter()
+            .map(|chord| chord.beams.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            vec![BeamAction::Begin],
+            vec![BeamAction::Continue],
+            vec![BeamAction::End],
+        ]
+    );
+
+    // The rest keeps its own written staff rather than following the group.
+    let lower = &part.staves[1].measures[2];
+    let lower_voice = lower
+        .voices
+        .iter()
+        .find(|voice| voice.number == 1)
+        .expect("voice 1 on the lower staff");
+    let written = lower_voice
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::Rest(rest) if rest.visible => Some(rest),
+            _ => None,
+        })
+        .expect("the written rest");
+    assert_eq!(written.duration, Duration::new(NoteValue::Eighth));
+}
+
+#[test]
+fn a_chord_head_under_an_unshifted_beamed_base_is_not_swept_into_crossing() {
+    // The beam group itself never crosses staves — both its members are
+    // staff 2 — only a `<chord/>` head under the base names the other staff.
+    // Counting that head as a group member would make the group look like it
+    // crosses and fold the head into the base's chord on the lower staff,
+    // leaving a right hand written this way drawn in the bass.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>2</staff><beam number=\"1\">begin</beam></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff></note>\
+        <note><pitch><step>D</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>2</staff><beam number=\"1\">end</beam></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 2);
+    assert_eq!(chord(&lower.events[0]).staff_shift, 0);
+    assert_eq!(chord(&lower.events[1]).staff_shift, 0);
+    let steps: Vec<Step> = lower
+        .events
+        .iter()
+        .map(|event| pitched(&chord(event).notes[0]).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::D]);
+    assert_eq!(chord(&lower.events[0]).beams, vec![BeamAction::Begin]);
+    assert_eq!(chord(&lower.events[1]).beams, vec![BeamAction::End]);
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(chord(&upper.events[0]).staff_shift, 0);
+    assert_eq!(pitched(&chord(&upper.events[0]).notes[0]).step, Step::G);
+}
+
+#[test]
+fn a_grace_before_a_crossed_note_waits_under_the_homes_staff() {
+    // The grace is written on the staff its note is drawn on (staff 1), but
+    // the beamed group that note belongs to is homed on staff 2; the grace
+    // must wait there too, or `push_chord` never finds it once the note
+    // lands.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>2</staff><beam number=\"1\">begin</beam></note>\
+        <note><grace/><pitch><step>G</step><octave>4</octave></pitch><type>eighth</type><voice>1</voice><staff>1</staff></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number=\"1\">end</beam></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 2);
+    let second = chord(&lower.events[1]);
+    assert_eq!(second.staff_shift, -1);
+    assert_eq!(pitched(&second.notes[0]).step, Step::D);
+    assert_eq!(second.graces.len(), 1);
+    assert_eq!(pitched(&second.graces[0].notes[0]).step, Step::G);
+}
