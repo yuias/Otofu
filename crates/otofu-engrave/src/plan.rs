@@ -573,6 +573,19 @@ const PEDAL_NOTCH: f32 = 0.7;
 /// Half the width of that notch.
 const PEDAL_NOTCH_HALF: f32 = 0.35;
 
+/// Space kept between an octave line's sign and the staff ink it clears.
+const OCTAVE_LINE_GAP: f32 = 1.0;
+
+/// Length of one dash of an octave line.
+const OCTAVE_DASH: f32 = 1.0;
+
+/// Gap between two dashes of an octave line, and between the sign and the
+/// first dash.
+const OCTAVE_DASH_GAP: f32 = 0.5;
+
+/// Height of the hook that turns an octave line's end towards the staff.
+const OCTAVE_HOOK: f32 = 1.0;
+
 /// How far a slur may arch to clear the notes underneath it.
 ///
 /// Past this the curve stops being read as one gesture, and the answer a real
@@ -848,7 +861,7 @@ fn engrave_at(
     }
 
     let attributes = resolve_attributes(score, &staves);
-    let octaves = octave_displacements(score, &staves, &attributes);
+    let (octaves, octave_spans) = octave_displacements(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
@@ -881,6 +894,7 @@ fn engrave_at(
                 &staves,
                 &attributes,
                 &octaves,
+                &octave_spans,
                 &plans[range.clone()],
                 &metrics,
                 options,
@@ -1295,6 +1309,27 @@ fn event_position(
     Some((at.measure, onset))
 }
 
+/// The measures one valid octave line spans on the staff it displaces.
+///
+/// Only a line [`octave_displacements`] accepted produces one of these, so the
+/// list doubles as the set of valid lines: `emit_system` reads it for a
+/// system that falls wholly inside a line's range and owes it a pass-through
+/// segment, and [`Ends::of`] reads it to tell a valid line's ends from a
+/// rejected one's.
+struct OctaveSpan {
+    staff_index: usize,
+    spanner: Id,
+    octaves: i8,
+    /// Index, within the score, of the measure the line starts and ends in.
+    /// Ordered so that `start <= end` regardless of which end the source
+    /// named first.
+    start: usize,
+    end: usize,
+    /// Whether the source named the later chord as `from`. A line drawn from
+    /// that reversed pair still has to open its sign at the earlier chord.
+    reversed: bool,
+}
+
 /// Every chord under an octave line, and by how much it is displaced.
 ///
 /// An octave line's ends are chords, but what it displaces is every chord
@@ -1307,18 +1342,34 @@ fn event_position(
 ///
 /// A line whose ends are not both chords of the same part and the same staff
 /// is skipped rather than guessed at, since there is no single run of events
-/// left to displace.
+/// left to displace, and so is one with `octaves == 0`, which names no
+/// direction to displace in. Alongside the map, every valid line's measure
+/// range is collected too, for `emit_system` to spot a system that falls
+/// wholly inside it and owes it a pass-through segment, and for [`Ends::of`]
+/// to tell a valid line's ends from a rejected one's.
+///
+/// Two valid lines on the same staff may overlap or nest. This is a known
+/// limitation: there is no attempt to stack them, and where they overlap
+/// only the one with the larger `octaves` magnitude displaces, regardless of
+/// which was named first in the score. A tie in magnitude keeps whichever was
+/// seen first. Their signs are still drawn independently, at the same height,
+/// so a reader sees two lines drawn over each other rather than a resolved
+/// stack.
 fn octave_displacements(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-) -> HashMap<Id, i8> {
+) -> (HashMap<Id, i8>, Vec<OctaveSpan>) {
     let mut displaced = HashMap::new();
+    let mut spans = Vec::new();
     for part in &score.parts {
         for spanner in &part.spanners {
             let SpannerKind::OctaveLine { octaves } = spanner.kind else {
                 continue;
             };
+            if octaves == 0 {
+                continue;
+            }
             let (Some(Located::Chord(from)), Some(Located::Chord(to))) =
                 (score.locate(spanner.from), score.locate(spanner.to))
             else {
@@ -1341,11 +1392,16 @@ fn octave_displacements(
             ) else {
                 continue;
             };
-            let (start, end) = if start <= end {
-                (start, end)
-            } else {
-                (end, start)
-            };
+            let forward = start <= end;
+            let (start, end) = if forward { (start, end) } else { (end, start) };
+            spans.push(OctaveSpan {
+                staff_index,
+                spanner: spanner.id,
+                octaves,
+                start: start.0,
+                end: end.0,
+                reversed: !forward,
+            });
             for (offset, measure_attributes) in staff_attributes[start.0..=end.0].iter().enumerate()
             {
                 let index = start.0 + offset;
@@ -1361,7 +1417,12 @@ fn octave_displacements(
                             && position >= start
                             && position <= end
                         {
-                            displaced.insert(chord.id, octaves);
+                            let stronger = displaced.get(&chord.id).is_none_or(|current: &i8| {
+                                octaves.unsigned_abs() > current.unsigned_abs()
+                            });
+                            if stronger {
+                                displaced.insert(chord.id, octaves);
+                            }
                         }
                         onset += event.whole_notes(time);
                     }
@@ -1369,7 +1430,7 @@ fn octave_displacements(
             }
         }
     }
-    displaced
+    (displaced, spans)
 }
 
 /// Gap between a mid-measure clef and whatever stands to its right.
@@ -2634,6 +2695,7 @@ fn emit_system(
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
     octaves: &HashMap<Id, i8>,
+    octave_spans: &[OctaveSpan],
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -2690,7 +2752,7 @@ fn emit_system(
     // Directions wait until every staff is drawn: a dynamic under one staff of
     // a grand staff belongs in the gap above the next one, so where its row
     // goes depends on a staff that has not been engraved yet.
-    let ends = Ends::of(score);
+    let ends = Ends::of(score, octave_spans);
     let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
     // Curves wait for the same reason and one of its own: a tie or a slur may
     // leave one staff of a part and land on another, so neither end can be
@@ -2704,6 +2766,10 @@ fn emit_system(
     // measure of the staff's ink is taken after a shifted chord has left (or
     // arrived), not before.
     let mut lyrics_by_staff: Vec<PendingLyrics> = Vec::with_capacity(staves.len());
+    // An octave line's ends, one list per staff: drawn once the lyrics have
+    // set the ink it has to clear, and before the curves and the directions
+    // that in turn have to clear it.
+    let mut octaves_by_staff: Vec<Vec<OctaveAnchor>> = Vec::with_capacity(staves.len());
     let mut system = SystemLayout {
         left,
         right,
@@ -2793,6 +2859,7 @@ fn emit_system(
         slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
         shifted.push(std::mem::take(&mut spans.shifted));
+        octaves_by_staff.push(std::mem::take(&mut spans.octaves));
 
         system.staves.push(staff);
     }
@@ -2820,6 +2887,56 @@ fn emit_system(
             music_left,
             right,
         );
+    }
+
+    // The measures this system holds, so a line whose range strictly contains
+    // them — no end of its own on this system, but drawn on it all the same —
+    // can be told apart from one that starts or stops here.
+    let first_measure = plans.first().map_or(0, |plan| plan.index);
+    let last_measure = plans
+        .last()
+        .map_or(first_measure, |plan| plan.index + plan.span - 1);
+
+    // After the lyrics, since `staff_ink` picks up their marks by then and an
+    // 8vb on a sung staff has to clear the syllables under it, not just the
+    // notes; and before `place_directions`, which reads every staff's ink up
+    // front and would not see a line drawn after it.
+    for (staff_index, (staff, anchors)) in
+        system.staves.iter_mut().zip(octaves_by_staff).enumerate()
+    {
+        let passing_through: Vec<&OctaveSpan> = octave_spans
+            .iter()
+            .filter(|span| {
+                span.staff_index == staff_index
+                    && span.start < first_measure
+                    && span.end > last_measure
+            })
+            .collect();
+        if anchors.is_empty() && passing_through.is_empty() {
+            continue;
+        }
+        let ink = staff_ink(staff, metrics, staff.top);
+        let mut marks = Marks::new(&mut staff.marks);
+        if !anchors.is_empty() {
+            emit_octave_lines(&mut marks, metrics, &anchors, ink, music_left, right);
+        }
+        // A system with neither end of the line still lies under it: drawn
+        // as dashes the full width of the music, with no sign to open it and
+        // no hook to close it, since both stand on systems elsewhere.
+        for span in passing_through {
+            push_octave_line(
+                &mut marks,
+                metrics,
+                span.spanner,
+                span.octaves,
+                music_left,
+                right,
+                false,
+                false,
+                ink.0,
+                ink.1,
+            );
+        }
     }
 
     // Before the directions, so that a row of dynamics measures against the
@@ -3786,6 +3903,13 @@ fn emit_brace(
 #[derive(Debug, Default)]
 struct Ends {
     at: HashMap<Id, Vec<CurveEnd>>,
+    /// Spanner id to whether it was named in reverse, for the octave lines
+    /// [`octave_displacements`] accepted. An octave line's own entry in `at`
+    /// carries a `starts` flag that only reflects which end the source named
+    /// first, not which one sounds first, so [`Ends::touching_octave`] flips it
+    /// for a reversed line; a line with no entry here is one
+    /// `octave_displacements` rejected, and is not anchored at all.
+    octave_reversed: HashMap<Id, bool>,
 }
 
 /// One curve touching one thing: which curve, what it draws, the side the
@@ -3793,7 +3917,7 @@ struct Ends {
 type CurveEnd = (Id, SpannerKind, Option<Placement>, bool);
 
 impl Ends {
-    fn of(score: &Score) -> Self {
+    fn of(score: &Score, octave_spans: &[OctaveSpan]) -> Self {
         let mut at: HashMap<Id, Vec<_>> = HashMap::new();
         for part in &score.parts {
             for spanner in &part.spanners {
@@ -3802,7 +3926,14 @@ impl Ends {
                 at.entry(spanner.to).or_default().push(mark(false));
             }
         }
-        Self { at }
+        let octave_reversed = octave_spans
+            .iter()
+            .map(|span| (span.spanner, span.reversed))
+            .collect();
+        Self {
+            at,
+            octave_reversed,
+        }
     }
 
     fn touching(
@@ -3817,6 +3948,34 @@ impl Ends {
             .iter()
             .filter(move |(_, of, ..)| *of == kind)
             .map(|(spanner, _, placement, starts)| (*spanner, *placement, *starts))
+    }
+
+    /// Every valid octave line touching `id`: its spanner id, how many
+    /// octaves it displaces, and whether `id` is its ordered start.
+    ///
+    /// Separate from [`Ends::touching`] because an octave line's `kind` carries
+    /// its own `octaves`, so two lines that displace by different amounts
+    /// would not compare equal and a caller cannot know the count to filter
+    /// by in advance. A line `octave_displacements` rejected — crossing
+    /// staves, ending on a rest, `octaves == 0` — has no entry in
+    /// `octave_reversed` and is filtered out here rather than anchored. The
+    /// raw `starts` flag is flipped for a line named in reverse, so it still
+    /// opens its sign at the chord that sounds first; flipping rather than
+    /// comparing chord ids keeps a line on a single chord, whose two ends are
+    /// the same id, one start and one stop.
+    fn touching_octave(&self, id: Id) -> impl Iterator<Item = (Id, i8, bool)> + '_ {
+        self.at
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |(spanner, of, _, starts)| {
+                let SpannerKind::OctaveLine { octaves } = of else {
+                    return None;
+                };
+                let reversed = *self.octave_reversed.get(spanner)?;
+                Some((*spanner, *octaves, *starts != reversed))
+            })
     }
 }
 
@@ -4532,6 +4691,15 @@ fn emit_chord(
         });
     }
 
+    for (spanner, octaves, starts) in curves.ends.touching_octave(chord.id) {
+        curves.spans.octaves.push(OctaveAnchor {
+            spanner,
+            starts,
+            octaves,
+            x: if starts { x } else { x + head_width },
+        });
+    }
+
     // A ledger line has to span every notehead sitting on it, including one
     // that crossed the stem.
     let ledger_left = positions
@@ -4876,6 +5044,24 @@ struct SlurAnchor {
     stem_tip: Option<Point>,
 }
 
+/// One end of an octave line, remembered while the measures are laid out.
+///
+/// Only the two chords a [`SpannerKind::OctaveLine`] actually names produce
+/// one of these — every chord it displaces has already moved, through its
+/// `Reading`, by the time a mark is drawn for it. What is left to place here
+/// is just the sign, the dashes and the hook between these two points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OctaveAnchor {
+    /// See [`TieAnchor::spanner`].
+    spanner: Id,
+    starts: bool,
+    /// See [`SpannerKind::OctaveLine`].
+    octaves: i8,
+    /// The chord's left edge at a start, its right edge at a stop: the sign
+    /// stands at a start's `x`, and the dashes reach a stop's.
+    x: f32,
+}
+
 /// One syllable, placed but not yet drawn.
 ///
 /// Collected as the measures of a staff are engraved, and set afterwards,
@@ -4948,6 +5134,7 @@ struct Spans {
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
     shifted: Vec<Shifted>,
+    octaves: Vec<OctaveAnchor>,
 }
 
 /// Moves a shifted chord's marks from the home staff's measure they were
@@ -5425,6 +5612,159 @@ fn push_hairpin(
             role: MarkRole::Hairpin,
             from: Point::new(point, centre),
             to: Point::new(open, centre + side * half),
+            thickness: metrics.hairpin,
+        });
+    }
+}
+
+/// The sign an octave line opens with, clamped to what Bravura draws: past
+/// two octaves there is no third glyph, so a deeper shift reads as the
+/// deepest one there is rather than nothing at all.
+fn octave_sign_glyph(octaves: i8) -> &'static str {
+    let above = octaves >= 0;
+    match (octaves.unsigned_abs().clamp(1, 3), above) {
+        (1, true) => "ottavaAlta",
+        (1, false) => "ottavaBassaVb",
+        (2, true) => "quindicesimaAlta",
+        (2, false) => "quindicesimaBassa",
+        (3, true) => "ventiduesimaAlta",
+        (3, false) => "ventiduesimaBassa",
+        _ => unreachable!("magnitude was just clamped to 1..=3"),
+    }
+}
+
+/// Joins the collected octave-line ends into signs, dashes and hooks.
+///
+/// A line whose partner is on another system is drawn as a stub, the same way
+/// a tie or a hairpin is: a start with no stop runs to the system's edge with
+/// no hook, since the line keeps going; a stop with no start opens at the
+/// music's own left edge with no sign, since where it opened is off the page.
+fn emit_octave_lines(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    anchors: &[OctaveAnchor],
+    ink: (f32, f32),
+    left: f32,
+    right: f32,
+) {
+    let (highest, lowest) = ink;
+    let mut used = vec![false; anchors.len()];
+
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !anchor.starts {
+            continue;
+        }
+        // Both ends name the line, so the partner is looked up rather than
+        // guessed at from position alone.
+        let partner = anchors.iter().enumerate().find(|(other, candidate)| {
+            *other != index
+                && !used[*other]
+                && !candidate.starts
+                && candidate.spanner == anchor.spanner
+        });
+        let (end, hook) = match partner {
+            Some((other, candidate)) => {
+                used[other] = true;
+                (candidate.x, true)
+            }
+            None => (right, false),
+        };
+        push_octave_line(
+            marks,
+            metrics,
+            anchor.spanner,
+            anchor.octaves,
+            anchor.x,
+            end,
+            true,
+            hook,
+            highest,
+            lowest,
+        );
+    }
+
+    // Whatever stopped without a start began on the previous system.
+    for (index, anchor) in anchors.iter().enumerate() {
+        if used[index] || anchor.starts {
+            continue;
+        }
+        push_octave_line(
+            marks,
+            metrics,
+            anchor.spanner,
+            anchor.octaves,
+            left,
+            anchor.x,
+            false,
+            true,
+            highest,
+            lowest,
+        );
+    }
+}
+
+/// Draws one octave line's sign, dashes and hook.
+///
+/// `sign` and `hook` are asked for separately because either end may be the
+/// one missing from this system: a line arriving from a previous one has a
+/// hook but no sign, and one continuing onto the next has a sign but no hook.
+#[allow(clippy::too_many_arguments)]
+fn push_octave_line(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    spanner: Id,
+    octaves: i8,
+    from: f32,
+    to: f32,
+    sign: bool,
+    hook: bool,
+    highest: f32,
+    lowest: f32,
+) {
+    let mut marks = marks.on(Source::new(spanner));
+    let above = octaves > 0;
+    let glyph = octave_sign_glyph(octaves);
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    let y = if above {
+        highest - OCTAVE_LINE_GAP - glyph_below
+    } else {
+        lowest + OCTAVE_LINE_GAP - glyph_above
+    };
+    let line_y = y + (glyph_above + glyph_below) * 0.5;
+
+    let dashes_from = if sign {
+        let (_, glyph_right) = metrics.horizontal_extent(glyph);
+        marks.push(GlyphMark {
+            role: MarkRole::OctaveLine,
+            glyph,
+            position: Point::new(from, y),
+            scale: 1.0,
+        });
+        from + glyph_right + OCTAVE_DASH_GAP
+    } else {
+        from
+    };
+
+    let mut cursor = dashes_from;
+    while cursor < to {
+        let end = (cursor + OCTAVE_DASH).min(to);
+        marks.push(LineMark {
+            role: MarkRole::OctaveLine,
+            from: Point::new(cursor, line_y),
+            to: Point::new(end, line_y),
+            thickness: metrics.hairpin,
+        });
+        cursor += OCTAVE_DASH + OCTAVE_DASH_GAP;
+    }
+
+    if hook {
+        // Turns towards the staff: downwards from a line sitting above it,
+        // upwards from one sitting below.
+        let turn = if above { OCTAVE_HOOK } else { -OCTAVE_HOOK };
+        marks.push(LineMark {
+            role: MarkRole::OctaveLine,
+            from: Point::new(to, line_y),
+            to: Point::new(to, line_y + turn),
             thickness: metrics.hairpin,
         });
     }

@@ -3995,10 +3995,14 @@ fn a_mixed_cross_staff_group_of_sixteenths_does_not_panic() {
     );
 }
 
-/// One staff, two bars: bar 1 four quarters climbing from C6 with an octave
-/// line over its middle two chords, bar 2 four quarters climbing from C2
-/// under a line the other way. Both bars are pitched far enough from the
-/// staff that displacing them the wrong way, or not at all, is unmistakable.
+/// One staff: bar 1 four quarters climbing from C6 with an octave line over
+/// its middle two chords and a word of instruction over its third, bar 2 four
+/// quarters climbing from C2 under a line the other way, bar 3 opening a
+/// third line that a long run of padding bars carries onto the next system,
+/// where it ends. Bars 1 and 2 are pitched far enough from the staff that
+/// displacing them the wrong way, or not at all, is unmistakable; the padding
+/// is whole notes, plain enough that the system break falls wherever the
+/// layout puts it rather than by design.
 fn octave_line_score() -> Score {
     let mut bar1 = Measure::new(1);
     bar1.attributes.clef = Some(Clef::TREBLE);
@@ -4007,12 +4011,20 @@ fn octave_line_score() -> Score {
     let mut voice = Voice::new(1);
     voice.events.push(note(Step::C, 6, NoteValue::Quarter));
     voice.events.push(note(Step::D, 6, NoteValue::Quarter));
-    voice.events.push(note(Step::E, 6, NoteValue::Quarter));
+    let mut e6 = Chord::single(Pitch::new(Step::E, 0, 6), Duration::new(NoteValue::Quarter));
+    e6.directions = vec![Direction {
+        kind: DirectionKind::Words {
+            text: "sopra".into(),
+            italic: true,
+            bold: false,
+        },
+        placement: None,
+    }];
+    voice.events.push(Event::Chord(e6));
     voice.events.push(note(Step::F, 6, NoteValue::Quarter));
     bar1.voices.push(voice);
 
     let mut bar2 = Measure::new(2);
-    bar2.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
     voice.events.push(note(Step::C, 2, NoteValue::Quarter));
     voice.events.push(note(Step::D, 2, NoteValue::Quarter));
@@ -4020,9 +4032,26 @@ fn octave_line_score() -> Score {
     voice.events.push(note(Step::F, 2, NoteValue::Quarter));
     bar2.voices.push(voice);
 
+    let mut bar3 = Measure::new(3);
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::G, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::A, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::B, 4, NoteValue::Quarter));
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    bar3.voices.push(voice);
+
+    let mut measures = vec![bar1, bar2, bar3];
+    for number in 4..=23u32 {
+        measures.push(sparse_measure(number, false));
+    }
+    let mut last = sparse_measure(24, false);
+    last.right_barline = Barline::Final;
+    measures.push(last);
+    let last_index = measures.len() - 1;
+
     let mut score = Score {
         info: ScoreInfo::default(),
-        parts: vec![part(vec![bar1, bar2])],
+        parts: vec![part(measures)],
         ..Score::default()
     };
     span(
@@ -4036,6 +4065,12 @@ fn octave_line_score() -> Score {
         SpannerKind::OctaveLine { octaves: -1 },
         (0, 1, 0, 0),
         (0, 1, 0, 3),
+    );
+    span(
+        &mut score,
+        SpannerKind::OctaveLine { octaves: 1 },
+        (0, 2, 0, 0),
+        (0, last_index, 0, 0),
     );
     score
 }
@@ -4074,10 +4109,10 @@ fn an_octave_line_displaces_the_chords_it_covers() {
     );
 }
 
-/// A piano part whose octave lines each fail the "same chord, same staff"
-/// test in a different way: one end lands on the other staff, the other on a
-/// rest. Neither has a single run of chords left to displace, so both are
-/// dropped rather than guessed at.
+/// A piano part with three octave lines, each invalid in a different way: one
+/// end lands on the other staff, another on a rest, and the third names two
+/// chords of the same staff but no octaves at all. None has a direction to
+/// displace in, so all three are dropped rather than guessed at.
 fn invalid_octave_line_score() -> Score {
     let mut upper = Measure::new(1);
     upper.attributes.clef = Some(Clef::TREBLE);
@@ -4116,6 +4151,7 @@ fn invalid_octave_line_score() -> Score {
     // promise.
     let upper_c5 = chord_at(&score, 0, 0, 0, 0).id;
     let lower_c3 = chord_at(&score, 1, 0, 0, 0).id;
+    let lower_d3 = chord_at(&score, 1, 0, 0, 1).id;
     let rest_id = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
         Event::Rest(rest) => rest.id,
         other => panic!("expected a rest, found {other:?}"),
@@ -4130,12 +4166,18 @@ fn invalid_octave_line_score() -> Score {
         upper_c5,
         rest_id,
     ));
+    score.parts[0].spanners.push(Spanner::new(
+        SpannerKind::OctaveLine { octaves: 0 },
+        lower_c3,
+        lower_d3,
+    ));
     score.assign_ids();
     score
 }
 
-/// Neither a line crossing staves nor one ending on a rest panics, and
-/// neither displaces the chord they do name.
+/// Neither a line crossing staves, nor one ending on a rest, nor one with
+/// `octaves == 0` panics, or displaces the chords it names, or draws
+/// anything at all.
 #[test]
 fn an_octave_line_with_an_invalid_end_is_ignored() {
     let font = font_or_skip!();
@@ -4150,6 +4192,277 @@ fn an_octave_line_with_an_invalid_end_is_ignored() {
         (notehead_position(staff, c5.notes[0].id).y - treble_c5_y).abs() < 1e-4,
         "a line that does not name two chords of one staff should not displace anything"
     );
+
+    let has_octave_line_marks = layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .any(|mark| mark.role() == MarkRole::OctaveLine);
+    assert!(
+        !has_octave_line_marks,
+        "none of these invalid lines should draw anything at all"
+    );
+}
+
+/// Every mark of an octave line, wherever in the layout it landed.
+fn octave_marks(layout: &Layout, spanner: Id) -> Vec<&Mark> {
+    layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.source == Some(Source::new(spanner)))
+        .collect()
+}
+
+#[test]
+fn octave_lines_engrave_as_expected() {
+    let font = font_or_skip!();
+    let mut score = octave_line_score();
+    score.assign_ids();
+    check("octave_lines", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let spanners = &score.parts[0].spanners;
+    let (eighth_va, eight_vb, carried) = (spanners[0].id, spanners[1].id, spanners[2].id);
+
+    // The sign is the chord's own drawing, and both ends of the same line
+    // share one source: a click anywhere on it should select the spanner.
+    let signs: Vec<_> = octave_marks(&layout, eighth_va)
+        .into_iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) => Some(glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(signs.len(), 1, "one sign for a line kept on one system");
+    assert_eq!(signs[0].glyph, "ottavaAlta");
+
+    // A hook turns towards the staff: down from a line sitting above it, up
+    // from one sitting below.
+    let hook = |spanner| {
+        octave_marks(&layout, spanner)
+            .into_iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.from.x == line.to.x => Some(*line),
+                _ => None,
+            })
+            .next()
+            .expect("a line kept on one system ends in a hook")
+    };
+    let above_hook = hook(eighth_va);
+    assert!(
+        above_hook.to.y > above_hook.from.y,
+        "an 8va's hook, above the staff, should turn down towards it"
+    );
+    let below_hook = hook(eight_vb);
+    assert!(
+        below_hook.to.y < below_hook.from.y,
+        "an 8vb's hook, below the staff, should turn up towards it"
+    );
+
+    // The word stands over bar 1's third chord, which the 8va line also
+    // covers; it must clear the line rather than sit on top of it.
+    let words: Vec<_> = layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "sopra" => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(words.len(), 1);
+    let dash = octave_marks(&layout, eighth_va)
+        .into_iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.from.y == line.to.y => Some(*line),
+            _ => None,
+        })
+        .next()
+        .expect("the line between the sign and the hook is drawn as dashes");
+    assert!(
+        words[0].position.y < dash.from.y,
+        "the word should stand clear above the line, not beside or below it"
+    );
+
+    // The third line is carried across a forced system break, over a system
+    // that holds neither of its ends: the one that opens it prints the sign
+    // and runs to the edge with no hook, the one wholly inside it runs plain
+    // dashes with neither, and the one that resumes it opens plain and ends
+    // in a hook.
+    let mut systems_drawing_it: Vec<(bool, bool)> = Vec::new();
+    for page in &layout.pages {
+        for system in &page.systems {
+            let marks: Vec<&Mark> = system
+                .marks()
+                .filter(|mark| mark.source == Some(Source::new(carried)))
+                .collect();
+            if marks.is_empty() {
+                continue;
+            }
+            let has_sign = marks
+                .iter()
+                .any(|mark| matches!(&mark.kind, MarkKind::Glyph(_)));
+            let has_hook = marks
+                .iter()
+                .any(|mark| matches!(&mark.kind, MarkKind::Line(line) if line.from.x == line.to.x));
+            systems_drawing_it.push((has_sign, has_hook));
+        }
+    }
+    assert_eq!(
+        systems_drawing_it,
+        vec![(true, false), (false, false), (false, true)],
+        "the opening system should carry the sign with no hook, the middle system \
+         (wholly inside the line) neither, and the resuming one a hook with no sign"
+    );
+}
+
+/// One staff, four quarters climbing from C6, with an octave line over the
+/// middle two chords named `from` first or `to` first depending on `reverse`.
+fn reversible_octave_line_score(reverse: bool) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::D, Step::E, Step::F] {
+        voice.events.push(note(step, 6, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    let (from, to) = if reverse {
+        ((0, 0, 0, 2), (0, 0, 0, 1))
+    } else {
+        ((0, 0, 0, 1), (0, 0, 0, 2))
+    };
+    span(&mut score, SpannerKind::OctaveLine { octaves: 1 }, from, to);
+    score
+}
+
+/// The source may name a spanner's later end first; the mark drawn should not
+/// notice.
+#[test]
+fn a_reversed_octave_line_draws_like_the_forward_one() {
+    let font = font_or_skip!();
+    let marks_of = |reverse| {
+        let score = reversible_octave_line_score(reverse);
+        let layout = engrave(&score, &font, &NominalText, &options());
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.role() == MarkRole::OctaveLine)
+            .map(|mark| mark.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        marks_of(false),
+        marks_of(true),
+        "the spanner's from/to order should not change where the line is drawn"
+    );
+}
+
+/// A line over a single chord has one id at both ends; it still has to open
+/// and close there rather than run on to the end of the system.
+#[test]
+fn an_octave_line_over_one_chord_opens_and_closes_on_it() {
+    let font = font_or_skip!();
+    let mut score = reversible_octave_line_score(false);
+    score.parts[0].spanners.clear();
+    span(
+        &mut score,
+        SpannerKind::OctaveLine { octaves: 1 },
+        (0, 0, 0, 1),
+        (0, 0, 0, 1),
+    );
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let marks: Vec<&Mark> = layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.role() == MarkRole::OctaveLine)
+        .collect();
+    let signs = marks
+        .iter()
+        .filter(|mark| matches!(&mark.kind, MarkKind::Glyph(_)))
+        .count();
+    let hooks = marks
+        .iter()
+        .filter(|mark| matches!(&mark.kind, MarkKind::Line(line) if line.from.x == line.to.x))
+        .count();
+    assert_eq!(
+        (signs, hooks),
+        (1, 1),
+        "one sign and one hook, at the one chord"
+    );
+}
+
+/// Two octave lines on one staff, one shallow and one deep, overlapping at
+/// the middle two chords: `deep_first` pushes them in each order in turn, so
+/// the magnitude rule can be checked independent of spanner order.
+fn overlapping_octave_line_score(deep_first: bool) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [Step::C, Step::D, Step::E, Step::F] {
+        voice.events.push(note(step, 6, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    let push_shallow = |score: &mut Score| {
+        span(
+            score,
+            SpannerKind::OctaveLine { octaves: 1 },
+            (0, 0, 0, 1),
+            (0, 0, 0, 2),
+        )
+    };
+    let push_deep = |score: &mut Score| {
+        span(
+            score,
+            SpannerKind::OctaveLine { octaves: 2 },
+            (0, 0, 0, 0),
+            (0, 0, 0, 3),
+        )
+    };
+    if deep_first {
+        push_deep(&mut score);
+        push_shallow(&mut score);
+    } else {
+        push_shallow(&mut score);
+        push_deep(&mut score);
+    }
+    score
+}
+
+/// Where two octave lines overlap, the one with the larger magnitude wins,
+/// whichever was named first in the score.
+#[test]
+fn the_larger_magnitude_octave_line_wins_where_two_overlap() {
+    let font = font_or_skip!();
+    for deep_first in [false, true] {
+        let score = overlapping_octave_line_score(deep_first);
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+
+        let d6 = chord_at(&score, 0, 0, 0, 1);
+        let expected_y = staff.top
+            + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &d6.notes[0]) - 7 * 2);
+        assert!(
+            (notehead_position(staff, d6.notes[0].id).y - expected_y).abs() < 1e-4,
+            "the deeper line should win over the shallow one (deep_first={deep_first})"
+        );
+    }
 }
 
 /// Every fixture in this file that between them draw one of each mark role.
@@ -4175,6 +4488,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("percussion", percussion_score()),
         ("clef change", mid_measure_clef_score()),
         ("cross-staff beams", cross_staff_score()),
+        ("octave lines", octave_line_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -4251,7 +4565,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 28] = [
+const ALL_ROLES: [MarkRole; 29] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -4280,6 +4594,7 @@ const ALL_ROLES: [MarkRole; 28] = [
     MarkRole::Direction,
     MarkRole::Hairpin,
     MarkRole::Pedal,
+    MarkRole::OctaveLine,
 ];
 
 /// What the first mark with this role says it draws.
