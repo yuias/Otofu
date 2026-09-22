@@ -1094,6 +1094,7 @@ impl<'a> PartReader<'a> {
             notes: vec![note.clone()],
             graces,
             stem: read_stem(element),
+            staff_shift: 0,
             beams: read_beams(element),
             tuplet_start,
             tuplet_stop,

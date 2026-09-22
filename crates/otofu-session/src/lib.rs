@@ -1033,6 +1033,7 @@ impl Session {
                         duration,
                         notes: vec![Note::placed(placement)],
                         stem: StemDirection::Automatic,
+                        staff_shift: 0,
                         beams: Vec::new(),
                         tuplet_start: rest.tuplet_start,
                         tuplet_stop: rest.tuplet_stop,

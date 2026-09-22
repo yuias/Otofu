@@ -683,6 +683,17 @@ pub struct Chord {
     pub notes: Vec<Note>,
     #[serde(default)]
     pub stem: StemDirection,
+    /// How many staves below its voice's own staff the chord is drawn on
+    /// (negative: above), within the same part. The chord stays in its
+    /// voice, so its rhythm and its beams are untouched; only where it is
+    /// drawn moves. Zero for nearly every chord. A shift that leaves the
+    /// part is drawn as zero.
+    ///
+    /// Ties, slurs and directions of a shifted chord stay anchored on the
+    /// home staff. Accidental stacking and voice displacement treat the
+    /// chord as if it were on its home staff too.
+    #[serde(default)]
+    pub staff_shift: i8,
     /// Beaming as the source wrote it, one entry per beam level, outermost
     /// first. Empty means the source said nothing, and the engraver groups the
     /// notes by the metre instead.
@@ -749,6 +760,7 @@ impl Chord {
             duration,
             notes: vec![Note::new(pitch)],
             stem: StemDirection::Automatic,
+            staff_shift: 0,
             beams: Vec::new(),
             tuplet_start: false,
             tuplet_stop: false,
@@ -1942,6 +1954,27 @@ mod tests {
         let read: Chord =
             serde_json::from_value(without_key).expect("a chord without the key reads back");
         assert_eq!(read.clef_change, None);
+    }
+
+    #[test]
+    fn a_staff_shift_defaults_to_the_chords_own_staff() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+
+        // An older save never wrote the key at all.
+        let mut without_key: serde_json::Value =
+            serde_json::to_value(&chord).expect("a chord serialises to a value");
+        without_key
+            .as_object_mut()
+            .expect("a chord serialises as an object")
+            .remove("staff_shift");
+        let read: Chord =
+            serde_json::from_value(without_key).expect("a chord without the key reads back");
+        assert_eq!(read.staff_shift, 0);
+
+        chord.staff_shift = 1;
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.staff_shift, 1);
     }
 
     #[test]
