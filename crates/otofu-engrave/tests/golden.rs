@@ -3995,6 +3995,163 @@ fn a_mixed_cross_staff_group_of_sixteenths_does_not_panic() {
     );
 }
 
+/// One staff, two bars: bar 1 four quarters climbing from C6 with an octave
+/// line over its middle two chords, bar 2 four quarters climbing from C2
+/// under a line the other way. Both bars are pitched far enough from the
+/// staff that displacing them the wrong way, or not at all, is unmistakable.
+fn octave_line_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.key = Some(Key::C_MAJOR);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 6, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 6, NoteValue::Quarter));
+    voice.events.push(note(Step::E, 6, NoteValue::Quarter));
+    voice.events.push(note(Step::F, 6, NoteValue::Quarter));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    bar2.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 2, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 2, NoteValue::Quarter));
+    voice.events.push(note(Step::E, 2, NoteValue::Quarter));
+    voice.events.push(note(Step::F, 2, NoteValue::Quarter));
+    bar2.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, bar2])],
+        ..Score::default()
+    };
+    span(
+        &mut score,
+        SpannerKind::OctaveLine { octaves: 1 },
+        (0, 0, 0, 1),
+        (0, 0, 0, 3),
+    );
+    span(
+        &mut score,
+        SpannerKind::OctaveLine { octaves: -1 },
+        (0, 1, 0, 0),
+        (0, 1, 0, 3),
+    );
+    score
+}
+
+/// The notes an octave line covers move; the ones outside it, and the pitch
+/// it is compared against, do not.
+#[test]
+fn an_octave_line_displaces_the_chords_it_covers() {
+    let font = font_or_skip!();
+    let score = octave_line_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let c6 = chord_at(&score, 0, 0, 0, 0);
+    let treble_c6_y =
+        staff.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &c6.notes[0]));
+    assert!(
+        (notehead_position(staff, c6.notes[0].id).y - treble_c6_y).abs() < 1e-4,
+        "the chord before the line starts should not move"
+    );
+
+    let d6 = chord_at(&score, 0, 0, 0, 1);
+    let d5 = Note::new(Pitch::new(Step::D, 0, 5));
+    let treble_d5_y = staff.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &d5));
+    assert!(
+        (notehead_position(staff, d6.notes[0].id).y - treble_d5_y).abs() < 1e-4,
+        "an 8va line (octaves: 1) should draw its notes an octave lower than written"
+    );
+
+    let c2 = chord_at(&score, 0, 1, 0, 0);
+    let c3 = Note::new(Pitch::new(Step::C, 0, 3));
+    let treble_c3_y = staff.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &c3));
+    assert!(
+        (notehead_position(staff, c2.notes[0].id).y - treble_c3_y).abs() < 1e-4,
+        "an 8vb line (octaves: -1) should draw its notes an octave higher than written"
+    );
+}
+
+/// A piano part whose octave lines each fail the "same chord, same staff"
+/// test in a different way: one end lands on the other staff, the other on a
+/// rest. Neither has a single run of chords left to displace, so both are
+/// dropped rather than guessed at.
+fn invalid_octave_line_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(2, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.attributes.time = Some(TimeSignature::new(2, 4));
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 3, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 3, NoteValue::Quarter));
+    lower.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+
+    // Built by hand rather than through `span`, which insists on chord ends
+    // — the point here is what happens when a spanner does not keep that
+    // promise.
+    let upper_c5 = chord_at(&score, 0, 0, 0, 0).id;
+    let lower_c3 = chord_at(&score, 1, 0, 0, 0).id;
+    let rest_id = match &score.parts[0].staves[0].measures[0].voices[0].events[1] {
+        Event::Rest(rest) => rest.id,
+        other => panic!("expected a rest, found {other:?}"),
+    };
+    score.parts[0].spanners.push(Spanner::new(
+        SpannerKind::OctaveLine { octaves: 1 },
+        upper_c5,
+        lower_c3,
+    ));
+    score.parts[0].spanners.push(Spanner::new(
+        SpannerKind::OctaveLine { octaves: -1 },
+        upper_c5,
+        rest_id,
+    ));
+    score.assign_ids();
+    score
+}
+
+/// Neither a line crossing staves nor one ending on a rest panics, and
+/// neither displaces the chord they do name.
+#[test]
+fn an_octave_line_with_an_invalid_end_is_ignored() {
+    let font = font_or_skip!();
+    let score = invalid_octave_line_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let c5 = chord_at(&score, 0, 0, 0, 0);
+    let treble_c5_y =
+        staff.top + staffpos::offset(staffpos::note_position(&Clef::TREBLE, &c5.notes[0]));
+    assert!(
+        (notehead_position(staff, c5.notes[0].id).y - treble_c5_y).abs() < 1e-4,
+        "a line that does not name two chords of one staff should not displace anything"
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is

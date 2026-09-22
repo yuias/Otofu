@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
-    EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Measure, MeasureAttributes, Note,
-    NoteValue, Part, PartGroup, Placement, Rest, Score, ScoreInfo, SpannerKind, StemDirection,
-    Syllabic, TimeSignature, TimeSymbol, Voice,
+    EndingStop, Event, EventAt, Grace, GroupSymbol, Hairpin, Id, Key, Located, Measure,
+    MeasureAttributes, Note, NoteValue, Part, PartGroup, Placement, Rest, Score, ScoreInfo,
+    SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -672,6 +672,9 @@ struct ReadingContext<'a> {
     /// caller has no vertical layout yet (`plan_measure`), in which case
     /// `staff_top` is 0.0 and only positions may be read.
     staff_tops: &'a [f32],
+    /// How many octaves an octave line displaces each chord it covers, keyed
+    /// by chord id. Built once per score by [`octave_displacements`].
+    octaves: &'a HashMap<Id, i8>,
 }
 
 /// The staff a chord shifted by `shift` away from `staff_index` is drawn on,
@@ -729,10 +732,17 @@ fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Readin
                         ),
                         None => (home_attributes, home_top),
                     };
+                    let octaves = match event {
+                        // An octave line is keyed by the chord's own staff
+                        // regardless of `staff_shift`, so this reads the same
+                        // map whether or not the chord is drawn on `target`.
+                        Event::Chord(chord) => context.octaves.get(&chord.id).copied().unwrap_or(0),
+                        Event::Rest(_) => 0,
+                    };
                     let reading = Reading {
                         clef: attributes.clef_at(onset),
                         staff_top,
-                        octaves: 0,
+                        octaves,
                         // Zero unless the shift actually took effect, so a
                         // shift that left the part reads exactly as unshifted.
                         shift: if target.is_some() { requested_shift } else { 0 },
@@ -838,7 +848,8 @@ fn engrave_at(
     }
 
     let attributes = resolve_attributes(score, &staves);
-    let plans = plan_measures(score, &staves, &attributes, &metrics, options);
+    let octaves = octave_displacements(score, &staves, &attributes);
+    let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
     let page_height = options.page.size.height_mm / space_mm;
@@ -869,6 +880,7 @@ fn engrave_at(
                 score,
                 &staves,
                 &attributes,
+                &octaves,
                 &plans[range.clone()],
                 &metrics,
                 options,
@@ -1258,6 +1270,108 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
         .collect()
 }
 
+/// The `(measure, onset)` of an event `Score::locate` found, within its own
+/// staff's measures.
+///
+/// `None` for anything `locate` cannot pin down against `attributes` — an
+/// index a caller already validated but is re-checked here rather than
+/// trusted, since a spanner end is user data and nothing upstream of this
+/// guarantees it still points at something real.
+fn event_position(
+    score: &Score,
+    key: StaffKey,
+    attributes: &[StaffAttributes],
+    at: EventAt,
+) -> Option<(usize, Beats)> {
+    let measure = measure_of(score, key, at.measure)?;
+    let voice = measure.voices.get(at.voice)?;
+    voice.events.get(at.event)?;
+    let time = &attributes.get(at.measure)?.time;
+    let onset = voice.events[..at.event]
+        .iter()
+        .fold(Beats::from_integer(0), |onset, event| {
+            onset + event.whole_notes(time)
+        });
+    Some((at.measure, onset))
+}
+
+/// Every chord under an octave line, and by how much it is displaced.
+///
+/// An octave line's ends are chords, but what it displaces is every chord
+/// between them, in every voice of their staff — a line drawn over a chord
+/// says nothing about the other voice sounding under it, and a reader expects
+/// both to move. A chord shifted onto another staff by [`Chord::staff_shift`]
+/// is still keyed here by its own staff, the one its voice actually lives on:
+/// that is the staff the line was drawn against, and it is the simplest rule
+/// that stays consistent however the chord ends up drawn.
+///
+/// A line whose ends are not both chords of the same part and the same staff
+/// is skipped rather than guessed at, since there is no single run of events
+/// left to displace.
+fn octave_displacements(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+) -> HashMap<Id, i8> {
+    let mut displaced = HashMap::new();
+    for part in &score.parts {
+        for spanner in &part.spanners {
+            let SpannerKind::OctaveLine { octaves } = spanner.kind else {
+                continue;
+            };
+            let (Some(Located::Chord(from)), Some(Located::Chord(to))) =
+                (score.locate(spanner.from), score.locate(spanner.to))
+            else {
+                continue;
+            };
+            if from.part != to.part || from.staff != to.staff {
+                continue;
+            }
+            let Some(staff_index) = staves
+                .iter()
+                .position(|key| key.part == from.part && key.staff == from.staff)
+            else {
+                continue;
+            };
+            let key = staves[staff_index];
+            let staff_attributes = &attributes[staff_index];
+            let (Some(start), Some(end)) = (
+                event_position(score, key, staff_attributes, from),
+                event_position(score, key, staff_attributes, to),
+            ) else {
+                continue;
+            };
+            let (start, end) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            for (offset, measure_attributes) in staff_attributes[start.0..=end.0].iter().enumerate()
+            {
+                let index = start.0 + offset;
+                let Some(measure) = measure_of(score, key, index) else {
+                    continue;
+                };
+                let time = &measure_attributes.time;
+                for voice in &measure.voices {
+                    let mut onset = Beats::from_integer(0);
+                    for event in &voice.events {
+                        let position = (index, onset);
+                        if let Event::Chord(chord) = event
+                            && position >= start
+                            && position <= end
+                        {
+                            displaced.insert(chord.id, octaves);
+                        }
+                        onset += event.whole_notes(time);
+                    }
+                }
+            }
+        }
+    }
+    displaced
+}
+
 /// Gap between a mid-measure clef and whatever stands to its right.
 const CLEF_CHANGE_GAP: f32 = 0.5;
 
@@ -1414,6 +1528,7 @@ fn plan_measures(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
+    octaves: &HashMap<Id, i8>,
     metrics: &Metrics,
     options: &EngraveOptions,
 ) -> Vec<MeasurePlan> {
@@ -1427,7 +1542,7 @@ fn plan_measures(
             1
         };
         plans.push(plan_measure(
-            score, staves, attributes, index, span, metrics, options,
+            score, staves, attributes, octaves, index, span, metrics, options,
         ));
         index += span;
     }
@@ -1515,6 +1630,7 @@ fn plan_measure(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
+    octaves: &HashMap<Id, i8>,
     index: usize,
     span: usize,
     metrics: &Metrics,
@@ -1544,6 +1660,7 @@ fn plan_measure(
                 staff_index,
                 index,
                 staff_tops: &[],
+                octaves,
             },
             measure,
         );
@@ -2516,6 +2633,7 @@ fn emit_system(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
+    octaves: &HashMap<Id, i8>,
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -2636,6 +2754,7 @@ fn emit_system(
             key: *key,
             staves,
             attributes,
+            octaves,
             staff_index,
             staff_top,
             staff_tops: &staff_tops,
@@ -3711,6 +3830,8 @@ struct StaffContext<'a> {
     /// same part can be found.
     staves: &'a [StaffKey],
     attributes: &'a [Vec<StaffAttributes>],
+    /// How many octaves an octave line displaces each chord it covers.
+    octaves: &'a HashMap<Id, i8>,
     staff_index: usize,
     staff_top: f32,
     /// Top of every staff of the system, by `staves` index, so a shifted
@@ -3889,6 +4010,7 @@ fn emit_measure(
                 staff_index,
                 index: score_index,
                 staff_tops: context.staff_tops,
+                octaves: context.octaves,
             },
             measure,
         );
