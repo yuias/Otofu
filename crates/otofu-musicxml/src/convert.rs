@@ -1006,6 +1006,12 @@ impl<'a> PartReader<'a> {
                     if chord.tremolo.is_none() {
                         chord.tremolo = read_tremolo(element);
                     }
+                    // A pair boundary draws no bracket, wherever its head
+                    // lands.
+                    if is_tremolo_pair_boundary(element) {
+                        chord.tuplet_start = false;
+                        chord.tuplet_stop = false;
+                    }
                     let at = Place {
                         measure,
                         staff,
@@ -1058,6 +1064,10 @@ impl<'a> PartReader<'a> {
                             }
                             if chord.tremolo.is_none() {
                                 chord.tremolo = read_tremolo(element);
+                            }
+                            if is_tremolo_pair_boundary(element) {
+                                chord.tuplet_start = false;
+                                chord.tuplet_stop = false;
                             }
                             let at = Place {
                                 measure,
@@ -1237,7 +1247,13 @@ impl<'a> PartReader<'a> {
         directions.extend(read_notation_dynamics(element));
         let clef_change = self.take_pending_clef(staff, onset);
         let duration = self.read_duration(element, ticks)?;
-        let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
+        // A two-chord tremolo's chords carry no bracket, whatever a `<tuplet>`
+        // notation on this note says.
+        let (tuplet_start, tuplet_stop) = if is_tremolo_pair_boundary(element) {
+            (false, false)
+        } else {
+            read_tuplet_boundaries(element)
+        };
         let graces = bar
             .graces
             .remove(&(staff, source_voice))
@@ -2321,23 +2337,25 @@ fn read_arpeggio(element: &Element) -> Option<Arpeggio> {
     })
 }
 
-/// A single-note tremolo, from `notations/ornaments/tremolo` with `type`
-/// absent or `single`.
-///
-/// `start`/`stop`, which spell a two-chord (measured) tremolo across a pair
-/// of notes, are left for a later reader rather than misread as single-note
-/// marks here. `unmeasured` (a buzz roll) has no stroke count to keep and is
-/// simply not a mark this model can express.
-fn read_tremolo(element: &Element) -> Option<Tremolo> {
-    let tremolo = element.children("notations").find_map(|notations| {
+/// The `<tremolo>` of a note's `notations/ornaments`, if it has one.
+fn tremolo_element(element: &Element) -> Option<&Element> {
+    element.children("notations").find_map(|notations| {
         notations
             .children("ornaments")
             .find_map(|ornaments| ornaments.child("tremolo"))
-    })?;
-    match tremolo.attribute("type") {
-        None | Some("single") => {}
-        _ => return None,
-    }
+    })
+}
+
+/// A tremolo mark, from `notations/ornaments/tremolo`.
+///
+/// `type` absent or `single` is a single-note tremolo. `start` opens a
+/// two-chord (measured) tremolo, read onto the chord that carries it; the
+/// second chord's own mark carries none of its own, since
+/// `Voice::tremolo_partner` finds it from the first chord's flag alone, so
+/// `stop` reads as no tremolo here. `unmeasured` (a buzz roll) has no stroke
+/// count to keep and is simply not a mark this model can express.
+fn read_tremolo(element: &Element) -> Option<Tremolo> {
+    let tremolo = tremolo_element(element)?;
     // MusicXML's default stroke count is 3; anything past 5 is clamped, as
     // the engraver would clamp it anyway.
     let strokes = match tremolo.text() {
@@ -2347,7 +2365,25 @@ fn read_tremolo(element: &Element) -> Option<Tremolo> {
             Ok(count) => count.min(5) as u8,
         },
     };
-    Some(Tremolo::single(strokes))
+    match tremolo.attribute("type") {
+        None | Some("single") => Some(Tremolo::single(strokes)),
+        Some("start") => Some(Tremolo::alternating(strokes)),
+        _ => None,
+    }
+}
+
+/// Whether `element` opens or closes a two-chord tremolo
+/// (`notations/ornaments/tremolo` with `type` `start` or `stop`).
+///
+/// Such a note is not expected to carry a `<tuplet>` of its own — the pair
+/// draws no bracket — but nothing in the schema forbids an exporter writing
+/// one alongside the 2:1 `<time-modification>`, so any tuplet boundary on
+/// this note is cleared rather than trusted.
+fn is_tremolo_pair_boundary(element: &Element) -> bool {
+    matches!(
+        tremolo_element(element).and_then(|tremolo| tremolo.attribute("type")),
+        Some("start") | Some("stop")
+    )
 }
 
 /// The slur ends attached to one note.

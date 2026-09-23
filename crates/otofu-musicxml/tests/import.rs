@@ -7,8 +7,8 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape,
     Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol,
     Hairpin, Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest,
-    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TimeSignature, TimeSymbol,
-    Transpose, Tremolo,
+    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, TimeSymbol, Transpose, Tremolo,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -515,6 +515,80 @@ fn an_unmeasured_or_empty_tremolo_is_skipped() {
 
     assert_eq!(chord(&voice.events[0]).tremolo, None);
     assert_eq!(chord(&voice.events[1]).tremolo, None);
+}
+
+#[test]
+fn a_two_chord_tremolo_marks_its_first_chord() {
+    let score = parse(include_str!("fixtures/tremolo_pairs.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    let paired = Duration::Written {
+        value: NoteValue::Half,
+        dots: 0,
+        tuplet: Some(TREMOLO_PAIR_RATIO),
+    };
+
+    assert_eq!(
+        chord(&voice.events[0]).tremolo,
+        Some(Tremolo::alternating(3))
+    );
+    assert_eq!(chord(&voice.events[1]).tremolo, None);
+    assert_eq!(chord(&voice.events[0]).duration, paired);
+    assert_eq!(chord(&voice.events[1]).duration, paired);
+    assert_eq!(voice.tremolo_partner(0), Some(1));
+}
+
+#[test]
+fn a_two_chord_tremolo_on_a_chord_head_belongs_to_the_chord() {
+    let score = parse(include_str!("fixtures/tremolo_pairs.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // The pair's `start`/`stop` and a stray `<tuplet>` both sit on the
+    // second head (the `<chord/>` note) — the mark still lands on the
+    // chord, and the tuplet mark is cleared rather than opening a bracket.
+    let first = chord(&voice.events[2]);
+    let second = chord(&voice.events[3]);
+    assert_eq!(first.tremolo, Some(Tremolo::alternating(3)));
+    assert_eq!(second.tremolo, None);
+    assert!(!first.tuplet_start);
+    assert!(!first.tuplet_stop);
+    assert!(!second.tuplet_start);
+    assert!(!second.tuplet_stop);
+    assert_eq!(voice.tremolo_partner(2), Some(3));
+}
+
+#[test]
+fn a_whole_note_pair_reads() {
+    let score = parse(include_str!("fixtures/tremolo_pairs.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[1].voices[0];
+    let paired = Duration::Written {
+        value: NoteValue::Whole,
+        dots: 0,
+        tuplet: Some(TREMOLO_PAIR_RATIO),
+    };
+
+    assert_eq!(
+        chord(&voice.events[0]).tremolo,
+        Some(Tremolo::alternating(1))
+    );
+    assert_eq!(chord(&voice.events[1]).tremolo, None);
+    assert_eq!(chord(&voice.events[0]).duration, paired);
+    assert_eq!(chord(&voice.events[1]).duration, paired);
+    assert_eq!(voice.tremolo_partner(0), Some(1));
+}
+
+#[test]
+fn a_start_with_no_partner_is_kept_but_unpaired() {
+    let score = parse(include_str!("fixtures/tremolo_pairs.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[2].voices[0];
+
+    // The half `start` at index 2 is followed by a plain quarter that
+    // carries neither a `stop` nor the tremolo's 2:1 ratio, so it cannot be
+    // this chord's partner; the flag is saved anyway, unpaired.
+    assert_eq!(
+        chord(&voice.events[2]).tremolo,
+        Some(Tremolo::alternating(3))
+    );
+    assert_eq!(voice.tremolo_partner(2), None);
 }
 
 #[test]
