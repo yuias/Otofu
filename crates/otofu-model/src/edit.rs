@@ -18,9 +18,9 @@ use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
     Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
-    Fermata, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement, Part, PartGroup,
-    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose, Tremolo,
-    Voice,
+    Fermata, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement, Ornament, Part,
+    PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose,
+    Tremolo, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -419,6 +419,12 @@ pub enum Command {
         chord: Id,
         tremolo: Option<Tremolo>,
     },
+    /// The ornament written over (or under) this chord, or `None` to remove
+    /// it. Refuses on anything but a chord.
+    SetOrnament {
+        chord: Id,
+        ornament: Option<Ornament>,
+    },
     SetTuplet {
         event: Id,
         start: bool,
@@ -618,6 +624,10 @@ impl Score {
             Command::SetTremolo { chord, tremolo } => Ok(Command::SetTremolo {
                 chord,
                 tremolo: mem::replace(&mut self.chord_mut(chord)?.tremolo, tremolo),
+            }),
+            Command::SetOrnament { chord, ornament } => Ok(Command::SetOrnament {
+                chord,
+                ornament: mem::replace(&mut self.chord_mut(chord)?.ornament, ornament),
             }),
             Command::SetTuplet { event, start, stop } => {
                 let (was_start, was_stop) = match self.event_mut(event)? {
@@ -1121,9 +1131,9 @@ mod tests {
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
-        FermataShape, Grace, Key, Lyric, Measure, MeasureAttributes, Note, Part, PartGroup,
-        Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic,
-        TimeSignature, Transpose, Voice,
+        FermataShape, Grace, Key, Lyric, Measure, MeasureAttributes, Note, OrnamentKind, Part,
+        PartGroup, Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection,
+        Syllabic, TimeSignature, Transpose, Voice,
     };
 
     /// One voice holding one event.
@@ -1451,6 +1461,13 @@ mod tests {
                 Command::SetTremolo {
                     chord: at.chord,
                     tremolo: Some(Tremolo::single(3)),
+                },
+            ),
+            (
+                "SetOrnament",
+                Command::SetOrnament {
+                    chord: at.chord,
+                    ornament: Some(Ornament::new(OrnamentKind::Trill)),
                 },
             ),
             (
@@ -2045,6 +2062,35 @@ mod tests {
         let refused = score.apply(Command::SetArpeggio {
             chord: at.note,
             arpeggio: Some(roll),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn set_ornament_inverts() {
+        let mut score = score();
+        let at = named(&score);
+        let mark = Ornament::new(OrnamentKind::Turn);
+
+        let inverse = score
+            .apply(Command::SetOrnament {
+                chord: at.chord,
+                ornament: Some(mark),
+            })
+            .expect("a chord takes an ornament");
+        assert_eq!(chord_of(&score).ornament, Some(mark));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(chord_of(&score).ornament, None);
+
+        let refused = score.apply(Command::SetOrnament {
+            chord: at.rest,
+            ornament: Some(mark),
+        });
+        assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+
+        let refused = score.apply(Command::SetOrnament {
+            chord: at.note,
+            ornament: Some(mark),
         });
         assert!(matches!(refused, Err(EditError::WrongKind { .. })));
     }
