@@ -506,6 +506,9 @@ const REPEAT_DOTS: &str = "repeatDots";
 const KEY_CANCEL_GAP: f32 = 0.4;
 /// Smallest gap between the body of one column and the next column's symbols.
 const COLUMN_GAP: f32 = 0.4;
+/// Extra lead in front of a two-chord tremolo's second chord, fixed rather
+/// than derived from a minimum so spacing never feeds back on itself.
+const TREMOLO_PAIR_LEAD: f32 = 1.0;
 /// Gap between a notehead and its first augmentation dot.
 const DOT_GAP: f32 = 0.3;
 /// Gap between an accidental and whatever stands to its right.
@@ -1758,6 +1761,7 @@ fn plan_measure(
                 {
                     body += voice_displacement(metrics, chord);
                 }
+                lead += tremolo_pair_lead(voice, event_index);
                 if let Some(clef) = event.clef_change() {
                     // Reserved against every voice sounding at this onset, not
                     // only this event's own ink (see `onset_ink_lead`); the
@@ -1983,6 +1987,23 @@ fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32
     lead
 }
 
+/// Room a two-chord tremolo's second chord needs for the bars between the
+/// chords: a fixed extra lead, not derived from a minimum, so spacing never
+/// feeds back on itself. Zero unless `index` is such a chord.
+///
+/// Kept as one function so `event_extent`'s own column and `onset_ink_lead`'s
+/// max over every voice at the onset (which a clef change measures itself
+/// against) can't drift apart — the flag that opens the pair lives on the
+/// chord before `index`, so this can't be folded into `chord_ink_lead`, which
+/// only sees the chord at `index`.
+fn tremolo_pair_lead(voice: &Voice, index: usize) -> f32 {
+    if index > 0 && voice.tremolo_partner(index - 1) == Some(index) {
+        TREMOLO_PAIR_LEAD
+    } else {
+        0.0
+    }
+}
+
 /// How far any voice's ink reaches left of one onset: accidentals, graces and
 /// a displaced notehead, whichever voice needs the most room.
 ///
@@ -2012,6 +2033,7 @@ fn onset_ink_lead(
                                 chord,
                                 accidentals.lead(voice_index, event_index),
                             ) + accidentals.inset(voice_index, event_index)
+                                + tremolo_pair_lead(voice, event_index)
                         }
                         Event::Rest(_) => 0.0,
                     };
@@ -7666,7 +7688,7 @@ fn emit_copyright(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Duration, Pitch, Staff, Step};
+    use otofu_model::{Duration, Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo};
 
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {
@@ -8039,6 +8061,108 @@ mod tests {
             "the clef change should stand clear of the room reserved for the arpeggio's wiggle: \
              clef right edge {}, arpeggio start {arpeggio_start}",
             clef.position.x + metrics.width(clef.glyph) * clef.scale
+        );
+    }
+
+    /// One staff, 4/4, one bar per entry of `alternating`, single voice: a
+    /// half-note tremolo pair (C5/E5 under `TREMOLO_PAIR_RATIO`) followed by
+    /// two plain quarters of the same pitches. An entry of `true` gives its
+    /// bar's pair the flag that makes it valid; `false` leaves the two
+    /// chords as just two written halves.
+    fn tremolo_pair_spacing_score(alternating: [bool; 2]) -> Score {
+        let paired = Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+        let quarter = Duration::new(NoteValue::Quarter);
+
+        let measures = alternating
+            .into_iter()
+            .enumerate()
+            .map(|(index, alternating)| {
+                let mut measure = Measure::new(index as u32 + 1);
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.right_barline = Barline::Final;
+
+                let mut first = Chord::single(Pitch::new(Step::C, 0, 5), paired);
+                if alternating {
+                    first.tremolo = Some(Tremolo::alternating(3));
+                }
+                let second = Chord::single(Pitch::new(Step::E, 0, 5), paired);
+                let third = Chord::single(Pitch::new(Step::C, 0, 5), quarter);
+                let fourth = Chord::single(Pitch::new(Step::E, 0, 5), quarter);
+
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(first));
+                voice.events.push(Event::Chord(second));
+                voice.events.push(Event::Chord(third));
+                voice.events.push(Event::Chord(fourth));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+
+        Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    }
+
+    #[test]
+    fn a_tremolo_pair_is_spaced_by_its_sounding_length() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+
+        let score = tremolo_pair_spacing_score([true, false]);
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+        let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
+
+        // A half and a quarter notehead can differ in width, which shows up
+        // in every gap regardless of the tremolo flag; isolated here so it
+        // does not get mistaken for the room `TREMOLO_PAIR_LEAD` reserves.
+        let half_chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Half));
+        let quarter_chord =
+            Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+        let head_difference = metrics.width(chord_head(&metrics, &half_chord))
+            - metrics.width(chord_head(&metrics, &quarter_chord));
+
+        // Stretch 0 turns off the ideal-width curve entirely (`ideal.max(required)`
+        // with `ideal == 0`), so every gap comes only from the body/gap/lead
+        // arithmetic `TREMOLO_PAIR_LEAD` feeds into.
+        let (paired_positions, _) = column_positions(&plans[0], &options.spacing, 0.0);
+        let pair_gap = paired_positions[1] - paired_positions[0];
+        let quarters_gap = paired_positions[3] - paired_positions[2];
+        assert!(
+            (pair_gap - quarters_gap - TREMOLO_PAIR_LEAD - head_difference).abs() < 0.01,
+            "a valid pair's gap should exceed the plain quarters' by \
+             TREMOLO_PAIR_LEAD plus the notehead width difference: pair {pair_gap}, \
+             quarters {quarters_gap}, head difference {head_difference}"
+        );
+
+        let (unpaired_positions, _) = column_positions(&plans[1], &options.spacing, 0.0);
+        let unpaired_pair_gap = unpaired_positions[1] - unpaired_positions[0];
+        let unpaired_quarters_gap = unpaired_positions[3] - unpaired_positions[2];
+        assert!(
+            (unpaired_pair_gap - unpaired_quarters_gap - head_difference).abs() < 0.01,
+            "with the tremolo flag cleared the two gaps should differ only by \
+             notehead width, with no TREMOLO_PAIR_LEAD added: pair {unpaired_pair_gap}, \
+             quarters {unpaired_quarters_gap}, head difference {head_difference}"
         );
     }
 }
