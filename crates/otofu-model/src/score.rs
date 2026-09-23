@@ -959,6 +959,67 @@ pub struct Fermata {
     pub placement: Option<Placement>,
 }
 
+/// Which ornament a chord carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OrnamentKind {
+    /// `tr`: MusicXML `trill-mark`.
+    Trill,
+    /// The zigzag crossed by a vertical stroke (lower mordent): MusicXML
+    /// `mordent`.
+    Mordent,
+    /// The zigzag without the stroke (upper mordent, Pralltriller):
+    /// MusicXML `inverted-mordent`, which SMuFL calls a short trill.
+    InvertedMordent,
+    /// MusicXML `turn`.
+    Turn,
+    /// MusicXML `inverted-turn`.
+    InvertedTurn,
+}
+
+impl OrnamentKind {
+    /// The SMuFL glyph. Ornament glyphs have no above/below forms.
+    pub const fn glyph_name(self) -> &'static str {
+        match self {
+            Self::Trill => "ornamentTrill",
+            Self::Mordent => "ornamentMordent",
+            Self::InvertedMordent => "ornamentShortTrill",
+            Self::Turn => "ornamentTurn",
+            Self::InvertedTurn => "ornamentTurnInverted",
+        }
+    }
+}
+
+/// An ornament written over (or under) a chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Ornament {
+    /// Which ornament this is.
+    pub kind: OrnamentKind,
+    /// `Some` when the source said which side. `None` leaves it to the
+    /// engraver, which draws it above whatever the stem does.
+    #[serde(default)]
+    pub placement: Option<Placement>,
+    /// A small accidental drawn above the ornament: it alters the upper
+    /// auxiliary note.
+    #[serde(default)]
+    pub accidental_above: Option<Accidental>,
+    /// A small accidental drawn below the ornament: it alters the lower
+    /// auxiliary note.
+    #[serde(default)]
+    pub accidental_below: Option<Accidental>,
+}
+
+impl Ornament {
+    /// An ornament with no placement and no accidentals.
+    pub const fn new(kind: OrnamentKind) -> Self {
+        Self {
+            kind,
+            placement: None,
+            accidental_above: None,
+            accidental_below: None,
+        }
+    }
+}
+
 /// How a rolled chord is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Arpeggio {
@@ -1086,6 +1147,10 @@ pub struct Chord {
     /// end.
     #[serde(default)]
     pub tremolo: Option<Tremolo>,
+    /// The ornament over this chord. One per chord: a source that writes
+    /// several keeps the first.
+    #[serde(default)]
+    pub ornament: Option<Ornament>,
     /// Syllables sung on this chord, one per verse.
     #[serde(default)]
     pub lyrics: Vec<Lyric>,
@@ -1136,6 +1201,7 @@ impl Chord {
             fermata: None,
             arpeggio: None,
             tremolo: None,
+            ornament: None,
             lyrics: Vec::new(),
             graces: Vec::new(),
         }
@@ -1824,6 +1890,7 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.fermata == b.fermata
     && a.arpeggio == b.arpeggio
     && a.tremolo == b.tremolo
+    && a.ornament == b.ornament
     && a.lyrics == b.lyrics
     && a.graces == b.graces);
 
@@ -2607,6 +2674,43 @@ mod tests {
     }
 
     #[test]
+    fn an_ornament_round_trips_through_json() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.ornament = Some(Ornament {
+            kind: OrnamentKind::Turn,
+            placement: Some(Placement::Below),
+            accidental_above: Some(Accidental::Sharp),
+            accidental_below: Some(Accidental::Natural),
+        });
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.ornament, chord.ornament);
+
+        let mut plain = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+        plain.ornament = Some(Ornament::new(OrnamentKind::Trill));
+        let json = serde_json::to_string(&plain).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.ornament, plain.ornament);
+
+        // An older save never wrote the key at all.
+        let mut chord_without_key: serde_json::Value =
+            serde_json::to_value(&chord).expect("a chord serialises to a value");
+        chord_without_key
+            .as_object_mut()
+            .expect("a chord serialises as an object")
+            .remove("ornament");
+        let read: Chord =
+            serde_json::from_value(chord_without_key).expect("a chord without the key reads back");
+        assert_eq!(read.ornament, None);
+
+        // An ornament saved before the accidental fields existed loads with
+        // both `None`.
+        let read: Ornament = serde_json::from_str(r#"{"kind":"Trill"}"#)
+            .expect("an ornament without the accidental keys reads back");
+        assert_eq!(read, Ornament::new(OrnamentKind::Trill));
+    }
+
+    #[test]
     fn an_arpeggio_and_a_tremolo_round_trip_through_json() {
         let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
         chord.arpeggio = Some(Arpeggio::Rolled {
@@ -2746,6 +2850,21 @@ mod tests {
         assert_eq!(
             FermataShape::VeryLong.glyph_name(false),
             "fermataVeryLongBelow"
+        );
+    }
+
+    #[test]
+    fn ornament_glyphs_match_smufl() {
+        assert_eq!(OrnamentKind::Trill.glyph_name(), "ornamentTrill");
+        assert_eq!(OrnamentKind::Mordent.glyph_name(), "ornamentMordent");
+        assert_eq!(
+            OrnamentKind::InvertedMordent.glyph_name(),
+            "ornamentShortTrill"
+        );
+        assert_eq!(OrnamentKind::Turn.glyph_name(), "ornamentTurn");
+        assert_eq!(
+            OrnamentKind::InvertedTurn.glyph_name(),
+            "ornamentTurnInverted"
         );
     }
 

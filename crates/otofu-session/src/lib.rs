@@ -1131,6 +1131,7 @@ impl Session {
                         fermata: rest.fermata,
                         arpeggio: None,
                         tremolo: None,
+                        ornament: None,
                         lyrics: Vec::new(),
                         graces: Vec::new(),
                     };

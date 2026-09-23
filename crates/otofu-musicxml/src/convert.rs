@@ -1306,6 +1306,7 @@ impl<'a> PartReader<'a> {
             fermata: read_fermata(element),
             arpeggio: read_arpeggio(element),
             tremolo: read_tremolo(element),
+            ornament: None,
             lyrics,
         }));
         let event = target.events.len() - 1;
