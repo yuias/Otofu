@@ -45,6 +45,7 @@
 //! stubs pointing at nothing.
 
 pub mod beam;
+mod harmony;
 pub mod hit;
 pub mod key;
 pub mod layout;
