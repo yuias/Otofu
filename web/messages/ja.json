@@ -126,6 +126,7 @@
   "role_Arpeggio": "アルペジオ",
   "role_Tremolo": "トレモロ",
   "role_ChordSymbol": "コードネーム",
+  "role_Ornament": "装飾記号",
   "new_title": "新しい楽譜",
   "new_description": "音符を入れるまで、すべての小節は休符です。",
   "new_staves": "譜表",
