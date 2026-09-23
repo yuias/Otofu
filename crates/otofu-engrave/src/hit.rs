@@ -10,7 +10,7 @@
 //! because how far a click may miss by depends on the zoom the page is shown
 //! at, which the engraver knows nothing about.
 
-use otofu_drawlist::{Point, Rect, TextAlign};
+use otofu_drawlist::{Point, Rect, TextAlign, rotate_quarter_turns};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{Layout, Mark, MarkKind, MarkRole, PageLayout, Source};
@@ -97,6 +97,26 @@ fn rank(role: MarkRole) -> u8 {
     }
 }
 
+/// The box a glyph mark's ink fills, its rotation about `position` applied.
+///
+/// Shared with [`crate::plan`], which asks it of marks already on the page
+/// rather than of one it is about to place, for the same reason `bounds` uses
+/// it: a rotated glyph's box is the corners of the plain one, turned.
+pub(crate) fn glyph_bounds(glyph: &crate::layout::GlyphMark, metrics: &Metrics) -> Rect {
+    let (left, right) = metrics.horizontal_extent(glyph.glyph);
+    let (above, below) = metrics.vertical_extent(glyph.glyph);
+    let corners = [(left, above), (right, above), (left, below), (right, below)]
+        .map(|(x, y)| rotate_quarter_turns(x * glyph.scale, y * glyph.scale, glyph.rotation));
+    let xs = corners.map(|(x, _)| x);
+    let ys = corners.map(|(_, y)| y);
+    Rect::new(
+        glyph.position.x + xs.into_iter().fold(f32::MAX, f32::min),
+        glyph.position.y + ys.into_iter().fold(f32::MAX, f32::min),
+        glyph.position.x + xs.into_iter().fold(f32::MIN, f32::max),
+        glyph.position.y + ys.into_iter().fold(f32::MIN, f32::max),
+    )
+}
+
 /// The ink of one mark.
 ///
 /// A glyph is bounded by the font's own box rather than by its advance width,
@@ -105,16 +125,7 @@ fn rank(role: MarkRole) -> u8 {
 /// flattening anything.
 pub fn bounds(mark: &Mark, metrics: &Metrics) -> Rect {
     match &mark.kind {
-        MarkKind::Glyph(glyph) => {
-            let (left, right) = metrics.horizontal_extent(glyph.glyph);
-            let (above, below) = metrics.vertical_extent(glyph.glyph);
-            Rect::new(
-                glyph.position.x + left * glyph.scale,
-                glyph.position.y + above * glyph.scale,
-                glyph.position.x + right * glyph.scale,
-                glyph.position.y + below * glyph.scale,
-            )
-        }
+        MarkKind::Glyph(glyph) => glyph_bounds(glyph, metrics),
         MarkKind::Line(line) => {
             // Half the stroke on every side. Along the line that is half a
             // thickness too generous, which is the width of a stem.
@@ -173,5 +184,60 @@ pub(crate) fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<Point> {
             to,
         } => vec![*control1, *control2, *to],
         Command::Close => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::GlyphMark;
+    use crate::metrics::Metrics;
+
+    /// Loads Bravura, or `None` after explaining why the test is skipped.
+    fn bravura() -> Option<otofu_font::SmuflFont> {
+        let assets = otofu_font::assets_dir()?;
+        Some(
+            otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+                panic!(
+                    "found assets at {} but could not load them: {error}",
+                    assets.display()
+                )
+            }),
+        )
+    }
+
+    #[test]
+    fn a_quarter_turn_stands_a_wiggle_segment_upright() {
+        let Some(font) = bravura() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let glyph = |rotation| GlyphMark {
+            role: MarkRole::Ending,
+            glyph: "wiggleArpeggiatoUp",
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation,
+        };
+        let flat = bounds(&MarkKind::Glyph(glyph(0)).into(), &metrics);
+        let upright = bounds(&MarkKind::Glyph(glyph(1)).into(), &metrics);
+
+        // Lying flat the segment is Bravura's own shape: about a staff space
+        // wide and short. Stood up a quarter turn it becomes the shape a short
+        // arpeggio needs instead: about a staff space tall and narrow.
+        assert!(
+            flat.width() > flat.height(),
+            "flat should be wider than it is tall: {flat:?}"
+        );
+        assert!(
+            upright.height() > upright.width(),
+            "turned a quarter should be taller than it is wide: {upright:?}"
+        );
+        // Rotation turns the box about the origin rather than resizing it, so
+        // the two boxes have the same extent, only swapped between axes.
+        assert!((upright.height() - flat.width()).abs() < 1e-4);
+        assert!((upright.width() - flat.height()).abs() < 1e-4);
     }
 }

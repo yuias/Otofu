@@ -56,6 +56,23 @@ impl Rect {
     }
 }
 
+/// Rotates a vector about the origin by `turns` counter-clockwise quarter
+/// turns, `y` down as elsewhere in this crate. Only `turns % 4` matters: one
+/// turn takes `(1, 0)` to `(0, -1)` — right becomes up.
+///
+/// Shared by every place that has to reason about a rotated [`crate::Glyph`]:
+/// the render backends, which turn the outline itself, and the bounds code,
+/// which turns the corners of its box.
+pub fn rotate_quarter_turns(x: f32, y: f32, turns: u8) -> (f32, f32) {
+    match turns % 4 {
+        0 => (x, y),
+        1 => (y, -x),
+        2 => (-x, -y),
+        3 => (-y, x),
+        _ => unreachable!("turns % 4 is always below 4"),
+    }
+}
+
 /// A single segment of an outline or filled shape.
 ///
 /// Points are absolute, in the same coordinate system as the enclosing
@@ -147,5 +164,29 @@ impl Path {
             })
             .collect();
         Path { commands }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quarter_turn_stands_a_rightward_vector_upright() {
+        // Right becomes up: a visually counter-clockwise turn, `y` down.
+        assert_eq!(rotate_quarter_turns(1.0, 0.0, 1), (0.0, -1.0));
+    }
+
+    #[test]
+    fn four_quarter_turns_are_the_same_as_none() {
+        assert_eq!(
+            rotate_quarter_turns(3.0, -2.0, 0),
+            rotate_quarter_turns(3.0, -2.0, 4)
+        );
+    }
+
+    #[test]
+    fn two_quarter_turns_reverse_the_vector() {
+        assert_eq!(rotate_quarter_turns(3.0, -2.0, 2), (-3.0, 2.0));
     }
 }

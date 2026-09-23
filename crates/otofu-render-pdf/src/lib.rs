@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use otofu_drawlist::{
     DrawItem, DrawList, FontId, FontSpec, Glyph, Ink, Line, LineCap, MM_PER_POINT, Page, Paint,
-    Path, PathCommand, Point, Text, TextAlign,
+    Path, PathCommand, Point, Text, TextAlign, rotate_quarter_turns,
 };
 use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, TextRun};
 use pdf_writer::types::LineCapStyle;
@@ -453,8 +453,13 @@ fn write_glyph(
     // `STAFF_SPACES_PER_EM * staff_space * glyph.scale` points.
     let size = STAFF_SPACES_PER_EM * glyph.scale;
     let Point { x, y } = glyph.origin;
+    // The unrotated matrix's two columns are what a unit step along each text
+    // space axis moves by in page space; turning the glyph turns both the
+    // same way the engraver's bounds and the SVG backend do.
+    let (a, b) = rotate_quarter_turns(size, 0.0, glyph.rotation);
+    let (c, d) = rotate_quarter_turns(0.0, -size, glyph.rotation);
     content.set_font(Name(resource_name(index).as_bytes()), 1.0);
-    content.set_text_matrix([size, 0.0, 0.0, -size, x, y]);
+    content.set_text_matrix([a, b, c, d, x, y]);
     content.show(Str(&cid.to_be_bytes()));
     Ok(())
 }

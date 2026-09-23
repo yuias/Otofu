@@ -56,6 +56,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
         codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
         origin: Point::new(STAFF_LEFT + 1.0, STAFF_TOP + 3.0),
         scale: 1.0,
+        rotation: 0,
     }));
 
     let notehead = font
@@ -73,6 +74,7 @@ fn sample_list(font: &SmuflFont) -> DrawList {
             codepoint: notehead,
             origin: Point::new(x, y),
             scale: 1.0,
+            rotation: 0,
         }));
         // Anchors keep SMuFL's `y` up convention, hence the sign flip.
         page.push(DrawItem::Line(Line {
@@ -180,6 +182,7 @@ fn glyphs_are_shown_with_absolute_text_matrices() {
         codepoint: font.codepoint("gClef").expect("gClef is a SMuFL glyph"),
         origin: Point::new(20.0, 30.0),
         scale: 1.0,
+        rotation: 0,
     }));
     list.pages.push(page);
 
@@ -204,6 +207,42 @@ fn glyphs_are_shown_with_absolute_text_matrices() {
     assert!(
         content.contains(" cm"),
         "the page transform should be emitted once"
+    );
+}
+
+#[test]
+fn a_turned_glyph_gets_a_rotated_text_matrix() {
+    let Some(font) = bravura() else { return };
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family: font.family().to_owned(),
+        style: Default::default(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Glyph(Glyph {
+        ink: Ink::Black,
+        font: smufl,
+        codepoint: font
+            .codepoint("wiggleArpeggiatoUp")
+            .expect("wiggleArpeggiatoUp is a SMuFL glyph"),
+        origin: Point::new(20.0, 30.0),
+        scale: 1.0,
+        rotation: 1,
+    }));
+    list.pages.push(page);
+
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+    let pdf = otofu_render_pdf::render(&list, &fonts).expect("rendering should succeed");
+    let content = content_stream(&pdf);
+
+    // A quarter turn swaps the unrotated matrix's columns onto the other axis
+    // and negates one of them, rather than the plain `4 0 0 -4` an unrotated
+    // glyph of the same size gets.
+    assert!(
+        content.contains("0 -4 -4 0 20 30 Tm"),
+        "a quarter-turned glyph should carry a rotated text matrix, got: {content}"
     );
 }
 
@@ -249,6 +288,7 @@ fn a_missing_glyph_is_reported() {
         codepoint: '\u{F8FF}',
         origin: Point::new(1.0, 1.0),
         scale: 1.0,
+        rotation: 0,
     }));
     list.pages.push(page);
 
@@ -275,6 +315,7 @@ fn an_unknown_family_is_reported() {
         codepoint: '\u{E050}',
         origin: Point::new(1.0, 1.0),
         scale: 1.0,
+        rotation: 0,
     }));
     list.pages.push(page);
 

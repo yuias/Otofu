@@ -262,6 +262,11 @@
         transform={lift}
       />
     {:else if 'Glyph' in item.draw}
+      <!-- A turn is counter-clockwise on the page, which SVG's y-down rotate
+           spells as a negative angle about the glyph's own origin. -->
+      {@const turn = item.draw.Glyph.rotation % 4
+        ? `rotate(${-90 * (item.draw.Glyph.rotation % 4)} ${item.draw.Glyph.origin.x} ${item.draw.Glyph.origin.y})`
+        : undefined}
       <text
         data-source={source}
         class:picked={picked(source)}
@@ -272,7 +277,7 @@
         fill="currentColor"
         font-family={face(item.draw.Glyph.font)}
         font-size={SMUFL_EM * item.draw.Glyph.scale}
-        transform={lift}
+        transform={[lift, turn].filter(Boolean).join(' ') || undefined}
       >{item.draw.Glyph.codepoint}</text>
     {:else if 'Text' in item.draw}
       <text

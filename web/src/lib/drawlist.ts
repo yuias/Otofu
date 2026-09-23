@@ -23,7 +23,17 @@ export type PathCommand =
 export type Paint = 'Fill' | { Stroke: { width: number; cap: LineCap } };
 
 export type DrawItem =
-  | { Glyph: { ink: Ink; font: number; codepoint: string; origin: Point; scale: number } }
+  | {
+      Glyph: {
+        ink: Ink;
+        font: number;
+        codepoint: string;
+        origin: Point;
+        scale: number;
+        /** Counter-clockwise quarter turns about `origin`, `y` down, 0 to 3. */
+        rotation: number;
+      };
+    }
   | { Line: { ink: Ink; from: Point; to: Point; thickness: number; cap: LineCap } }
   | { Path: { ink: Ink; path: { commands: PathCommand[] }; paint: Paint } }
   | {

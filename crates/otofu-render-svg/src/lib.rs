@@ -104,19 +104,32 @@ fn write_glyph(
         .or_insert_with(|| font.outline_of(id));
 
     let Point { x, y } = glyph.origin;
+    let turns = glyph.rotation % 4;
     // Both spellings of the reference are written: `xlink:href` for SVG 1.1
     // consumers, plain `href` for SVG 2 ones.
-    if (glyph.scale - 1.0).abs() < f32::EPSILON {
+    if turns == 0 && (glyph.scale - 1.0).abs() < f32::EPSILON {
         let _ = writeln!(
             body,
             "<use xlink:href=\"#{key}\" href=\"#{key}\" x=\"{x:.4}\" y=\"{y:.4}\"{}/>",
             paint_attr(glyph.ink)
         );
-    } else {
+    } else if turns == 0 {
         let _ = writeln!(
             body,
             "<use xlink:href=\"#{key}\" href=\"#{key}\" \
              transform=\"translate({x:.4} {y:.4}) scale({:.4})\"{}/>",
+            glyph.scale,
+            paint_attr(glyph.ink)
+        );
+    } else {
+        // SVG's `rotate` turns a positive angle clockwise in a `y`-down
+        // system, the opposite of the drawlist's counter-clockwise
+        // convention, hence the negation.
+        let degrees = -90.0 * turns as f32;
+        let _ = writeln!(
+            body,
+            "<use xlink:href=\"#{key}\" href=\"#{key}\" \
+             transform=\"translate({x:.4} {y:.4}) rotate({degrees:.4}) scale({:.4})\"{}/>",
             glyph.scale,
             paint_attr(glyph.ink)
         );

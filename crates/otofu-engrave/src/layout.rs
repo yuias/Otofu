@@ -60,6 +60,9 @@ pub struct GlyphMark {
     pub glyph: &'static str,
     pub position: Point,
     pub scale: f32,
+    /// Counter-clockwise quarter turns about `position`, `y` down, 0 to 3. See
+    /// [`otofu_drawlist::Glyph::rotation`].
+    pub rotation: u8,
 }
 
 /// A straight stroked segment.

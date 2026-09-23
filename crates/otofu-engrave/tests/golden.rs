@@ -1627,8 +1627,19 @@ fn dump(layout: &Layout) -> String {
 fn format_mark(mark: &Mark) -> String {
     match &mark.kind {
         MarkKind::Glyph(glyph) => format!(
-            "glyph {:?} {} x={:.3} y={:.3} scale={:.3}",
-            glyph.role, glyph.glyph, glyph.position.x, glyph.position.y, glyph.scale
+            "glyph {:?} {} x={:.3} y={:.3} scale={:.3}{}",
+            glyph.role,
+            glyph.glyph,
+            glyph.position.x,
+            glyph.position.y,
+            glyph.scale,
+            // Every existing golden was written before rotation existed, so a
+            // zero turn stays silent and none of them need to change.
+            if glyph.rotation == 0 {
+                String::new()
+            } else {
+                format!(" rotation={}", glyph.rotation)
+            }
         ),
         MarkKind::Line(line) => format!(
             "line {:?} x1={:.3} y1={:.3} x2={:.3} y2={:.3} w={:.3}",

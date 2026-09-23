@@ -2,7 +2,7 @@
 //! without a font.
 
 use otofu_drawlist::{
-    DrawItem, DrawList, FontKind, FontSpec, Ink, Line, LineCap, Page, PageSize, Paint, Path,
+    DrawItem, DrawList, FontKind, FontSpec, Glyph, Ink, Line, LineCap, Page, PageSize, Paint, Path,
     PathCommand, Point, Text, TextAlign,
 };
 use otofu_font::FontLibrary;
@@ -150,6 +150,61 @@ fn a_run_with_no_font_behind_it_names_one_for_the_viewer() {
         .remove(0);
     assert!(svg.contains("<text"), "{svg}");
     assert!(svg.contains("Andante"), "{svg}");
+}
+
+/// A quarter turn stands a glyph drawn to run horizontally, such as Bravura's
+/// `wiggleArpeggiatoUp` wiggle segment, upright instead.
+#[test]
+fn a_turned_glyph_carries_a_rotate_transform() {
+    let Some(dir) = otofu_font::assets_dir() else {
+        eprintln!("skipping: no font assets found; run scripts/fetch-assets.sh");
+        return;
+    };
+    let font =
+        otofu_font::SmuflFont::load_bravura(&dir).expect("Bravura should load from the assets");
+
+    let family = font.family().to_owned();
+    let codepoint = font
+        .codepoint("wiggleArpeggiatoUp")
+        .expect("wiggleArpeggiatoUp is a SMuFL glyph");
+
+    let mut list = DrawList::new();
+    let smufl = list.font(FontSpec {
+        kind: FontKind::Smufl,
+        family,
+        style: Default::default(),
+    });
+    let glyph_at = |rotation| {
+        DrawItem::Glyph(Glyph {
+            ink: Ink::Black,
+            font: smufl,
+            codepoint,
+            origin: Point::new(10.0, 20.0),
+            scale: 1.0,
+            rotation,
+        })
+    };
+    // Turned and plain in the same page, so both are checked against exactly
+    // the same font and font id.
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(glyph_at(1));
+    page.push(glyph_at(0));
+    list.pages.push(page);
+
+    let mut fonts = FontLibrary::new();
+    fonts.insert(font);
+
+    let svg = otofu_render_svg::render(&list, &fonts)
+        .expect("rendering should work")
+        .remove(0);
+    assert!(
+        svg.contains("rotate(-90.0000)"),
+        "a counter-clockwise quarter turn should carry a -90 degree SVG rotate: {svg}"
+    );
+    // The unrotated glyph is left exactly as it was before rotation existed:
+    // no bystanding `rotate(0...)` clutters its transform. Both glyphs share
+    // one outline, so this only holds if no rotation ever names one.
+    assert_eq!(svg.matches("rotate(").count(), 1, "{svg}");
 }
 
 #[test]

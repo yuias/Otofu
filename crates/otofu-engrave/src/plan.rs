@@ -1090,11 +1090,11 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
     for mark in system.marks() {
         match &mark.kind {
             MarkKind::Glyph(glyph) => {
-                let (above, below) = metrics.vertical_extent(glyph.glyph);
-                cover(
-                    glyph.position.y + above * glyph.scale,
-                    glyph.position.y + below * glyph.scale,
-                );
+                // Rotation applied, not just the font's own bbox: a wiggle
+                // segment stood upright reaches further down than it does lying
+                // flat.
+                let box_ = crate::hit::glyph_bounds(glyph, metrics);
+                cover(box_.top, box_.bottom);
             }
             MarkKind::Line(line) => {
                 let half = line.thickness * 0.5;
@@ -3840,6 +3840,7 @@ fn emit_bracket(
             glyph,
             position: Point::new(tip, y),
             scale: 1.0,
+            rotation: 0,
         });
     }
 }
@@ -3932,6 +3933,7 @@ fn emit_brace(
         // The glyph grows upwards from its origin, so it hangs from the bottom.
         position: Point::new(x, bottom),
         scale,
+        rotation: 0,
     });
 }
 
@@ -4110,6 +4112,7 @@ fn emit_measure(
             glyph,
             position: Point::new(x, staff_top + staffpos::offset(line_position)),
             scale: 1.0,
+            rotation: 0,
         });
         x += metrics.width(glyph) + PREFIX_GAP;
     }
@@ -4125,6 +4128,7 @@ fn emit_measure(
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(*position)),
                 scale: 1.0,
+                rotation: 0,
             });
             x += metrics.width(glyph) + 0.1;
         }
@@ -4140,6 +4144,7 @@ fn emit_measure(
                 glyph,
                 position: Point::new(x, staff_top + staffpos::offset(position)),
                 scale: 1.0,
+                rotation: 0,
             });
             x += metrics.width(glyph) + 0.1;
         }
@@ -4286,6 +4291,7 @@ fn emit_measure(
                             staff_top + staffpos::offset(line_position),
                         ),
                         scale: clef_change_scale(clef.shape),
+                        rotation: 0,
                     });
                 }
                 match event {
@@ -4444,6 +4450,7 @@ fn emit_multi_measure_rest(
             glyph,
             position: Point::new(x, staff_top - style.count_size * 0.5 - REST_COUNT_GAP),
             scale: 1.0,
+            rotation: 0,
         });
         x += metrics.width(glyph);
     }
@@ -4469,6 +4476,7 @@ fn emit_time_signature(
                 glyph,
                 position: Point::new(x, middle),
                 scale: 1.0,
+                rotation: 0,
             });
         }
         TimeSymbol::Numeric => {
@@ -4484,6 +4492,7 @@ fn emit_time_signature(
                         glyph: TIME_PLUS,
                         position: Point::new(digit_x, staff_top + 1.0),
                         scale: 1.0,
+                        rotation: 0,
                     });
                     digit_x += metrics.width(TIME_PLUS);
                 }
@@ -4494,6 +4503,7 @@ fn emit_time_signature(
                         glyph,
                         position: Point::new(digit_x, staff_top + 1.0),
                         scale: 1.0,
+                        rotation: 0,
                     });
                     digit_x += metrics.width(glyph);
                 }
@@ -4509,6 +4519,7 @@ fn emit_time_signature(
                     glyph,
                     position: Point::new(digit_x, staff_top + 3.0),
                     scale: 1.0,
+                    rotation: 0,
                 });
                 digit_x += metrics.width(glyph);
             }
@@ -4645,6 +4656,7 @@ fn emit_chord(
             glyph,
             position: Point::new(head_x, y),
             scale: 1.0,
+            rotation: 0,
         });
         for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
             curves.spans.ties.push(TieAnchor {
@@ -4682,6 +4694,7 @@ fn emit_chord(
                     staff_top + staffpos::offset(dot_position),
                 ),
                 scale: 1.0,
+                rotation: 0,
             });
         }
     }
@@ -4784,6 +4797,7 @@ fn emit_chord(
                     staff_top + staffpos::offset(position),
                 ),
                 scale: 1.0,
+                rotation: 0,
             });
     }
 
@@ -4906,6 +4920,7 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
                         y,
                     ),
                     scale: GRACE_SCALE,
+                    rotation: 0,
                 });
             }
             marks.push(GlyphMark {
@@ -4913,6 +4928,7 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
                 glyph: head,
                 position: Point::new(head_x, y),
                 scale: GRACE_SCALE,
+                rotation: 0,
             });
         }
 
@@ -4945,6 +4961,7 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
                 glyph: flag,
                 position: Point::new(stem_x - metrics.stem * GRACE_SCALE * 0.5, top),
                 scale: GRACE_SCALE,
+                rotation: 0,
             });
         }
         if grace.slash {
@@ -5101,6 +5118,7 @@ fn emit_articulations(
                 glyph,
                 position: Point::new(centre - metrics.width(glyph) * 0.5, y),
                 scale: 1.0,
+                rotation: 0,
             });
         position += 2 * step;
     }
@@ -5221,6 +5239,7 @@ fn emit_fermata(
         glyph,
         position: Point::new(centre - metrics.width(glyph) * 0.5, y),
         scale: 1.0,
+        rotation: 0,
     });
 }
 
@@ -5659,6 +5678,7 @@ fn push_pedal(
                 glyph,
                 position: Point::new(x, baseline),
                 scale: 1.0,
+                rotation: 0,
             });
         }
         return;
@@ -5948,6 +5968,7 @@ fn push_octave_line(
             glyph,
             position: Point::new(from, y),
             scale: 1.0,
+            rotation: 0,
         });
         from + glyph_right + OCTAVE_DASH_GAP
     } else {
@@ -6123,6 +6144,7 @@ fn push_dynamic(marks: &mut Marks<'_>, metrics: &Metrics, text: &str, middle: f3
             glyph,
             position: Point::new(cursor, baseline),
             scale: 1.0,
+            rotation: 0,
         });
         cursor += metrics.width(glyph);
     }
@@ -6401,6 +6423,8 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
             ) {
                 return None;
             }
+            // Unrotated, unlike `glyph_bounds`: none of the roles above are
+            // ever turned, so the font's own bbox is exactly the mark's.
             let (above, beneath) = metrics.vertical_extent(glyph.glyph);
             let reach = if below { beneath } else { above };
             Some(Point::new(
@@ -6743,6 +6767,7 @@ fn emit_tuplet(
             // on the bracket means dropping the origin by half their height.
             position: Point::new(digit_x, y + TUPLET_DIGIT_HEIGHT * 0.5),
             scale: 1.0,
+            rotation: 0,
         });
         digit_x += metrics.width(glyph);
     }
@@ -7044,6 +7069,7 @@ fn emit_stem(
         glyph: flag,
         position: Point::new(stem_left - ax, tip_y - ay),
         scale: 1.0,
+        rotation: 0,
     });
 }
 
@@ -7083,6 +7109,7 @@ fn emit_rest(
         glyph,
         position: Point::new(position_x, y),
         scale: 1.0,
+        rotation: 0,
     });
     for dot in 0..rest.duration.dots() {
         let advance = metrics.width("augmentationDot") + DOT_GAP;
@@ -7094,6 +7121,7 @@ fn emit_rest(
                 staff_top + staffpos::offset(MIDDLE_POSITION + 1),
             ),
             scale: 1.0,
+            rotation: 0,
         });
     }
 
@@ -7209,6 +7237,7 @@ fn emit_barline(
                 // line, which is where SMuFL puts a barline's origin.
                 position: Point::new(cursor, staff_top + STAFF_SPAN),
                 scale: 1.0,
+                rotation: 0,
             }),
             _ => marks.push(LineMark {
                 role: MarkRole::Barline,

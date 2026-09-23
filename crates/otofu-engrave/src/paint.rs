@@ -89,6 +89,7 @@ fn paint_page(
                         codepoint,
                         origin: glyph.position,
                         scale: glyph.scale,
+                        rotation: glyph.rotation,
                     }),
                 );
             }

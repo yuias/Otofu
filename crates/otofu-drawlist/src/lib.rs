@@ -15,7 +15,7 @@
 
 pub mod geom;
 
-pub use geom::{Path, PathCommand, Point, Rect};
+pub use geom::{Path, PathCommand, Point, Rect, rotate_quarter_turns};
 
 /// Millimetres per PostScript point, the unit PDF and most print pipelines use.
 pub const MM_PER_POINT: f32 = 25.4 / 72.0;
@@ -149,6 +149,13 @@ pub struct Glyph {
     pub origin: Point,
     /// Scale relative to normal size; cue and grace notes use less than `1.0`.
     pub scale: f32,
+    /// Counter-clockwise quarter turns about `origin`, `y` down, 0 to 3.
+    ///
+    /// Lets a glyph drawn to run horizontally stand upright instead, such as
+    /// Bravura's `wiggleArpeggiatoUp` segments turned into a short arpeggio
+    /// too narrow for the tall vertical `arpeggiato` glyph to fit.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub rotation: u8,
 }
 
 /// A straight stroked segment, used for staff lines, stems and barlines.
