@@ -1898,24 +1898,62 @@ const ARPEGGIO_GAP: f32 = 0.3;
 /// Width of the square bracket an `Arpeggio::Together` chord is drawn with.
 const ARPEGGIO_BRACKET_WIDTH: f32 = 0.5;
 
-/// The glyph a rolled chord's wiggle is drawn with at the end `direction`
-/// names, or its plain repeating segment when there is none.
+/// Bravura's fine arpeggio wiggle is a horizontal segment meant to be turned
+/// upright and stacked; this is the glyph every rolled chord's body is built
+/// from, whichever way it is directed.
+const ARPEGGIO_WIGGLE_GLYPH: &str = "wiggleArpeggiatoUp";
+
+/// The quarter turn that stands [`ARPEGGIO_WIGGLE_GLYPH`], and an up-directed
+/// roll's arrowhead, upright: right becomes up (see
+/// [`otofu_drawlist::rotate_quarter_turns`]).
+const ARPEGGIO_WIGGLE_ROTATION: u8 = 1;
+
+/// How far past the chord's own noteheads a rolled chord's wiggle, or a
+/// `Together` chord's bracket, reaches at each end, so the line does not look
+/// clipped flush against the outer heads.
+const ARPEGGIO_OVERHANG: f32 = 0.5;
+
+/// The glyph a directed roll ends in.
 ///
-/// An arrow end (`arpeggiatoUp`/`arpeggiatoDown`) is wider than the plain
-/// segment (`arpeggiato`) it replaces, so this is also the glyph whose width
-/// decides how much room the whole wiggle needs.
-fn arpeggio_wiggle_glyph(direction: Option<RollDirection>) -> &'static str {
+/// `wiggleArpeggiatoDownArrow` is the horizontal mirror of the up one —
+/// arrowhead first, wave trailing — rather than a copy turned the other way,
+/// so the same [`ARPEGGIO_WIGGLE_ROTATION`] turns its tip down while the up
+/// arrow's tip turns up.
+fn arpeggio_arrow_glyph(direction: RollDirection) -> &'static str {
     match direction {
-        Some(RollDirection::Up) => "arpeggiatoUp",
-        Some(RollDirection::Down) => "arpeggiatoDown",
-        None => "arpeggiato",
+        RollDirection::Up => "wiggleArpeggiatoUpArrow",
+        RollDirection::Down => "wiggleArpeggiatoDownArrow",
     }
 }
 
-/// Room a rolled chord needs left of its accidentals.
+/// The box a glyph fills turned [`ARPEGGIO_WIGGLE_ROTATION`] about its own
+/// origin — the same turn [`emit_arpeggio`] draws every arpeggio glyph
+/// with — so the room reserved ahead of it agrees with what ends up on the
+/// page.
+fn arpeggio_glyph_extent(metrics: &Metrics, glyph: &'static str) -> otofu_drawlist::Rect {
+    hit::glyph_bounds(
+        &GlyphMark {
+            role: MarkRole::Arpeggio,
+            glyph,
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation: ARPEGGIO_WIGGLE_ROTATION,
+        },
+        metrics,
+    )
+}
+
+/// Room a rolled chord needs left of its accidentals: the turned wiggle
+/// segment's width, or a directed roll's turned arrowhead when that reaches
+/// further, since it caps one end of the wiggle instead of a plain segment.
 fn arpeggio_lead(metrics: &Metrics, arpeggio: Arpeggio) -> f32 {
     let width = match arpeggio {
-        Arpeggio::Rolled { direction } => metrics.width(arpeggio_wiggle_glyph(direction)),
+        Arpeggio::Rolled { direction: None } => {
+            arpeggio_glyph_extent(metrics, ARPEGGIO_WIGGLE_GLYPH).width()
+        }
+        Arpeggio::Rolled {
+            direction: Some(direction),
+        } => arpeggio_glyph_extent(metrics, arpeggio_arrow_glyph(direction)).width(),
         Arpeggio::Together => ARPEGGIO_BRACKET_WIDTH,
     };
     width + ARPEGGIO_GAP
@@ -4771,6 +4809,10 @@ fn emit_chord(
         });
     }
 
+    // Tracked alongside the accidentals themselves so a rolled chord's line
+    // can stand against the same edge they were drawn at, rather than
+    // recomputing it from the column/step arithmetic a second time.
+    let mut accidental_left: Option<f32> = None;
     for &(index, column) in placement.accidentals {
         let Some(accidental) = chord.notes[index].accidental else {
             continue;
@@ -4778,28 +4820,36 @@ fn emit_chord(
         let glyph = accidental.glyph_name();
         let step = placement.accidental_step;
         let position = positions[index];
+        // Accidentals stand clear of the whole chord, so they measure
+        // from its leftmost notehead rather than from the stem — and
+        // from where that notehead would have been had the chord not
+        // stepped aside, which is the side the other voice is on.
+        let accidental_x = ledger_left
+            - displacement
+            - placement.accidental_inset
+            - ACCIDENTAL_GAP
+            - metrics.width(glyph)
+            - column as f32 * step;
+        accidental_left =
+            Some(accidental_left.map_or(accidental_x, |left: f32| left.min(accidental_x)));
         marks
             .on(Source::new(chord.notes[index].id))
             .push(GlyphMark {
                 role: MarkRole::Accidental,
                 glyph,
-                position: Point::new(
-                    // Accidentals stand clear of the whole chord, so they measure
-                    // from its leftmost notehead rather than from the stem — and
-                    // from where that notehead would have been had the chord not
-                    // stepped aside, which is the side the other voice is on.
-                    ledger_left
-                        - displacement
-                        - placement.accidental_inset
-                        - ACCIDENTAL_GAP
-                        - metrics.width(glyph)
-                        - column as f32 * step,
-                    staff_top + staffpos::offset(position),
-                ),
+                position: Point::new(accidental_x, staff_top + staffpos::offset(position)),
                 scale: 1.0,
                 rotation: 0,
             });
     }
+
+    emit_arpeggio(
+        marks,
+        metrics,
+        chord,
+        reading,
+        accidental_left.unwrap_or(ledger_left) - ARPEGGIO_GAP,
+    );
 
     emit_graces(marks, metrics, chord, reading, x);
 
@@ -5241,6 +5291,115 @@ fn emit_fermata(
         scale: 1.0,
         rotation: 0,
     });
+}
+
+/// Draws a rolled chord's wavy line, with an arrowhead when the source asked
+/// for a direction, or a `Together` chord's square bracket.
+///
+/// `right_edge` is the x every glyph or line stands against: the chord's
+/// leftmost accidental minus [`ARPEGGIO_GAP`], or its leftmost notehead minus
+/// the same gap when it has none — the edge [`arpeggio_lead`] already
+/// reserved room against, so nothing drawn here can spill into it.
+fn emit_arpeggio(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    reading: Reading,
+    right_edge: f32,
+) {
+    let Some(arpeggio) = chord.arpeggio else {
+        return;
+    };
+    // Graces do not count: the roll only ever plays the chord's own notes.
+    let bottom = chord
+        .notes
+        .iter()
+        .map(|note| reading.y(note))
+        .fold(f32::MIN, f32::max)
+        + ARPEGGIO_OVERHANG;
+    let top = chord
+        .notes
+        .iter()
+        .map(|note| reading.y(note))
+        .fold(f32::MAX, f32::min)
+        - ARPEGGIO_OVERHANG;
+    let mut marks = marks.on(Source::new(chord.id));
+    match arpeggio {
+        Arpeggio::Together => {
+            let line_x = right_edge - ARPEGGIO_BRACKET_WIDTH;
+            marks.push(LineMark {
+                role: MarkRole::Arpeggio,
+                from: Point::new(line_x, top),
+                to: Point::new(line_x, bottom),
+                thickness: metrics.stem,
+            });
+            for y in [top, bottom] {
+                marks.push(LineMark {
+                    role: MarkRole::Arpeggio,
+                    from: Point::new(line_x, y),
+                    to: Point::new(right_edge, y),
+                    thickness: metrics.stem,
+                });
+            }
+        }
+        Arpeggio::Rolled { direction } => {
+            // The plain segment tiles by its advance, not its ink: like any
+            // font glyph, its ink overshoots the advance box on both sides so
+            // that neighbouring copies connect with no visible seam.
+            let period = metrics.width(ARPEGGIO_WIGGLE_GLYPH);
+            let body = arpeggio_glyph_extent(metrics, ARPEGGIO_WIGGLE_GLYPH);
+            let range = (bottom - top).max(0.0);
+            let count = ((range / period).ceil() as usize).max(1);
+            // Rounding the count up to a whole number of segments leaves the
+            // stack a little taller than the range it covers; split that
+            // slack between the two ends instead of hanging it off one.
+            let slack = count as f32 * period - range;
+            let stack_bottom = bottom + slack * 0.5;
+            // Segment 0 sits at the bottom of the stack and each further one
+            // a period above it, so the whole chain reads bottom to top —
+            // matching how `direction` names the roll's low and high ends.
+            let origin_y = |index: usize| stack_bottom - body.bottom - index as f32 * period;
+            // Every glyph shares this one x — the widest one's own right
+            // edge, so it alone touches `right_edge` — rather than each
+            // standing flush on its own: the plain segments' wave and the
+            // arrowhead's wave are one continuous line only when they share
+            // an x, and a per-glyph edge would kink it where the wider
+            // arrowhead glyph meets the plain ones.
+            let terminal_extent = match direction {
+                None => body,
+                Some(direction) => arpeggio_glyph_extent(metrics, arpeggio_arrow_glyph(direction)),
+            };
+            let x = right_edge - terminal_extent.right;
+            for index in 0..count {
+                let is_down_cap = index == 0 && direction == Some(RollDirection::Down);
+                let is_up_cap = index + 1 == count && direction == Some(RollDirection::Up);
+                let glyph = if is_down_cap {
+                    arpeggio_arrow_glyph(RollDirection::Down)
+                } else if is_up_cap {
+                    arpeggio_arrow_glyph(RollDirection::Up)
+                } else {
+                    ARPEGGIO_WIGGLE_GLYPH
+                };
+                // The down arrow is the up arrow's horizontal mirror: its
+                // wave trails after the arrowhead rather than leading it, so
+                // its origin sits one glyph's length past a plain segment's —
+                // the arrowhead hangs below the stack and the wave lines up
+                // with the slot a plain segment would have filled.
+                let y = if is_down_cap {
+                    origin_y(index) + metrics.width(glyph) - period
+                } else {
+                    origin_y(index)
+                };
+                marks.push(GlyphMark {
+                    role: MarkRole::Arpeggio,
+                    glyph,
+                    position: Point::new(x, y),
+                    scale: 1.0,
+                    rotation: ARPEGGIO_WIGGLE_ROTATION,
+                });
+            }
+        }
+    }
 }
 
 /// One end of a slur, remembered while the measures are laid out.

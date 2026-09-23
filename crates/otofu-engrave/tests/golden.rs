@@ -24,11 +24,11 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin,
-    Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch,
-    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TimeSignature, TupletRatio, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape,
+    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
+    GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
+    Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
+    Staff, StemDirection, Step, Syllabic, TimeSignature, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -4781,6 +4781,273 @@ fn fermatas_on_rests_engrave_as_expected() {
     );
 }
 
+/// A rolled chord with no arrow, one rolled up and one down (the up chord
+/// carries an accidental to clear), a `Together` chord, and on the lower
+/// staff a plain roll plus one shifted onto the upper staff.
+fn arpeggio_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+
+    let mut none_roll = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    none_roll.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    none_roll.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    none_roll.arpeggio = Some(Arpeggio::Rolled { direction: None });
+    voice.events.push(Event::Chord(none_roll));
+
+    let mut up_roll = Chord::single(Pitch::new(Step::F, 1, 4), Duration::new(NoteValue::Quarter));
+    up_roll.notes[0].accidental = Some(Accidental::Sharp);
+    up_roll.notes.push(Note::new(Pitch::new(Step::A, 0, 4)));
+    up_roll.notes.push(Note::new(Pitch::new(Step::D, 0, 5)));
+    up_roll.arpeggio = Some(Arpeggio::Rolled {
+        direction: Some(RollDirection::Up),
+    });
+    voice.events.push(Event::Chord(up_roll));
+
+    let mut down_roll = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    down_roll.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+    down_roll.notes.push(Note::new(Pitch::new(Step::G, 0, 5)));
+    down_roll.arpeggio = Some(Arpeggio::Rolled {
+        direction: Some(RollDirection::Down),
+    });
+    voice.events.push(Event::Chord(down_roll));
+
+    let mut together = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+    together.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    together.arpeggio = Some(Arpeggio::Together);
+    voice.events.push(Event::Chord(together));
+
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+
+    let mut plain_roll =
+        Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Quarter));
+    plain_roll.notes.push(Note::new(Pitch::new(Step::G, 0, 3)));
+    plain_roll.arpeggio = Some(Arpeggio::Rolled { direction: None });
+    voice.events.push(Event::Chord(plain_roll));
+
+    // Pitched within the treble staff it shifts onto, rather than the bass
+    // staff it is written on, so the collision with `up_roll` at the same
+    // onset is visible rather than sitting far below the staff.
+    let mut shifted_roll =
+        Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    shifted_roll
+        .notes
+        .push(Note::new(Pitch::new(Step::B, 0, 4)));
+    shifted_roll.staff_shift = -1;
+    shifted_roll.arpeggio = Some(Arpeggio::Rolled { direction: None });
+    voice.events.push(Event::Chord(shifted_roll));
+
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    lower.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+/// Every `Arpeggio` mark sourced by `chord.id`, wherever on `staff` they were
+/// drawn.
+fn arpeggio_marks_of<'a>(staff: &'a StaffLayout, chord: &Chord) -> Vec<&'a Mark> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| {
+            mark.role() == MarkRole::Arpeggio && mark.source == Some(Source::new(chord.id))
+        })
+        .collect()
+}
+
+/// The left edge a rolled chord's line, or a `Together` bracket, has to stand
+/// clear of: the chord's accidentals when it has any, otherwise its
+/// noteheads.
+fn chord_left_edge(staff: &StaffLayout, chord: &Chord, metrics: &Metrics) -> f32 {
+    let mut edges: Vec<f32> = chord
+        .notes
+        .iter()
+        .filter_map(|note| note.accidental.map(|_| note.id))
+        .map(|id| bounds(mark_of(staff, MarkRole::Accidental, id), metrics).left)
+        .collect();
+    if edges.is_empty() {
+        edges = chord
+            .notes
+            .iter()
+            .map(|note| bounds(mark_of(staff, MarkRole::Notehead, note.id), metrics).left)
+            .collect();
+    }
+    edges.into_iter().fold(f32::MAX, f32::min)
+}
+
+#[test]
+fn arpeggios_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = arpeggio_score();
+    score.assign_ids();
+    check("arpeggios", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+    let none_roll = chord_at(&score, 0, 0, 0, 0);
+    let up_roll = chord_at(&score, 0, 0, 0, 1);
+    let down_roll = chord_at(&score, 0, 0, 0, 2);
+    let together = chord_at(&score, 0, 0, 0, 3);
+    let plain_roll = chord_at(&score, 1, 0, 0, 0);
+    let shifted_roll = chord_at(&score, 1, 0, 0, 1);
+
+    for chord in [none_roll, up_roll, down_roll, together] {
+        let marks = arpeggio_marks_of(upper, chord);
+        assert!(
+            !marks.is_empty(),
+            "no arpeggio mark for chord {}",
+            chord.id.number()
+        );
+        let left_edge = chord_left_edge(upper, chord, &metrics);
+        for mark in &marks {
+            assert_eq!(mark.source, Some(Source::new(chord.id)));
+            assert!(
+                bounds(mark, &metrics).right < left_edge,
+                "an arpeggio mark should stand left of the chord's accidentals or noteheads"
+            );
+        }
+    }
+
+    // The wiggle covers at least the span between the outermost heads.
+    let lowest_y = notehead_position(upper, none_roll.notes[0].id).y;
+    let highest_y = notehead_position(upper, none_roll.notes[2].id).y;
+    let marks = arpeggio_marks_of(upper, none_roll);
+    let top = marks
+        .iter()
+        .map(|mark| bounds(mark, &metrics).top)
+        .fold(f32::MAX, f32::min);
+    let bottom = marks
+        .iter()
+        .map(|mark| bounds(mark, &metrics).bottom)
+        .fold(f32::MIN, f32::max);
+    assert!(top <= highest_y, "the wiggle should reach the highest head");
+    assert!(
+        bottom >= lowest_y,
+        "the wiggle should reach the lowest head"
+    );
+
+    // The arrow glyph replaces the end of the wiggle the roll points to.
+    let up_marks = arpeggio_marks_of(upper, up_roll);
+    let topmost = up_marks
+        .iter()
+        .min_by(|a, b| {
+            bounds(a, &metrics)
+                .top
+                .partial_cmp(&bounds(b, &metrics).top)
+                .unwrap()
+        })
+        .expect("the up roll drew nothing");
+    assert_eq!(glyph_name(topmost), "wiggleArpeggiatoUpArrow");
+
+    let down_marks = arpeggio_marks_of(upper, down_roll);
+    let bottommost = down_marks
+        .iter()
+        .max_by(|a, b| {
+            bounds(a, &metrics)
+                .bottom
+                .partial_cmp(&bounds(b, &metrics).bottom)
+                .unwrap()
+        })
+        .expect("the down roll drew nothing");
+    assert_eq!(glyph_name(bottommost), "wiggleArpeggiatoDownArrow");
+
+    // A `Together` chord draws its bracket as lines, never a glyph.
+    let together_marks = arpeggio_marks_of(upper, together);
+    assert_eq!(together_marks.len(), 3, "a bracket is three lines");
+    for mark in &together_marks {
+        assert!(
+            matches!(mark.kind, MarkKind::Line(_)),
+            "a `Together` chord should draw no glyph"
+        );
+    }
+
+    // Every wiggle glyph is Bravura's horizontal segment stood upright by the
+    // same quarter turn, whichever end of the roll it draws.
+    for staff in [upper, lower] {
+        for measure in &staff.measures {
+            for mark in &measure.marks {
+                if mark.role() != MarkRole::Arpeggio {
+                    continue;
+                }
+                if let MarkKind::Glyph(glyph) = &mark.kind {
+                    assert_eq!(
+                        glyph.rotation, 1,
+                        "an arpeggio glyph should be turned a quarter upright"
+                    );
+                }
+            }
+        }
+    }
+
+    // The shifted chord's roll moved to the upper staff along with it, read
+    // through that staff's clef like the rest of its marks, and its wiggle
+    // still brackets the chord's own heads there.
+    let shifted_marks = arpeggio_marks_of(upper, shifted_roll);
+    assert!(
+        !shifted_marks.is_empty(),
+        "the shifted chord's arpeggio should be drawn on the staff it moved to"
+    );
+    let shifted_e4 = notehead_position(upper, shifted_roll.notes[0].id).y;
+    let shifted_b4 = notehead_position(upper, shifted_roll.notes[1].id).y;
+    let shifted_top = shifted_marks
+        .iter()
+        .map(|mark| bounds(mark, &metrics).top)
+        .fold(f32::MAX, f32::min);
+    let shifted_bottom = shifted_marks
+        .iter()
+        .map(|mark| bounds(mark, &metrics).bottom)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        shifted_top <= shifted_e4.min(shifted_b4),
+        "the shifted chord's wiggle should reach its highest head"
+    );
+    assert!(
+        shifted_bottom >= shifted_e4.max(shifted_b4),
+        "the shifted chord's wiggle should reach its lowest head"
+    );
+    assert!(
+        shifted_marks
+            .iter()
+            .all(|mark| bounds(mark, &metrics).bottom < lower.top),
+        "the shifted chord's arpeggio should sit with the staff it moved to, not the one it left"
+    );
+    assert!(
+        lower.measures[0]
+            .marks
+            .iter()
+            .all(|mark| !(mark.role() == MarkRole::Arpeggio
+                && mark.source == Some(Source::new(shifted_roll.id)))),
+        "the shifted chord's arpeggio should have moved off the lower staff"
+    );
+
+    // A plain roll with no accidental measures from its notehead instead.
+    let plain_marks = arpeggio_marks_of(lower, plain_roll);
+    assert!(!plain_marks.is_empty());
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -4806,6 +5073,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("cross-staff beams", cross_staff_score()),
         ("octave lines", octave_line_score()),
         ("fermatas", fermata_score()),
+        ("arpeggios", arpeggio_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -4882,7 +5150,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 30] = [
+const ALL_ROLES: [MarkRole; 31] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -4900,6 +5168,7 @@ const ALL_ROLES: [MarkRole; 30] = [
     MarkRole::Bracket,
     MarkRole::Articulation,
     MarkRole::Fermata,
+    MarkRole::Arpeggio,
     MarkRole::Tie,
     MarkRole::Slur,
     MarkRole::Tuplet,
