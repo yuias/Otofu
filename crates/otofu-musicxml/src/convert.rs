@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape,
-    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
-    GroupSymbol, Hairpin, Id, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
-    ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    Transpose, Tremolo, TupletRatio, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
+    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure,
+    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch,
+    Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step,
+    Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -638,6 +638,34 @@ impl<'a> PartReader<'a> {
                         }));
                     }
                 }
+                // `<harmony>` is a measure child in its own right, not one of
+                // `<direction>`'s `<direction-type>`s, but a chord name waits
+                // for its event exactly as a direction does.
+                "harmony" => {
+                    if child.attribute("print-object") != Some("no")
+                        && let Some(harmony) = read_harmony(child)
+                    {
+                        let staff = staff_index(child.child_text("staff"));
+                        let placement = match child.attribute("placement") {
+                            Some("above") => Some(Placement::Above),
+                            Some("below") => Some(Placement::Below),
+                            _ => None,
+                        };
+                        let offset = self.read_offset(child);
+                        let mut at = bar.cursor.at + offset;
+                        if at < Beats::from_integer(0) {
+                            at = bar.cursor.at;
+                        }
+                        self.pending.push(PendingDirection {
+                            staff,
+                            at,
+                            direction: Direction {
+                                kind: DirectionKind::Harmony(harmony),
+                                placement,
+                            },
+                        });
+                    }
+                }
                 "note" => self.read_note(child, &mut measures, &mut bar)?,
                 "backup" | "forward" => {
                     if let Some(ticks) = self.read_ticks(child)? {
@@ -662,7 +690,8 @@ impl<'a> PartReader<'a> {
         self.pending = carried
             .into_iter()
             .filter_map(|mut entry| match bar.latest.get(&entry.staff) {
-                Some(&(voice, event, _)) => {
+                Some(&(voice, event, onset)) => {
+                    land_harmony(&mut entry.direction, entry.at, onset);
                     if let Some(directions) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
@@ -1448,8 +1477,9 @@ impl<'a> PartReader<'a> {
     fn take_pending(&mut self, staff: usize, onset: Beats) -> Vec<Direction> {
         let mut taken = Vec::new();
         let mut waiting = Vec::with_capacity(self.pending.len());
-        for entry in std::mem::take(&mut self.pending) {
+        for mut entry in std::mem::take(&mut self.pending) {
             if entry.staff == staff && entry.at <= onset {
+                land_harmony(&mut entry.direction, entry.at, onset);
                 taken.push(entry.direction);
             } else {
                 waiting.push(entry);
@@ -2125,6 +2155,78 @@ fn read_octave_shifts(element: &Element) -> Vec<OctaveShiftEvent> {
         }
     }
     shifts
+}
+
+/// Sets a landed `Harmony`'s offset to the distance between where it was
+/// written (`at`) and the onset it landed on, both measured from the same bar
+/// start; anything else is left untouched.
+fn land_harmony(direction: &mut Direction, at: Beats, onset: Beats) {
+    if let DirectionKind::Harmony(harmony) = &mut direction.kind {
+        harmony.offset = at - onset;
+    }
+}
+
+/// `<harmony>`'s content: a chord name, or `None` when the source gives no
+/// readable root — the one thing without which a chord name means nothing.
+fn read_harmony(element: &Element) -> Option<Harmony> {
+    let root = read_harmony_note(element.child("root")?, "root-step", "root-alter")?;
+    let bass = element
+        .child("bass")
+        .and_then(|bass| read_harmony_note(bass, "bass-step", "bass-alter"));
+    let kind_element = element.child("kind");
+    let kind = kind_element
+        .and_then(Element::text)
+        .and_then(ChordKind::from_musicxml)
+        .unwrap_or(ChordKind::Other);
+    let text = kind_element
+        .and_then(|kind| kind.attribute("text"))
+        .map(str::to_owned);
+    let degrees = element.children("degree").filter_map(read_degree).collect();
+    Some(Harmony {
+        root,
+        kind,
+        text,
+        bass,
+        degrees,
+        offset: Beats::from_integer(0),
+    })
+}
+
+/// A `<root>` or `<bass>`'s step and alteration, the two spelled identically
+/// apart from their child element names.
+fn read_harmony_note(element: &Element, step: &str, alter: &str) -> Option<HarmonyNote> {
+    let step = Step::parse(element.child_text(step)?)?;
+    // `root-alter`/`bass-alter` is a decimal, same as a note's `<alter>`, but
+    // `HarmonyNote` counts semitones rather than the quarter-tones a pitch
+    // does, so a microtonal value rounds to the nearest semitone instead of
+    // being doubled first.
+    let alter = element
+        .child_text(alter)
+        .and_then(|text| text.parse::<f64>().ok())
+        .map_or(0, |value| value.round() as i8);
+    Some(HarmonyNote { step, alter })
+}
+
+/// One `<degree>`, or `None` when its value or type cannot be read — the two
+/// fields a degree means nothing without.
+fn read_degree(element: &Element) -> Option<Degree> {
+    let value = element.child_text("degree-value")?.parse().ok()?;
+    let alter = element
+        .child_text("degree-alter")
+        .and_then(|text| text.parse::<f64>().ok())
+        .map_or(0, |value| value.round() as i8);
+    let kind = match element.child_text("degree-type")? {
+        "add" => DegreeKind::Add,
+        "alter" => DegreeKind::Alter,
+        "subtract" => DegreeKind::Subtract,
+        _ => return None,
+    };
+    Some(Degree {
+        value,
+        alter,
+        kind,
+        printed: element.attribute("print-object") != Some("no"),
+    })
 }
 
 /// The directions one `<direction>` carries.

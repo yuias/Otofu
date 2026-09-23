@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape,
-    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol,
-    Hairpin, Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest,
-    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
+    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Note, NotePlacement,
+    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, RollDirection, Score, Spanner,
+    SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose,
+    Tremolo,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -2697,4 +2698,163 @@ fn an_octave_shift_offset_clamps_at_the_bars_start() {
     // `<backup>` that follows reveals voice 2's C4, still early enough to
     // take it.
     octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
+}
+
+/// The chord name a direction holds, panicking on anything else: every
+/// direction the chord-name tests build is expected to be one.
+fn harmony(direction: &Direction) -> &Harmony {
+    match &direction.kind {
+        DirectionKind::Harmony(harmony) => harmony,
+        other => panic!("expected a chord name, found {other:?}"),
+    }
+}
+
+/// Every chord name landed on an event of `measure`, across every staff and
+/// voice, in no particular order — landing order depends on read order and
+/// the end-of-bar rule, which is not what these tests check.
+fn harmonies_in_measure(part: &Part, measure: usize) -> Vec<&Harmony> {
+    part.staves
+        .iter()
+        .flat_map(|staff| &staff.measures[measure].voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(|event| match event {
+            Event::Chord(chord) => chord.directions.iter(),
+            Event::Rest(rest) => rest.directions.iter(),
+        })
+        .filter_map(|direction| match &direction.kind {
+            DirectionKind::Harmony(harmony) => Some(harmony),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_chord_name_is_read_onto_the_note_it_stands_before() {
+    let score = parse(include_str!("fixtures/harmony.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    let whole_note = chord(&voice.events[0]);
+    assert_eq!(whole_note.directions.len(), 2);
+
+    let name = harmony(&whole_note.directions[0]);
+    assert_eq!(
+        name,
+        &Harmony {
+            root: HarmonyNote {
+                step: Step::B,
+                alter: -1,
+            },
+            kind: ChordKind::MajorSeventh,
+            text: None,
+            bass: Some(HarmonyNote {
+                step: Step::D,
+                alter: 0,
+            }),
+            degrees: Vec::new(),
+            offset: Beats::from_integer(0),
+        }
+    );
+}
+
+#[test]
+fn a_chord_name_inside_a_held_note_keeps_its_position() {
+    let score = parse(include_str!("fixtures/harmony.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    let whole_note = chord(&voice.events[0]);
+
+    // The whole note is the only event staff 1 produces this bar, so a chord
+    // name written mid-bar (a `<backup>` puts it halfway through the note)
+    // lands on it too, through the end-of-bar rule, with an offset that
+    // remembers where it was actually written.
+    let name = harmony(&whole_note.directions[1]);
+    assert_eq!(
+        name,
+        &Harmony {
+            root: HarmonyNote {
+                step: Step::E,
+                alter: -1,
+            },
+            kind: ChordKind::Dominant,
+            text: Some("7".to_owned()),
+            bass: None,
+            degrees: vec![Degree {
+                value: 9,
+                alter: -1,
+                kind: DegreeKind::Add,
+                printed: true,
+            }],
+            offset: Beats::new(1, 2),
+        }
+    );
+    let onset = Beats::from_integer(0);
+    assert_eq!(onset + name.offset, Beats::new(1, 2));
+}
+
+#[test]
+fn a_chord_name_follows_its_staff_and_offset() {
+    let score = parse(include_str!("fixtures/harmony.musicxml"));
+    let part = &score.parts[0];
+    let voice = &part.staves[1].measures[1].voices[0];
+    assert_eq!(voice.number, 2);
+
+    // Nothing else stands on this event: the `<offset>` lands the chord name
+    // exactly on the second quarter's onset, a quarter into the bar.
+    let onset = Beats::new(1, 4);
+    let second_quarter = chord(&voice.events[1]);
+    assert_eq!(second_quarter.directions.len(), 1);
+    let name = harmony(&second_quarter.directions[0]);
+    assert_eq!(
+        name.root,
+        HarmonyNote {
+            step: Step::G,
+            alter: 0
+        }
+    );
+    assert_eq!(onset + name.offset, Beats::new(1, 4));
+}
+
+#[test]
+fn hidden_and_rootless_chord_names_are_skipped() {
+    let score = parse(include_str!("fixtures/harmony.musicxml"));
+    let part = &score.parts[0];
+
+    // `print-object="no"` (root A) and the rootless one (`<function>`, no
+    // `<root>`) are the two skipped; the staff-2 one, the one carrying a
+    // `<frame>` (root F) and the unknown-kind one (root E) all survive.
+    let names = harmonies_in_measure(part, 1);
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|name| name.root.step != Step::A));
+    assert!(names.iter().any(|name| name.root
+        == HarmonyNote {
+            step: Step::G,
+            alter: 0
+        }));
+    assert!(names.iter().any(|name| name.root
+        == HarmonyNote {
+            step: Step::F,
+            alter: 0
+        }));
+    assert!(names.iter().any(|name| name.root
+        == HarmonyNote {
+            step: Step::E,
+            alter: 0
+        }));
+}
+
+#[test]
+fn an_unknown_chord_kind_reads_as_other() {
+    let score = parse(include_str!("fixtures/harmony.musicxml"));
+    let part = &score.parts[0];
+    let names = harmonies_in_measure(part, 1);
+    let unknown = names
+        .iter()
+        .find(|name| {
+            name.root
+                == HarmonyNote {
+                    step: Step::E,
+                    alter: 0,
+                }
+        })
+        .expect("the seventh-flat-five chord name");
+    assert_eq!(unknown.kind, ChordKind::Other);
+    assert_eq!(unknown.text, None);
 }
