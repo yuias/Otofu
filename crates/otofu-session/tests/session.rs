@@ -8,10 +8,11 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration,
-    Event, Fermata, Grace, GroupSymbol, Id, Key, Lyric, Note, NotePlacement, NoteValue, Part,
-    PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step,
-    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Accidental, Arpeggio, Beats, Blank, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
+    Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key, Lyric, Note,
+    NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
+    SpannerKind, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -1583,6 +1584,26 @@ fn directed(mut event: Event, dynamic: &str) -> Event {
     event
 }
 
+/// `event` with a plain C-major chord name appended, at the given offset from
+/// its onset.
+fn harmonized(mut event: Event, offset: Beats) -> Event {
+    event.directions_mut().push(Direction {
+        kind: DirectionKind::Harmony(Harmony {
+            root: HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            },
+            kind: ChordKind::Major,
+            text: None,
+            bass: None,
+            degrees: Vec::new(),
+            offset,
+        }),
+        placement: None,
+    });
+    event
+}
+
 /// The id of the chord or rest at a position, for naming what to delete.
 fn event_id(score: &Score, measure: usize, voice: usize, index: usize) -> Id {
     match &score.parts[0].staves[0].measures[measure].voices[voice].events[index] {
@@ -1976,6 +1997,99 @@ fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
         &refill.directions[0].kind,
         DirectionKind::Dynamic(text) if text == "mf"
     ));
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_chord_name_moved_by_a_deletion_keeps_its_onset() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        harmonized(quarter_at(Step::D), Beats::default()),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1)];
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("both chords are deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(survivor) = &events[0] else {
+        panic!("E survives, first now")
+    };
+    assert_eq!(
+        survivor.directions.len(),
+        1,
+        "the chord name moved onto the next survivor"
+    );
+    let DirectionKind::Harmony(harmony) = &survivor.directions[0].kind else {
+        panic!("a Harmony direction moved")
+    };
+    // E is now the voice's first event, onset zero, so its onset plus the
+    // moved offset must equal D's onset before the deletion (one quarter).
+    assert_eq!(
+        harmony.offset,
+        beats(1, 4),
+        "onset (zero) plus offset must land on D's original onset"
+    );
+
+    session.undo().expect("undoable");
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(restored) = &events[1] else {
+        panic!("D is back")
+    };
+    assert_eq!(restored.directions.len(), 1, "the chord name is back on D");
+    let DirectionKind::Harmony(harmony) = &restored.directions[0].kind else {
+        panic!("still a Harmony direction")
+    };
+    assert_eq!(
+        harmony.offset,
+        Beats::default(),
+        "and its offset is undone too"
+    );
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_chord_replaced_by_a_rest_keeps_its_chord_name() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        harmonized(quarter_at(Step::F), Beats::default()),
+    ]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 3);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("F is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Rest(refill) = events.last().expect("a refill rest was added") else {
+        panic!("the refill is a rest")
+    };
+    assert_eq!(
+        refill.directions.len(),
+        1,
+        "the chord name moved onto the rest that refills F's slot"
+    );
+    let DirectionKind::Harmony(harmony) = &refill.directions[0].kind else {
+        panic!("a Harmony direction moved")
+    };
+    assert_eq!(
+        harmony.offset,
+        Beats::default(),
+        "nothing before F moved, so the rest lands exactly where F was"
+    );
 
     session.undo().expect("undoable");
     assert_restored(session.score(), &before);

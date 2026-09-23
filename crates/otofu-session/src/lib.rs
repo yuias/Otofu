@@ -1255,9 +1255,14 @@ impl Session {
                     ..VoicePlan::default()
                 };
             }
+            let mut onset = Beats::default();
             let onto_refill: Vec<Direction> = events
                 .iter()
-                .flat_map(|event| event.directions().to_vec())
+                .flat_map(|event| {
+                    let from = onset;
+                    onset += event.whole_notes(&time);
+                    rehomed(event.directions().to_vec(), from, Beats::default())
+                })
                 .collect();
             // The clef in force at the end of what is gone is what the
             // refill should read in, so the closest (last) change wins.
@@ -1313,6 +1318,29 @@ impl Session {
         // lands on a tuplet member being replaced follows it into the rest
         // that member becomes, since a `SetDirections` on a chord this same
         // batch is about to remove would only be thrown away.
+        // Onsets in the voice as it stood before this deletion, used below to
+        // work out how far a moved direction's offset must shift.
+        let mut onset = Beats::default();
+        let onsets: Vec<Beats> = events
+            .iter()
+            .map(|event| {
+                let this = onset;
+                onset += event.whole_notes(&time);
+                this
+            })
+            .collect();
+
+        // Where each survivor lands once the removed events ahead of it are
+        // gone: the removal compacts the voice, so a carried or trailing
+        // direction's target onset is this, not the survivor's original one.
+        let mut acc = Beats::default();
+        let mut survivor_onset: BTreeMap<usize, Beats> = BTreeMap::new();
+        for &idx in &survivors {
+            survivor_onset.insert(idx, acc);
+            acc += events[idx].whole_notes(&time);
+        }
+        let survivors_len = acc;
+
         let mut carried: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
         let mut trailing: BTreeMap<usize, Vec<Direction>> = BTreeMap::new();
         let mut onto_refill: Vec<Direction> = Vec::new();
@@ -1321,14 +1349,23 @@ impl Session {
             if directions.is_empty() {
                 continue;
             }
+            let from = onsets[idx];
             match survivors.iter().find(|&&later| later > idx) {
-                Some(&later) => carried.entry(later).or_default().extend(directions),
+                Some(&later) => carried.entry(later).or_default().extend(rehomed(
+                    directions,
+                    from,
+                    survivor_onset[&later],
+                )),
                 None if free => {
                     if let Some(&earlier) = survivors.iter().rev().find(|&&e| e < idx) {
-                        trailing.entry(earlier).or_default().extend(directions);
+                        trailing.entry(earlier).or_default().extend(rehomed(
+                            directions,
+                            from,
+                            survivor_onset[&earlier],
+                        ));
                     }
                 }
-                None => onto_refill.extend(directions),
+                None => onto_refill.extend(rehomed(directions, from, survivors_len)),
             }
         }
 
@@ -1412,10 +1449,6 @@ impl Session {
             }
         }
 
-        let survivors_len: Beats = survivors
-            .iter()
-            .map(|&idx| events[idx].whole_notes(&time))
-            .sum();
         let freed_len: Beats = plain_removed
             .iter()
             .map(|&idx| events[idx].whole_notes(&time))
@@ -2221,6 +2254,27 @@ fn silence_rest(spacer: bool, duration: Duration) -> Rest {
     } else {
         Rest::new(duration)
     }
+}
+
+/// Moves `directions` from an event at onset `from` to one at onset `to`,
+/// keeping a chord name at the bar position it was written at: its offset is
+/// measured from the event it hangs on, so re-homing it onto a different
+/// event without adjusting the offset would silently drag the chord name to
+/// wherever that event sits. Every other direction kind has no position of
+/// its own to keep, so it passes through unchanged.
+fn rehomed(directions: Vec<Direction>, from: Beats, to: Beats) -> Vec<Direction> {
+    if from == to {
+        return directions;
+    }
+    directions
+        .into_iter()
+        .map(|mut direction| {
+            if let DirectionKind::Harmony(harmony) = &mut direction.kind {
+                harmony.offset += from - to;
+            }
+            direction
+        })
+        .collect()
 }
 
 /// Puts `directions` ahead of whatever the first event already carries. Does
