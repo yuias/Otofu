@@ -1,0 +1,360 @@
+page 0 210.0x297.0mm staff_space=0.905mm
+  text Heading "Piano Sonata No. 14" x=116.069 y=26.108 size=4.000 align=Center
+  text Heading "Op. 27 No. 2" x=116.069 y=31.308 size=2.000 align=Center
+  text Heading "Ludwig van Beethoven" x=215.556 y=34.908 size=2.000 align=End
+  system 0 left=29.831 right=215.556
+    line Barline x1=29.911 y1=40.700 x2=29.911 y2=306.200 w=0.160
+    glyph Brace brace x=28.481 y=192.400 scale=3.425
+    line Bracket x1=27.831 y1=40.700 x2=27.831 y2=100.700 w=0.500
+    glyph Bracket bracketTop x=27.581 y=40.700 scale=1.000
+    glyph Bracket bracketBottom x=27.581 y=100.700 scale=1.000
+    line Bracket x1=27.831 y1=109.700 x2=27.831 y2=169.700 w=0.500
+    glyph Bracket bracketTop x=27.581 y=109.700 scale=1.000
+    glyph Bracket bracketBottom x=27.581 y=169.700 scale=1.000
+    line Bracket x1=27.831 y1=178.700 x2=27.831 y2=203.600 w=0.500
+    glyph Bracket bracketTop x=27.581 y=178.700 scale=1.000
+    glyph Bracket bracketBottom x=27.581 y=203.600 scale=1.000
+    line Bracket x1=27.831 y1=212.600 x2=27.831 y2=306.200 w=0.500
+    glyph Bracket bracketTop x=27.581 y=212.600 scale=1.000
+    glyph Bracket bracketBottom x=27.581 y=306.200 scale=1.000
+    text GroupName "Woodwinds" x=26.581 y=71.700 size=2.000 align=End
+    text GroupName "Brass" x=26.581 y=140.700 size=2.000 align=End
+    text GroupName "Keyboard" x=26.581 y=192.150 size=2.000 align=End
+    text GroupName "Strings" x=26.581 y=260.400 size=2.000 align=End
+    staff part=0 index=0 top=40.700
+      line StaffLine x1=29.831 y1=40.700 x2=215.556 y2=40.700 w=0.130
+      line StaffLine x1=29.831 y1=41.700 x2=215.556 y2=41.700 w=0.130
+      line StaffLine x1=29.831 y1=42.700 x2=215.556 y2=42.700 w=0.130
+      line StaffLine x1=29.831 y1=43.700 x2=215.556 y2=43.700 w=0.130
+      line StaffLine x1=29.831 y1=44.700 x2=215.556 y2=44.700 w=0.130
+      text Direction "Andante" x=37.047 y=38.108 size=1.700 align=Start italic
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=43.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=41.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=43.700 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=45.700 scale=1.000
+        line LedgerLine x1=36.647 y1=45.700 x2=39.135 y2=45.700 w=0.160
+        line Barline x1=214.576 y1=40.700 x2=214.576 y2=44.700 w=0.160
+        line Barline x1=215.306 y1=40.700 x2=215.306 y2=44.700 w=0.500
+    staff part=1 index=0 top=51.900
+      line StaffLine x1=29.831 y1=51.900 x2=215.556 y2=51.900 w=0.130
+      line StaffLine x1=29.831 y1=52.900 x2=215.556 y2=52.900 w=0.130
+      line StaffLine x1=29.831 y1=53.900 x2=215.556 y2=53.900 w=0.130
+      line StaffLine x1=29.831 y1=54.900 x2=215.556 y2=54.900 w=0.130
+      line StaffLine x1=29.831 y1=55.900 x2=215.556 y2=55.900 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=54.900 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=52.900 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=54.900 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=56.900 scale=1.000
+        line LedgerLine x1=36.647 y1=56.900 x2=39.135 y2=56.900 w=0.160
+        line Barline x1=214.576 y1=51.900 x2=214.576 y2=55.900 w=0.160
+        line Barline x1=215.306 y1=51.900 x2=215.306 y2=55.900 w=0.500
+    staff part=2 index=0 top=63.100
+      line StaffLine x1=29.831 y1=63.100 x2=215.556 y2=63.100 w=0.130
+      line StaffLine x1=29.831 y1=64.100 x2=215.556 y2=64.100 w=0.130
+      line StaffLine x1=29.831 y1=65.100 x2=215.556 y2=65.100 w=0.130
+      line StaffLine x1=29.831 y1=66.100 x2=215.556 y2=66.100 w=0.130
+      line StaffLine x1=29.831 y1=67.100 x2=215.556 y2=67.100 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=66.100 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=64.100 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=66.100 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=68.100 scale=1.000
+        line LedgerLine x1=36.647 y1=68.100 x2=39.135 y2=68.100 w=0.160
+        line Barline x1=214.576 y1=63.100 x2=214.576 y2=67.100 w=0.160
+        line Barline x1=215.306 y1=63.100 x2=215.306 y2=67.100 w=0.500
+    staff part=3 index=0 top=74.300
+      line StaffLine x1=29.831 y1=74.300 x2=215.556 y2=74.300 w=0.130
+      line StaffLine x1=29.831 y1=75.300 x2=215.556 y2=75.300 w=0.130
+      line StaffLine x1=29.831 y1=76.300 x2=215.556 y2=76.300 w=0.130
+      line StaffLine x1=29.831 y1=77.300 x2=215.556 y2=77.300 w=0.130
+      line StaffLine x1=29.831 y1=78.300 x2=215.556 y2=78.300 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=77.300 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=75.300 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=77.300 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=79.300 scale=1.000
+        line LedgerLine x1=36.647 y1=79.300 x2=39.135 y2=79.300 w=0.160
+        line Barline x1=214.576 y1=74.300 x2=214.576 y2=78.300 w=0.160
+        line Barline x1=215.306 y1=74.300 x2=215.306 y2=78.300 w=0.500
+    staff part=4 index=0 top=85.500
+      line StaffLine x1=29.831 y1=85.500 x2=215.556 y2=85.500 w=0.130
+      line StaffLine x1=29.831 y1=86.500 x2=215.556 y2=86.500 w=0.130
+      line StaffLine x1=29.831 y1=87.500 x2=215.556 y2=87.500 w=0.130
+      line StaffLine x1=29.831 y1=88.500 x2=215.556 y2=88.500 w=0.130
+      line StaffLine x1=29.831 y1=89.500 x2=215.556 y2=89.500 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=88.500 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=86.500 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=88.500 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=90.500 scale=1.000
+        line LedgerLine x1=36.647 y1=90.500 x2=39.135 y2=90.500 w=0.160
+        line Barline x1=214.576 y1=85.500 x2=214.576 y2=89.500 w=0.160
+        line Barline x1=215.306 y1=85.500 x2=215.306 y2=89.500 w=0.500
+    staff part=5 index=0 top=96.700
+      line StaffLine x1=29.831 y1=96.700 x2=215.556 y2=96.700 w=0.130
+      line StaffLine x1=29.831 y1=97.700 x2=215.556 y2=97.700 w=0.130
+      line StaffLine x1=29.831 y1=98.700 x2=215.556 y2=98.700 w=0.130
+      line StaffLine x1=29.831 y1=99.700 x2=215.556 y2=99.700 w=0.130
+      line StaffLine x1=29.831 y1=100.700 x2=215.556 y2=100.700 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=99.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=97.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=99.700 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=101.700 scale=1.000
+        line LedgerLine x1=36.647 y1=101.700 x2=39.135 y2=101.700 w=0.160
+        line Barline x1=214.576 y1=96.700 x2=214.576 y2=100.700 w=0.160
+        line Barline x1=215.306 y1=96.700 x2=215.306 y2=100.700 w=0.500
+    staff part=6 index=0 top=109.700
+      line StaffLine x1=29.831 y1=109.700 x2=215.556 y2=109.700 w=0.130
+      line StaffLine x1=29.831 y1=110.700 x2=215.556 y2=110.700 w=0.130
+      line StaffLine x1=29.831 y1=111.700 x2=215.556 y2=111.700 w=0.130
+      line StaffLine x1=29.831 y1=112.700 x2=215.556 y2=112.700 w=0.130
+      line StaffLine x1=29.831 y1=113.700 x2=215.556 y2=113.700 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=112.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=110.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=112.700 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=114.700 scale=1.000
+        line LedgerLine x1=36.647 y1=114.700 x2=39.135 y2=114.700 w=0.160
+        line Barline x1=214.576 y1=109.700 x2=214.576 y2=113.700 w=0.160
+        line Barline x1=215.306 y1=109.700 x2=215.306 y2=113.700 w=0.500
+    staff part=7 index=0 top=120.900
+      line StaffLine x1=29.831 y1=120.900 x2=215.556 y2=120.900 w=0.130
+      line StaffLine x1=29.831 y1=121.900 x2=215.556 y2=121.900 w=0.130
+      line StaffLine x1=29.831 y1=122.900 x2=215.556 y2=122.900 w=0.130
+      line StaffLine x1=29.831 y1=123.900 x2=215.556 y2=123.900 w=0.130
+      line StaffLine x1=29.831 y1=124.900 x2=215.556 y2=124.900 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=123.900 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=121.900 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=123.900 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=125.900 scale=1.000
+        line LedgerLine x1=36.647 y1=125.900 x2=39.135 y2=125.900 w=0.160
+        line Barline x1=214.576 y1=120.900 x2=214.576 y2=124.900 w=0.160
+        line Barline x1=215.306 y1=120.900 x2=215.306 y2=124.900 w=0.500
+    staff part=8 index=0 top=132.100
+      line StaffLine x1=29.831 y1=132.100 x2=215.556 y2=132.100 w=0.130
+      line StaffLine x1=29.831 y1=133.100 x2=215.556 y2=133.100 w=0.130
+      line StaffLine x1=29.831 y1=134.100 x2=215.556 y2=134.100 w=0.130
+      line StaffLine x1=29.831 y1=135.100 x2=215.556 y2=135.100 w=0.130
+      line StaffLine x1=29.831 y1=136.100 x2=215.556 y2=136.100 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=135.100 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=133.100 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=135.100 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=137.100 scale=1.000
+        line LedgerLine x1=36.647 y1=137.100 x2=39.135 y2=137.100 w=0.160
+        line Barline x1=214.576 y1=132.100 x2=214.576 y2=136.100 w=0.160
+        line Barline x1=215.306 y1=132.100 x2=215.306 y2=136.100 w=0.500
+    staff part=9 index=0 top=143.300
+      line StaffLine x1=29.831 y1=143.300 x2=215.556 y2=143.300 w=0.130
+      line StaffLine x1=29.831 y1=144.300 x2=215.556 y2=144.300 w=0.130
+      line StaffLine x1=29.831 y1=145.300 x2=215.556 y2=145.300 w=0.130
+      line StaffLine x1=29.831 y1=146.300 x2=215.556 y2=146.300 w=0.130
+      line StaffLine x1=29.831 y1=147.300 x2=215.556 y2=147.300 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=146.300 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=144.300 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=146.300 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=148.300 scale=1.000
+        line LedgerLine x1=36.647 y1=148.300 x2=39.135 y2=148.300 w=0.160
+        line Barline x1=214.576 y1=143.300 x2=214.576 y2=147.300 w=0.160
+        line Barline x1=215.306 y1=143.300 x2=215.306 y2=147.300 w=0.500
+    staff part=10 index=0 top=154.500
+      line StaffLine x1=29.831 y1=154.500 x2=215.556 y2=154.500 w=0.130
+      line StaffLine x1=29.831 y1=155.500 x2=215.556 y2=155.500 w=0.130
+      line StaffLine x1=29.831 y1=156.500 x2=215.556 y2=156.500 w=0.130
+      line StaffLine x1=29.831 y1=157.500 x2=215.556 y2=157.500 w=0.130
+      line StaffLine x1=29.831 y1=158.500 x2=215.556 y2=158.500 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=157.500 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=155.500 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=157.500 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=159.500 scale=1.000
+        line LedgerLine x1=36.647 y1=159.500 x2=39.135 y2=159.500 w=0.160
+        line Barline x1=214.576 y1=154.500 x2=214.576 y2=158.500 w=0.160
+        line Barline x1=215.306 y1=154.500 x2=215.306 y2=158.500 w=0.500
+    staff part=11 index=0 top=165.700
+      line StaffLine x1=29.831 y1=165.700 x2=215.556 y2=165.700 w=0.130
+      line StaffLine x1=29.831 y1=166.700 x2=215.556 y2=166.700 w=0.130
+      line StaffLine x1=29.831 y1=167.700 x2=215.556 y2=167.700 w=0.130
+      line StaffLine x1=29.831 y1=168.700 x2=215.556 y2=168.700 w=0.130
+      line StaffLine x1=29.831 y1=169.700 x2=215.556 y2=169.700 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=168.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=166.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=168.700 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=170.700 scale=1.000
+        line LedgerLine x1=36.647 y1=170.700 x2=39.135 y2=170.700 w=0.160
+        line Barline x1=214.576 y1=165.700 x2=214.576 y2=169.700 w=0.160
+        line Barline x1=215.306 y1=165.700 x2=215.306 y2=169.700 w=0.500
+    staff part=12 index=0 top=178.700
+      line StaffLine x1=29.831 y1=178.700 x2=215.556 y2=178.700 w=0.130
+      line StaffLine x1=29.831 y1=179.700 x2=215.556 y2=179.700 w=0.130
+      line StaffLine x1=29.831 y1=180.700 x2=215.556 y2=180.700 w=0.130
+      line StaffLine x1=29.831 y1=181.700 x2=215.556 y2=181.700 w=0.130
+      line StaffLine x1=29.831 y1=182.700 x2=215.556 y2=182.700 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=181.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=179.700 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=181.700 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=183.700 scale=1.000
+        line LedgerLine x1=36.647 y1=183.700 x2=39.135 y2=183.700 w=0.160
+        line Barline x1=214.576 y1=178.700 x2=214.576 y2=188.400 w=0.160
+        line Barline x1=215.306 y1=178.700 x2=215.306 y2=188.400 w=0.500
+    staff part=12 index=1 top=188.400
+      line StaffLine x1=29.831 y1=188.400 x2=215.556 y2=188.400 w=0.130
+      line StaffLine x1=29.831 y1=189.400 x2=215.556 y2=189.400 w=0.130
+      line StaffLine x1=29.831 y1=190.400 x2=215.556 y2=190.400 w=0.130
+      line StaffLine x1=29.831 y1=191.400 x2=215.556 y2=191.400 w=0.130
+      line StaffLine x1=29.831 y1=192.400 x2=215.556 y2=192.400 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef fClef x=30.431 y=189.400 scale=1.000
+        glyph TimeSignature timeSig4 x=34.167 y=189.400 scale=1.000
+        glyph TimeSignature timeSig4 x=34.167 y=191.400 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=187.400 scale=1.000
+        line LedgerLine x1=36.647 y1=187.400 x2=39.135 y2=187.400 w=0.160
+        line Barline x1=214.576 y1=188.400 x2=214.576 y2=192.400 w=0.160
+        line Barline x1=215.306 y1=188.400 x2=215.306 y2=192.400 w=0.500
+    staff part=13 index=0 top=199.600
+      line StaffLine x1=29.831 y1=199.600 x2=215.556 y2=199.600 w=0.130
+      line StaffLine x1=29.831 y1=200.600 x2=215.556 y2=200.600 w=0.130
+      line StaffLine x1=29.831 y1=201.600 x2=215.556 y2=201.600 w=0.130
+      line StaffLine x1=29.831 y1=202.600 x2=215.556 y2=202.600 w=0.130
+      line StaffLine x1=29.831 y1=203.600 x2=215.556 y2=203.600 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=202.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=200.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=202.600 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=204.600 scale=1.000
+        line LedgerLine x1=36.647 y1=204.600 x2=39.135 y2=204.600 w=0.160
+        line Barline x1=214.576 y1=199.600 x2=214.576 y2=203.600 w=0.160
+        line Barline x1=215.306 y1=199.600 x2=215.306 y2=203.600 w=0.500
+    staff part=14 index=0 top=212.600
+      line StaffLine x1=29.831 y1=212.600 x2=215.556 y2=212.600 w=0.130
+      line StaffLine x1=29.831 y1=213.600 x2=215.556 y2=213.600 w=0.130
+      line StaffLine x1=29.831 y1=214.600 x2=215.556 y2=214.600 w=0.130
+      line StaffLine x1=29.831 y1=215.600 x2=215.556 y2=215.600 w=0.130
+      line StaffLine x1=29.831 y1=216.600 x2=215.556 y2=216.600 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=215.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=213.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=215.600 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=217.600 scale=1.000
+        line LedgerLine x1=36.647 y1=217.600 x2=39.135 y2=217.600 w=0.160
+        line Barline x1=214.576 y1=212.600 x2=214.576 y2=216.600 w=0.160
+        line Barline x1=215.306 y1=212.600 x2=215.306 y2=216.600 w=0.500
+    staff part=15 index=0 top=223.800
+      line StaffLine x1=29.831 y1=223.800 x2=215.556 y2=223.800 w=0.130
+      line StaffLine x1=29.831 y1=224.800 x2=215.556 y2=224.800 w=0.130
+      line StaffLine x1=29.831 y1=225.800 x2=215.556 y2=225.800 w=0.130
+      line StaffLine x1=29.831 y1=226.800 x2=215.556 y2=226.800 w=0.130
+      line StaffLine x1=29.831 y1=227.800 x2=215.556 y2=227.800 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=226.800 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=224.800 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=226.800 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=228.800 scale=1.000
+        line LedgerLine x1=36.647 y1=228.800 x2=39.135 y2=228.800 w=0.160
+        line Barline x1=214.576 y1=223.800 x2=214.576 y2=227.800 w=0.160
+        line Barline x1=215.306 y1=223.800 x2=215.306 y2=227.800 w=0.500
+    staff part=16 index=0 top=235.000
+      line StaffLine x1=29.831 y1=235.000 x2=215.556 y2=235.000 w=0.130
+      line StaffLine x1=29.831 y1=236.000 x2=215.556 y2=236.000 w=0.130
+      line StaffLine x1=29.831 y1=237.000 x2=215.556 y2=237.000 w=0.130
+      line StaffLine x1=29.831 y1=238.000 x2=215.556 y2=238.000 w=0.130
+      line StaffLine x1=29.831 y1=239.000 x2=215.556 y2=239.000 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=238.000 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=236.000 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=238.000 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=240.000 scale=1.000
+        line LedgerLine x1=36.647 y1=240.000 x2=39.135 y2=240.000 w=0.160
+        line Barline x1=214.576 y1=235.000 x2=214.576 y2=239.000 w=0.160
+        line Barline x1=215.306 y1=235.000 x2=215.306 y2=239.000 w=0.500
+    staff part=17 index=0 top=246.200
+      line StaffLine x1=29.831 y1=246.200 x2=215.556 y2=246.200 w=0.130
+      line StaffLine x1=29.831 y1=247.200 x2=215.556 y2=247.200 w=0.130
+      line StaffLine x1=29.831 y1=248.200 x2=215.556 y2=248.200 w=0.130
+      line StaffLine x1=29.831 y1=249.200 x2=215.556 y2=249.200 w=0.130
+      line StaffLine x1=29.831 y1=250.200 x2=215.556 y2=250.200 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=249.200 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=247.200 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=249.200 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=251.200 scale=1.000
+        line LedgerLine x1=36.647 y1=251.200 x2=39.135 y2=251.200 w=0.160
+        line Barline x1=214.576 y1=246.200 x2=214.576 y2=250.200 w=0.160
+        line Barline x1=215.306 y1=246.200 x2=215.306 y2=250.200 w=0.500
+    staff part=18 index=0 top=257.400
+      line StaffLine x1=29.831 y1=257.400 x2=215.556 y2=257.400 w=0.130
+      line StaffLine x1=29.831 y1=258.400 x2=215.556 y2=258.400 w=0.130
+      line StaffLine x1=29.831 y1=259.400 x2=215.556 y2=259.400 w=0.130
+      line StaffLine x1=29.831 y1=260.400 x2=215.556 y2=260.400 w=0.130
+      line StaffLine x1=29.831 y1=261.400 x2=215.556 y2=261.400 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=260.400 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=258.400 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=260.400 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=262.400 scale=1.000
+        line LedgerLine x1=36.647 y1=262.400 x2=39.135 y2=262.400 w=0.160
+        line Barline x1=214.576 y1=257.400 x2=214.576 y2=261.400 w=0.160
+        line Barline x1=215.306 y1=257.400 x2=215.306 y2=261.400 w=0.500
+    staff part=19 index=0 top=268.600
+      line StaffLine x1=29.831 y1=268.600 x2=215.556 y2=268.600 w=0.130
+      line StaffLine x1=29.831 y1=269.600 x2=215.556 y2=269.600 w=0.130
+      line StaffLine x1=29.831 y1=270.600 x2=215.556 y2=270.600 w=0.130
+      line StaffLine x1=29.831 y1=271.600 x2=215.556 y2=271.600 w=0.130
+      line StaffLine x1=29.831 y1=272.600 x2=215.556 y2=272.600 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=271.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=269.600 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=271.600 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=273.600 scale=1.000
+        line LedgerLine x1=36.647 y1=273.600 x2=39.135 y2=273.600 w=0.160
+        line Barline x1=214.576 y1=268.600 x2=214.576 y2=272.600 w=0.160
+        line Barline x1=215.306 y1=268.600 x2=215.306 y2=272.600 w=0.500
+    staff part=20 index=0 top=279.800
+      line StaffLine x1=29.831 y1=279.800 x2=215.556 y2=279.800 w=0.130
+      line StaffLine x1=29.831 y1=280.800 x2=215.556 y2=280.800 w=0.130
+      line StaffLine x1=29.831 y1=281.800 x2=215.556 y2=281.800 w=0.130
+      line StaffLine x1=29.831 y1=282.800 x2=215.556 y2=282.800 w=0.130
+      line StaffLine x1=29.831 y1=283.800 x2=215.556 y2=283.800 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=282.800 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=280.800 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=282.800 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=284.800 scale=1.000
+        line LedgerLine x1=36.647 y1=284.800 x2=39.135 y2=284.800 w=0.160
+        line Barline x1=214.576 y1=279.800 x2=214.576 y2=283.800 w=0.160
+        line Barline x1=215.306 y1=279.800 x2=215.306 y2=283.800 w=0.500
+    staff part=21 index=0 top=291.000
+      line StaffLine x1=29.831 y1=291.000 x2=215.556 y2=291.000 w=0.130
+      line StaffLine x1=29.831 y1=292.000 x2=215.556 y2=292.000 w=0.130
+      line StaffLine x1=29.831 y1=293.000 x2=215.556 y2=293.000 w=0.130
+      line StaffLine x1=29.831 y1=294.000 x2=215.556 y2=294.000 w=0.130
+      line StaffLine x1=29.831 y1=295.000 x2=215.556 y2=295.000 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=294.000 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=292.000 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=294.000 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=296.000 scale=1.000
+        line LedgerLine x1=36.647 y1=296.000 x2=39.135 y2=296.000 w=0.160
+        line Barline x1=214.576 y1=291.000 x2=214.576 y2=295.000 w=0.160
+        line Barline x1=215.306 y1=291.000 x2=215.306 y2=295.000 w=0.500
+    staff part=22 index=0 top=302.200
+      line StaffLine x1=29.831 y1=302.200 x2=215.556 y2=302.200 w=0.130
+      line StaffLine x1=29.831 y1=303.200 x2=215.556 y2=303.200 w=0.130
+      line StaffLine x1=29.831 y1=304.200 x2=215.556 y2=304.200 w=0.130
+      line StaffLine x1=29.831 y1=305.200 x2=215.556 y2=305.200 w=0.130
+      line StaffLine x1=29.831 y1=306.200 x2=215.556 y2=306.200 w=0.130
+      measure 1 left=29.831 right=215.556
+        glyph Clef gClef x=30.431 y=305.200 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=303.200 scale=1.000
+        glyph TimeSignature timeSig4 x=34.115 y=305.200 scale=1.000
+        glyph Notehead noteheadWhole x=37.047 y=307.200 scale=1.000
+        line LedgerLine x1=36.647 y1=307.200 x2=39.135 y2=307.200 w=0.160
+        line Barline x1=214.576 y1=302.200 x2=214.576 y2=306.200 w=0.160
+        line Barline x1=215.306 y1=302.200 x2=215.306 y2=306.200 w=0.500

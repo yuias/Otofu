@@ -3032,6 +3032,144 @@ fn tall_system_closes_gaps() {
     );
 }
 
+/// Twenty-four staves in four families — woodwinds, brass, a two-staff harp
+/// paired with a single-staff instrument, and strings — so every kind of
+/// inter-staff gap (`staff_gap`, `part_gap`, `group_gap`) appears in one
+/// system. A full heading and a tempo mark over the top staff, as in
+/// `tall_system_score`, drive the correction pass.
+fn wide_system_score() -> Score {
+    let single_staff_part = || {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Whole));
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        part(vec![measure])
+    };
+
+    let mut parts: Vec<Part> = (0..23).map(|_| single_staff_part()).collect();
+    // The harp: one part with two staves, at index 12, the second in bass
+    // clef so the pair reads as one grand staff.
+    let bass_staff = parts[12].staves[0].clone();
+    parts[12].staves.push(bass_staff);
+    parts[12].staves[1].measures[0].attributes.clef = Some(Clef::BASS);
+
+    if let Event::Chord(chord) = &mut parts[0].staves[0].measures[0].voices[0].events[0] {
+        chord.directions.push(Direction {
+            kind: DirectionKind::Words {
+                text: "Andante".into(),
+                italic: true,
+                bold: false,
+            },
+            placement: None,
+        });
+    }
+
+    Score {
+        info: full_heading(),
+        parts,
+        groups: vec![
+            PartGroup {
+                first: 0,
+                end: 6,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Woodwinds".into()),
+                abbreviation: Some("Ww.".into()),
+                ..PartGroup::default()
+            },
+            PartGroup {
+                first: 6,
+                end: 12,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Brass".into()),
+                abbreviation: Some("Brs.".into()),
+                ..PartGroup::default()
+            },
+            // The harp's grand staff and the single staff beside it, one
+            // family, so the boundary between them is a `part_gap` and the
+            // boundary within the grand staff is a `staff_gap`.
+            PartGroup {
+                first: 12,
+                end: 14,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Keyboard".into()),
+                abbreviation: Some("Kbd.".into()),
+                ..PartGroup::default()
+            },
+            PartGroup {
+                first: 14,
+                end: 23,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Strings".into()),
+                abbreviation: Some("Str.".into()),
+                ..PartGroup::default()
+            },
+        ],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn tall_system_scales_staff() {
+    let font = font_or_skip!();
+    let mut score = wide_system_score();
+    score.assign_ids();
+
+    // 24 staves: 1 staff_gap (within the grand staff) + 19 part_gap (within
+    // the four families) + 3 group_gap (between them) =
+    // 9.5 + 19*12 + 3*15 = 282.5 sp of gaps, for a natural span of
+    // 4*24 + 282.5 = 378.5 sp. At the default 1.75 mm the printable body is
+    // 257 / 1.75 = 146.9 sp, and even the floored span at least_gap_scale
+    // 0.6 (4*24 + 282.5*0.6 = 265.5 sp) is far past what the heading leaves
+    // (about 130 sp): closing the gaps cannot be enough on its own, so the
+    // whole staff scales down.
+    let opts = options();
+    check_with("tall_system_scales_staff", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert!(
+        layout.pages[0].staff_space_mm < opts.staff.space_mm,
+        "staff space {} did not shrink below {}",
+        layout.pages[0].staff_space_mm,
+        opts.staff.space_mm
+    );
+
+    let bottom = text_block_bottom(&opts, layout.pages[0].staff_space_mm);
+    for (index, page) in layout.pages.iter().enumerate() {
+        let low = last_staff_bottom(page);
+        assert!(
+            low <= bottom + 0.01,
+            "page {index}'s last staff line reaches {low}, past {bottom}"
+        );
+    }
+}
+
+#[test]
+fn tall_system_still_overruns_under_the_opt_out() {
+    let font = font_or_skip!();
+    let mut score = wide_system_score();
+    score.assign_ids();
+
+    // `Overflow::Allow` (`--no-shrink`) is a full opt-out: neither the gap
+    // compression nor the staff scaling runs, and the system is drawn at the
+    // caller's own staff size, running off the page exactly as it did before
+    // this fit existed.
+    let mut loose = options();
+    loose.page.overflow = Overflow::Allow;
+    let spilling = engrave(&score, &font, &NominalText, &loose);
+
+    assert_eq!(spilling.pages[0].staff_space_mm, loose.staff.space_mm);
+    assert!(
+        last_staff_bottom(&spilling.pages[0])
+            > text_block_bottom(&loose, spilling.pages[0].staff_space_mm),
+        "premise: the system overflows without the fit"
+    );
+}
+
 #[test]
 fn engraving_is_deterministic() {
     let font = font_or_skip!();

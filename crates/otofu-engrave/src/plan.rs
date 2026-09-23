@@ -864,11 +864,13 @@ pub fn engrave(
         .unwrap_or(0.0)
         + STAFF_SPAN;
     let room = staff_room(score, options, nominal);
+    let body_mm =
+        options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
 
     if span > room {
         let gaps = span - STAFF_SPAN * staves.len() as f32;
         let least = options.system.least_gap_scale;
-        let f = fit(staves.len(), gaps, least, room, nominal);
+        let f = fit(staves.len(), gaps, least, room, nominal, body_mm);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
         let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale);
 
@@ -879,7 +881,7 @@ pub fn engrave(
         let footer = first_page_footer(score, options);
         if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
             let room = staff_room(score, options, f.space_mm) - overrun;
-            let f = fit(staves.len(), gaps, least, room, f.space_mm);
+            let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
             layout = shrink_to_fit(score, font, text, &fitted, least_scale);
         }
@@ -1308,11 +1310,6 @@ fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> Engra
 
 /// Staff space, in mm, at which a staff span of `span` plus `fixed`
 /// staff spaces of heading and footer fills `body_mm` exactly.
-#[allow(
-    dead_code,
-    reason = "only the compression half of the fit runs so far; scaling the \
-              whole staff for a system still too tall at the floor comes next"
-)]
 fn fitting_space(body_mm: f32, span: f32, fixed: f32) -> f32 {
     body_mm / (span + fixed)
 }
@@ -1327,15 +1324,34 @@ struct Fit {
 }
 
 /// Compresses a system's inter-staff gaps to make its span fit `room`,
-/// closing them no further than `least`.
+/// closing them no further than `least`; if that still leaves the span over
+/// `room`, scales the whole staff down instead so the floored span exactly
+/// fills `body_mm` (the printable page height, in mm, with no staff size
+/// divided out of it yet).
 ///
-/// A system still too tall with its gaps at the floor needs the whole staff
-/// made smaller instead; that is not implemented yet, so this still returns
-/// `nominal` for that case, leaving the span over `room`.
-fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32) -> Fit {
+/// `room` and `nominal` must be the room and the staff space it was computed
+/// at — the pair a caller re-fitting against a smaller room after measuring
+/// real ink passes in place of the original nominal, since that room is only
+/// meaningful in that space's staff spaces.
+fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f32) -> Fit {
+    let factor = gap_factor(staves, gaps, room, least);
+    let fixed_span = STAFF_SPAN * staves as f32;
+    if fixed_span + gaps * factor <= room {
+        return Fit {
+            gap_factor: factor,
+            space_mm: nominal,
+        };
+    }
+    // `gap_factor` only clamps to `least` when compression alone cannot reach
+    // `room`, which is exactly this branch's condition, so the floored span
+    // is `fixed_span + gaps * least` regardless of `factor`'s exact value.
+    let span_min = fixed_span + gaps * least;
+    // `room = body_mm / nominal - fixed`, so this recovers `fixed` — the
+    // heading and footer, in staff spaces — without measuring it again.
+    let fixed = body_mm / nominal - room;
     Fit {
-        gap_factor: gap_factor(staves, gaps, room, least),
-        space_mm: nominal,
+        gap_factor: least,
+        space_mm: fitting_space(body_mm, span_min, fixed),
     }
 }
 
@@ -9074,5 +9090,32 @@ mod tests {
         let fixed = 20.0;
         let space = fitting_space(body_mm, span, fixed);
         assert!((space * (span + fixed) - body_mm).abs() < 1e-3, "{space}");
+    }
+
+    #[test]
+    fn fit_returns_the_nominal_space_when_compression_is_enough() {
+        // Span 4*4 + 30 = 46; a room of 40 needs a partial factor, same as
+        // `gap_factor_closes_the_gaps_by_exactly_the_amount_needed`, and never
+        // touches `body_mm` since it is not floored.
+        let f = fit(4, 30.0, 0.6, 40.0, 2.0, 0.0);
+        assert!((f.gap_factor - 0.8).abs() < 1e-5, "f = {}", f.gap_factor);
+        assert_eq!(f.space_mm, 2.0);
+    }
+
+    #[test]
+    fn fit_scales_the_whole_staff_when_the_floor_is_not_enough() {
+        // A room of 1.0 sp at 1.75 mm leaves 20.0 sp of heading and footer
+        // (body_mm = 1.75 * (1.0 + 20.0)); even the floored span
+        // 4*4 + 30*0.6 = 34 does not fit that room, so the staff itself
+        // scales down to fill body_mm exactly at the floored span.
+        let body_mm = 1.75 * 21.0;
+        let f = fit(4, 30.0, 0.6, 1.0, 1.75, body_mm);
+        assert_eq!(f.gap_factor, 0.6);
+        let expected = fitting_space(body_mm, 34.0, 20.0);
+        assert!(
+            (f.space_mm - expected).abs() < 1e-4,
+            "space_mm = {}, expected {expected}",
+            f.space_mm
+        );
     }
 }
