@@ -125,6 +125,7 @@
   "role_Fermata": "フェルマータ",
   "role_Arpeggio": "アルペジオ",
   "role_Tremolo": "トレモロ",
+  "role_ChordSymbol": "コードネーム",
   "new_title": "新しい楽譜",
   "new_description": "音符を入れるまで、すべての小節は休符です。",
   "new_staves": "譜表",

@@ -108,7 +108,21 @@ export type DirectionKind =
   | { HairpinStop: { number: number } }
   | { PedalDown: { line: boolean } }
   | 'PedalUp'
-  | 'PedalChange';
+  | 'PedalChange'
+  | { Harmony: Harmony };
+
+/// A chord name. The front end only carries it back unread, so the chord kind
+/// and degree kinds are left as the engine's own variant names.
+export type HarmonyNote = { step: string; alter: number };
+export type Harmony = {
+  root: HarmonyNote;
+  kind: string;
+  text?: string | null;
+  bass?: HarmonyNote | null;
+  degrees?: { value: number; alter?: number; kind: string; printed?: boolean }[];
+  /// Whole notes from the event it hangs on, as `[numerator, denominator]`.
+  offset?: [number, number];
+};
 
 export type Direction = { kind: DirectionKind; placement?: Placement | null };
 

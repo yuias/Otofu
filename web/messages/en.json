@@ -125,6 +125,7 @@
   "role_Fermata": "fermata",
   "role_Arpeggio": "arpeggio",
   "role_Tremolo": "tremolo",
+  "role_ChordSymbol": "chord name",
   "new_title": "A new score",
   "new_description": "Every bar rests until a note is entered.",
   "new_staves": "Staves",
