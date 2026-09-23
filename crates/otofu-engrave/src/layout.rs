@@ -38,6 +38,7 @@ pub enum MarkRole {
     Articulation,
     Fermata,
     Arpeggio,
+    Tremolo,
     Tie,
     Slur,
     Tuplet,

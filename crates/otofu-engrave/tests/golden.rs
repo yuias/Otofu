@@ -28,7 +28,7 @@ use otofu_model::{
     Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
     GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
     Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TimeSignature, TupletRatio, Voice,
+    Staff, StemDirection, Step, Syllabic, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -5048,6 +5048,136 @@ fn arpeggios_engrave_as_expected() {
     assert!(!plain_marks.is_empty());
 }
 
+fn tremolo_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
+    g4.tremolo = Some(Tremolo { strokes: 3 });
+    voice.events.push(Event::Chord(g4));
+    let mut d5 = Chord::single(Pitch::new(Step::D, 0, 5), Duration::new(NoteValue::Half));
+    d5.tremolo = Some(Tremolo { strokes: 1 });
+    voice.events.push(Event::Chord(d5));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    let mut voice = Voice::new(1);
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
+    c5.tremolo = Some(Tremolo { strokes: 3 });
+    voice.events.push(Event::Chord(c5));
+    bar2.voices.push(voice);
+
+    let mut bar3 = Measure::new(3);
+    let mut voice = Voice::new(1);
+    let mut e4 = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Whole));
+    e4.tremolo = Some(Tremolo { strokes: 2 });
+    voice.events.push(Event::Chord(e4));
+    bar3.voices.push(voice);
+
+    let mut bar4 = Measure::new(4);
+    bar4.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    chord.tremolo = Some(Tremolo { strokes: 7 });
+    voice.events.push(Event::Chord(chord));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    bar4.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Timpani".into()),
+            staves: vec![Staff::new(vec![bar1, bar2, bar3, bar4])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn tremolos_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = tremolo_score();
+    score.assign_ids();
+    check("tremolos", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let staff = &system.staves[0];
+
+    let g4 = chord_at(&score, 0, 0, 0, 0);
+    let d5 = chord_at(&score, 0, 0, 0, 1);
+    let c5 = chord_at(&score, 0, 1, 0, 0);
+    let e4 = chord_at(&score, 0, 2, 0, 0);
+    let chord4 = chord_at(&score, 0, 3, 0, 0);
+
+    let expected = [
+        (g4, "tremolo3"),
+        (d5, "tremolo1"),
+        (c5, "tremolo3"),
+        (e4, "tremolo2"),
+        (chord4, "tremolo5"),
+    ];
+    for (chord, glyph) in expected {
+        let mark = mark_of(staff, MarkRole::Tremolo, chord.id);
+        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            glyph_name(mark),
+            glyph,
+            "wrong glyph for {}",
+            chord.id.number()
+        );
+    }
+
+    // The stemmed half's strokes sit on the stem's own centre line, between
+    // its notehead and the stem tip.
+    let g4_mark = mark_of(staff, MarkRole::Tremolo, g4.id);
+    let g4_stem = mark_of(staff, MarkRole::Stem, g4.id);
+    let (g4_x, g4_y) = match &g4_mark.kind {
+        MarkKind::Glyph(glyph) => (glyph.position.x, glyph.position.y),
+        _ => panic!("expected a glyph mark"),
+    };
+    let (stem_x, stem_top, stem_bottom) = match &g4_stem.kind {
+        MarkKind::Line(line) => (
+            line.from.x,
+            line.from.y.min(line.to.y),
+            line.from.y.max(line.to.y),
+        ),
+        _ => panic!("expected a line mark"),
+    };
+    assert!(
+        (g4_x - stem_x).abs() < 0.01,
+        "the tremolo should centre on the stem's own line"
+    );
+    assert!(
+        g4_y > stem_top && g4_y < stem_bottom,
+        "the tremolo should sit between the notehead and the stem tip"
+    );
+
+    // The stemless wholes are drawn on the side an automatic stem would
+    // point: C5 is above the middle line so the strokes fall below it, E4 is
+    // below the middle line so they fall above it.
+    let c5_head = notehead_position(staff, c5.notes[0].id).y;
+    let c5_mark = mark_of(staff, MarkRole::Tremolo, c5.id);
+    assert!(
+        bounds(c5_mark, &metrics).top > c5_head,
+        "C5's tremolo should sit below its notehead"
+    );
+
+    let e4_head = notehead_position(staff, e4.notes[0].id).y;
+    let e4_mark = mark_of(staff, MarkRole::Tremolo, e4.id);
+    assert!(
+        bounds(e4_mark, &metrics).bottom < e4_head,
+        "E4's tremolo should sit above its notehead"
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -5074,6 +5204,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("octave lines", octave_line_score()),
         ("fermatas", fermata_score()),
         ("arpeggios", arpeggio_score()),
+        ("tremolos", tremolo_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -5150,7 +5281,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 31] = [
+const ALL_ROLES: [MarkRole; 32] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -5169,6 +5300,7 @@ const ALL_ROLES: [MarkRole; 31] = [
     MarkRole::Articulation,
     MarkRole::Fermata,
     MarkRole::Arpeggio,
+    MarkRole::Tremolo,
     MarkRole::Tie,
     MarkRole::Slur,
     MarkRole::Tuplet,

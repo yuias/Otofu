@@ -4877,6 +4877,17 @@ fn emit_chord(
             stem_up,
             None,
         );
+        emit_tremolo(
+            marks,
+            metrics,
+            chord,
+            x + head_width * 0.5,
+            staff_top,
+            highest,
+            lowest,
+            None,
+            stem_up,
+        );
         return;
     }
     emit_stem(
@@ -4904,6 +4915,17 @@ fn emit_chord(
         ),
         stem_up,
         beam_tip,
+    );
+    emit_tremolo(
+        marks,
+        metrics,
+        chord,
+        x + head_width * 0.5,
+        staff_top,
+        highest,
+        lowest,
+        stem_tip,
+        stem_up,
     );
 }
 
@@ -5288,6 +5310,81 @@ fn emit_fermata(
         role: MarkRole::Fermata,
         glyph,
         position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+        scale: 1.0,
+        rotation: 0,
+    });
+}
+
+/// Clearance between a stemless tremolo's ink and the head it marks.
+const TREMOLO_GAP: f32 = 0.75;
+
+/// The stroke-count glyph, clamped to what Bravura provides.
+fn tremolo_glyph(strokes: u8) -> &'static str {
+    match strokes.clamp(1, 5) {
+        1 => "tremolo1",
+        2 => "tremolo2",
+        3 => "tremolo3",
+        4 => "tremolo4",
+        _ => "tremolo5",
+    }
+}
+
+/// Draws a single-note tremolo through a chord's stem, or, for a stemless
+/// chord, over or under it on the side a stem would have pointed.
+///
+/// Bravura's `tremolo1`-`tremolo5` glyphs are centred on their own origin
+/// (their ink bounding box is symmetric both ways), so no extra centring
+/// arithmetic is needed once the origin itself is placed correctly.
+#[allow(clippy::too_many_arguments)]
+fn emit_tremolo(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+    highest: i32,
+    lowest: i32,
+    stem_tip: Option<Point>,
+    stem_up: bool,
+) {
+    let Some(tremolo) = chord.tremolo else {
+        return;
+    };
+    let glyph = tremolo_glyph(tremolo.strokes);
+    let (x, y) = match stem_tip {
+        // The strokes centre between the tip and the notehead nearest it (an
+        // up-stem's tip reaches past the highest note, a down-stem's the
+        // lowest).
+        Some(tip) => {
+            let head_position = if stem_up { highest } else { lowest };
+            let head_y = staff_top + staffpos::offset(head_position);
+            (tip.x, (head_y + tip.y) * 0.5)
+        }
+        None => {
+            // `stem_up` reads `StemDirection::None` as down, but that field
+            // means "draw no stem", not "point down": a stemless chord still
+            // asks for the automatic side unless it named one explicitly.
+            let side_up = match chord.stem {
+                StemDirection::Up | StemDirection::Down => stem_up,
+                StemDirection::Automatic | StemDirection::None => {
+                    chord_stem_up(StemDirection::Automatic, highest, lowest)
+                }
+            };
+            let (above, below) = metrics.vertical_extent(glyph);
+            let y = if side_up {
+                let limit = staff_top + staffpos::offset(highest);
+                limit - TREMOLO_GAP - below
+            } else {
+                let limit = staff_top + staffpos::offset(lowest);
+                limit + TREMOLO_GAP - above
+            };
+            (centre, y)
+        }
+    };
+    marks.on(Source::new(chord.id)).push(GlyphMark {
+        role: MarkRole::Tremolo,
+        glyph,
+        position: Point::new(x, y),
         scale: 1.0,
         rotation: 0,
     });
