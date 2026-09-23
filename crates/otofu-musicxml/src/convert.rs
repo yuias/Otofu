@@ -9,7 +9,7 @@ use otofu_model::{
     GroupSymbol, Hairpin, Id, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
     NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
     ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    Transpose, TupletRatio, Voice,
+    Transpose, Tremolo, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -1002,6 +1002,10 @@ impl<'a> PartReader<'a> {
                     if chord.arpeggio.is_none() {
                         chord.arpeggio = read_arpeggio(element);
                     }
+                    // Same rule for the tremolo.
+                    if chord.tremolo.is_none() {
+                        chord.tremolo = read_tremolo(element);
+                    }
                     let at = Place {
                         measure,
                         staff,
@@ -1051,6 +1055,9 @@ impl<'a> PartReader<'a> {
                             }
                             if chord.arpeggio.is_none() {
                                 chord.arpeggio = read_arpeggio(element);
+                            }
+                            if chord.tremolo.is_none() {
+                                chord.tremolo = read_tremolo(element);
                             }
                             let at = Place {
                                 measure,
@@ -1253,7 +1260,7 @@ impl<'a> PartReader<'a> {
             clef_change,
             fermata: read_fermata(element),
             arpeggio: read_arpeggio(element),
-            tremolo: None,
+            tremolo: read_tremolo(element),
             lyrics,
         }));
         let event = target.events.len() - 1;
@@ -2312,6 +2319,35 @@ fn read_arpeggio(element: &Element) -> Option<Arpeggio> {
             },
         },
     })
+}
+
+/// A single-note tremolo, from `notations/ornaments/tremolo` with `type`
+/// absent or `single`.
+///
+/// `start`/`stop`, which spell a two-chord (measured) tremolo across a pair
+/// of notes, are left for a later reader rather than misread as single-note
+/// marks here. `unmeasured` (a buzz roll) has no stroke count to keep and is
+/// simply not a mark this model can express.
+fn read_tremolo(element: &Element) -> Option<Tremolo> {
+    let tremolo = element.children("notations").find_map(|notations| {
+        notations
+            .children("ornaments")
+            .find_map(|ornaments| ornaments.child("tremolo"))
+    })?;
+    match tremolo.attribute("type") {
+        None | Some("single") => {}
+        _ => return None,
+    }
+    // MusicXML's default stroke count is 3; anything past 5 is clamped, as
+    // the engraver would clamp it anyway.
+    let strokes = match tremolo.text() {
+        None => 3,
+        Some(text) => match text.parse::<u32>() {
+            Ok(0) | Err(_) => return None,
+            Ok(count) => count.min(5) as u8,
+        },
+    };
+    Some(Tremolo { strokes })
 }
 
 /// The slur ends attached to one note.

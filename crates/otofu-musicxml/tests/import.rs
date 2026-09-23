@@ -8,7 +8,7 @@ use otofu_model::{
     Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol,
     Hairpin, Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest,
     RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TimeSignature, TimeSymbol,
-    Transpose,
+    Transpose, Tremolo,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -483,6 +483,41 @@ fn two_staves_rolled_at_once_are_two_arpeggios() {
     let lower = chord(&part.staves[1].measures[0].voices[0].events[0]);
     assert_eq!(upper.arpeggio, Some(Arpeggio::Rolled { direction: None }));
     assert_eq!(lower.arpeggio, Some(Arpeggio::Rolled { direction: None }));
+}
+
+#[test]
+fn a_single_tremolo_counts_its_strokes() {
+    let score = parse(include_str!("fixtures/tremolos.musicxml"));
+
+    // `type="single"` and an explicit count.
+    let bar1 = &score.parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(chord(&bar1.events[0]).tremolo, Some(Tremolo { strokes: 3 }));
+
+    // A bare `<tremolo>`, no `type` at all, still reads as a single-note
+    // tremolo with its own count.
+    let bar2 = &score.parts[0].staves[0].measures[1].voices[0];
+    assert_eq!(chord(&bar2.events[0]).tremolo, Some(Tremolo { strokes: 2 }));
+}
+
+#[test]
+fn a_tremolo_with_no_count_has_three() {
+    let score = parse(include_str!("fixtures/tremolos.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[1].voices[0];
+
+    // `type="single"` with no text falls back to MusicXML's default of 3.
+    assert_eq!(
+        chord(&voice.events[1]).tremolo,
+        Some(Tremolo { strokes: 3 })
+    );
+}
+
+#[test]
+fn an_unmeasured_or_empty_tremolo_is_skipped() {
+    let score = parse(include_str!("fixtures/tremolos.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[2].voices[0];
+
+    assert_eq!(chord(&voice.events[0]).tremolo, None);
+    assert_eq!(chord(&voice.events[1]).tremolo, None);
 }
 
 #[test]
