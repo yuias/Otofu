@@ -76,6 +76,7 @@ fn rank(role: MarkRole) -> u8 {
         // Words, which are picked to be retyped.
         MarkRole::Lyric
         | MarkRole::Direction
+        | MarkRole::ChordSymbol
         | MarkRole::Heading
         | MarkRole::MeasureNumber
         | MarkRole::PartName

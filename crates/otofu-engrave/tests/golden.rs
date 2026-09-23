@@ -24,12 +24,12 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Blank, Chord, Clef, ClefShape,
-    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
-    GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
-    Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
-    Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Chord, ChordKind, Clef,
+    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure, Note,
+    NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest,
+    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -5540,6 +5540,219 @@ fn stemless_tremolo_pairs_engrave_as_expected() {
     }
 }
 
+fn plain_harmony(root: HarmonyNote, kind: ChordKind, bass: Option<HarmonyNote>) -> Harmony {
+    Harmony {
+        root,
+        kind,
+        text: None,
+        bass,
+        degrees: Vec::new(),
+        offset: Beats::new(0, 1),
+    }
+}
+
+/// A words direction above a chord name, and a second chord name with a
+/// printed degree, in one bar; a chord name with a bass note alone in the
+/// next. Exercises the row the chord names take nearest the staff and the
+/// runs each is drawn from.
+fn chord_names_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let mut voice = Voice::new(1);
+
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    c5.directions = vec![
+        Direction {
+            kind: DirectionKind::Harmony(plain_harmony(
+                HarmonyNote {
+                    step: Step::C,
+                    alter: 0,
+                },
+                ChordKind::Major,
+                None,
+            )),
+            placement: None,
+        },
+        Direction {
+            kind: DirectionKind::Words {
+                text: "dolce".into(),
+                italic: false,
+                bold: false,
+            },
+            placement: Some(Placement::Above),
+        },
+    ];
+    voice.events.push(Event::Chord(c5));
+
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
+
+    let mut g5 = Chord::single(Pitch::new(Step::G, 0, 5), Duration::new(NoteValue::Quarter));
+    let mut g7_flat9 = plain_harmony(
+        HarmonyNote {
+            step: Step::G,
+            alter: 0,
+        },
+        ChordKind::Dominant,
+        None,
+    );
+    g7_flat9.degrees.push(Degree {
+        value: 9,
+        alter: -1,
+        kind: DegreeKind::Add,
+        printed: true,
+    });
+    g5.directions = vec![Direction {
+        kind: DirectionKind::Harmony(g7_flat9),
+        placement: None,
+    }];
+    voice.events.push(Event::Chord(g5));
+
+    voice.events.push(note(Step::C, 6, NoteValue::Quarter));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    bar2.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut c5_whole = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
+    c5_whole.directions = vec![Direction {
+        kind: DirectionKind::Harmony(plain_harmony(
+            HarmonyNote {
+                step: Step::B,
+                alter: -1,
+            },
+            ChordKind::MajorSeventh,
+            Some(HarmonyNote {
+                step: Step::D,
+                alter: 0,
+            }),
+        )),
+        placement: None,
+    }];
+    voice.events.push(Event::Chord(c5_whole));
+    bar2.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![Staff::new(vec![bar1, bar2])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+/// The text mark of `content` drawn anywhere in `system`.
+fn text_in_system<'a>(
+    system: &'a SystemLayout,
+    content: &str,
+) -> &'a otofu_engrave::layout::TextMark {
+    system
+        .marks()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == content => Some(text),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text mark says {content:?}"))
+}
+
+#[test]
+fn chord_names_engrave_as_expected() {
+    let font = font_or_skip!();
+    let mut score = chord_names_score();
+    score.assign_ids();
+    check("chord_names", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+
+    let c5 = chord_at(&score, 0, 0, 0, 0);
+    let g5 = chord_at(&score, 0, 0, 0, 2);
+    let c5_whole = chord_at(&score, 0, 1, 0, 0);
+
+    let chord_symbols: Vec<&Mark> = system
+        .marks()
+        .filter(|mark| mark.role() == MarkRole::ChordSymbol)
+        .collect();
+    assert!(!chord_symbols.is_empty(), "premise: chord names are drawn");
+    for mark in &chord_symbols {
+        let source = mark
+            .source
+            .expect("a chord symbol should name the event its direction hangs on");
+        assert!(
+            [c5.id, g5.id, c5_whole.id].contains(&source.id),
+            "a chord symbol should be sourced by one of the events carrying a Harmony direction"
+        );
+    }
+
+    // The chord name on C5 starts where a words direction on the same event
+    // would, since both are left-aligned on the event's own x.
+    let c_chord_name = chord_symbols
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if mark.source == Some(Source::new(c5.id)) => Some(text),
+            _ => None,
+        })
+        .expect("the C chord name is a text mark");
+    let dolce = text_in_system(system, "dolce");
+    assert!(
+        (c_chord_name.position.x - dolce.position.x).abs() < 1e-4,
+        "the chord name and the words direction above it should share an x"
+    );
+
+    // Chord names sit nearest the staff, so the words direction above them is
+    // lifted clear by the chord-name row's own height plus the gap between
+    // the two rows.
+    const HARMONY_SIZE: f32 = 1.7 * 1.25;
+    const HARMONY_ROW_GAP: f32 = 0.5;
+    assert!(
+        (c_chord_name.position.y - dolce.position.y - (HARMONY_SIZE + HARMONY_ROW_GAP)).abs()
+            < 0.01,
+        "dolce's baseline should sit HARMONY_SIZE + HARMONY_ROW_GAP above the chord names' \
+         baseline: chord name y {}, dolce y {}",
+        c_chord_name.position.y,
+        dolce.position.y
+    );
+
+    // The flat before the ninth in G7(♭9) is a glyph mark strictly between the
+    // two text runs it splits.
+    let g7_marks: Vec<&Mark> = chord_symbols
+        .iter()
+        .filter(|mark| mark.source == Some(Source::new(g5.id)))
+        .copied()
+        .collect();
+    let flat = g7_marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.glyph == "csymAccidentalFlat" => Some(glyph),
+            _ => None,
+        })
+        .expect("the flat before the ninth is drawn");
+    let before = g7_marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "G7(" => Some(text),
+            _ => None,
+        })
+        .expect("the G7( run is drawn");
+    let after = g7_marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content == "9)" => Some(text),
+            _ => None,
+        })
+        .expect("the 9) run is drawn");
+    assert!(
+        flat.position.x > before.position.x && flat.position.x < after.position.x,
+        "the flat should lie strictly between the G7( and 9) runs: flat {}, before {}, after {}",
+        flat.position.x,
+        before.position.x,
+        after.position.x
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
@@ -5567,6 +5780,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("fermatas", fermata_score()),
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
+        ("chord names", chord_names_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -5643,7 +5857,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 32] = [
+const ALL_ROLES: [MarkRole; 33] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -5676,6 +5890,7 @@ const ALL_ROLES: [MarkRole; 32] = [
     MarkRole::Hairpin,
     MarkRole::Pedal,
     MarkRole::OctaveLine,
+    MarkRole::ChordSymbol,
 ];
 
 /// What the first mark with this role says it draws.

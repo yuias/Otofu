@@ -6192,8 +6192,39 @@ fn place_directions(
                 | DirectionKind::PedalDown { .. }
                 | DirectionKind::PedalUp
                 | DirectionKind::PedalChange => {}
-                // Drawing a chord name is a later change; nothing is emitted yet.
-                DirectionKind::Harmony(_) => {}
+                DirectionKind::Harmony(harmony) => {
+                    let mut cursor = anchor.x;
+                    for run in crate::harmony::spell(harmony) {
+                        match run {
+                            crate::harmony::SymbolRun::Text(content) => {
+                                let advance =
+                                    metrics.text.width(&content, false, false) * HARMONY_SIZE;
+                                marks.on(anchor.source).push(TextMark {
+                                    role: MarkRole::ChordSymbol,
+                                    content,
+                                    position: Point::new(cursor, baseline),
+                                    size: HARMONY_SIZE,
+                                    align: TextAlign::Start,
+                                    style: FontStyle {
+                                        italic: false,
+                                        bold: false,
+                                    },
+                                });
+                                cursor += advance;
+                            }
+                            crate::harmony::SymbolRun::Glyph(glyph) => {
+                                marks.on(anchor.source).push(GlyphMark {
+                                    role: MarkRole::ChordSymbol,
+                                    glyph,
+                                    position: Point::new(cursor, baseline),
+                                    scale: 1.0,
+                                    rotation: 0,
+                                });
+                                cursor += metrics.width(glyph);
+                            }
+                        }
+                    }
+                }
             }
         }
         emit_hairpins(

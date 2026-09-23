@@ -52,6 +52,7 @@ pub enum MarkRole {
     Hairpin,
     Pedal,
     OctaveLine,
+    ChordSymbol,
 }
 
 /// A music glyph placed at its SMuFL origin.

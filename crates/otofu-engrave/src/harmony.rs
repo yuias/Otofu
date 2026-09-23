@@ -5,11 +5,6 @@
 //! the two kinds of content are kept apart here and left to the caller to
 //! draw, each in its own font and size.
 
-// Only the tests call `spell` until the engraver draws chord names on the
-// row above the staff; the dead-code lint would otherwise fail the build in
-// between.
-#![allow(dead_code)]
-
 use otofu_model::{ChordKind, Degree, DegreeKind, Harmony};
 
 /// One piece of a printed chord name.
