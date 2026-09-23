@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
-    Accidental, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind, Duration,
-    EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located, Measure,
-    MeasureAttributes, Note, NoteValue, Part, PartGroup, Placement, Rest, Score, ScoreInfo,
-    SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
+    Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
+    Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Placement, Rest, RollDirection,
+    Score, ScoreInfo, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -1890,8 +1890,40 @@ fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model:
     metrics.text.width(&lyric.text, false, false) * options.lyrics.size
 }
 
-/// How far a chord's own ink reaches left of its column: accidentals, grace
-/// notes and a displaced notehead. A clef change stands left of all of it.
+/// Gap kept between a rolled chord's line, or a `Together` bracket, and the
+/// ink to its right (the chord's accidentals, or its notehead when it has
+/// none).
+const ARPEGGIO_GAP: f32 = 0.3;
+
+/// Width of the square bracket an `Arpeggio::Together` chord is drawn with.
+const ARPEGGIO_BRACKET_WIDTH: f32 = 0.5;
+
+/// The glyph a rolled chord's wiggle is drawn with at the end `direction`
+/// names, or its plain repeating segment when there is none.
+///
+/// An arrow end (`arpeggiatoUp`/`arpeggiatoDown`) is wider than the plain
+/// segment (`arpeggiato`) it replaces, so this is also the glyph whose width
+/// decides how much room the whole wiggle needs.
+fn arpeggio_wiggle_glyph(direction: Option<RollDirection>) -> &'static str {
+    match direction {
+        Some(RollDirection::Up) => "arpeggiatoUp",
+        Some(RollDirection::Down) => "arpeggiatoDown",
+        None => "arpeggiato",
+    }
+}
+
+/// Room a rolled chord needs left of its accidentals.
+fn arpeggio_lead(metrics: &Metrics, arpeggio: Arpeggio) -> f32 {
+    let width = match arpeggio {
+        Arpeggio::Rolled { direction } => metrics.width(arpeggio_wiggle_glyph(direction)),
+        Arpeggio::Together => ARPEGGIO_BRACKET_WIDTH,
+    };
+    width + ARPEGGIO_GAP
+}
+
+/// How far a chord's own ink reaches left of its column: an arpeggio,
+/// accidentals, grace notes and a displaced notehead. A clef change stands
+/// left of all of it.
 fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32 {
     // The graces are crushed in before the chord, so they take room on the
     // same side its accidentals do.
@@ -1902,6 +1934,13 @@ fn chord_ink_lead(metrics: &Metrics, chord: &Chord, accidental_lead: f32) -> f32
         // staff. Room is left on both sides rather than risking a collision
         // on the one that turns out to be used.
         lead += metrics.width(chord_head(metrics, chord)) - metrics.stem;
+    }
+    // A rolled chord's line, or a `Together` bracket, stands left of its
+    // accidentals: reserved here so both `event_extent`'s own column and
+    // `onset_ink_lead`'s max over every voice (which a clef change measures
+    // itself against) already account for it.
+    if let Some(arpeggio) = chord.arpeggio {
+        lead += arpeggio_lead(metrics, arpeggio);
     }
     lead
 }
@@ -7342,7 +7381,7 @@ fn emit_copyright(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Duration, Pitch, Step};
+    use otofu_model::{Duration, Pitch, Staff, Step};
 
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {
@@ -7574,5 +7613,147 @@ mod tests {
     fn every_natural_width_over_the_line_leaves_each_at_its_own() {
         let targets = equal_targets(&[60.0, 60.0], 100.0);
         assert_eq!(targets, vec![60.0, 60.0]);
+    }
+
+    /// A measure with a rolled chord at onset 0 in voice 1 (with an
+    /// accidental, so its own lead is never zero) and a plain chord in voice
+    /// 2, optionally carrying a clef change. Isolated in its own function so
+    /// the onset-0 column's lead can be compared across variants that differ
+    /// only in the arpeggio and the clef change.
+    fn arpeggio_lead_score(arpeggio: Option<Arpeggio>, clef_change: Option<Clef>) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+
+        let mut rolled =
+            Chord::single(Pitch::new(Step::F, 1, 4), Duration::new(NoteValue::Quarter));
+        rolled.notes[0].accidental = Some(Accidental::Sharp);
+        rolled.arpeggio = arpeggio;
+        let mut voice1 = Voice::new(1);
+        voice1.events.push(Event::Chord(rolled));
+        voice1
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+        voice1
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+
+        let mut plain = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        plain.clef_change = clef_change;
+        let mut voice2 = Voice::new(2);
+        voice2.events.push(Event::Chord(plain));
+        voice2
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        voice2
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+
+        measure.voices.push(voice1);
+        measure.voices.push(voice2);
+
+        Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![measure])],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    }
+
+    /// The lead reserved at onset 0 of `arpeggio_lead_score`'s single measure.
+    fn onset_zero_lead(
+        metrics: &Metrics,
+        arpeggio: Option<Arpeggio>,
+        clef_change: Option<Clef>,
+    ) -> f32 {
+        let score = arpeggio_lead_score(arpeggio, clef_change);
+        let options = EngraveOptions::default();
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+        let plans = plan_measures(&score, &staves, &attributes, &octaves, metrics, &options);
+        plans[0].columns[0].lead
+    }
+
+    #[test]
+    fn a_rolled_chord_gets_room_before_its_accidentals() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let plain_lead = onset_zero_lead(&metrics, None, None);
+        let rolled_lead =
+            onset_zero_lead(&metrics, Some(Arpeggio::Rolled { direction: None }), None);
+        let reserved = arpeggio_lead(&metrics, Arpeggio::Rolled { direction: None });
+        assert!(
+            (rolled_lead - plain_lead - reserved).abs() < 1e-4,
+            "the rolled chord's lead should grow by exactly arpeggio_lead: \
+             plain {plain_lead}, rolled {rolled_lead}, arpeggio_lead {reserved}"
+        );
+
+        // A clef change on the other voice, at the same onset, has to clear
+        // the arpeggio too, not only the accidental it already cleared.
+        let with_clef = onset_zero_lead(
+            &metrics,
+            Some(Arpeggio::Rolled { direction: None }),
+            Some(Clef::BASS),
+        );
+        let clef_lead = clef_change_lead(&metrics, &Clef::BASS);
+        assert!(
+            (with_clef - rolled_lead - clef_lead).abs() < 1e-4,
+            "the clef change's lead should stack on top of the arpeggio's: \
+             rolled {rolled_lead}, with_clef {with_clef}, clef_lead {clef_lead}"
+        );
+
+        // The arithmetic above is only planning; check the emit path too, by
+        // drawing the same score and asking whether the clef glyph actually
+        // clears where the arpeggio's wiggle will start under T7's rule
+        // (right edge at the accidental's x minus `ARPEGGIO_GAP`).
+        let mut drawn =
+            arpeggio_lead_score(Some(Arpeggio::Rolled { direction: None }), Some(Clef::BASS));
+        drawn.assign_ids();
+        let layout = engrave(
+            &drawn,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let marks = &layout.pages[0].systems[0].staves[0].measures[0].marks;
+        let clef = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.glyph == Clef::BASS.shape.change_glyph_name() => {
+                    Some(glyph)
+                }
+                _ => None,
+            })
+            .expect("the mid-measure clef change should be drawn");
+        let accidental = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Accidental => Some(glyph),
+                _ => None,
+            })
+            .expect("the rolled chord's accidental should be drawn");
+        let arpeggio_start = accidental.position.x - reserved;
+        assert!(
+            clef.position.x + metrics.width(clef.glyph) * clef.scale <= arpeggio_start + 1e-4,
+            "the clef change should stand clear of the room reserved for the arpeggio's wiggle: \
+             clef right edge {}, arpeggio start {arpeggio_start}",
+            clef.position.x + metrics.width(clef.glyph) * clef.scale
+        );
     }
 }
