@@ -1474,6 +1474,15 @@ fn key_width(metrics: &Metrics, clef: &Clef, key: &Key) -> f32 {
 }
 
 /// Room for the naturals a key change prints in front of its new signature.
+/// Whether anything stands in the key signature's place: the new key's own
+/// accidentals, or the naturals cancelling the old one when the new key is
+/// open. Either needs the gap before the music; an open key with nothing to
+/// cancel draws nothing and needs none.
+fn key_block_drawn(metrics: &Metrics, attributes: &StaffAttributes) -> bool {
+    !attributes.key.is_open()
+        || (attributes.key_changed && cancellation_width(metrics, attributes) > 0.0)
+}
+
 fn cancellation_width(metrics: &Metrics, attributes: &StaffAttributes) -> f32 {
     let count =
         key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key).len();
@@ -1525,32 +1534,20 @@ fn digits_width(metrics: &Metrics, value: u8) -> f32 {
         .sum()
 }
 
+/// The room a staff's opening prefix takes in a measure, padding included.
+/// Measured by the same increments the drawing applies, so the measure is
+/// sized for exactly what is drawn in it.
 fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
-    let mut width = MEASURE_START_PADDING;
-    if at_system_start || attributes.clef_changed {
-        width += clef_width(metrics, &attributes.clef) + PREFIX_GAP;
-    }
-    if attributes.key_changed {
-        width += cancellation_width(metrics, attributes);
-    }
-    if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
-        width += key_width(metrics, &attributes.clef, &attributes.key) + PREFIX_GAP;
-    }
-    if attributes.time_changed && attributes.time.is_printed() {
-        width += time_width(metrics, &attributes.time) + PREFIX_GAP;
-    }
-    width
+    MEASURE_START_PADDING + own_prefix_reach(metrics, attributes, at_system_start)
 }
 
 /// How far one staff's own clef, key and time signature push its music to the
 /// right, measured from just past the opening barline.
 ///
 /// Mirrors the increments `emit_measure` applies to its drawing cursor term
-/// for term (rather than reusing `prefix_width`, which measures the same
-/// prefix loosely for the sake of sizing the whole measure) so that, when
-/// this staff's own reach turns out to be the widest of the system, the
-/// content start computed from it lands exactly where this staff already
-/// draws its own music.
+/// for term, so that, when this staff's own reach turns out to be the widest
+/// of the system, the content start computed from it lands exactly where
+/// this staff already draws its own music.
 fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
     let mut reach = 0.0;
     if at_system_start || attributes.clef_changed {
@@ -1561,7 +1558,7 @@ fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_s
     }
     if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
         reach += key_width(metrics, &attributes.clef, &attributes.key);
-        if !attributes.key.is_open() {
+        if key_block_drawn(metrics, attributes) {
             reach += PREFIX_GAP;
         }
     }
@@ -4242,7 +4239,7 @@ fn emit_measure(
             });
             x += metrics.width(glyph) + 0.1;
         }
-        if !attributes.key.is_open() {
+        if key_block_drawn(metrics, attributes) {
             x += PREFIX_GAP;
         }
     }

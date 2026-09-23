@@ -28,8 +28,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
       measure 3 left=68.416 right=89.890
         glyph KeySignature accidentalNatural x=69.016 y=11.429 scale=1.000
         glyph KeySignature accidentalNatural x=69.788 y=12.929 scale=1.000
-        glyph Notehead noteheadHalf x=70.960 y=13.429 scale=1.000
-        line Stem x1=71.020 y1=13.597 x2=71.020 y2=16.929 w=0.120
+        glyph Notehead noteheadHalf x=71.960 y=13.429 scale=1.000
+        line Stem x1=72.020 y1=13.597 x2=72.020 y2=16.929 w=0.120
         line Barline x1=89.810 y1=11.429 x2=89.810 y2=15.429 w=0.160
       measure 4 left=89.890 right=111.429
         glyph KeySignature accidentalFlat x=90.490 y=13.429 scale=1.000
