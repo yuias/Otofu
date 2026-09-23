@@ -459,6 +459,27 @@ fn a_file_written_before_a_field_was_added_to_a_group_still_opens() {
 }
 
 #[test]
+fn a_file_written_before_systems_could_close_up_still_opens() {
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let system = value
+        .pointer_mut("/options/system")
+        .expect("a document carries its system settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        system.remove("least_gap_scale").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the gap floor");
+    assert_eq!(read.options.system, EngraveOptions::default().system);
+}
+
+#[test]
 fn a_file_written_before_measures_could_share_a_system_equally_still_opens() {
     let mut score = imported();
     score.assign_ids();

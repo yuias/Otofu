@@ -167,6 +167,10 @@ pub struct SystemStyle {
     pub justify_last_from: f32,
     /// How a justified system's width is shared among its measures.
     pub measure_widths: MeasureWidthMode,
+    /// How far the distances between staves may close up, as a fraction of
+    /// their set values, before a system too tall for the page makes the whole
+    /// score smaller instead. Only a system taller than the page is affected.
+    pub least_gap_scale: f32,
 }
 
 /// How a justified system's width is shared among its measures.
@@ -201,6 +205,9 @@ impl Default for SystemStyle {
             justify_last: false,
             justify_last_from: 0.6,
             measure_widths: MeasureWidthMode::Proportional,
+            // Floors of 5.7 / 7.2 / 9.0 sp, close to Finale's 9.3 sp between
+            // staves and still clear of a dynamic plus a ledger line or two.
+            least_gap_scale: 0.6,
         }
     }
 }
@@ -1209,6 +1216,52 @@ fn staff_offsets(score: &Score, staves: &[StaffKey], options: &EngraveOptions) -
         offsets.push(y);
     }
     offsets
+}
+
+/// Scale factor for the inter-staff gaps that makes a staff span of
+/// `4 * staves + gaps` fit `room`, never below `least`; 1.0 when it
+/// already fits or there are no gaps.
+#[allow(
+    dead_code,
+    reason = "not yet called from the fit for a system taller than the page"
+)]
+fn gap_factor(staves: usize, gaps: f32, room: f32, least: f32) -> f32 {
+    if gaps <= 0.0 {
+        return 1.0;
+    }
+    let fixed = STAFF_SPAN * staves as f32;
+    // `f32::clamp` panics if its bounds are out of order; `least` is a saved
+    // setting a user could set above 1.0, so combine them instead.
+    ((room - fixed) / gaps).max(least).min(1.0)
+}
+
+/// The options with the three inter-staff gaps multiplied by `factor`
+/// and the staff size set to `space_mm`.
+#[allow(
+    dead_code,
+    reason = "not yet called from the fit for a system taller than the page"
+)]
+fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> EngraveOptions {
+    EngraveOptions {
+        staff: StaffStyle { space_mm },
+        system: SystemStyle {
+            staff_gap: options.system.staff_gap * factor,
+            part_gap: options.system.part_gap * factor,
+            group_gap: options.system.group_gap * factor,
+            ..options.system
+        },
+        ..options.clone()
+    }
+}
+
+/// Staff space, in mm, at which a staff span of `span` plus `fixed`
+/// staff spaces of heading and footer fills `body_mm` exactly.
+#[allow(
+    dead_code,
+    reason = "not yet called from the fit for a system taller than the page"
+)]
+fn fitting_space(body_mm: f32, span: f32, fixed: f32) -> f32 {
+    body_mm / (span + fixed)
 }
 
 fn measure_of(score: &Score, key: StaffKey, index: usize) -> Option<&Measure> {
@@ -8834,5 +8887,62 @@ mod tests {
             (lifted - base - lift).abs() < 1e-4,
             "lifted {lifted}, base {base}, lift {lift}"
         );
+    }
+
+    #[test]
+    fn gap_factor_is_one_when_the_natural_span_already_fits() {
+        // 4 staves at STAFF_SPAN 4.0 plus 3 gaps of 10.0 is a span of 46; a
+        // room of 46 or more needs no compression.
+        assert_eq!(gap_factor(4, 30.0, 46.0, 0.6), 1.0);
+        assert_eq!(gap_factor(4, 30.0, 100.0, 0.6), 1.0);
+    }
+
+    #[test]
+    fn gap_factor_closes_the_gaps_by_exactly_the_amount_needed() {
+        // Span 4*4 + 30 = 46; a room of 40 needs the gaps scaled to
+        // (40 - 16) / 30.
+        let f = gap_factor(4, 30.0, 40.0, 0.6);
+        assert!((f - 0.8).abs() < 1e-5, "f = {f}");
+    }
+
+    #[test]
+    fn gap_factor_never_closes_past_the_floor() {
+        // A room far too small for any factor above the floor to reach.
+        assert_eq!(gap_factor(4, 30.0, 1.0, 0.6), 0.6);
+    }
+
+    #[test]
+    fn gap_factor_is_one_with_no_gaps_to_close() {
+        // A single staff has no inter-staff gap to compress.
+        assert_eq!(gap_factor(1, 0.0, 1.0, 0.6), 1.0);
+    }
+
+    #[test]
+    fn gap_factor_does_not_panic_when_the_floor_is_above_one() {
+        // `least_gap_scale` is a saved setting a document could carry above
+        // 1.0; the factor still comes out at the ceiling rather than panicking.
+        assert_eq!(gap_factor(4, 30.0, 1.0, 1.5), 1.0);
+    }
+
+    #[test]
+    fn fitted_options_scales_the_three_gaps_and_sets_the_staff_size() {
+        let options = EngraveOptions::default();
+        let fitted = fitted_options(&options, 0.5, 1.0);
+        assert_eq!(fitted.staff.space_mm, 1.0);
+        assert_eq!(fitted.system.staff_gap, options.system.staff_gap * 0.5);
+        assert_eq!(fitted.system.part_gap, options.system.part_gap * 0.5);
+        assert_eq!(fitted.system.group_gap, options.system.group_gap * 0.5);
+        // The system gap between systems is untouched by the fit.
+        assert_eq!(fitted.system.gap, options.system.gap);
+    }
+
+    #[test]
+    fn fitting_space_fills_the_body_exactly() {
+        // The space that exactly fills body_mm at a given span, and back.
+        let body_mm = 257.0;
+        let span = 200.0;
+        let fixed = 20.0;
+        let space = fitting_space(body_mm, span, fixed);
+        assert!((space * (span + fixed) - body_mm).abs() < 1e-3, "{space}");
     }
 }
