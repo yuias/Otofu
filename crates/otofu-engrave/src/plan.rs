@@ -4465,19 +4465,27 @@ fn emit_measure(
                 let Some(tremolo) = first.tremolo else {
                     continue;
                 };
-                if !drawn_value(&first.duration).has_stem() {
-                    // T14 draws the stemless (whole, breve) pair.
-                    continue;
+                let mut marks = Marks::of(&mut layout.marks, Source::new(first.id));
+                if drawn_value(&first.duration).has_stem() {
+                    emit_stemmed_tremolo_pair(
+                        &mut marks,
+                        metrics,
+                        &beams,
+                        &tips,
+                        tremolo.strokes,
+                        index,
+                        partner,
+                    );
+                } else {
+                    emit_stemless_tremolo_pair(
+                        &mut marks,
+                        metrics,
+                        &beams,
+                        tremolo.strokes,
+                        index,
+                        partner,
+                    );
                 }
-                emit_stemmed_tremolo_pair(
-                    &mut Marks::of(&mut layout.marks, Source::new(first.id)),
-                    metrics,
-                    &beams,
-                    &tips,
-                    tremolo.strokes,
-                    index,
-                    partner,
-                );
             }
         }
     }
@@ -5507,7 +5515,7 @@ fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize
             continue;
         };
         if !drawn_value(&first.duration).has_stem() {
-            continue; // T14 draws the stemless pair.
+            continue; // Stemless pairs (whole, breve) draw no stem tip at all.
         }
         let Some(stem_up) = tremolo_pair_stem_up(context, index, partner) else {
             continue;
@@ -5668,6 +5676,67 @@ fn emit_stemmed_tremolo_pair(
         point2.0 - TREMOLO_STEM_CLEARANCE,
         point1,
         point2,
+    );
+}
+
+/// The vertical centre of a chord's head column: midway between its highest
+/// and lowest head, at their drawn positions (through `Reading`, so a
+/// transposed or shifted staff is accounted for).
+fn tremolo_pair_head_center(reading: Reading, chord: &Chord) -> Option<f32> {
+    if chord.notes.is_empty() {
+        return None;
+    }
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for note in &chord.notes {
+        let y = reading.y(note);
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    Some((top + bottom) * 0.5)
+}
+
+/// Draws a stemless two-chord tremolo pair's bars (whole notes, breves)
+/// floating between the two head columns, since there is no stem to anchor
+/// them to.
+fn emit_stemless_tremolo_pair(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    context: &BeamContext,
+    strokes: u8,
+    index: usize,
+    partner: usize,
+) {
+    let Some(Event::Chord(first)) = context.voice.events.get(index) else {
+        return;
+    };
+    let Some(Event::Chord(second)) = context.voice.events.get(partner) else {
+        return;
+    };
+    let (Some(&reading1), Some(&reading2)) =
+        (context.readings.get(index), context.readings.get(partner))
+    else {
+        return;
+    };
+    let Some(center1) = tremolo_pair_head_center(reading1, first) else {
+        return;
+    };
+    let Some(center2) = tremolo_pair_head_center(reading2, second) else {
+        return;
+    };
+    let width1 = metrics.width(chord_head(metrics, first));
+    let width2 = metrics.width(chord_head(metrics, second));
+    let (x1, x2) = (context.positions[index], context.positions[partner]);
+    // The centre line joins the columns' own centres; the bars themselves stop
+    // short of that, clear of each column's near edge.
+    emit_tremolo_bars(
+        marks,
+        metrics,
+        strokes,
+        x1 + width1 + TREMOLO_STEM_CLEARANCE,
+        x2 - TREMOLO_STEM_CLEARANCE,
+        (x1 + width1 * 0.5, center1),
+        (x2 + width2 * 0.5, center2),
     );
 }
 

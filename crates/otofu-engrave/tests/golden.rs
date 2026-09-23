@@ -5341,6 +5341,205 @@ fn tremolo_pairs_engrave_as_expected() {
     assert_eq!(glyph_name(fallback), "tremolo3");
 }
 
+/// A two-chord tremolo of stemless values (whole notes), on both staves of a
+/// piano part, plus a bar left silent to confirm a plain rest still fills a
+/// measure that lost its pair.
+fn tremolo_pair_stemless_score() -> Score {
+    let paired_whole = || Duration::new(NoteValue::Whole).with_tuplet(TREMOLO_PAIR_RATIO);
+
+    let mut upper_first = Measure::new(1);
+    upper_first.attributes.clef = Some(Clef::TREBLE);
+    upper_first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut c4_c5 = Chord::single(Pitch::new(Step::C, 0, 4), paired_whole());
+    c4_c5.notes.push(Note::new(Pitch::new(Step::C, 0, 5)));
+    c4_c5.tremolo = Some(Tremolo::alternating(3));
+    voice.events.push(Event::Chord(c4_c5));
+    let mut g4_g5 = Chord::single(Pitch::new(Step::G, 0, 4), paired_whole());
+    g4_g5.notes.push(Note::new(Pitch::new(Step::G, 0, 5)));
+    voice.events.push(Event::Chord(g4_g5));
+    upper_first.voices.push(voice);
+
+    let mut upper_second = Measure::new(2);
+    upper_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut e5 = Chord::single(Pitch::new(Step::E, 0, 5), paired_whole());
+    e5.tremolo = Some(Tremolo::alternating(2));
+    voice.events.push(Event::Chord(e5));
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 5),
+        paired_whole(),
+    )));
+    upper_second.voices.push(voice);
+
+    let mut lower_first = Measure::new(1);
+    lower_first.attributes.clef = Some(Clef::BASS);
+    lower_first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut c2_c3 = Chord::single(Pitch::new(Step::C, 0, 2), paired_whole());
+    c2_c3.notes.push(Note::new(Pitch::new(Step::C, 0, 3)));
+    c2_c3.tremolo = Some(Tremolo::alternating(3));
+    voice.events.push(Event::Chord(c2_c3));
+    let mut g2_g3 = Chord::single(Pitch::new(Step::G, 0, 2), paired_whole());
+    g2_g3.notes.push(Note::new(Pitch::new(Step::G, 0, 3)));
+    voice.events.push(Event::Chord(g2_g3));
+    lower_first.voices.push(voice);
+
+    let mut lower_second = Measure::new(2);
+    lower_second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    lower_second.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            abbreviation: None,
+            staves: vec![
+                Staff::new(vec![upper_first, upper_second]),
+                Staff::new(vec![lower_first, lower_second]),
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn stemless_tremolo_pairs_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = tremolo_pair_stemless_score();
+    score.assign_ids();
+    check("tremolo_pairs_stemless", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+    // A clearance of 0.5 space either side of a bar, and a rise of at most 1
+    // space, mirroring the engraver's own `TREMOLO_STEM_CLEARANCE` and
+    // `TREMOLO_PAIR_MAX_RISE`.
+    const CLEARANCE: f32 = 0.5;
+    const MAX_RISE: f32 = 1.0;
+
+    let pairs = [
+        (
+            upper,
+            chord_at(&score, 0, 0, 0, 0),
+            chord_at(&score, 0, 0, 0, 1),
+            3u8,
+        ),
+        (
+            upper,
+            chord_at(&score, 0, 1, 0, 0),
+            chord_at(&score, 0, 1, 0, 1),
+            2u8,
+        ),
+        (
+            lower,
+            chord_at(&score, 1, 0, 0, 0),
+            chord_at(&score, 1, 0, 0, 1),
+            3u8,
+        ),
+    ];
+
+    for (staff, first, second, strokes) in pairs {
+        assert!(
+            marks_of(staff, MarkRole::Stem, first.id).is_empty(),
+            "a whole note draws no stem"
+        );
+        assert!(
+            marks_of(staff, MarkRole::Stem, second.id).is_empty(),
+            "a whole note draws no stem"
+        );
+
+        let bars = marks_of(staff, MarkRole::Tremolo, first.id);
+        assert_eq!(
+            bars.len(),
+            strokes as usize,
+            "wrong bar count for chord {}",
+            first.id.number()
+        );
+        assert!(
+            marks_of(staff, MarkRole::Tremolo, second.id).is_empty(),
+            "the second chord of a pair carries no tremolo mark of its own"
+        );
+
+        // A chord's head column, whether it has one head or two, spans from
+        // its lowest note's y to its highest.
+        let head_column = |chord: &Chord| -> (f32, f32) {
+            let ys: Vec<f32> = chord
+                .notes
+                .iter()
+                .map(|note| notehead_position(staff, note.id).y)
+                .collect();
+            let top = ys.iter().cloned().fold(f32::MAX, f32::min);
+            let bottom = ys.iter().cloned().fold(f32::MIN, f32::max);
+            (top, bottom)
+        };
+
+        let head_width = metrics.width("noteheadWhole");
+        let head1_right = notehead_position(staff, first.notes[0].id).x + head_width;
+        let head2_left = notehead_position(staff, second.notes[0].id).x;
+
+        let (top1, bottom1) = head_column(first);
+        let (top2, bottom2) = head_column(second);
+        let mean_center = ((top1 + bottom1) * 0.5 + (top2 + bottom2) * 0.5) * 0.5;
+
+        let mut bar_centers = Vec::new();
+        for bar in &bars {
+            let rect = bounds(bar, &metrics);
+            assert!(
+                rect.left - head1_right >= CLEARANCE - 0.01,
+                "a bar should clear the first chord's heads by about {CLEARANCE} spaces"
+            );
+            assert!(
+                head2_left - rect.right >= CLEARANCE - 0.01,
+                "a bar should clear the second chord's heads by about {CLEARANCE} spaces"
+            );
+
+            let MarkKind::Path(path) = &bar.kind else {
+                panic!("expected a path mark");
+            };
+            let points: Vec<Point> = path
+                .path
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    PathCommand::MoveTo(point) | PathCommand::LineTo(point) => Some(*point),
+                    _ => None,
+                })
+                .collect();
+            // The first two points are the bar's top edge, unaffected by its
+            // own thickness, so their rise is the centre line's own rise.
+            let (top_start, top_end) = (points[0], points[1]);
+            assert!(
+                (top_end.y - top_start.y).abs() <= MAX_RISE + 0.01,
+                "a bar should not rise more than {MAX_RISE} spaces over its span"
+            );
+            // The bar's own vertical centre (its four corners' mean), rather
+            // than its top edge alone, so each bar's own thickness cancels
+            // out of the stack's average the same way its stacking offset does.
+            bar_centers.push(points.iter().map(|point| point.y).sum::<f32>() / points.len() as f32);
+        }
+
+        // Every bar's offset from the centre line is symmetric about it, so
+        // averaging their own centres cancels the offsets and leaves the
+        // centre line's own value at the stack's horizontal midpoint.
+        let stack_center = bar_centers.iter().sum::<f32>() / bar_centers.len() as f32;
+        assert!(
+            (stack_center - mean_center).abs() < 0.05,
+            "the bar stack should centre on the mean of the two head columns: \
+             stack {stack_center}, mean {mean_center}"
+        );
+    }
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
