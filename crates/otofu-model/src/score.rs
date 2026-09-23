@@ -588,6 +588,195 @@ pub enum DirectionKind {
     PedalUp,
     /// The pedal released and taken again without a break in the sound.
     PedalChange,
+    /// A chord name. Drawn on a row of its own, nearest the staff.
+    Harmony(Harmony),
+}
+
+/// A chord name printed above the music: the harmony from this point on,
+/// spelled as a root, a quality and an optional bass note.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Harmony {
+    pub root: HarmonyNote,
+    pub kind: ChordKind,
+    /// How the source spelled the quality (MusicXML's `<kind text>`),
+    /// printed in place of the default spelling. `Some("")` prints nothing
+    /// after the root, which is how a plain major chord is usually written.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The note after the slash.
+    #[serde(default)]
+    pub bass: Option<HarmonyNote>,
+    /// Notes added to, altered in or left out of the chord `kind` names.
+    #[serde(default)]
+    pub degrees: Vec<Degree>,
+    /// Where the chord name falls, in whole notes from the onset of the
+    /// event it hangs on; negative when that event starts later. Zero unless
+    /// no event of the staff starts where the name was written.
+    #[serde(default)]
+    pub offset: Beats,
+}
+
+/// A root or bass: a letter and its accidental, with no octave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HarmonyNote {
+    pub step: Step,
+    /// Semitones, as MusicXML's `root-alter`; 0 is natural.
+    #[serde(default)]
+    pub alter: i8,
+}
+
+/// The chord quality, one variant per MusicXML `<kind>` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChordKind {
+    Major,
+    Minor,
+    Augmented,
+    Diminished,
+    Dominant,
+    MajorSeventh,
+    MinorSeventh,
+    DiminishedSeventh,
+    AugmentedSeventh,
+    HalfDiminished,
+    MajorMinor,
+    MajorSixth,
+    MinorSixth,
+    DominantNinth,
+    MajorNinth,
+    MinorNinth,
+    Dominant11th,
+    Major11th,
+    Minor11th,
+    Dominant13th,
+    Major13th,
+    Minor13th,
+    SuspendedSecond,
+    SuspendedFourth,
+    Neapolitan,
+    Italian,
+    French,
+    German,
+    Pedal,
+    Power,
+    Tristan,
+    /// `other`, or a kind this model does not know: the spelling is only in
+    /// `Harmony::text`.
+    Other,
+    /// `none`: no chord (printed N.C.).
+    None,
+}
+
+impl ChordKind {
+    /// Every variant, in MusicXML's `<kind>` order.
+    const ALL: [(Self, &'static str); 33] = [
+        (Self::Major, "major"),
+        (Self::Minor, "minor"),
+        (Self::Augmented, "augmented"),
+        (Self::Diminished, "diminished"),
+        (Self::Dominant, "dominant"),
+        (Self::MajorSeventh, "major-seventh"),
+        (Self::MinorSeventh, "minor-seventh"),
+        (Self::DiminishedSeventh, "diminished-seventh"),
+        (Self::AugmentedSeventh, "augmented-seventh"),
+        (Self::HalfDiminished, "half-diminished"),
+        (Self::MajorMinor, "major-minor"),
+        (Self::MajorSixth, "major-sixth"),
+        (Self::MinorSixth, "minor-sixth"),
+        (Self::DominantNinth, "dominant-ninth"),
+        (Self::MajorNinth, "major-ninth"),
+        (Self::MinorNinth, "minor-ninth"),
+        (Self::Dominant11th, "dominant-11th"),
+        (Self::Major11th, "major-11th"),
+        (Self::Minor11th, "minor-11th"),
+        (Self::Dominant13th, "dominant-13th"),
+        (Self::Major13th, "major-13th"),
+        (Self::Minor13th, "minor-13th"),
+        (Self::SuspendedSecond, "suspended-second"),
+        (Self::SuspendedFourth, "suspended-fourth"),
+        (Self::Neapolitan, "Neapolitan"),
+        (Self::Italian, "Italian"),
+        (Self::French, "French"),
+        (Self::German, "German"),
+        (Self::Pedal, "pedal"),
+        (Self::Power, "power"),
+        (Self::Tristan, "Tristan"),
+        (Self::Other, "other"),
+        (Self::None, "none"),
+    ];
+
+    /// The variant for a MusicXML `<kind>` value, or `None` when the source
+    /// wrote something this model does not recognise.
+    pub fn from_musicxml(text: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, name)| *name == text)
+            .map(|(kind, _)| *kind)
+    }
+
+    /// The MusicXML `<kind>` value this variant reads back from.
+    ///
+    /// An exhaustive match, so a variant added here without a matching entry
+    /// in [`Self::ALL`] fails to compile rather than panicking at runtime.
+    pub fn musicxml_name(self) -> &'static str {
+        match self {
+            Self::Major => "major",
+            Self::Minor => "minor",
+            Self::Augmented => "augmented",
+            Self::Diminished => "diminished",
+            Self::Dominant => "dominant",
+            Self::MajorSeventh => "major-seventh",
+            Self::MinorSeventh => "minor-seventh",
+            Self::DiminishedSeventh => "diminished-seventh",
+            Self::AugmentedSeventh => "augmented-seventh",
+            Self::HalfDiminished => "half-diminished",
+            Self::MajorMinor => "major-minor",
+            Self::MajorSixth => "major-sixth",
+            Self::MinorSixth => "minor-sixth",
+            Self::DominantNinth => "dominant-ninth",
+            Self::MajorNinth => "major-ninth",
+            Self::MinorNinth => "minor-ninth",
+            Self::Dominant11th => "dominant-11th",
+            Self::Major11th => "major-11th",
+            Self::Minor11th => "minor-11th",
+            Self::Dominant13th => "dominant-13th",
+            Self::Major13th => "major-13th",
+            Self::Minor13th => "minor-13th",
+            Self::SuspendedSecond => "suspended-second",
+            Self::SuspendedFourth => "suspended-fourth",
+            Self::Neapolitan => "Neapolitan",
+            Self::Italian => "Italian",
+            Self::French => "French",
+            Self::German => "German",
+            Self::Pedal => "pedal",
+            Self::Power => "power",
+            Self::Tristan => "Tristan",
+            Self::Other => "other",
+            Self::None => "none",
+        }
+    }
+}
+
+/// One degree added to, altered in or removed from a chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Degree {
+    /// 9 for a ninth.
+    pub value: u8,
+    /// Semitones; -1 prints a flat before the number.
+    #[serde(default)]
+    pub alter: i8,
+    pub kind: DegreeKind,
+    /// False when the source hides it, usually because `text` already
+    /// spells it.
+    #[serde(default = "shown")]
+    pub printed: bool,
+}
+
+/// How a degree changes the chord it is added to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DegreeKind {
+    Add,
+    Alter,
+    Subtract,
 }
 
 /// A direction and the side of the staff it belongs on.
@@ -922,8 +1111,8 @@ pub enum BeamAction {
     BackwardHook,
 }
 
-/// What [`Rest::visible`] is when a file does not say: a rest is printed
-/// unless something asks for it not to be.
+/// What a printed/visible flag ([`Rest::visible`], [`Degree::printed`]) is
+/// when a file does not say: shown unless something asks for it not to be.
 fn shown() -> bool {
     true
 }
@@ -2510,5 +2699,71 @@ mod tests {
             FermataShape::VeryLong.glyph_name(false),
             "fermataVeryLongBelow"
         );
+    }
+
+    #[test]
+    fn a_chord_name_round_trips_through_json() {
+        let direction = Direction {
+            kind: DirectionKind::Harmony(Harmony {
+                root: HarmonyNote {
+                    step: Step::B,
+                    alter: -1,
+                },
+                kind: ChordKind::MinorSeventh,
+                text: None,
+                bass: Some(HarmonyNote {
+                    step: Step::D,
+                    alter: 0,
+                }),
+                degrees: vec![
+                    Degree {
+                        value: 9,
+                        alter: -1,
+                        kind: DegreeKind::Add,
+                        printed: true,
+                    },
+                    Degree {
+                        value: 11,
+                        alter: 0,
+                        kind: DegreeKind::Subtract,
+                        printed: false,
+                    },
+                ],
+                offset: Beats::new(-1, 4),
+            }),
+            placement: None,
+        };
+        let json = serde_json::to_string(&direction).expect("a direction serialises");
+        let read: Direction = serde_json::from_str(&json).expect("a direction reads back");
+        assert_eq!(read, direction);
+    }
+
+    #[test]
+    fn a_chord_name_reads_with_only_root_and_kind() {
+        let json = r#"{"kind":{"Harmony":{"root":{"step":"F"},"kind":"Major"}}}"#;
+        let read: Direction = serde_json::from_str(json).expect("a minimal chord name reads back");
+        let DirectionKind::Harmony(harmony) = read.kind else {
+            panic!("that is a chord name");
+        };
+        assert_eq!(
+            harmony.root,
+            HarmonyNote {
+                step: Step::F,
+                alter: 0,
+            }
+        );
+        assert_eq!(harmony.kind, ChordKind::Major);
+        assert_eq!(harmony.text, None);
+        assert_eq!(harmony.bass, None);
+        assert_eq!(harmony.degrees, vec![]);
+        assert_eq!(harmony.offset, Beats::from_integer(0));
+    }
+
+    #[test]
+    fn every_chord_kind_has_a_musicxml_name() {
+        for (kind, _) in ChordKind::ALL {
+            assert_eq!(ChordKind::from_musicxml(kind.musicxml_name()), Some(kind));
+        }
+        assert_eq!(ChordKind::from_musicxml("seventh-flat-five"), None);
     }
 }

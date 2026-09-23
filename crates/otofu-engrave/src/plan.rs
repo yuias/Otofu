@@ -6178,6 +6178,8 @@ fn place_directions(
                 | DirectionKind::PedalDown { .. }
                 | DirectionKind::PedalUp
                 | DirectionKind::PedalChange => {}
+                // Drawing a chord name is a later change; nothing is emitted yet.
+                DirectionKind::Harmony(_) => {}
             }
         }
         emit_hairpins(&mut marks, metrics, staff_anchors, under, over, left, right);
@@ -6723,6 +6725,8 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
             DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => vec![if rising == below { PEDAL_HOOK } else { 0.0 }],
+            // No room asked for until a later change draws the chord name.
+            DirectionKind::Harmony(_) => vec![],
         })
         .fold(0.0f32, f32::max)
 }
