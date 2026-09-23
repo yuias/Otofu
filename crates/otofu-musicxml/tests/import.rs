@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin, Id,
-    Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score,
-    Spanner, SpannerKind, StemDirection, Step, TimeSignature, TimeSymbol, Transpose,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape,
+    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol,
+    Hairpin, Id, Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest,
+    RollDirection, Score, Spanner, SpannerKind, StemDirection, Step, TimeSignature, TimeSymbol,
+    Transpose,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -427,6 +428,61 @@ fn a_barline_fermata_is_skipped() {
         .filter(|event| event.fermata().is_some())
         .count();
     assert_eq!(count, 3);
+}
+
+#[test]
+fn every_rolled_head_makes_one_rolled_chord() {
+    let score = parse(include_str!("fixtures/arpeggios.musicxml"));
+    let upper = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // Every head of the first chord carries `<arpeggiate>` with no
+    // direction, the Finale shape for a plain roll.
+    let rolled = chord(&upper.events[0]);
+    assert_eq!(rolled.notes.len(), 3);
+    assert_eq!(rolled.arpeggio, Some(Arpeggio::Rolled { direction: None }));
+
+    // The closing plain quarter carries no roll at all.
+    assert_eq!(chord(&upper.events[3]).arpeggio, None);
+}
+
+#[test]
+fn an_arrow_on_the_base_rolls_the_chord_down() {
+    let score = parse(include_str!("fixtures/arpeggios.musicxml"));
+    let upper = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // Only the base head carries the arrow; the chord still takes it.
+    let chord = chord(&upper.events[1]);
+    assert_eq!(chord.notes.len(), 2);
+    assert_eq!(
+        chord.arpeggio,
+        Some(Arpeggio::Rolled {
+            direction: Some(RollDirection::Down)
+        })
+    );
+}
+
+#[test]
+fn non_arpeggiate_reads_as_together() {
+    let score = parse(include_str!("fixtures/arpeggios.musicxml"));
+    let upper = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let chord = chord(&upper.events[2]);
+    assert_eq!(chord.notes.len(), 2);
+    assert_eq!(chord.arpeggio, Some(Arpeggio::Together));
+}
+
+#[test]
+fn two_staves_rolled_at_once_are_two_arpeggios() {
+    let score = parse(include_str!("fixtures/arpeggios.musicxml"));
+    let part = &score.parts[0];
+
+    // Staff 1's first chord and staff 2's chord share the same onset, but
+    // each staff's roll is independent — the `number` attribute never pairs
+    // them, per the reader's rule.
+    let upper = chord(&part.staves[0].measures[0].voices[0].events[0]);
+    let lower = chord(&part.staves[1].measures[0].voices[0].events[0]);
+    assert_eq!(upper.arpeggio, Some(Arpeggio::Rolled { direction: None }));
+    assert_eq!(lower.arpeggio, Some(Arpeggio::Rolled { direction: None }));
 }
 
 #[test]

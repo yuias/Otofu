@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin,
-    Id, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
-    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, SpannerKind, Staff, StemDirection,
-    Step, Syllabic, TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape,
+    Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
+    GroupSymbol, Hairpin, Id, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
+    NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
+    ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
+    Transpose, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -996,6 +997,11 @@ impl<'a> PartReader<'a> {
                     if chord.fermata.is_none() {
                         chord.fermata = read_fermata(element);
                     }
+                    // Same rule for the roll: whichever head, arpeggiate or
+                    // non-arpeggiate, comes first decides it.
+                    if chord.arpeggio.is_none() {
+                        chord.arpeggio = read_arpeggio(element);
+                    }
                     let at = Place {
                         measure,
                         staff,
@@ -1042,6 +1048,9 @@ impl<'a> PartReader<'a> {
                             // written with.
                             if chord.fermata.is_none() {
                                 chord.fermata = read_fermata(element);
+                            }
+                            if chord.arpeggio.is_none() {
+                                chord.arpeggio = read_arpeggio(element);
                             }
                             let at = Place {
                                 measure,
@@ -1243,7 +1252,7 @@ impl<'a> PartReader<'a> {
             directions,
             clef_change,
             fermata: read_fermata(element),
-            arpeggio: None,
+            arpeggio: read_arpeggio(element),
             tremolo: None,
             lyrics,
         }));
@@ -2276,6 +2285,32 @@ fn read_fermata(element: &Element) -> Option<Fermata> {
     Some(Fermata {
         shape,
         placement: Some(placement),
+    })
+}
+
+/// How a note rolls its chord, from `notations/arpeggiate` or
+/// `notations/non-arpeggiate`.
+///
+/// The two are mutually exclusive per note in practice, but nothing in the
+/// schema forbids both; whichever comes first in document order is read, as
+/// the merge into a chord's marks also picks the first head that carries one.
+/// `number`, which MusicXML uses to pair a roll across staves, has no
+/// instance in the samples that actually pairs two chords, so it is ignored.
+fn read_arpeggio(element: &Element) -> Option<Arpeggio> {
+    let mark = element.children("notations").find_map(|notations| {
+        notations
+            .children_all()
+            .find(|child| matches!(child.name(), "arpeggiate" | "non-arpeggiate"))
+    })?;
+    Some(match mark.name() {
+        "non-arpeggiate" => Arpeggio::Together,
+        _ => Arpeggio::Rolled {
+            direction: match mark.attribute("direction") {
+                Some("up") => Some(RollDirection::Up),
+                Some("down") => Some(RollDirection::Down),
+                _ => None,
+            },
+        },
     })
 }
 
