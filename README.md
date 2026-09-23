@@ -85,6 +85,21 @@ wraps that same application rather than being a second one, and keeping the
 Node toolchain to its own directory is what lets one repository hold both
 without either build knowing about the other.
 
+### Deploy
+
+The browser build is served on `otofu.rly3h.app` by the `otofu` Cloudflare
+Worker, as static assets only (`web/wrangler.jsonc`).
+
+```sh
+cd web
+npx wrangler login   # once
+npm run deploy       # wasm + Vite build, then wrangler deploy
+```
+
+For deploys on push, connect the repository in Workers Builds with the settings
+noted at the top of `scripts/cloudflare-build.sh`. That script installs Rust and
+wasm-pack and fetches the fonts, since the build image has none of them.
+
 ## Page layout
 
 How a score meets the paper is one value, `EngraveOptions`, grouped the way a
