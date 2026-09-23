@@ -1,0 +1,46 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=53.615
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Notehead noteheadHalf x=21.435 y=14.429 scale=1.000
+        line Stem x1=22.555 y1=14.261 x2=22.555 y2=10.929 w=0.120
+        glyph Notehead noteheadHalf x=29.180 y=12.929 scale=1.000
+        line Stem x1=30.300 y1=12.761 x2=30.300 y2=9.429 w=0.120
+        glyph Notehead noteheadHalf x=36.925 y=12.429 scale=1.000
+        line Stem x1=36.985 y1=12.597 x2=36.985 y2=15.929 w=0.120
+        glyph Notehead noteheadHalf x=44.670 y=13.929 scale=1.000
+        line Stem x1=44.730 y1=14.097 x2=44.730 y2=17.429 w=0.120
+        path Tremolo fill M23.055,11.429 L29.800,10.429 L29.800,10.929 L23.055,11.929 Z
+        path Tremolo fill M23.055,12.179 L29.800,11.179 L29.800,11.679 L23.055,12.679 Z
+        path Tremolo fill M23.055,12.929 L29.800,11.929 L29.800,12.429 L23.055,13.429 Z
+        path Tremolo fill M37.485,14.179 L44.230,15.179 L44.230,15.679 L37.485,14.679 Z
+        line Barline x1=53.535 y1=11.429 x2=53.535 y2=15.429 w=0.160
+      measure 2 left=53.615 right=83.812
+        glyph Notehead noteheadBlack x=54.215 y=16.429 scale=1.000
+        glyph Notehead noteheadBlack x=54.215 y=12.929 scale=1.000
+        line LedgerLine x1=53.815 y1=16.429 x2=55.795 y2=16.429 w=0.160
+        line Stem x1=55.335 y1=16.261 x2=55.335 y2=9.429 w=0.120
+        glyph Notehead noteheadBlack x=59.378 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=59.378 y=11.929 scale=1.000
+        line Stem x1=60.498 y1=15.261 x2=60.498 y2=8.429 w=0.120
+        glyph Rest restQuarter x=64.541 y=13.429 scale=1.000
+        glyph Rest restHalf x=72.286 y=13.429 scale=1.000
+        path Tremolo fill M55.835,10.457 L59.998,9.650 L59.998,10.150 L55.835,10.957 Z
+        path Tremolo fill M55.835,11.207 L59.998,10.400 L59.998,10.900 L55.835,11.707 Z
+        line Barline x1=83.732 y1=11.429 x2=83.732 y2=15.429 w=0.160
+      measure 3 left=83.812 right=111.429
+        glyph Notehead noteheadHalf x=84.412 y=14.429 scale=1.000
+        line Stem x1=85.532 y1=14.261 x2=85.532 y2=10.929 w=0.120
+        glyph Tremolo tremolo3 x=85.532 y=12.679 scale=1.000
+        glyph Rest restHalf x=92.157 y=13.429 scale=1.000
+        glyph Rest restHalf x=99.902 y=13.429 scale=1.000
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

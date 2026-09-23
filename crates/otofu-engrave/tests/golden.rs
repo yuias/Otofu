@@ -28,7 +28,8 @@ use otofu_model::{
     Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace,
     GroupSymbol, Hairpin, Id, Key, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape,
     Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TimeSignature, Tremolo, TupletRatio, Voice,
+    Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio,
+    Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -4568,6 +4569,16 @@ fn mark_of(staff: &StaffLayout, role: MarkRole, id: Id) -> &Mark {
         .unwrap_or_else(|| panic!("no {role:?} sourced by id {}", id.number()))
 }
 
+/// Every mark of `role` sourced by `id`, wherever on `staff` it was drawn.
+fn marks_of(staff: &StaffLayout, role: MarkRole, id: Id) -> Vec<&Mark> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| mark.role() == role && mark.source == Some(Source::new(id)))
+        .collect()
+}
+
 /// The canonical glyph name of a `GlyphMark`.
 fn glyph_name(mark: &Mark) -> &'static str {
     match &mark.kind {
@@ -5176,6 +5187,158 @@ fn tremolos_engrave_as_expected() {
         bounds(e4_mark, &metrics).bottom < e4_head,
         "E4's tremolo should sit above its notehead"
     );
+}
+
+/// A two-chord tremolo of stemmed values (quarter and half), plus a broken
+/// pair that falls back to a single-note glyph.
+fn tremolo_pair_score() -> Score {
+    let paired_half = || Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    let paired_quarter = || Duration::new(NoteValue::Quarter).with_tuplet(TREMOLO_PAIR_RATIO);
+
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), paired_half());
+    g4.tremolo = Some(Tremolo::alternating(3));
+    voice.events.push(Event::Chord(g4));
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 5),
+        paired_half(),
+    )));
+    let mut d5 = Chord::single(Pitch::new(Step::D, 0, 5), paired_half());
+    d5.tremolo = Some(Tremolo::alternating(1));
+    d5.tuplet_start = true;
+    voice.events.push(Event::Chord(d5));
+    let mut a4 = Chord::single(Pitch::new(Step::A, 0, 4), paired_half());
+    a4.tuplet_stop = true;
+    voice.events.push(Event::Chord(a4));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    let mut voice = Voice::new(1);
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired_quarter());
+    first.notes.push(Note::new(Pitch::new(Step::C, 0, 5)));
+    first.tremolo = Some(Tremolo::alternating(2));
+    voice.events.push(Event::Chord(first));
+    let mut second = Chord::single(Pitch::new(Step::E, 0, 4), paired_quarter());
+    second.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+    voice.events.push(Event::Chord(second));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    bar2.voices.push(voice);
+
+    let mut bar3 = Measure::new(3);
+    bar3.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut broken = Chord::single(Pitch::new(Step::G, 0, 4), paired_half());
+    broken.tremolo = Some(Tremolo::alternating(3));
+    voice.events.push(Event::Chord(broken));
+    voice.events.push(Event::Rest(Rest::new(paired_half())));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    bar3.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![Staff::new(vec![bar1, bar2, bar3])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn tremolo_pairs_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = tremolo_pair_score();
+    score.assign_ids();
+    check("tremolo_pairs", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let staff = &system.staves[0];
+
+    // A clearance of 0.5 space either side of the bar, mirroring the
+    // engraver's own `TREMOLO_STEM_CLEARANCE`.
+    const CLEARANCE: f32 = 0.5;
+
+    let g4 = chord_at(&score, 0, 0, 0, 0);
+    let c5 = chord_at(&score, 0, 0, 0, 1);
+    let d5 = chord_at(&score, 0, 0, 0, 2);
+    let a4 = chord_at(&score, 0, 0, 0, 3);
+    let pair_a = chord_at(&score, 0, 1, 0, 0);
+    let pair_b = chord_at(&score, 0, 1, 0, 1);
+    let broken = chord_at(&score, 0, 2, 0, 0);
+
+    for (first, second, strokes) in [(g4, c5, 3u8), (d5, a4, 1u8), (pair_a, pair_b, 2u8)] {
+        let bars = marks_of(staff, MarkRole::Tremolo, first.id);
+        assert_eq!(
+            bars.len(),
+            strokes as usize,
+            "wrong bar count for chord {}",
+            first.id.number()
+        );
+        for bar in &bars {
+            assert!(
+                matches!(bar.kind, MarkKind::Path(_)),
+                "a two-chord tremolo draws bars, not a glyph"
+            );
+        }
+        assert!(
+            marks_of(staff, MarkRole::Tremolo, second.id).is_empty(),
+            "the second chord of a pair carries no tremolo mark of its own"
+        );
+
+        let first_stem = mark_of(staff, MarkRole::Stem, first.id);
+        let second_stem = mark_of(staff, MarkRole::Stem, second.id);
+        let (MarkKind::Line(first_stem), MarkKind::Line(second_stem)) =
+            (&first_stem.kind, &second_stem.kind)
+        else {
+            panic!("expected line marks for both stems");
+        };
+        let first_up = first_stem.to.y < first_stem.from.y;
+        let second_up = second_stem.to.y < second_stem.from.y;
+        assert_eq!(first_up, second_up, "a pair's stems share one direction");
+
+        let (stem1_x, stem2_x) = (first_stem.from.x, second_stem.from.x);
+        for bar in &bars {
+            let rect = bounds(bar, &metrics);
+            assert!(
+                rect.left - stem1_x.min(stem2_x) >= CLEARANCE - 0.01,
+                "a bar should clear the near stem by about {CLEARANCE} spaces"
+            );
+            assert!(
+                stem1_x.max(stem2_x) - rect.right >= CLEARANCE - 0.01,
+                "a bar should clear the far stem by about {CLEARANCE} spaces"
+            );
+        }
+    }
+
+    // A pair whose chords carry `tuplet_start`/`tuplet_stop` still draws no
+    // bracket, and neither does the ordinary pair beside it.
+    for measure in &staff.measures[0..2] {
+        assert!(
+            !measure
+                .marks
+                .iter()
+                .any(|mark| mark.role() == MarkRole::Tuplet),
+            "a two-chord tremolo pair draws no tuplet bracket"
+        );
+    }
+
+    // The broken pair (its partner slot is a rest, not a chord) falls back to
+    // a single-note glyph on the first chord.
+    let fallback = mark_of(staff, MarkRole::Tremolo, broken.id);
+    assert_eq!(glyph_name(fallback), "tremolo3");
 }
 
 /// Every fixture in this file that between them draw one of each mark role.

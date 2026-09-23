@@ -4329,7 +4329,12 @@ fn emit_measure(
                 voice_count,
                 slope: options.beams.slope,
             };
-            let tips = plan_beams(metrics, &beams, &groups);
+            let mut tips = plan_beams(metrics, &beams, &groups);
+            // A tremolo pair is never beamed (see `drawn_tremolo_pair`), so
+            // this can only add entries, not override a real beam's.
+            for (index, tip) in tremolo_pair_tips(metrics, &beams) {
+                tips.entry(index).or_insert(tip);
+            }
 
             let mut onset = Beats::from_integer(0);
             for (index, event) in voice.events.iter().enumerate() {
@@ -4383,6 +4388,7 @@ fn emit_measure(
                                 stem: voice_stem(chord.stem, voice_index, voice_count),
                                 voices: voice_count,
                                 beam_tip: tips.get(&index).copied(),
+                                tremolo_pair: drawn_tremolo_pair(voice, index).is_some(),
                                 accidentals: accidentals.of(voice_index, index),
                                 accidental_step: accidentals.grid(voice_index, index).1,
                                 accidental_inset: accidentals.inset(voice_index, index),
@@ -4446,6 +4452,31 @@ fn emit_measure(
                     &group,
                     &tips,
                     &groups,
+                );
+            }
+
+            for index in 0..voice.events.len() {
+                let Some(partner) = drawn_tremolo_pair(voice, index) else {
+                    continue;
+                };
+                let Event::Chord(first) = &voice.events[index] else {
+                    continue;
+                };
+                let Some(tremolo) = first.tremolo else {
+                    continue;
+                };
+                if !drawn_value(&first.duration).has_stem() {
+                    // T14 draws the stemless (whole, breve) pair.
+                    continue;
+                }
+                emit_stemmed_tremolo_pair(
+                    &mut Marks::of(&mut layout.marks, Source::new(first.id)),
+                    metrics,
+                    &beams,
+                    &tips,
+                    tremolo.strokes,
+                    index,
+                    partner,
                 );
             }
         }
@@ -4634,6 +4665,10 @@ struct ChordPlacement<'a> {
     voices: usize,
     /// Set when a beam has already fixed the far end of this chord's stem.
     beam_tip: Option<BeamTip>,
+    /// Set when this chord opens a two-chord tremolo pair the engraver draws
+    /// as bars between the stems (or heads): its own single-note tremolo
+    /// glyph is skipped, since the bars stand for it instead.
+    tremolo_pair: bool,
     /// Column of each accidental-bearing note, worked out across every voice
     /// sounding at this moment rather than within the chord alone.
     accidentals: &'a [(usize, usize)],
@@ -4661,6 +4696,7 @@ fn emit_chord(
         stem,
         voices,
         beam_tip,
+        tremolo_pair,
         ..
     } = *placement;
     let staff_top = reading.staff_top;
@@ -4899,17 +4935,19 @@ fn emit_chord(
             stem_up,
             None,
         );
-        emit_tremolo(
-            marks,
-            metrics,
-            chord,
-            x + head_width * 0.5,
-            staff_top,
-            highest,
-            lowest,
-            None,
-            stem_up,
-        );
+        if !tremolo_pair {
+            emit_tremolo(
+                marks,
+                metrics,
+                chord,
+                x + head_width * 0.5,
+                staff_top,
+                highest,
+                lowest,
+                None,
+                stem_up,
+            );
+        }
         return;
     }
     emit_stem(
@@ -4938,17 +4976,19 @@ fn emit_chord(
         stem_up,
         beam_tip,
     );
-    emit_tremolo(
-        marks,
-        metrics,
-        chord,
-        x + head_width * 0.5,
-        staff_top,
-        highest,
-        lowest,
-        stem_tip,
-        stem_up,
-    );
+    if !tremolo_pair {
+        emit_tremolo(
+            marks,
+            metrics,
+            chord,
+            x + head_width * 0.5,
+            staff_top,
+            highest,
+            lowest,
+            stem_tip,
+            stem_up,
+        );
+    }
 }
 
 /// Draws the ornaments crushed in before a chord.
@@ -5340,6 +5380,16 @@ fn emit_fermata(
 /// Clearance between a stemless tremolo's ink and the head it marks.
 const TREMOLO_GAP: f32 = 0.75;
 
+/// Clearance between a two-chord tremolo's bars and the stem (or head) at
+/// each end.
+const TREMOLO_STEM_CLEARANCE: f32 = 0.5;
+
+/// The most a two-chord tremolo's bars may rise or fall over their span,
+/// keeping the centre line's midpoint fixed. Gould's bars float level as a
+/// rule; this only keeps a pair whose stems land far apart from crossing at a
+/// steep angle.
+const TREMOLO_PAIR_MAX_RISE: f32 = 1.0;
+
 /// The stroke-count glyph, clamped to what Bravura provides.
 fn tremolo_glyph(strokes: u8) -> &'static str {
     match strokes.clamp(1, 5) {
@@ -5410,6 +5460,215 @@ fn emit_tremolo(
         scale: 1.0,
         rotation: 0,
     });
+}
+
+/// The partner a two-chord tremolo opens at `index`, when the engraver draws
+/// it as bars rather than falling back to a single-note glyph.
+///
+/// `Voice::tremolo_partner` alone is not enough: eighths and shorter are a
+/// well-formed pair by the model's rules too, but their own beams already
+/// join the stems (see the two-chord tremolo's non-goals), so the engraver
+/// treats them as broken.
+fn drawn_tremolo_pair(voice: &Voice, index: usize) -> Option<usize> {
+    let partner = voice.tremolo_partner(index)?;
+    let Some(Event::Chord(chord)) = voice.events.get(index) else {
+        return None;
+    };
+    (drawn_value(&chord.duration).flag_count() == 0).then_some(partner)
+}
+
+/// The stem direction a two-chord tremolo pair of `index` and `partner`
+/// shares: the one a beam group of the two would take.
+fn tremolo_pair_stem_up(context: &BeamContext, index: usize, partner: usize) -> Option<bool> {
+    let group = beam::Group {
+        events: vec![index, partner],
+    };
+    let stems_up = group_stems(
+        context.voice,
+        context.readings,
+        &group,
+        context.voice_index,
+        context.voice_count,
+    )?;
+    stems_up.first().copied()
+}
+
+/// Stem tips for every stemmed two-chord tremolo pair in a voice: both stems
+/// share the direction [`tremolo_pair_stem_up`] gives, but each keeps its own
+/// natural length — the pair's bars join them, not a beam, so nothing forces
+/// the stems to a common tip.
+fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize, BeamTip> {
+    let mut tips = BTreeMap::new();
+    for index in 0..context.voice.events.len() {
+        let Some(partner) = drawn_tremolo_pair(context.voice, index) else {
+            continue;
+        };
+        let Some(Event::Chord(first)) = context.voice.events.get(index) else {
+            continue;
+        };
+        if !drawn_value(&first.duration).has_stem() {
+            continue; // T14 draws the stemless pair.
+        }
+        let Some(stem_up) = tremolo_pair_stem_up(context, index, partner) else {
+            continue;
+        };
+        for chord_index in [index, partner] {
+            let Some(Event::Chord(chord)) = context.voice.events.get(chord_index) else {
+                continue;
+            };
+            let Some(&reading) = context.readings.get(chord_index) else {
+                continue;
+            };
+            let glyph = chord_head(metrics, chord);
+            let positions: Vec<i32> = chord
+                .notes
+                .iter()
+                .map(|note| reading.position(note))
+                .collect();
+            let (Some(&highest), Some(&lowest)) = (positions.iter().max(), positions.iter().min())
+            else {
+                continue;
+            };
+            let Some(tip) = stem_end(
+                metrics,
+                glyph,
+                context.positions[chord_index],
+                reading.staff_top,
+                highest,
+                lowest,
+                stem_up,
+                None,
+            ) else {
+                continue;
+            };
+            tips.insert(chord_index, BeamTip { stem_up, y: tip.y });
+        }
+    }
+    tips
+}
+
+/// Where a chord's stem centres, and the vertical midpoint a tremolo bar
+/// touches it at: the same midpoint between the stem tip and the notehead
+/// nearest it that a single-note tremolo centres its strokes on.
+fn tremolo_stem_point(
+    metrics: &Metrics,
+    chord: &Chord,
+    reading: Reading,
+    x: f32,
+    tip: BeamTip,
+) -> Option<(f32, f32)> {
+    let glyph = chord_head(metrics, chord);
+    let anchor = if tip.stem_up {
+        "stemUpSE"
+    } else {
+        "stemDownNW"
+    };
+    let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
+    let sx = stem_x(metrics, anchor_x, x, tip.stem_up);
+    let positions: Vec<i32> = chord
+        .notes
+        .iter()
+        .map(|note| reading.position(note))
+        .collect();
+    let head_position = if tip.stem_up {
+        *positions.iter().max()?
+    } else {
+        *positions.iter().min()?
+    };
+    let head_y = reading.staff_top + staffpos::offset(head_position);
+    Some((sx, (head_y + tip.y) * 0.5))
+}
+
+/// Draws a two-chord tremolo's bars as filled quadrilaterals, exactly as
+/// [`emit_beams`] draws one: a stack centred on a straight line, its rise over
+/// the bars' own span clamped to [`TREMOLO_PAIR_MAX_RISE`] about the line's
+/// midpoint, unlike a beam, which is never centred on its stems this way.
+fn emit_tremolo_bars(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    strokes: u8,
+    bar_x_start: f32,
+    bar_x_end: f32,
+    (line_x1, line_y1): (f32, f32),
+    (line_x2, line_y2): (f32, f32),
+) {
+    if bar_x_end <= bar_x_start {
+        return;
+    }
+    let slope = if (line_x2 - line_x1).abs() > f32::EPSILON {
+        (line_y2 - line_y1) / (line_x2 - line_x1)
+    } else {
+        0.0
+    };
+    let y_at = |x: f32| line_y1 + slope * (x - line_x1);
+    let (start, end) = (y_at(bar_x_start), y_at(bar_x_end));
+    let rise = (end - start).clamp(-TREMOLO_PAIR_MAX_RISE, TREMOLO_PAIR_MAX_RISE);
+    let mid = (start + end) * 0.5;
+    let (y_start, y_end) = (mid - rise * 0.5, mid + rise * 0.5);
+
+    let count = strokes.clamp(1, 5);
+    let thickness = metrics.beam;
+    let step = thickness + metrics.beam_gap;
+    for bar in 0..count {
+        // Centred on the line rather than stacked to one side of it, unlike a
+        // beam, which always stacks towards the notehead.
+        let offset = (f32::from(bar) - (f32::from(count) - 1.0) * 0.5) * step - thickness * 0.5;
+        let mut path = otofu_drawlist::Path::new();
+        path.move_to(bar_x_start, y_start + offset);
+        path.line_to(bar_x_end, y_end + offset);
+        path.line_to(bar_x_end, y_end + offset + thickness);
+        path.line_to(bar_x_start, y_start + offset + thickness);
+        path.close();
+        marks.push(PathMark {
+            role: MarkRole::Tremolo,
+            path,
+            stroke: None,
+        });
+    }
+}
+
+/// Draws a stemmed two-chord tremolo pair's bars between the two stems.
+fn emit_stemmed_tremolo_pair(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    context: &BeamContext,
+    tips: &BTreeMap<usize, BeamTip>,
+    strokes: u8,
+    index: usize,
+    partner: usize,
+) {
+    let Some(Event::Chord(first)) = context.voice.events.get(index) else {
+        return;
+    };
+    let Some(Event::Chord(second)) = context.voice.events.get(partner) else {
+        return;
+    };
+    let (Some(&reading1), Some(&reading2)) =
+        (context.readings.get(index), context.readings.get(partner))
+    else {
+        return;
+    };
+    let (Some(&tip1), Some(&tip2)) = (tips.get(&index), tips.get(&partner)) else {
+        return;
+    };
+    let Some(point1) = tremolo_stem_point(metrics, first, reading1, context.positions[index], tip1)
+    else {
+        return;
+    };
+    let Some(point2) =
+        tremolo_stem_point(metrics, second, reading2, context.positions[partner], tip2)
+    else {
+        return;
+    };
+    emit_tremolo_bars(
+        marks,
+        metrics,
+        strokes,
+        point1.0 + TREMOLO_STEM_CLEARANCE,
+        point2.0 - TREMOLO_STEM_CLEARANCE,
+        point1,
+        point2,
+    );
 }
 
 /// Draws a rolled chord's wavy line, with an arrowhead when the source asked

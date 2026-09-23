@@ -56,7 +56,7 @@ pub fn groups(voice: &Voice) -> Vec<Group> {
         events.push(index);
         if stops(event) {
             let (events, ratio) = open.take().expect("a group was open");
-            if events.len() >= 2 {
+            if events.len() >= 2 && !is_tremolo_pair(voice, &events) {
                 groups.push(Group { events, ratio });
             }
         }
@@ -64,16 +64,28 @@ pub fn groups(voice: &Voice) -> Vec<Group> {
     // A tuplet left open at the end of the measure is still worth drawing.
     if let Some((events, ratio)) = open
         && events.len() >= 2
+        && !is_tremolo_pair(voice, &events)
     {
         groups.push(Group { events, ratio });
     }
     groups
 }
 
+/// Whether `events` is exactly the two chords of a well-formed two-chord
+/// tremolo: its ratio exists only to give the chords their sounding length,
+/// so the pair draws no bracket or number even when the source wrote
+/// `<tuplet>` notations on it.
+fn is_tremolo_pair(voice: &Voice, events: &[usize]) -> bool {
+    let [first, second] = events else {
+        return false;
+    };
+    voice.tremolo_pair_of(*first) == Some((*first, *second))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Chord, Duration, NoteValue, Pitch, Step};
+    use otofu_model::{Chord, Duration, NoteValue, Pitch, Step, TREMOLO_PAIR_RATIO, Tremolo};
 
     fn triplet_note(start: bool, stop: bool) -> Event {
         let mut chord = Chord::single(
@@ -124,6 +136,24 @@ mod tests {
         let groups = groups(&voice);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[1].events, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn a_tremolo_pair_is_not_a_tuplet() {
+        // A source that writes `<tuplet>` on a pair it also marks as a
+        // two-chord tremolo still draws no bracket: the ratio only carries
+        // the sounding length.
+        let half = || Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+        let mut first = Chord::single(Pitch::new(Step::C, 0, 5), half());
+        first.tremolo = Some(Tremolo::alternating(3));
+        first.tuplet_start = true;
+        let mut second = Chord::single(Pitch::new(Step::E, 0, 5), half());
+        second.tuplet_stop = true;
+        let voice = Voice {
+            number: 1,
+            events: vec![Event::Chord(first), Event::Chord(second)],
+        };
+        assert!(groups(&voice).is_empty());
     }
 
     #[test]
