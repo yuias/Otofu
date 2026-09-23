@@ -552,6 +552,11 @@ const DIRECTION_GAP: f32 = 1.2;
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
 
+/// The chord name's text size, a cap height in staff spaces like `WORDS_SIZE`.
+const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
+/// Space between the chord-name row and the row of words above it.
+const HARMONY_ROW_GAP: f32 = 0.5;
+
 /// How far a hairpin opens at its wide end.
 const HAIRPIN_SPREAD: f32 = 1.5;
 
@@ -6148,9 +6153,18 @@ fn place_directions(
             index.checked_sub(1).map(|before| ink[before].1),
         );
 
+        // Chord names sit on `over` itself, the row nearest the staff; every
+        // other above-placed direction is pushed further out to clear them.
+        let lift = harmony_lift(staff_anchors);
+        let raised_over = over - lift;
+
         let mut marks = Marks::new(&mut system.staves[index].marks);
         for anchor in staff_anchors {
-            let baseline = if anchor.below { under } else { over };
+            let baseline = match (anchor.below, &anchor.kind) {
+                (true, _) => under,
+                (false, DirectionKind::Harmony(_)) => over,
+                (false, _) => raised_over,
+            };
             match &anchor.kind {
                 DirectionKind::Dynamic(text) => push_dynamic(
                     &mut marks.on(anchor.source),
@@ -6182,9 +6196,17 @@ fn place_directions(
                 DirectionKind::Harmony(_) => {}
             }
         }
-        emit_hairpins(&mut marks, metrics, staff_anchors, under, over, left, right);
+        emit_hairpins(
+            &mut marks,
+            metrics,
+            staff_anchors,
+            under,
+            raised_over,
+            left,
+            right,
+        );
         for below in [true, false] {
-            let row = if below { under } else { over };
+            let row = if below { under } else { raised_over };
             let offset = pedal_offset(metrics, staff_anchors, below);
             let baseline = if below { row + offset } else { row - offset };
             emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
@@ -6677,17 +6699,49 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
     let pedals = anchors
         .iter()
         .any(|anchor| anchor.below == below && is_pedal(&anchor.kind));
-    if !pedals {
-        return row;
+    let extent = if !pedals {
+        row
+    } else {
+        // The room a pedal row of its own takes has to be asked for here, or
+        // the staff beyond would sit on top of it. Its hooks turn back
+        // towards the staff, so the line itself is the furthest the row
+        // reaches away from the music, whichever side it is on.
+        let away = pedal_offset(metrics, anchors, below);
+        match (below, rising) {
+            (true, false) | (false, true) => row.max(away),
+            _ => row,
+        }
+    };
+    // The chord names sit on the row nearest the staff, so everything else
+    // above the staff reaches further out by the room they take; with
+    // nothing else above, the chord names are the whole of it.
+    let lift = harmony_lift(anchors);
+    if below || !rising || lift == 0.0 {
+        return extent;
     }
-    // The room a pedal row of its own takes has to be asked for here, or the
-    // staff beyond would sit on top of it. Its hooks turn back towards the
-    // staff, so the line itself is the furthest the row reaches away from the
-    // music, whichever side it is on.
-    let away = pedal_offset(metrics, anchors, below);
-    match (below, rising) {
-        (true, false) | (false, true) => row.max(away),
-        _ => row,
+    let others: Vec<DirectionAnchor> = anchors
+        .iter()
+        .filter(|anchor| !matches!(anchor.kind, DirectionKind::Harmony(_)))
+        .cloned()
+        .collect();
+    let rest = side_extent(metrics, &others, below, rising);
+    if rest > 0.0 {
+        rest + lift
+    } else {
+        HARMONY_SIZE
+    }
+}
+
+/// How far the other above-placed directions rise to clear the chord names:
+/// nothing when the staff has none above it in this system.
+fn harmony_lift(anchors: &[DirectionAnchor]) -> f32 {
+    let has_harmony = anchors
+        .iter()
+        .any(|anchor| !anchor.below && matches!(anchor.kind, DirectionKind::Harmony(_)));
+    if has_harmony {
+        HARMONY_SIZE + HARMONY_ROW_GAP
+    } else {
+        0.0
     }
 }
 
@@ -6725,8 +6779,8 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
             DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => vec![if rising == below { PEDAL_HOOK } else { 0.0 }],
-            // No room asked for until a later change draws the chord name.
-            DirectionKind::Harmony(_) => vec![],
+            // Text hangs entirely above its baseline, like a words direction.
+            DirectionKind::Harmony(_) => vec![if rising { HARMONY_SIZE } else { 0.0 }],
         })
         .fold(0.0f32, f32::max)
 }
@@ -6777,8 +6831,15 @@ fn collect_directions(
             Some(placement) => placement == Placement::Below,
             // Dynamics sit below a staff and words above it, unless the staff
             // is sung on: then the words underneath are the singer's and
-            // everything else goes above them.
-            None => !curves.spans.sung && !matches!(direction.kind, DirectionKind::Words { .. }),
+            // everything else goes above them. A chord name follows words:
+            // it is always read above the staff it names.
+            None => {
+                !curves.spans.sung
+                    && !matches!(
+                        direction.kind,
+                        DirectionKind::Words { .. } | DirectionKind::Harmony(_)
+                    )
+            }
         };
         // A hairpin is drawn on the side it opened on, so its closing mark
         // belongs there too whatever the source says: taking that mark at its
@@ -8020,7 +8081,9 @@ fn emit_copyright(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Duration, Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo};
+    use otofu_model::{
+        ChordKind, Duration, Harmony, HarmonyNote, Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo,
+    };
 
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {
@@ -8495,6 +8558,94 @@ mod tests {
             "with the tremolo flag cleared the two gaps should differ only by \
              notehead width, with no TREMOLO_PAIR_LEAD added: pair {unpaired_pair_gap}, \
              quarters {unpaired_quarters_gap}, head difference {head_difference}"
+        );
+    }
+
+    fn plain_harmony_anchor(below: bool) -> DirectionAnchor {
+        DirectionAnchor {
+            source: Source::new(Id::UNASSIGNED),
+            kind: DirectionKind::Harmony(Harmony {
+                root: HarmonyNote {
+                    step: Step::C,
+                    alter: 0,
+                },
+                kind: ChordKind::Major,
+                text: None,
+                bass: None,
+                degrees: Vec::new(),
+                offset: Beats::new(0, 1),
+            }),
+            x: 0.0,
+            middle: 0.0,
+            below,
+        }
+    }
+
+    fn words_anchor(below: bool) -> DirectionAnchor {
+        DirectionAnchor {
+            source: Source::new(Id::UNASSIGNED),
+            kind: DirectionKind::Words {
+                text: "dolce".to_string(),
+                italic: false,
+                bold: false,
+            },
+            x: 0.0,
+            middle: 0.0,
+            below,
+        }
+    }
+
+    fn dynamic_anchor(below: bool) -> DirectionAnchor {
+        DirectionAnchor {
+            source: Source::new(Id::UNASSIGNED),
+            kind: DirectionKind::Dynamic("mf".to_string()),
+            x: 0.0,
+            middle: 0.0,
+            below,
+        }
+    }
+
+    #[test]
+    fn no_chord_name_no_lift() {
+        let anchors = vec![words_anchor(false), dynamic_anchor(true)];
+        assert_eq!(harmony_lift(&anchors), 0.0);
+    }
+
+    #[test]
+    fn a_chord_name_below_does_not_lift() {
+        let anchors = vec![plain_harmony_anchor(true)];
+        assert_eq!(harmony_lift(&anchors), 0.0);
+    }
+
+    #[test]
+    fn a_chord_name_lifts_the_words_row() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let with_harmony = vec![plain_harmony_anchor(false), words_anchor(false)];
+        let lift = harmony_lift(&with_harmony);
+        assert_eq!(lift, HARMONY_SIZE + HARMONY_ROW_GAP);
+
+        let without_harmony: Vec<DirectionAnchor> = with_harmony
+            .iter()
+            .filter(|anchor| !matches!(anchor.kind, DirectionKind::Harmony(_)))
+            .cloned()
+            .collect();
+        let base = side_extent(&metrics, &without_harmony, false, true);
+        let lifted = side_extent(&metrics, &with_harmony, false, true);
+        // The words stand a chord-name row further out than they would alone.
+        assert!(
+            (lifted - base - lift).abs() < 1e-4,
+            "lifted {lifted}, base {base}, lift {lift}"
         );
     }
 }
