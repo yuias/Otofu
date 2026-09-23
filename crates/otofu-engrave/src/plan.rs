@@ -1542,6 +1542,35 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
     width
 }
 
+/// How far one staff's own clef, key and time signature push its music to the
+/// right, measured from just past the opening barline.
+///
+/// Mirrors the increments `emit_measure` applies to its drawing cursor term
+/// for term (rather than reusing `prefix_width`, which measures the same
+/// prefix loosely for the sake of sizing the whole measure) so that, when
+/// this staff's own reach turns out to be the widest of the system, the
+/// content start computed from it lands exactly where this staff already
+/// draws its own music.
+fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
+    let mut reach = 0.0;
+    if at_system_start || attributes.clef_changed {
+        reach += clef_width(metrics, &attributes.clef) + PREFIX_GAP;
+    }
+    if attributes.key_changed {
+        reach += cancellation_width(metrics, attributes);
+    }
+    if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
+        reach += key_width(metrics, &attributes.clef, &attributes.key);
+        if !attributes.key.is_open() {
+            reach += PREFIX_GAP;
+        }
+    }
+    if attributes.time_changed && attributes.time.is_printed() {
+        reach += time_width(metrics, &attributes.time) + PREFIX_GAP;
+    }
+    reach
+}
+
 /// The barline drawn at a measure's right edge.
 ///
 /// A repeat closing where the next one opens is drawn once, but only while the
@@ -4239,11 +4268,42 @@ fn emit_measure(
             TextAlign::Start,
             (staff_top, context.barline_bottom),
         );
-        x += barline_width(metrics, form) + MEASURE_START_PADDING;
     }
 
     let (offsets, _) = column_positions(plan, &options.spacing, stretch);
-    let content_start = x;
+    // The widest prefix among this system's staves, not this staff's own: two
+    // staves whose clef, key or time glyphs differ in width (e.g. `gClef` vs.
+    // `fClef`) otherwise start their music at different x, and notes that
+    // sound together drift out of vertical alignment. The narrower staff's
+    // own clef, key and time glyphs stay where `x` put them above; only the
+    // gap before the music grows.
+    let widest_reach = context
+        .staves
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            context.attributes[index]
+                .get(score_index)
+                .map_or(0.0, |attributes| {
+                    own_prefix_reach(metrics, attributes, at_system_start)
+                })
+        })
+        .fold(0.0f32, f32::max);
+    let barline_extra = opening.map_or(0.0, |form| barline_width(metrics, form));
+    let content_start = left
+        + MEASURE_START_PADDING
+        + if at_edge { barline_extra } else { 0.0 }
+        + widest_reach
+        + if at_edge {
+            0.0
+        } else {
+            barline_extra
+                + if opening.is_some() {
+                    MEASURE_START_PADDING
+                } else {
+                    0.0
+                }
+        };
     // Where every moment of the measure ended up, which nothing drawn on the
     // page records and which is the only way back from a point to a beat.
     layout.length = attributes.time.measure_length();

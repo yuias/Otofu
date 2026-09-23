@@ -12,36 +12,36 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=22.211 y=16.429 scale=1.000
-        glyph Notehead noteheadBlack x=22.211 y=15.429 scale=1.000
-        glyph Notehead noteheadBlack x=22.211 y=14.429 scale=1.000
-        line LedgerLine x1=21.811 y1=16.429 x2=23.791 y2=16.429 w=0.160
-        glyph Arpeggio wiggleArpeggiatoUp x=21.911 y=16.827 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=21.911 y=15.807 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=21.911 y=14.787 scale=1.000 rotation=1
-        line Stem x1=23.331 y1=16.261 x2=23.331 y2=10.929 w=0.120
-        glyph Notehead noteheadBlack x=44.203 y=14.929 scale=1.000
-        glyph Notehead noteheadBlack x=44.203 y=13.929 scale=1.000
-        glyph Notehead noteheadBlack x=44.203 y=12.429 scale=1.000
-        glyph Accidental accidentalSharp x=43.047 y=14.929 scale=1.000
-        glyph Arpeggio wiggleArpeggiatoUp x=42.515 y=15.587 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=42.515 y=14.567 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=42.515 y=13.547 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUpArrow x=42.515 y=12.527 scale=1.000 rotation=1
-        line Stem x1=45.323 y1=14.761 x2=45.323 y2=8.929 w=0.120
-        glyph Notehead noteheadBlack x=66.194 y=12.929 scale=1.000
-        glyph Notehead noteheadBlack x=66.194 y=11.929 scale=1.000
-        glyph Notehead noteheadBlack x=66.194 y=10.929 scale=1.000
-        glyph Arpeggio wiggleArpeggiatoDownArrow x=65.722 y=14.371 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=65.722 y=12.307 scale=1.000 rotation=1
-        glyph Arpeggio wiggleArpeggiatoUp x=65.722 y=11.287 scale=1.000 rotation=1
-        line Stem x1=66.254 y1=11.097 x2=66.254 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=88.185 y=15.929 scale=1.000
-        glyph Notehead noteheadBlack x=88.185 y=14.429 scale=1.000
-        line Arpeggio x1=87.385 y1=13.929 x2=87.385 y2=16.429 w=0.120
-        line Arpeggio x1=87.385 y1=13.929 x2=87.885 y2=13.929 w=0.120
-        line Arpeggio x1=87.385 y1=16.429 x2=87.885 y2=16.429 w=0.120
-        line Stem x1=89.305 y1=15.761 x2=89.305 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=22.263 y=16.429 scale=1.000
+        glyph Notehead noteheadBlack x=22.263 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=22.263 y=14.429 scale=1.000
+        line LedgerLine x1=21.863 y1=16.429 x2=23.843 y2=16.429 w=0.160
+        glyph Arpeggio wiggleArpeggiatoUp x=21.963 y=16.827 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=21.963 y=15.807 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=21.963 y=14.787 scale=1.000 rotation=1
+        line Stem x1=23.383 y1=16.261 x2=23.383 y2=10.929 w=0.120
+        glyph Notehead noteheadBlack x=44.255 y=14.929 scale=1.000
+        glyph Notehead noteheadBlack x=44.255 y=13.929 scale=1.000
+        glyph Notehead noteheadBlack x=44.255 y=12.429 scale=1.000
+        glyph Accidental accidentalSharp x=43.099 y=14.929 scale=1.000
+        glyph Arpeggio wiggleArpeggiatoUp x=42.567 y=15.587 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=42.567 y=14.567 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=42.567 y=13.547 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUpArrow x=42.567 y=12.527 scale=1.000 rotation=1
+        line Stem x1=45.375 y1=14.761 x2=45.375 y2=8.929 w=0.120
+        glyph Notehead noteheadBlack x=66.246 y=12.929 scale=1.000
+        glyph Notehead noteheadBlack x=66.246 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=66.246 y=10.929 scale=1.000
+        glyph Arpeggio wiggleArpeggiatoDownArrow x=65.774 y=14.371 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=65.774 y=12.307 scale=1.000 rotation=1
+        glyph Arpeggio wiggleArpeggiatoUp x=65.774 y=11.287 scale=1.000 rotation=1
+        line Stem x1=66.306 y1=11.097 x2=66.306 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=88.237 y=15.929 scale=1.000
+        glyph Notehead noteheadBlack x=88.237 y=14.429 scale=1.000
+        line Arpeggio x1=87.437 y1=13.929 x2=87.437 y2=16.429 w=0.120
+        line Arpeggio x1=87.437 y1=13.929 x2=87.937 y2=13.929 w=0.120
+        line Arpeggio x1=87.437 y1=16.429 x2=87.937 y2=16.429 w=0.120
+        line Stem x1=89.357 y1=15.761 x2=89.357 y2=10.929 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
         glyph Notehead noteheadBlack x=44.255 y=15.429 scale=1.000

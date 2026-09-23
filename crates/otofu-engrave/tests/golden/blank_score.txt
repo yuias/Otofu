@@ -12,7 +12,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Rest restWhole x=26.254 y=12.429 scale=1.000
+        glyph Rest restWhole x=26.280 y=12.429 scale=1.000
         line Barline x1=32.125 y1=11.429 x2=32.125 y2=24.929 w=0.160
       measure 2 left=32.205 right=43.523
         glyph Rest restWhole x=37.598 y=12.429 scale=1.000

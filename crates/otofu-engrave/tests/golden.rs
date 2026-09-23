@@ -3150,6 +3150,25 @@ fn notehead_position(staff: &StaffLayout, note_id: Id) -> Point {
         .expect("the note's head was not drawn")
 }
 
+/// The glyph of the notehead belonging to one note, wherever on the staff it
+/// was drawn.
+fn notehead_glyph(staff: &StaffLayout, note_id: Id) -> &'static str {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if glyph.role == MarkRole::Notehead
+                    && mark.source == Some(Source::new(note_id)) =>
+            {
+                Some(glyph.glyph)
+            }
+            _ => None,
+        })
+        .expect("the note's head was not drawn")
+}
+
 /// Every `Clef` mark of a staff, in the order it was drawn.
 fn clef_marks(staff: &StaffLayout) -> Vec<&Mark> {
     staff
@@ -3251,6 +3270,41 @@ fn a_mid_measure_clef_engraves_as_expected() {
         second_bar_clefs, 0,
         "the second bar opens in the clef the change left in force, so it prints nothing"
     );
+}
+
+/// A piano system opens with a `gClef` on the upper staff and an `fClef` on
+/// the lower one, which are not the same width. The two staves still have to
+/// start their music at the same x, or notes that sound together at onset 0
+/// would fall out of vertical alignment.
+#[test]
+fn staves_of_a_system_share_one_content_start() {
+    let font = font_or_skip!();
+    let mut score = mid_measure_clef_score();
+    score.assign_ids();
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let upper = &system.staves[0];
+    let lower = &system.staves[1];
+
+    let upper_note = chord_at(&score, 0, 0, 0, 0).notes[0].id;
+    let lower_note = chord_at(&score, 1, 0, 0, 0).notes[0].id;
+
+    if notehead_glyph(upper, upper_note) == notehead_glyph(lower, lower_note) {
+        let upper_x = notehead_position(upper, upper_note).x;
+        let lower_x = notehead_position(lower, lower_note).x;
+        assert!(
+            (upper_x - lower_x).abs() < 1e-4,
+            "the first notehead of each staff should share one x, got {upper_x} and {lower_x}"
+        );
+    } else {
+        let upper_x = upper.measures[0].columns[0].x;
+        let lower_x = lower.measures[0].columns[0].x;
+        assert!(
+            (upper_x - lower_x).abs() < 1e-4,
+            "the onset-0 column of each staff should share one x, got {upper_x} and {lower_x}"
+        );
+    }
 }
 
 /// A rest carrying a clef change stops a run of silent measures from being

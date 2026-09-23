@@ -8,15 +8,15 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      path Tie fill M44.551,14.429 C51.886,15.895 59.222,15.895 66.558,14.429 C59.222,15.602 51.886,15.602 44.551,14.429 Z
+      path Tie fill M44.603,14.429 C51.921,15.895 59.240,15.895 66.558,14.429 C59.240,15.602 51.921,15.602 44.603,14.429 Z
       measure 1 left=14.271 right=66.158
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=21.435 y=13.929 scale=1.000
-        line Stem x1=22.555 y1=13.761 x2=22.555 y2=10.429 w=0.120
-        glyph Notehead noteheadHalf x=43.171 y=14.429 scale=1.000
-        line Stem x1=44.291 y1=14.261 x2=44.291 y2=10.929 w=0.120
+        glyph Notehead noteheadHalf x=21.487 y=13.929 scale=1.000
+        line Stem x1=22.607 y1=13.761 x2=22.607 y2=10.429 w=0.120
+        glyph Notehead noteheadHalf x=43.223 y=14.429 scale=1.000
+        line Stem x1=44.343 y1=14.261 x2=44.343 y2=10.929 w=0.120
         line Barline x1=66.078 y1=11.429 x2=66.078 y2=24.929 w=0.160
       measure 2 left=66.158 right=111.429
         glyph Notehead noteheadHalf x=66.758 y=14.429 scale=1.000
