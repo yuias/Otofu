@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use otofu_document::{Document, DocumentError};
+use otofu_document::{Document, DocumentError, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    EngraveOptions, MeasureWidthMode, PageStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,
-    to_drawlist,
+    EngraveOptions, MeasureWidthMode, SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
+use otofu_musicxml::SourceLayout;
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -153,10 +153,12 @@ struct FixArgs {
     in_place: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 struct LayoutArgs {
-    #[arg(long, value_enum, default_value_t = Paper::A4)]
-    paper: Paper,
+    /// Paper to engrave on. The default is the input file's own page size, if
+    /// it states one, else A4.
+    #[arg(long, value_enum)]
+    paper: Option<Paper>,
     /// Distance between two staff lines, in millimetres.
     #[arg(long)]
     staff_size: Option<f32>,
@@ -182,9 +184,15 @@ struct LayoutArgs {
     /// whole score smaller instead. Greater than 0 and at most 1.
     #[arg(long, value_parser = parse_least_gap_scale)]
     least_gap_scale: Option<f32>,
-    /// Turn the paper on its side.
+    /// Turn the page on its side. A source page that is already wider than
+    /// tall is left as it is, rather than turned portrait: the flag is about
+    /// which way round the page comes out, not about always swapping it.
     #[arg(long)]
     landscape: bool,
+    /// Ignore the page size, margins and staff size the input file declares,
+    /// and use Otofu's own defaults for whatever no flag sets.
+    #[arg(long)]
+    no_source_layout: bool,
 }
 
 /// A `--least-gap-scale` argument. The fit clamps its factor to
@@ -339,12 +347,12 @@ fn render(args: RenderArgs) -> Result<()> {
         None => format_from_extension(&args.output)?,
     };
 
-    let score = read_score(&args.input)
+    let (score, source) = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
 
-    let options = layout_options(&args.layout);
+    let options = layout_options(&args.layout, &source);
 
     // The fonts are gathered before the score is engraved: how wide a part
     // name sets decides how far the first system is indented, so the engraver
@@ -390,50 +398,73 @@ fn render(args: RenderArgs) -> Result<()> {
     Ok(())
 }
 
-/// The settings the layout flags ask for, which a render and a save both need.
-fn layout_options(args: &LayoutArgs) -> EngraveOptions {
+/// The settings the layout flags ask for, which a render and a save both
+/// need, folded on top of `source` — the page, margins and staff size the
+/// input file itself declared, or [`SourceLayout::default()`] where there is
+/// none (MIDI, or `otofu new`).
+///
+/// Precedence, field by field: an explicit flag first, then `source`, then
+/// Otofu's own default.
+fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
     let defaults = EngraveOptions::default();
-    EngraveOptions {
-        page: PageStyle {
-            size: match args.landscape {
-                true => args.paper.size().landscape(),
-                false => args.paper.size(),
-            },
-            overflow: if args.no_shrink {
-                otofu_engrave::Overflow::Allow
-            } else {
-                defaults.page.overflow
-            },
-            margins: match args.margin {
-                Some(margin) => otofu_engrave::Margins {
-                    top: margin,
-                    right: margin,
-                    bottom: margin,
-                    left: margin,
-                },
-                None => defaults.page.margins,
-            },
+    let mut options = EngraveOptions::default();
+    if !args.no_source_layout {
+        apply_source_layout(&mut options, source);
+    }
+
+    if let Some(paper) = args.paper {
+        options.page.size = paper.size();
+    }
+    if args.landscape {
+        options.page.size = landscape(options.page.size);
+    }
+    options.page.overflow = if args.no_shrink {
+        otofu_engrave::Overflow::Allow
+    } else {
+        defaults.page.overflow
+    };
+    if let Some(margin) = args.margin {
+        options.page.margins = otofu_engrave::Margins {
+            top: margin,
+            right: margin,
+            bottom: margin,
+            left: margin,
+        };
+    }
+    if let Some(staff_size) = args.staff_size {
+        options.staff.space_mm = staff_size;
+    }
+    options.system = SystemStyle {
+        per_page: match args.systems_per_page {
+            Some(limit) => SystemsPerPage::AtMost(limit),
+            None => defaults.system.per_page,
         },
-        staff: StaffStyle {
-            space_mm: args.staff_size.unwrap_or(defaults.staff.space_mm),
+        justify_last: args.justify_last,
+        measure_widths: if args.equal_measures {
+            MeasureWidthMode::Equal
+        } else {
+            MeasureWidthMode::Proportional
         },
-        system: SystemStyle {
-            per_page: match args.systems_per_page {
-                Some(limit) => SystemsPerPage::AtMost(limit),
-                None => defaults.system.per_page,
-            },
-            justify_last: args.justify_last,
-            measure_widths: if args.equal_measures {
-                MeasureWidthMode::Equal
-            } else {
-                MeasureWidthMode::Proportional
-            },
-            least_gap_scale: args
-                .least_gap_scale
-                .unwrap_or(defaults.system.least_gap_scale),
-            ..defaults.system
-        },
-        ..defaults
+        least_gap_scale: args
+            .least_gap_scale
+            .unwrap_or(defaults.system.least_gap_scale),
+        ..defaults.system
+    };
+    options
+}
+
+/// Turns a page on its side, unless it already is one.
+///
+/// `PageSize::landscape` always swaps width and height, so calling it on a
+/// page that is already wider than tall — a source file that was already
+/// landscape — would turn it portrait. `--landscape` asks for the page to
+/// come out wider than tall, not for it to always be swapped, so the swap
+/// only happens when the page is still portrait.
+fn landscape(size: PageSize) -> PageSize {
+    if size.height_mm > size.width_mm {
+        size.landscape()
+    } else {
+        size
     }
 }
 
@@ -444,7 +475,7 @@ fn new(args: NewArgs) -> Result<()> {
         measures: args.measures,
         ..Blank::of(args.instrument.into())
     });
-    let mut options = layout_options(&args.layout);
+    let mut options = layout_options(&args.layout, &SourceLayout::default());
     // Every bar of it rests, so consolidating would write one long bar with a
     // count over it and no measures to put a note into.
     options.rests.consolidate = false;
@@ -472,30 +503,31 @@ fn parse_time(written: &str) -> Result<TimeSignature> {
     Ok(TimeSignature::new(beats, unit))
 }
 
-/// Reads a score from a MusicXML or a MIDI file, told apart by extension.
+/// Reads a score from a MusicXML or a MIDI file, told apart by extension,
+/// along with the page, margins and staff size the file itself declares.
 ///
 /// `otofu-musicxml` reads MusicXML only, so a `.mid`/`.midi` file is read
 /// through `otofu-midi` instead, with the importer's own defaults — there is
 /// no way yet for the command line to choose Tracks/Channels Become Staves or
-/// override the file's key or time signature.
-fn read_score(path: &Path) -> Result<Score> {
+/// override the file's key or time signature. MIDI has nothing to say about
+/// page layout, so it always comes back with [`SourceLayout::default()`].
+fn read_score(path: &Path) -> Result<(Score, SourceLayout)> {
     let is_midi = path.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("mid") || extension.eq_ignore_ascii_case("midi")
     });
     if is_midi {
         let bytes = std::fs::read(path)?;
-        return Ok(otofu_midi::import(
-            &bytes,
-            &otofu_midi::ImportOptions::default(),
-        )?);
+        let score = otofu_midi::import(&bytes, &otofu_midi::ImportOptions::default())?;
+        return Ok((score, SourceLayout::default()));
     }
-    Ok(otofu_musicxml::read_file(path)?)
+    let imported = otofu_musicxml::read_file_with_layout(path)?;
+    Ok((imported.score, imported.layout))
 }
 
 fn save(args: SaveArgs) -> Result<()> {
-    let score = read_score(&args.input)
+    let (score, source) = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
-    let document = Document::new(score, layout_options(&args.layout));
+    let document = Document::new(score, layout_options(&args.layout, &source));
     std::fs::write(&args.output, document.to_json())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
@@ -507,7 +539,7 @@ fn save(args: SaveArgs) -> Result<()> {
 }
 
 fn inspect(args: InspectArgs) -> Result<()> {
-    let score = read_score(&args.input)
+    let (score, source) = read_score(&args.input)
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     if let Some(title) = &score.info.title {
         println!("title    {title}");
@@ -523,6 +555,18 @@ fn inspect(args: InspectArgs) -> Result<()> {
             part.source_id,
             part.staves.len()
         );
+    }
+    if let Some(page) = source.page {
+        println!("page     {:.1} x {:.1} mm", page.width_mm, page.height_mm);
+    }
+    if let Some(margins) = source.margins {
+        println!(
+            "margins  {:.1} {:.1} {:.1} {:.1} mm (top right bottom left)",
+            margins.top, margins.right, margins.bottom, margins.left
+        );
+    }
+    if let Some(space_mm) = source.staff_space_mm {
+        println!("staff    {space_mm:.4} mm space");
     }
     Ok(())
 }
@@ -614,4 +658,80 @@ fn page_path(output: &Path, index: usize, total: usize) -> PathBuf {
         .and_then(|extension| extension.to_str())
         .unwrap_or("svg");
     output.with_file_name(format!("{stem}-{}.{extension}", index + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use otofu_musicxml::{SourceMargins, SourcePage};
+
+    use super::*;
+
+    fn letter_source() -> SourceLayout {
+        SourceLayout {
+            page: Some(SourcePage {
+                width_mm: 215.9,
+                height_mm: 279.4,
+            }),
+            margins: Some(SourceMargins {
+                top: 12.7,
+                right: 12.7,
+                bottom: 12.7,
+                left: 12.7,
+            }),
+            staff_space_mm: Some(1.5875),
+        }
+    }
+
+    #[test]
+    fn source_only_gives_the_source_values() {
+        let options = layout_options(&LayoutArgs::default(), &letter_source());
+        assert_eq!(options.page.size, PageSize::LETTER);
+        assert_eq!(options.page.margins.top, 12.7);
+        assert_eq!(options.page.margins.right, 12.7);
+        assert_eq!(options.page.margins.bottom, 12.7);
+        assert_eq!(options.page.margins.left, 12.7);
+        assert_eq!(options.staff.space_mm, 1.5875);
+    }
+
+    #[test]
+    fn staff_size_flag_beats_the_source() {
+        let args = LayoutArgs {
+            staff_size: Some(2.0),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert_eq!(options.staff.space_mm, 2.0);
+    }
+
+    #[test]
+    fn paper_flag_beats_the_source_page_but_not_its_margins() {
+        let args = LayoutArgs {
+            paper: Some(Paper::A4),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert_eq!(options.page.size, PageSize::A4);
+        assert_eq!(options.page.margins.top, 12.7);
+    }
+
+    #[test]
+    fn no_source_layout_flag_matches_an_empty_source() {
+        let args = LayoutArgs {
+            no_source_layout: true,
+            ..Default::default()
+        };
+        let with_flag = layout_options(&args, &letter_source());
+        let without_source = layout_options(&LayoutArgs::default(), &SourceLayout::default());
+        assert_eq!(with_flag, without_source);
+    }
+
+    #[test]
+    fn landscape_flag_orients_a_portrait_source_page() {
+        let args = LayoutArgs {
+            landscape: true,
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert!(options.page.size.width_mm > options.page.size.height_mm);
+    }
 }
