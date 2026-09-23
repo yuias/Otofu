@@ -5208,26 +5208,30 @@ fn emit_chord(
     emit_graces(marks, metrics, chord, reading, x);
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
+        let centre = x + head_width * 0.5;
+        let ink = chord_ink(
+            metrics,
+            chord,
+            glyph,
+            &reading,
+            &positions,
+            &ledgers,
+            staff_top,
+            None,
+            stem_up,
+            None,
+            articulation_ink,
+        );
+        let ornament_ink =
+            emit_ornament(marks, metrics, chord, centre, staff_top, ink, stem_up, None);
         emit_fermata(
             marks,
             metrics,
             chord.id,
             chord.fermata,
-            x + head_width * 0.5,
+            centre,
             staff_top,
-            chord_ink(
-                metrics,
-                chord,
-                glyph,
-                &reading,
-                &positions,
-                &ledgers,
-                staff_top,
-                None,
-                stem_up,
-                None,
-                articulation_ink,
-            ),
+            (ink.0.min(ornament_ink.0), ink.1.max(ornament_ink.1)),
             stem_up,
             None,
         );
@@ -5249,26 +5253,31 @@ fn emit_chord(
     emit_stem(
         marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
     );
+    let centre = x + head_width * 0.5;
+    let ink = chord_ink(
+        metrics,
+        chord,
+        glyph,
+        &reading,
+        &positions,
+        &ledgers,
+        staff_top,
+        stem_tip,
+        stem_up,
+        beam_tip,
+        articulation_ink,
+    );
+    let ornament_ink = emit_ornament(
+        marks, metrics, chord, centre, staff_top, ink, stem_up, beam_tip,
+    );
     emit_fermata(
         marks,
         metrics,
         chord.id,
         chord.fermata,
-        x + head_width * 0.5,
+        centre,
         staff_top,
-        chord_ink(
-            metrics,
-            chord,
-            glyph,
-            &reading,
-            &positions,
-            &ledgers,
-            staff_top,
-            stem_tip,
-            stem_up,
-            beam_tip,
-            articulation_ink,
-        ),
+        (ink.0.min(ornament_ink.0), ink.1.max(ornament_ink.1)),
         stem_up,
         beam_tip,
     );
@@ -5559,9 +5568,10 @@ fn emit_articulations(
 const FERMATA_GAP: f32 = 0.5;
 
 /// The vertical reach of a chord's own drawing (its noteheads, ledger lines,
-/// augmentation dots, stem tip, flag and articulations), which a fermata
-/// clears. Recomputed from the chord's geometry rather than read back from
-/// `Marks`, which does not expose what has already been pushed for it.
+/// augmentation dots, stem tip, flag and articulations), which a fermata or
+/// an ornament clears. Recomputed from the chord's geometry rather than read
+/// back from `Marks`, which does not expose what has already been pushed for
+/// it.
 #[allow(clippy::too_many_arguments)]
 fn chord_ink(
     metrics: &Metrics,
@@ -5605,7 +5615,7 @@ fn chord_ink(
     }
     if let Some(tip) = stem_tip {
         // A beam is drawn after every chord, so only the stem's own tip is
-        // known here; `emit_fermata` adds the beam's thickness back in.
+        // known here; `outside_y` adds the beam's thickness back in.
         top = top.min(tip.y);
         bottom = bottom.max(tip.y);
         if beam_tip.is_none()
@@ -5622,6 +5632,42 @@ fn chord_ink(
     }
     let (article_top, article_bottom) = articulation_ink;
     (top.min(article_top), bottom.max(article_bottom))
+}
+
+/// The y-coordinate that clears `glyph` of `ink` and the staff edge on the
+/// requested side, folding in a beam's thickness when the glyph sits on the
+/// beamed side.
+///
+/// Shared by `emit_fermata` and `emit_ornament` so that stacking one outside
+/// the other reads the same limit both draw against.
+///
+/// The beam itself is drawn only after every chord, so its thickness at this
+/// stem is not yet reflected in `ink`.
+#[allow(clippy::too_many_arguments)]
+fn outside_y(
+    metrics: &Metrics,
+    glyph: &str,
+    above: bool,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+    gap: f32,
+) -> f32 {
+    let (top, bottom) = ink;
+    let beam_clearance = if beam_tip.is_some() && stem_up == above {
+        metrics.beam
+    } else {
+        0.0
+    };
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    if above {
+        let limit = staff_top.min(top - beam_clearance);
+        limit - gap - glyph_below
+    } else {
+        let limit = (staff_top + STAFF_SPAN).max(bottom + beam_clearance);
+        limit + gap - glyph_above
+    }
 }
 
 /// Draws a fermata over a chord or a rest, on the side its source asked for
@@ -5648,22 +5694,16 @@ fn emit_fermata(
     };
     let above = fermata.placement != Some(Placement::Below);
     let glyph = fermata.shape.glyph_name(above);
-    let (top, bottom) = ink;
-    // The beam itself is drawn only after every chord, so its thickness at
-    // this stem is not yet reflected in `ink`.
-    let beam_clearance = if beam_tip.is_some() && stem_up == above {
-        metrics.beam
-    } else {
-        0.0
-    };
-    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
-    let y = if above {
-        let limit = staff_top.min(top - beam_clearance);
-        limit - FERMATA_GAP - glyph_below
-    } else {
-        let limit = (staff_top + STAFF_SPAN).max(bottom + beam_clearance);
-        limit + FERMATA_GAP - glyph_above
-    };
+    let y = outside_y(
+        metrics,
+        glyph,
+        above,
+        staff_top,
+        ink,
+        stem_up,
+        beam_tip,
+        FERMATA_GAP,
+    );
     marks.on(Source::new(id)).push(GlyphMark {
         role: MarkRole::Fermata,
         glyph,
@@ -5671,6 +5711,52 @@ fn emit_fermata(
         scale: 1.0,
         rotation: 0,
     });
+}
+
+/// Clearance between an ornament's ink and whatever it sits over.
+const ORNAMENT_GAP: f32 = 0.5;
+
+/// Draws a chord's ornament, returning its ink `(top, bottom)` so a fermata
+/// on the same side can clear it; `(f32::MAX, f32::MIN)` when there is none.
+///
+/// Placement and the outward-clearing rule are exactly the fermata's: an
+/// ornament sits above the staff and outside the stem, beam and
+/// articulations unless the source placed it below.
+#[allow(clippy::too_many_arguments)]
+fn emit_ornament(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+) -> (f32, f32) {
+    let Some(ornament) = chord.ornament else {
+        return (f32::MAX, f32::MIN);
+    };
+    let above = ornament.placement != Some(Placement::Below);
+    let glyph = ornament.kind.glyph_name();
+    let y = outside_y(
+        metrics,
+        glyph,
+        above,
+        staff_top,
+        ink,
+        stem_up,
+        beam_tip,
+        ORNAMENT_GAP,
+    );
+    marks.on(Source::new(chord.id)).push(GlyphMark {
+        role: MarkRole::Ornament,
+        glyph,
+        position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+        scale: 1.0,
+        rotation: 0,
+    });
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    (y + glyph_above, y + glyph_below)
 }
 
 /// Clearance between a stemless tremolo's ink and the head it marks.

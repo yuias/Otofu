@@ -27,9 +27,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch, Placement, Rest,
-    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
+    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection,
+    Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -5090,6 +5090,161 @@ fn fermatas_on_rests_engrave_as_expected() {
     );
 }
 
+/// A trill above a staccato, a mordent that must clear its own stem, a short
+/// trill placed below the staff, a turn stacked under a fermata, and an
+/// inverted turn on a beamed eighth that must clear the beam.
+fn ornaments_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let mut voice = Voice::new(1);
+
+    let mut d5 = Chord::single(Pitch::new(Step::D, 0, 5), Duration::new(NoteValue::Quarter));
+    d5.articulations = vec![Articulation::Staccato];
+    d5.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    voice.events.push(Event::Chord(d5));
+
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+    g4.stem = StemDirection::Up;
+    g4.ornament = Some(Ornament::new(OrnamentKind::Mordent));
+    voice.events.push(Event::Chord(g4));
+
+    let mut f4 = Chord::single(Pitch::new(Step::F, 0, 4), Duration::new(NoteValue::Quarter));
+    f4.ornament = Some(Ornament {
+        placement: Some(Placement::Below),
+        ..Ornament::new(OrnamentKind::InvertedMordent)
+    });
+    voice.events.push(Event::Chord(f4));
+
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    c5.ornament = Some(Ornament::new(OrnamentKind::Turn));
+    c5.fermata = Some(Fermata::default());
+    voice.events.push(Event::Chord(c5));
+
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    bar2.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+
+    let mut g4b = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Eighth));
+    g4b.stem = StemDirection::Up;
+    g4b.beams = vec![BeamAction::Begin];
+    g4b.ornament = Some(Ornament::new(OrnamentKind::InvertedTurn));
+    voice.events.push(Event::Chord(g4b));
+
+    let mut a4 = Chord::single(Pitch::new(Step::A, 0, 4), Duration::new(NoteValue::Eighth));
+    a4.stem = StemDirection::Up;
+    a4.beams = vec![BeamAction::End];
+    voice.events.push(Event::Chord(a4));
+
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+
+    bar2.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, bar2])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn ornaments_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = ornaments_score();
+    score.assign_ids();
+    check("ornaments", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let d5 = chord_at(&score, 0, 0, 0, 0);
+    let g4 = chord_at(&score, 0, 0, 0, 1);
+    let f4 = chord_at(&score, 0, 0, 0, 2);
+    let c5 = chord_at(&score, 0, 0, 0, 3);
+    let g4b = chord_at(&score, 0, 1, 0, 0);
+
+    let expected_glyphs = [
+        (d5, "ornamentTrill"),
+        (g4, "ornamentMordent"),
+        (f4, "ornamentShortTrill"),
+        (c5, "ornamentTurn"),
+        (g4b, "ornamentTurnInverted"),
+    ];
+    for (chord, glyph) in expected_glyphs {
+        let mark = mark_of(staff, MarkRole::Ornament, chord.id);
+        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            glyph_name(mark),
+            glyph,
+            "wrong glyph for {}",
+            chord.id.number()
+        );
+    }
+
+    // The trill sits outside the staccato, clearing the staff top as well.
+    let trill = mark_of(staff, MarkRole::Ornament, d5.id);
+    let staccato = mark_of(staff, MarkRole::Articulation, d5.id);
+    assert!(
+        bounds(trill, &metrics).bottom < staff.top,
+        "the trill should clear the staff top"
+    );
+    assert!(
+        bounds(trill, &metrics).bottom < bounds(staccato, &metrics).top,
+        "the trill should clear the staccato above it"
+    );
+
+    // The mordent stands above its own stem tip.
+    let mordent = mark_of(staff, MarkRole::Ornament, g4.id);
+    let g4_stem = mark_of(staff, MarkRole::Stem, g4.id);
+    let g4_stem_top = match &g4_stem.kind {
+        MarkKind::Line(line) => line.from.y.min(line.to.y),
+        _ => panic!("expected a line mark"),
+    };
+    assert!(
+        bounds(mordent, &metrics).bottom < g4_stem_top,
+        "the mordent should clear its own stem tip"
+    );
+
+    // The inverted mordent was placed below and sits clear of the staff.
+    let short_trill = mark_of(staff, MarkRole::Ornament, f4.id);
+    let staff_bottom = staff.top + staffpos::offset(0);
+    assert!(
+        bounds(short_trill, &metrics).top > staff_bottom,
+        "the short trill should sit below the staff"
+    );
+
+    // The fermata stacks outside the turn rather than under it.
+    let turn = mark_of(staff, MarkRole::Ornament, c5.id);
+    let fermata = mark_of(staff, MarkRole::Fermata, c5.id);
+    assert!(
+        bounds(fermata, &metrics).bottom < bounds(turn, &metrics).top,
+        "the fermata should clear the turn beneath it"
+    );
+
+    // The beamed eighth's inverted turn clears the stem tip by at least the
+    // beam's own thickness, since the beam is not drawn yet when the chord's
+    // ink is measured.
+    let inverted_turn = mark_of(staff, MarkRole::Ornament, g4b.id);
+    let g4b_stem = mark_of(staff, MarkRole::Stem, g4b.id);
+    let g4b_stem_top = match &g4b_stem.kind {
+        MarkKind::Line(line) => line.from.y.min(line.to.y),
+        _ => panic!("expected a line mark"),
+    };
+    assert!(
+        g4b_stem_top - bounds(inverted_turn, &metrics).bottom >= metrics.beam - 0.01,
+        "the inverted turn should clear the stem tip by the beam's thickness"
+    );
+}
+
 /// A rolled chord with no arrow, one rolled up and one down (the up chord
 /// carries an accidental to clear), a `Together` chord, and on the lower
 /// staff a plain roll plus one shifted onto the upper staff.
@@ -6244,6 +6399,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("cross-staff beams", cross_staff_score()),
         ("octave lines", octave_line_score()),
         ("fermatas", fermata_score()),
+        ("ornaments", ornaments_score()),
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),
@@ -6323,7 +6479,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 33] = [
+const ALL_ROLES: [MarkRole; 34] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -6341,6 +6497,7 @@ const ALL_ROLES: [MarkRole; 33] = [
     MarkRole::Bracket,
     MarkRole::Articulation,
     MarkRole::Fermata,
+    MarkRole::Ornament,
     MarkRole::Arpeggio,
     MarkRole::Tremolo,
     MarkRole::Tie,

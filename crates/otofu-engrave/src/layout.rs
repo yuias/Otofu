@@ -37,6 +37,7 @@ pub enum MarkRole {
     Bracket,
     Articulation,
     Fermata,
+    Ornament,
     Arpeggio,
     Tremolo,
     Tie,
