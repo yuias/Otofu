@@ -616,6 +616,24 @@ pub struct Harmony {
     pub offset: Beats,
 }
 
+impl Harmony {
+    /// Moves the root and bass the way a written note moves under
+    /// `transpose`; MusicXML writes a transposing part's `<harmony>` in the
+    /// part's written key, so a chord name never changes on its own — this
+    /// is for a caller that respells a part's written notes and must keep
+    /// its chord names agreeing with them.
+    ///
+    /// `kind`, `text` and `degrees` describe the chord's shape, not its
+    /// pitch, so they carry over unchanged.
+    pub fn transposed(&self, transpose: Transpose) -> Self {
+        Self {
+            root: self.root.transposed(transpose),
+            bass: self.bass.map(|bass| bass.transposed(transpose)),
+            ..self.clone()
+        }
+    }
+}
+
 /// A root or bass: a letter and its accidental, with no octave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HarmonyNote {
@@ -623,6 +641,36 @@ pub struct HarmonyNote {
     /// Semitones, as MusicXML's `root-alter`; 0 is natural.
     #[serde(default)]
     pub alter: i8,
+}
+
+impl HarmonyNote {
+    /// Moves this root or bass the way a written note moves under
+    /// `transpose`: the letter follows the diatonic distance, and the
+    /// alteration is then whatever keeps the chromatic distance exact.
+    ///
+    /// There is no octave to carry, so `transpose.octave_change` plays no
+    /// part here.
+    pub fn transposed(&self, transpose: Transpose) -> Self {
+        // Pitch class arithmetic, worked out through `Pitch` (fixing an
+        // octave that cancels out) rather than a second table of semitones
+        // per step.
+        let pitch_class =
+            |step: Step, alter: i8| Pitch::new(step, alter, 4).midi_number().rem_euclid(12);
+        let step =
+            Step::from_diatonic_index(self.step.diatonic_index() + i32::from(transpose.diatonic));
+        let target =
+            (pitch_class(self.step, self.alter) + i32::from(transpose.chromatic)).rem_euclid(12);
+        let natural = pitch_class(step, 0);
+        let alter = match target - natural {
+            diff if diff > 6 => diff - 12,
+            diff if diff < -6 => diff + 12,
+            diff => diff,
+        };
+        Self {
+            step,
+            alter: alter as i8,
+        }
+    }
 }
 
 /// The chord quality, one variant per MusicXML `<kind>` value.
@@ -2765,5 +2813,87 @@ mod tests {
             assert_eq!(ChordKind::from_musicxml(kind.musicxml_name()), Some(kind));
         }
         assert_eq!(ChordKind::from_musicxml("seventh-flat-five"), None);
+    }
+
+    #[test]
+    fn harmony_transposes_like_a_note() {
+        let major_second_up = Transpose {
+            chromatic: 2,
+            diatonic: 1,
+            octave_change: 0,
+        };
+        let b_flat_maj7_over_d = Harmony {
+            root: HarmonyNote {
+                step: Step::B,
+                alter: -1,
+            },
+            kind: ChordKind::MajorSeventh,
+            text: Some("Maj7".to_owned()),
+            bass: Some(HarmonyNote {
+                step: Step::D,
+                alter: 0,
+            }),
+            degrees: vec![Degree {
+                value: 9,
+                alter: -1,
+                kind: DegreeKind::Add,
+                printed: true,
+            }],
+            offset: Beats::from_integer(0),
+        };
+        let transposed = b_flat_maj7_over_d.transposed(major_second_up);
+        assert_eq!(
+            transposed.root,
+            HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            }
+        );
+        assert_eq!(
+            transposed.bass,
+            Some(HarmonyNote {
+                step: Step::E,
+                alter: 0,
+            })
+        );
+        assert_eq!(transposed.kind, b_flat_maj7_over_d.kind);
+        assert_eq!(transposed.text, b_flat_maj7_over_d.text);
+        assert_eq!(transposed.degrees, b_flat_maj7_over_d.degrees);
+
+        let minor_third_up = Transpose {
+            chromatic: 3,
+            diatonic: 2,
+            octave_change: 0,
+        };
+        let f_sharp = HarmonyNote {
+            step: Step::F,
+            alter: 1,
+        };
+        assert_eq!(
+            f_sharp.transposed(minor_third_up),
+            HarmonyNote {
+                step: Step::A,
+                alter: 0,
+            }
+        );
+
+        // A diminished second (same pitch class, one letter up) exercises the
+        // wrap the other cases land inside ±6 semitones without touching.
+        let diminished_second_up = Transpose {
+            chromatic: 0,
+            diatonic: 1,
+            octave_change: 0,
+        };
+        let b = HarmonyNote {
+            step: Step::B,
+            alter: 0,
+        };
+        assert_eq!(
+            b.transposed(diminished_second_up),
+            HarmonyNote {
+                step: Step::C,
+                alter: -1,
+            }
+        );
     }
 }
