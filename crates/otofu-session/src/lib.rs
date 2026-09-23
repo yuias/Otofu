@@ -1000,6 +1000,10 @@ impl Session {
                     rest.tuplet_stop = chord.tuplet_stop;
                     rest.directions = chord.directions.clone();
                     rest.clef_change = chord.clef_change;
+                    // A fermata is held over the onset, not the note, so it
+                    // stays; an arpeggio and a tremolo are chord-only and are
+                    // simply not there to carry.
+                    rest.fermata = chord.fermata;
                     inserts.push(Command::InsertEvent {
                         voice,
                         after: Some(chord.id),
@@ -1040,7 +1044,7 @@ impl Session {
                         articulations: Vec::new(),
                         directions: rest.directions.clone(),
                         clef_change: rest.clef_change,
-                        fermata: None,
+                        fermata: rest.fermata,
                         arpeggio: None,
                         tremolo: None,
                         lyrics: Vec::new(),
@@ -1251,6 +1255,9 @@ impl Session {
                 rest.tuplet_stop = chord.tuplet_stop;
                 rest.directions = chord.directions.clone();
                 rest.clef_change = chord.clef_change;
+                // Unlike a clef change, a fermata belongs to the note being
+                // deleted, not to the bar from here on, so it is not carried
+                // onto the rest that keeps the tuplet's ratio in place.
                 (idx, rest)
             })
             .collect();
@@ -1664,7 +1671,7 @@ impl Session {
         at: VoiceRef,
         events: &[Event],
         run: Silence,
-        event: Event,
+        mut event: Event,
         time: &TimeSignature,
         wanted: f64,
     ) -> Entry {
@@ -1676,6 +1683,19 @@ impl Session {
             .into_iter()
             .map(|duration| Event::Rest(Rest::new(duration)))
             .collect();
+
+        // A fermata belongs to the onset it sits on: only the rest that
+        // began exactly where the entered event begins hands its fermata on;
+        // a rest split off before or after it (now shorter) carries none.
+        let mut acc = run.from;
+        for replaced in &events[run.first..run.last] {
+            if acc == onset {
+                *event.fermata_mut() = replaced.fermata();
+                break;
+            }
+            acc += replaced.whole_notes(time);
+        }
+
         standing.push(event);
         let after = onset + length;
         if after < run.to {
