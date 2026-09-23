@@ -1450,7 +1450,7 @@ mod tests {
                 "SetTremolo",
                 Command::SetTremolo {
                     chord: at.chord,
-                    tremolo: Some(Tremolo { strokes: 3 }),
+                    tremolo: Some(Tremolo::single(3)),
                 },
             ),
             (
@@ -2053,7 +2053,7 @@ mod tests {
     fn set_tremolo_inverts() {
         let mut score = score();
         let at = named(&score);
-        let tremolo = Tremolo { strokes: 4 };
+        let tremolo = Tremolo::single(4);
 
         let inverse = score
             .apply(Command::SetTremolo {

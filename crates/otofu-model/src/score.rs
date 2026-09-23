@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
 
-use crate::duration::{Beats, Duration, NoteValue, NoteheadShape};
+use crate::duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 use crate::pitch::{Accidental, Pitch, Step};
 
 /// Names one thing in a score, and goes on naming it across every edit.
@@ -743,12 +743,41 @@ pub enum RollDirection {
     Down,
 }
 
-/// Strokes through a stem saying the note is repeated fast.
+/// Strokes saying a note, or two notes in turn, are repeated fast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Tremolo {
     /// How many strokes, 1 to 5. The engraver clamps anything outside.
+    /// For a two-chord tremolo, only the bars that do not touch the stems.
     pub strokes: u8,
+    /// This chord and the next event of its voice alternate: a two-chord
+    /// (measured) tremolo. Both chords are written with the value of the
+    /// whole tremolo under a 2:1 ratio, so each sounds half of it. The
+    /// second chord carries no tremolo of its own. Ignored, and drawn as a
+    /// single-note tremolo, when [`Voice::tremolo_partner`] finds no partner.
+    #[serde(default)]
+    pub alternates_with_next: bool,
 }
+
+impl Tremolo {
+    /// Strokes through one chord's stem.
+    pub const fn single(strokes: u8) -> Self {
+        Self {
+            strokes,
+            alternates_with_next: false,
+        }
+    }
+
+    /// Strokes between this chord and the next one of its voice.
+    pub const fn alternating(strokes: u8) -> Self {
+        Self {
+            strokes,
+            alternates_with_next: true,
+        }
+    }
+}
+
+/// The ratio both chords of a two-chord tremolo are written under.
+pub const TREMOLO_PAIR_RATIO: TupletRatio = TupletRatio::new(2, 1);
 
 /// One or more noteheads sharing a stem and a duration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -808,10 +837,16 @@ pub struct Chord {
     /// through both staves of a piano part is drawn as one line per staff.
     #[serde(default)]
     pub arpeggio: Option<Arpeggio>,
-    /// A single-note tremolo. The chord's duration is its written and its
-    /// sounding length; only the drawing and the way it is played change.
-    /// Strokes are not moved clear of a flag or beam, and the stem is not
-    /// lengthened for them.
+    /// A single-note tremolo, or one end of a two-chord (measured) tremolo.
+    ///
+    /// Single: the chord's duration is its written and its sounding length;
+    /// only the drawing and the way it is played change. Strokes are not
+    /// moved clear of a flag or beam, and the stem is not lengthened for
+    /// them.
+    ///
+    /// Pair: see [`Tremolo::alternates_with_next`]. The chord's duration is
+    /// twice its sounding length; [`Voice::tremolo_partner`] finds the other
+    /// end.
     #[serde(default)]
     pub tremolo: Option<Tremolo>,
     /// Syllables sung on this chord, one per verse.
@@ -1064,6 +1099,44 @@ impl Voice {
             .iter()
             .map(|event| event.whole_notes(time))
             .sum()
+    }
+
+    /// The index of the chord that the chord at `index` alternates with,
+    /// when it opens a well-formed two-chord tremolo: its tremolo has
+    /// `alternates_with_next`, the event at `index + 1` is a chord, and both
+    /// durations are equal and written under [`TREMOLO_PAIR_RATIO`]. Pairs
+    /// form left to right, so a chord already taken as the second of the pair
+    /// before it opens none of its own.
+    pub fn tremolo_partner(&self, index: usize) -> Option<usize> {
+        if index > 0 && self.tremolo_partner(index - 1) == Some(index) {
+            return None;
+        }
+        let Some(Event::Chord(first)) = self.events.get(index) else {
+            return None;
+        };
+        if !first.tremolo?.alternates_with_next {
+            return None;
+        }
+        let Some(Event::Chord(second)) = self.events.get(index + 1) else {
+            return None;
+        };
+        let duration = first.duration;
+        if duration.tuplet() != Some(TREMOLO_PAIR_RATIO) || second.duration != duration {
+            return None;
+        }
+        Some(index + 1)
+    }
+
+    /// The two indices of the well-formed pair holding the event at `index`,
+    /// whether it is the first or the second chord.
+    ///
+    pub fn tremolo_pair_of(&self, index: usize) -> Option<(usize, usize)> {
+        if let Some(previous) = index.checked_sub(1)
+            && self.tremolo_partner(previous) == Some(index)
+        {
+            return Some((previous, index));
+        }
+        self.tremolo_partner(index).map(|partner| (index, partner))
     }
 }
 
@@ -2302,7 +2375,7 @@ mod tests {
         chord.arpeggio = Some(Arpeggio::Rolled {
             direction: Some(RollDirection::Down),
         });
-        chord.tremolo = Some(Tremolo { strokes: 3 });
+        chord.tremolo = Some(Tremolo::single(3));
         let json = serde_json::to_string(&chord).expect("a chord serialises");
         let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
         assert_eq!(read.arpeggio, chord.arpeggio);
@@ -2320,6 +2393,97 @@ mod tests {
             serde_json::from_value(without_keys).expect("a chord without the keys reads back");
         assert_eq!(read.arpeggio, None);
         assert_eq!(read.tremolo, None);
+    }
+
+    #[test]
+    fn a_tremolo_saved_before_pairs_reads_as_single() {
+        let read: Tremolo =
+            serde_json::from_str(r#"{"strokes":3}"#).expect("an old tremolo reads back");
+        assert_eq!(read, Tremolo::single(3));
+        assert!(!read.alternates_with_next);
+    }
+
+    #[test]
+    fn a_two_chord_tremolo_round_trips_through_json() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+        chord.tremolo = Some(Tremolo::alternating(2));
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read.tremolo, chord.tremolo);
+    }
+
+    #[test]
+    fn a_pair_needs_equal_halved_durations() {
+        let paired = Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+        let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired);
+        first.tremolo = Some(Tremolo::alternating(3));
+        let second = Chord::single(Pitch::new(Step::E, 0, 4), paired);
+
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(first.clone()));
+        voice.events.push(Event::Chord(second.clone()));
+        assert_eq!(voice.tremolo_partner(0), Some(1));
+        assert_eq!(voice.tremolo_pair_of(1), Some((0, 1)));
+
+        // A flag left on a pair's second chord does not let it open a second
+        // pair with the chord after it.
+        let mut chained = Voice::new(1);
+        chained.events.push(Event::Chord(first.clone()));
+        chained.events.push(Event::Chord(first.clone()));
+        chained.events.push(Event::Chord(second.clone()));
+        assert_eq!(chained.tremolo_partner(1), None);
+        assert_eq!(chained.tremolo_pair_of(1), Some((0, 1)));
+        assert_eq!(chained.tremolo_pair_of(2), None);
+
+        // The next event is a rest, not a chord.
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(first.clone()));
+        voice.events.push(Event::Rest(Rest::new(paired)));
+        assert_eq!(voice.tremolo_partner(0), None);
+
+        // The values differ.
+        let mut differing_second = second.clone();
+        differing_second.duration =
+            Duration::new(NoteValue::Quarter).with_tuplet(TREMOLO_PAIR_RATIO);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(first.clone()));
+        voice.events.push(Event::Chord(differing_second));
+        assert_eq!(voice.tremolo_partner(0), None);
+
+        // The ratio is missing.
+        let mut unranked_first = first.clone();
+        unranked_first.duration = Duration::new(NoteValue::Half);
+        let mut unranked_second = second.clone();
+        unranked_second.duration = Duration::new(NoteValue::Half);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(unranked_first));
+        voice.events.push(Event::Chord(unranked_second));
+        assert_eq!(voice.tremolo_partner(0), None);
+
+        // The ratio is 3:2, not 2:1.
+        let triplet = Duration::new(NoteValue::Half).with_tuplet(TupletRatio::new(3, 2));
+        let mut triplet_first = first.clone();
+        triplet_first.duration = triplet;
+        let mut triplet_second = second.clone();
+        triplet_second.duration = triplet;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(triplet_first));
+        voice.events.push(Event::Chord(triplet_second));
+        assert_eq!(voice.tremolo_partner(0), None);
+
+        // The flag is on the last event: no next event to pair with.
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(second.clone()));
+        voice.events.push(Event::Chord(first.clone()));
+        assert_eq!(voice.tremolo_partner(1), None);
+
+        // A single tremolo does not open a pair.
+        let mut single = first.clone();
+        single.tremolo = Some(Tremolo::single(3));
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(single));
+        voice.events.push(Event::Chord(second));
+        assert_eq!(voice.tremolo_partner(0), None);
     }
 
     #[test]

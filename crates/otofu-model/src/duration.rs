@@ -143,6 +143,26 @@ impl NoteValue {
             .into_iter()
             .find(|value| value.whole_notes() <= whole_notes)
     }
+
+    /// The next shorter value (a half for a whole), `None` for the shortest.
+    ///
+    /// A two-chord tremolo taken apart becomes notes of this value.
+    pub const fn halved(self) -> Option<Self> {
+        match self {
+            Self::Maxima => Some(Self::Longa),
+            Self::Longa => Some(Self::Breve),
+            Self::Breve => Some(Self::Whole),
+            Self::Whole => Some(Self::Half),
+            Self::Half => Some(Self::Quarter),
+            Self::Quarter => Some(Self::Eighth),
+            Self::Eighth => Some(Self::Sixteenth),
+            Self::Sixteenth => Some(Self::ThirtySecond),
+            Self::ThirtySecond => Some(Self::SixtyFourth),
+            Self::SixtyFourth => Some(Self::HundredTwentyEighth),
+            Self::HundredTwentyEighth => Some(Self::TwoHundredFiftySixth),
+            Self::TwoHundredFiftySixth => None,
+        }
+    }
 }
 
 /// The shape a notehead is drawn in.
@@ -416,6 +436,13 @@ mod tests {
             Duration::Measure.whole_notes(&TimeSignature::new(3, 4)),
             Ratio::new(3, 4)
         );
+    }
+
+    #[test]
+    fn halving_steps_down_one_value() {
+        assert_eq!(NoteValue::Whole.halved(), Some(NoteValue::Half));
+        assert_eq!(NoteValue::Half.halved(), Some(NoteValue::Quarter));
+        assert_eq!(NoteValue::TwoHundredFiftySixth.halved(), None);
     }
 
     #[test]

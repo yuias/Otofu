@@ -2347,7 +2347,7 @@ fn read_tremolo(element: &Element) -> Option<Tremolo> {
             Ok(count) => count.min(5) as u8,
         },
     };
-    Some(Tremolo { strokes })
+    Some(Tremolo::single(strokes))
 }
 
 /// The slur ends attached to one note.

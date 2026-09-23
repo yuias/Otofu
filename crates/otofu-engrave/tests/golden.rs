@@ -5054,24 +5054,24 @@ fn tremolo_score() -> Score {
     bar1.attributes.time = Some(TimeSignature::new(4, 4));
     let mut voice = Voice::new(1);
     let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
-    g4.tremolo = Some(Tremolo { strokes: 3 });
+    g4.tremolo = Some(Tremolo::single(3));
     voice.events.push(Event::Chord(g4));
     let mut d5 = Chord::single(Pitch::new(Step::D, 0, 5), Duration::new(NoteValue::Half));
-    d5.tremolo = Some(Tremolo { strokes: 1 });
+    d5.tremolo = Some(Tremolo::single(1));
     voice.events.push(Event::Chord(d5));
     bar1.voices.push(voice);
 
     let mut bar2 = Measure::new(2);
     let mut voice = Voice::new(1);
     let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
-    c5.tremolo = Some(Tremolo { strokes: 3 });
+    c5.tremolo = Some(Tremolo::single(3));
     voice.events.push(Event::Chord(c5));
     bar2.voices.push(voice);
 
     let mut bar3 = Measure::new(3);
     let mut voice = Voice::new(1);
     let mut e4 = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Whole));
-    e4.tremolo = Some(Tremolo { strokes: 2 });
+    e4.tremolo = Some(Tremolo::single(2));
     voice.events.push(Event::Chord(e4));
     bar3.voices.push(voice);
 
@@ -5080,7 +5080,7 @@ fn tremolo_score() -> Score {
     let mut voice = Voice::new(1);
     let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
     chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
-    chord.tremolo = Some(Tremolo { strokes: 7 });
+    chord.tremolo = Some(Tremolo::single(7));
     voice.events.push(Event::Chord(chord));
     voice
         .events

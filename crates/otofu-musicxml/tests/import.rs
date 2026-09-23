@@ -491,12 +491,12 @@ fn a_single_tremolo_counts_its_strokes() {
 
     // `type="single"` and an explicit count.
     let bar1 = &score.parts[0].staves[0].measures[0].voices[0];
-    assert_eq!(chord(&bar1.events[0]).tremolo, Some(Tremolo { strokes: 3 }));
+    assert_eq!(chord(&bar1.events[0]).tremolo, Some(Tremolo::single(3)));
 
     // A bare `<tremolo>`, no `type` at all, still reads as a single-note
     // tremolo with its own count.
     let bar2 = &score.parts[0].staves[0].measures[1].voices[0];
-    assert_eq!(chord(&bar2.events[0]).tremolo, Some(Tremolo { strokes: 2 }));
+    assert_eq!(chord(&bar2.events[0]).tremolo, Some(Tremolo::single(2)));
 }
 
 #[test]
@@ -505,10 +505,7 @@ fn a_tremolo_with_no_count_has_three() {
     let voice = &score.parts[0].staves[0].measures[1].voices[0];
 
     // `type="single"` with no text falls back to MusicXML's default of 3.
-    assert_eq!(
-        chord(&voice.events[1]).tremolo,
-        Some(Tremolo { strokes: 3 })
-    );
+    assert_eq!(chord(&voice.events[1]).tremolo, Some(Tremolo::single(3)));
 }
 
 #[test]
