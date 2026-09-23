@@ -4256,6 +4256,13 @@ fn emit_measure(
             x: content_start + offset,
         })
         .collect();
+    let columns_layout = ColumnLayout {
+        columns: &plan.columns,
+        offsets: &offsets,
+        content_start,
+        right,
+        length: layout.length,
+    };
 
     if plan.span > 1 {
         emit_multi_measure_rest(
@@ -4397,6 +4404,8 @@ fn emit_measure(
                                 accidentals: accidentals.of(voice_index, index),
                                 accidental_step: accidentals.grid(voice_index, index).1,
                                 accidental_inset: accidentals.inset(voice_index, index),
+                                onset,
+                                columns: &columns_layout,
                             },
                             &mut SpanCollector {
                                 staff: context.staff_index,
@@ -4417,6 +4426,8 @@ fn emit_measure(
                             &rest.directions,
                             positions[index],
                             positions[index] + metrics.width(rest_glyph(rest, fills)) * 0.5,
+                            onset,
+                            &columns_layout,
                         );
                         emit_rest(
                             &mut Marks::of(&mut layout.marks, Source::new(rest.id)),
@@ -4690,6 +4701,10 @@ struct ChordPlacement<'a> {
     /// How far left of this chord's own noteheads its accidentals start, so
     /// that every voice sounding with it measures from one origin.
     accidental_inset: f32,
+    /// This chord's onset within the measure, and the measure's columns —
+    /// only read for a direction whose offset carries it off this onset.
+    onset: Beats,
+    columns: &'a ColumnLayout<'a>,
 }
 
 fn emit_chord(
@@ -4710,6 +4725,8 @@ fn emit_chord(
         voices,
         beam_tip,
         tremolo_pair,
+        onset,
+        columns,
         ..
     } = *placement;
     let staff_top = reading.staff_top;
@@ -4809,7 +4826,15 @@ fn emit_chord(
     }
 
     let head = metrics.width(glyph);
-    collect_directions(curves, chord.id, &chord.directions, x, x + head * 0.5);
+    collect_directions(
+        curves,
+        chord.id,
+        &chord.directions,
+        x,
+        x + head * 0.5,
+        onset,
+        columns,
+    );
     for (index, lyric) in chord.lyrics.iter().enumerate() {
         curves.spans.lyrics.push(LyricAnchor {
             source: Source::nth(chord.id, index as u16),
@@ -6845,6 +6870,72 @@ fn push_dynamic(marks: &mut Marks<'_>, metrics: &Metrics, text: &str, middle: f3
     }
 }
 
+/// Every column any staff of the system created in this measure, and the
+/// measure's own bounds — enough to place a chord name that falls at an
+/// onset no column starts at.
+#[derive(Debug)]
+struct ColumnLayout<'a> {
+    columns: &'a [Column],
+    offsets: &'a [f32],
+    content_start: f32,
+    right: f32,
+    length: Beats,
+}
+
+/// `value` as a plain fraction, for interpolating between two onsets.
+fn beats_to_f32(value: Beats) -> f32 {
+    *value.numer() as f32 / *value.denom() as f32
+}
+
+/// The x a column-based mark would take at onset `t`: a real column's x when
+/// one starts exactly there, otherwise linear interpolation between the
+/// columns to either side, with the measure's own left edge and right
+/// barline standing in where no column reaches that far.
+fn column_x_at(layout: &ColumnLayout, t: Beats) -> f32 {
+    if let Some(index) = layout.columns.iter().position(|column| column.onset == t) {
+        return layout.content_start + layout.offsets[index];
+    }
+    let zero = Beats::from_integer(0);
+    let mut before = (zero, layout.content_start);
+    let mut after = (layout.length, layout.right);
+    for (column, &offset) in layout.columns.iter().zip(layout.offsets) {
+        let x = layout.content_start + offset;
+        if column.onset < t && column.onset > before.0 {
+            before = (column.onset, x);
+        }
+        if column.onset > t && column.onset < after.0 {
+            after = (column.onset, x);
+        }
+    }
+    let (onset0, x0) = before;
+    let (onset1, x1) = after;
+    if onset1 <= onset0 {
+        return x0;
+    }
+    x0 + (x1 - x0) * (beats_to_f32(t - onset0) / beats_to_f32(onset1 - onset0))
+}
+
+/// Where a chord name lands when its offset carries it away from the onset
+/// of the event it hangs on.
+///
+/// `own_x` is what the offset-zero anchor for this same event gets, which
+/// may already differ from its column (a voice stepped aside for another
+/// one): that same difference is kept at the target position, so a chord
+/// name sharing a displaced note's column shifts with it.
+fn harmony_anchor_x(layout: &ColumnLayout, onset: Beats, offset: Beats, own_x: f32) -> f32 {
+    let zero = Beats::from_integer(0);
+    let target = onset + offset;
+    let t = if target < zero {
+        zero
+    } else if target > layout.length {
+        layout.length
+    } else {
+        target
+    };
+    let adjustment = own_x - column_x_at(layout, onset);
+    column_x_at(layout, t) + adjustment
+}
+
 /// Remembers where a direction goes until its staff settles the row.
 ///
 /// Dynamics and the hairpins that belong with them hang below the staff, words
@@ -6856,8 +6947,16 @@ fn collect_directions(
     directions: &[Direction],
     x: f32,
     middle: f32,
+    onset: Beats,
+    columns: &ColumnLayout,
 ) {
     for (index, direction) in directions.iter().enumerate() {
+        let x = match &direction.kind {
+            DirectionKind::Harmony(harmony) if harmony.offset != Beats::from_integer(0) => {
+                harmony_anchor_x(columns, onset, harmony.offset, x)
+            }
+            _ => x,
+        };
         let asked = match direction.placement {
             Some(placement) => placement == Placement::Below,
             // Dynamics sit below a staff and words above it, unless the staff

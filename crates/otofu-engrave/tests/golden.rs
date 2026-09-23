@@ -5753,6 +5753,174 @@ fn chord_names_engrave_as_expected() {
     );
 }
 
+/// A held whole note on the upper staff of a piano part, carrying three chord
+/// names: one at its own onset, one landing exactly on a column the lower
+/// staff created, and one falling between two of the lower staff's columns.
+/// Exercises the offset rule that places a chord name away from the event it
+/// hangs on.
+fn chord_names_between_notes_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+    let mut upper_voice = Voice::new(1);
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
+    c5.directions = vec![
+        Direction {
+            kind: DirectionKind::Harmony(plain_harmony(
+                HarmonyNote {
+                    step: Step::C,
+                    alter: 0,
+                },
+                ChordKind::Major,
+                None,
+            )),
+            placement: None,
+        },
+        Direction {
+            kind: DirectionKind::Harmony(Harmony {
+                offset: Beats::new(3, 8),
+                ..plain_harmony(
+                    HarmonyNote {
+                        step: Step::G,
+                        alter: 0,
+                    },
+                    ChordKind::Major,
+                    None,
+                )
+            }),
+            placement: None,
+        },
+        Direction {
+            kind: DirectionKind::Harmony(Harmony {
+                offset: Beats::new(1, 2),
+                ..plain_harmony(
+                    HarmonyNote {
+                        step: Step::F,
+                        alter: 0,
+                    },
+                    ChordKind::Major,
+                    None,
+                )
+            }),
+            placement: None,
+        },
+    ];
+    upper_voice.events.push(Event::Chord(c5));
+    upper.voices.push(upper_voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut lower_voice = Voice::new(5);
+    lower_voice
+        .events
+        .push(note(Step::C, 3, NoteValue::Quarter));
+    lower_voice
+        .events
+        .push(note(Step::E, 3, NoteValue::Quarter));
+    lower_voice
+        .events
+        .push(note(Step::G, 3, NoteValue::Quarter));
+    lower_voice
+        .events
+        .push(note(Step::C, 4, NoteValue::Quarter));
+    lower.voices.push(lower_voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn chord_names_between_notes_engrave_as_expected() {
+    let font = font_or_skip!();
+    let mut score = chord_names_between_notes_score();
+    score.assign_ids();
+    check("chord_names_between_notes", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+
+    let c5 = chord_at(&score, 0, 0, 0, 0);
+
+    let chord_symbol = |source: Source| -> &otofu_engrave::layout::TextMark {
+        system
+            .marks()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if mark.source == Some(source) => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no chord symbol text sourced by {source:?}"))
+    };
+
+    let c_mark = chord_symbol(Source::nth(c5.id, 0));
+    let g_mark = chord_symbol(Source::nth(c5.id, 1));
+    let f_mark = chord_symbol(Source::nth(c5.id, 2));
+
+    // The upper staff has no note of its own at onset 1/4 or 1/2: those
+    // columns exist in its own layout only because the lower staff's quarters
+    // put them into the system's shared column plan. Reading them from the
+    // upper staff's own `MeasureLayout` (rather than from the lower staff's
+    // actual noteheads) is what makes this a cross-staff check of the offset
+    // rule: the two staves reprint their clef and key at different widths, so
+    // the same onset lands at a slightly different x on each staff.
+    let columns = &system.staves[0].measures[0].columns;
+    let column_x = |onset: Beats| -> f32 {
+        columns
+            .iter()
+            .find(|column| column.onset == onset)
+            .unwrap_or_else(|| panic!("no column at onset {onset:?}"))
+            .x
+    };
+    let c_column = column_x(Beats::from_integer(0));
+    let e3_column = column_x(Beats::new(1, 4));
+    let g3_column = column_x(Beats::new(1, 2));
+
+    assert!(
+        (c_mark.position.x - c_column).abs() < 1e-4,
+        "a zero offset should keep the chord name at the x a words direction on the note \
+         would get: chord name x {}, column x {}",
+        c_mark.position.x,
+        c_column
+    );
+    assert!(
+        (f_mark.position.x - g3_column).abs() < 1e-4,
+        "an offset landing exactly on another staff's column should take that column's x: \
+         chord name x {}, column x {}",
+        f_mark.position.x,
+        g3_column
+    );
+    let (low, high) = if e3_column < g3_column {
+        (e3_column, g3_column)
+    } else {
+        (g3_column, e3_column)
+    };
+    assert!(
+        g_mark.position.x > low && g_mark.position.x < high,
+        "an offset landing between two columns should interpolate strictly between them: \
+         chord name x {}, E3 column {}, G3 column {}",
+        g_mark.position.x,
+        e3_column,
+        g3_column
+    );
+    assert!(
+        (c_mark.position.y - g_mark.position.y).abs() < 1e-4
+            && (c_mark.position.y - f_mark.position.y).abs() < 1e-4,
+        "all three chord names should share one baseline: C {}, G {}, F {}",
+        c_mark.position.y,
+        g_mark.position.y,
+        f_mark.position.y
+    );
+}
+
 /// Every fixture in this file that between them draw one of each mark role.
 ///
 /// The point of the list is coverage: a mark whose role no fixture reaches is
