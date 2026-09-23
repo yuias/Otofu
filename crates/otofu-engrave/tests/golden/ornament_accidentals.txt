@@ -1,0 +1,32 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.435 y=13.429 scale=1.000
+        line Stem x1=21.495 y1=13.597 x2=21.495 y2=16.929 w=0.120
+        glyph Ornament accidentalNatural x=21.824 y=10.125 scale=0.600
+        glyph Ornament ornamentTurn x=21.105 y=9.106 scale=1.000
+        glyph Notehead noteheadBlack x=43.634 y=14.429 scale=1.000
+        line Stem x1=44.754 y1=14.261 x2=44.754 y2=10.929 w=0.120
+        glyph Ornament accidentalSharp x=43.925 y=9.593 scale=0.600
+        glyph Ornament ornamentTurn x=43.304 y=8.553 scale=1.000
+        glyph Ornament accidentalFlat x=43.953 y=7.061 scale=0.600
+        glyph Notehead noteheadBlack x=65.832 y=12.929 scale=1.000
+        line Stem x1=65.892 y1=13.097 x2=65.892 y2=16.429 w=0.120
+        glyph Ornament accidentalSharp x=66.123 y=17.769 scale=0.600
+        glyph Ornament ornamentTrill x=65.380 y=20.364 scale=1.000
+        glyph Notehead noteheadBlack x=88.030 y=11.929 scale=1.000
+        line Stem x1=88.090 y1=12.097 x2=88.090 y2=15.429 w=0.120
+        glyph Ornament ornamentMordent x=87.162 y=10.637 scale=1.000
+        glyph Ornament accidentalNatural x=88.419 y=8.357 scale=0.600
+        glyph Fermata fermataAbove x=87.410 y=7.026 scale=1.000
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

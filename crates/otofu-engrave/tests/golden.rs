@@ -5245,6 +5245,184 @@ fn ornaments_engrave_as_expected() {
     );
 }
 
+/// A turn with one small accidental below, a turn with one on each side, a
+/// trill placed below with its near-side accidental above, and a mordent
+/// under a fermata with an accidental above.
+fn ornament_accidentals_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    bar1.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+
+    let mut bb4 = Chord::single(
+        Pitch::new(Step::B, -1, 4),
+        Duration::new(NoteValue::Quarter),
+    );
+    bb4.ornament = Some(Ornament {
+        accidental_below: Some(Accidental::Natural),
+        ..Ornament::new(OrnamentKind::Turn)
+    });
+    voice.events.push(Event::Chord(bb4));
+
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+    g4.ornament = Some(Ornament {
+        accidental_below: Some(Accidental::Sharp),
+        accidental_above: Some(Accidental::Flat),
+        ..Ornament::new(OrnamentKind::Turn)
+    });
+    voice.events.push(Event::Chord(g4));
+
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    c5.stem = StemDirection::Down;
+    c5.ornament = Some(Ornament {
+        placement: Some(Placement::Below),
+        accidental_above: Some(Accidental::Sharp),
+        ..Ornament::new(OrnamentKind::Trill)
+    });
+    voice.events.push(Event::Chord(c5));
+
+    let mut e5 = Chord::single(Pitch::new(Step::E, 0, 5), Duration::new(NoteValue::Quarter));
+    e5.ornament = Some(Ornament {
+        accidental_above: Some(Accidental::Natural),
+        ..Ornament::new(OrnamentKind::Mordent)
+    });
+    e5.fermata = Some(Fermata::default());
+    voice.events.push(Event::Chord(e5));
+
+    bar1.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1])],
+        ..Score::default()
+    }
+}
+
+/// A GlyphMark's scale, panicking on anything else.
+fn glyph_scale(mark: &Mark) -> f32 {
+    match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.scale,
+        _ => panic!("expected a glyph mark"),
+    }
+}
+
+#[test]
+fn ornament_accidentals_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = ornament_accidentals_score();
+    score.assign_ids();
+    check("ornament_accidentals", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let bb4 = chord_at(&score, 0, 0, 0, 0);
+    let g4 = chord_at(&score, 0, 0, 0, 1);
+    let c5 = chord_at(&score, 0, 0, 0, 2);
+    let e5 = chord_at(&score, 0, 0, 0, 3);
+
+    // Every accidental mark on an ornament is role Ornament, sourced by its
+    // chord's id, and scaled down like a grace note; the ornament glyph
+    // itself stays full size.
+    for chord in [bb4, g4, c5, e5] {
+        for mark in marks_of(staff, MarkRole::Ornament, chord.id) {
+            assert_eq!(mark.source, Some(Source::new(chord.id)));
+            if glyph_name(mark).starts_with("accidental") {
+                assert_eq!(
+                    glyph_scale(mark),
+                    0.6,
+                    "an ornament accidental should be scaled to 0.6"
+                );
+            } else {
+                assert_eq!(
+                    glyph_scale(mark),
+                    1.0,
+                    "the ornament glyph itself should not be scaled"
+                );
+            }
+        }
+    }
+
+    // The natural is accidental_below, the near side for an ornament above,
+    // so it lands between the turn and the staff.
+    let bb4_marks = marks_of(staff, MarkRole::Ornament, bb4.id);
+    let bb4_natural = bb4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalNatural")
+        .expect("no natural drawn on the Bb4 turn");
+    let bb4_turn = bb4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "ornamentTurn")
+        .expect("no turn drawn on Bb4");
+    assert!(
+        bounds(bb4_natural, &metrics).top > bounds(bb4_turn, &metrics).bottom,
+        "the natural should sit below the turn"
+    );
+    assert!(
+        bounds(bb4_natural, &metrics).bottom < staff.top,
+        "the natural should clear the staff top"
+    );
+
+    // The flat, turn and sharp stack top to bottom with no overlap.
+    let g4_marks = marks_of(staff, MarkRole::Ornament, g4.id);
+    let g4_flat = g4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalFlat")
+        .expect("no flat drawn on the G4 turn");
+    let g4_turn = g4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "ornamentTurn")
+        .expect("no turn drawn on G4");
+    let g4_sharp = g4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalSharp")
+        .expect("no sharp drawn on the G4 turn");
+    assert!(
+        bounds(g4_flat, &metrics).bottom < bounds(g4_turn, &metrics).top,
+        "the flat should clear the turn beneath it"
+    );
+    assert!(
+        bounds(g4_turn, &metrics).bottom < bounds(g4_sharp, &metrics).top,
+        "the turn should clear the sharp beneath it"
+    );
+
+    // The trill was placed below; its near-side accidental (above it) sits
+    // between the staff bottom and the trill.
+    let c5_marks = marks_of(staff, MarkRole::Ornament, c5.id);
+    let c5_sharp = c5_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalSharp")
+        .expect("no sharp drawn on the C5 trill");
+    let c5_trill = c5_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "ornamentTrill")
+        .expect("no trill drawn on C5");
+    let staff_bottom = staff.top + staffpos::offset(0);
+    assert!(
+        bounds(c5_sharp, &metrics).top > staff_bottom,
+        "the sharp should sit below the staff"
+    );
+    assert!(
+        bounds(c5_sharp, &metrics).bottom < bounds(c5_trill, &metrics).top,
+        "the sharp should clear the trill beneath it"
+    );
+
+    // The fermata stacks outside the whole mordent/accidental stack.
+    let e5_marks = marks_of(staff, MarkRole::Ornament, e5.id);
+    let e5_natural = e5_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalNatural")
+        .expect("no natural drawn on the E5 mordent");
+    let e5_fermata = mark_of(staff, MarkRole::Fermata, e5.id);
+    assert!(
+        bounds(e5_fermata, &metrics).bottom < bounds(e5_natural, &metrics).top,
+        "the fermata should clear the natural above the mordent"
+    );
+}
+
 /// A rolled chord with no arrow, one rolled up and one down (the up chord
 /// carries an accidental to clear), a `Together` chord, and on the lower
 /// staff a plain roll plus one shifted onto the upper staff.
@@ -6400,6 +6578,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("octave lines", octave_line_score()),
         ("fermatas", fermata_score()),
         ("ornaments", ornaments_score()),
+        ("ornament accidentals", ornament_accidentals_score()),
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),

@@ -5634,15 +5634,39 @@ fn chord_ink(
     (top.min(article_top), bottom.max(article_bottom))
 }
 
+/// The edge that a fermata or an ornament clears on the requested side: the
+/// staff edge or the chord's own ink, whichever is further out, plus a beam's
+/// thickness when the mark sits on the beamed side.
+///
+/// The beam itself is drawn only after every chord, so its thickness at this
+/// stem is not yet reflected in `ink`.
+fn outward_limit(
+    metrics: &Metrics,
+    above: bool,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+) -> f32 {
+    let (top, bottom) = ink;
+    let beam_clearance = if beam_tip.is_some() && stem_up == above {
+        metrics.beam
+    } else {
+        0.0
+    };
+    if above {
+        staff_top.min(top - beam_clearance)
+    } else {
+        (staff_top + STAFF_SPAN).max(bottom + beam_clearance)
+    }
+}
+
 /// The y-coordinate that clears `glyph` of `ink` and the staff edge on the
 /// requested side, folding in a beam's thickness when the glyph sits on the
 /// beamed side.
 ///
-/// Shared by `emit_fermata` and `emit_ornament` so that stacking one outside
-/// the other reads the same limit both draw against.
-///
-/// The beam itself is drawn only after every chord, so its thickness at this
-/// stem is not yet reflected in `ink`.
+/// Used by `emit_fermata`; `emit_ornament` reads `outward_limit` directly so
+/// it can stack its accidentals against the same edge.
 #[allow(clippy::too_many_arguments)]
 fn outside_y(
     metrics: &Metrics,
@@ -5654,20 +5678,29 @@ fn outside_y(
     beam_tip: Option<BeamTip>,
     gap: f32,
 ) -> f32 {
-    let (top, bottom) = ink;
-    let beam_clearance = if beam_tip.is_some() && stem_up == above {
-        metrics.beam
-    } else {
-        0.0
-    };
+    let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+    place_outside(metrics, glyph, 1.0, above, limit, gap).0
+}
+
+/// Places `glyph`, scaled by `scale`, outward from `limit` by `gap`,
+/// returning its y position and the ink `(top, bottom)` it occupies there so
+/// a further glyph stacked on it can clear it in turn.
+fn place_outside(
+    metrics: &Metrics,
+    glyph: &str,
+    scale: f32,
+    above: bool,
+    limit: f32,
+    gap: f32,
+) -> (f32, (f32, f32)) {
     let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
-    if above {
-        let limit = staff_top.min(top - beam_clearance);
+    let (glyph_above, glyph_below) = (glyph_above * scale, glyph_below * scale);
+    let y = if above {
         limit - gap - glyph_below
     } else {
-        let limit = (staff_top + STAFF_SPAN).max(bottom + beam_clearance);
         limit + gap - glyph_above
-    }
+    };
+    (y, (y + glyph_above, y + glyph_below))
 }
 
 /// Draws a fermata over a chord or a rest, on the side its source asked for
@@ -5716,12 +5749,42 @@ fn emit_fermata(
 /// Clearance between an ornament's ink and whatever it sits over.
 const ORNAMENT_GAP: f32 = 0.5;
 
-/// Draws a chord's ornament, returning its ink `(top, bottom)` so a fermata
-/// on the same side can clear it; `(f32::MAX, f32::MIN)` when there is none.
+/// Size of an accidental written on an ornament, relative to a normal one.
+const ORNAMENT_ACCIDENTAL_SCALE: f32 = GRACE_SCALE;
+/// Gap between an ornament and an accidental stacked on it.
+const ORNAMENT_ACCIDENTAL_GAP: f32 = 0.2;
+
+/// Pushes one glyph of the ornament's accidental/glyph stack, centred on
+/// `centre` at `y`.
+fn push_ornament_glyph(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord_id: Id,
+    glyph: &'static str,
+    scale: f32,
+    centre: f32,
+    y: f32,
+) {
+    marks.on(Source::new(chord_id)).push(GlyphMark {
+        role: MarkRole::Ornament,
+        glyph,
+        position: Point::new(centre - metrics.width(glyph) * scale * 0.5, y),
+        scale,
+        rotation: 0,
+    });
+}
+
+/// Draws a chord's ornament and its accidentals, returning the whole stack's
+/// ink `(top, bottom)` so a fermata on the same side can clear it;
+/// `(f32::MAX, f32::MIN)` when there is none.
 ///
 /// Placement and the outward-clearing rule are exactly the fermata's: an
 /// ornament sits above the staff and outside the stem, beam and
-/// articulations unless the source placed it below.
+/// articulations unless the source placed it below. An accidental stacks
+/// outward from the ornament: the near side (below for an ornament above,
+/// above for one below, since that is the side towards the staff) takes the
+/// ornament's place against the limit, and the ornament moves out to clear
+/// it; the far side stacks outward from the ornament in turn.
 #[allow(clippy::too_many_arguments)]
 fn emit_ornament(
     marks: &mut Marks<'_>,
@@ -5738,25 +5801,76 @@ fn emit_ornament(
     };
     let above = ornament.placement != Some(Placement::Below);
     let glyph = ornament.kind.glyph_name();
-    let y = outside_y(
-        metrics,
-        glyph,
-        above,
-        staff_top,
-        ink,
-        stem_up,
-        beam_tip,
-        ORNAMENT_GAP,
-    );
-    marks.on(Source::new(chord.id)).push(GlyphMark {
-        role: MarkRole::Ornament,
-        glyph,
-        position: Point::new(centre - metrics.width(glyph) * 0.5, y),
-        scale: 1.0,
-        rotation: 0,
-    });
-    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
-    (y + glyph_above, y + glyph_below)
+    let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+    let (near, far) = if above {
+        (ornament.accidental_below, ornament.accidental_above)
+    } else {
+        (ornament.accidental_above, ornament.accidental_below)
+    };
+
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+
+    let (ornament_limit, ornament_gap) = match near {
+        Some(accidental) => {
+            let accidental_glyph = accidental.glyph_name();
+            let (y, extent) = place_outside(
+                metrics,
+                accidental_glyph,
+                ORNAMENT_ACCIDENTAL_SCALE,
+                above,
+                limit,
+                ORNAMENT_GAP,
+            );
+            push_ornament_glyph(
+                marks,
+                metrics,
+                chord.id,
+                accidental_glyph,
+                ORNAMENT_ACCIDENTAL_SCALE,
+                centre,
+                y,
+            );
+            top = top.min(extent.0);
+            bottom = bottom.max(extent.1);
+            (
+                if above { extent.0 } else { extent.1 },
+                ORNAMENT_ACCIDENTAL_GAP,
+            )
+        }
+        None => (limit, ORNAMENT_GAP),
+    };
+
+    let (y, extent) = place_outside(metrics, glyph, 1.0, above, ornament_limit, ornament_gap);
+    push_ornament_glyph(marks, metrics, chord.id, glyph, 1.0, centre, y);
+    top = top.min(extent.0);
+    bottom = bottom.max(extent.1);
+
+    if let Some(accidental) = far {
+        let accidental_glyph = accidental.glyph_name();
+        let far_limit = if above { extent.0 } else { extent.1 };
+        let (fy, fextent) = place_outside(
+            metrics,
+            accidental_glyph,
+            ORNAMENT_ACCIDENTAL_SCALE,
+            above,
+            far_limit,
+            ORNAMENT_ACCIDENTAL_GAP,
+        );
+        push_ornament_glyph(
+            marks,
+            metrics,
+            chord.id,
+            accidental_glyph,
+            ORNAMENT_ACCIDENTAL_SCALE,
+            centre,
+            fy,
+        );
+        top = top.min(fextent.0);
+        bottom = bottom.max(fextent.1);
+    }
+
+    (top, bottom)
 }
 
 /// Clearance between a stemless tremolo's ink and the head it marks.
