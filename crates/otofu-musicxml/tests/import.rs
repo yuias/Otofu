@@ -7,9 +7,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, RollDirection, Score, Spanner,
-    SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose,
-    Tremolo,
+    NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
+    Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
+    TimeSymbol, Transpose, Tremolo,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -590,6 +590,83 @@ fn a_start_with_no_partner_is_kept_but_unpaired() {
         Some(Tremolo::alternating(3))
     );
     assert_eq!(voice.tremolo_partner(2), None);
+}
+
+#[test]
+fn reads_ornaments() {
+    let score = parse(include_str!("fixtures/ornaments.musicxml"));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert_eq!(
+        chord(&voice.events[0]).ornament,
+        Some(Ornament {
+            kind: OrnamentKind::Trill,
+            placement: Some(Placement::Above),
+            accidental_above: None,
+            accidental_below: None,
+        })
+    );
+    assert_eq!(
+        chord(&voice.events[1]).ornament,
+        Some(Ornament::new(OrnamentKind::Mordent))
+    );
+    assert_eq!(
+        chord(&voice.events[2]).ornament,
+        Some(Ornament::new(OrnamentKind::InvertedMordent))
+    );
+    assert_eq!(
+        chord(&voice.events[3]).ornament,
+        Some(Ornament {
+            kind: OrnamentKind::Turn,
+            placement: Some(Placement::Below),
+            accidental_above: None,
+            accidental_below: None,
+        })
+    );
+    assert_eq!(
+        chord(&voice.events[4]).ornament,
+        Some(Ornament::new(OrnamentKind::InvertedTurn))
+    );
+
+    // The base head carries no ornament; the `<chord/>` head's mordent
+    // still lands on the chord as a whole.
+    let two_head_chord = chord(&voice.events[5]);
+    assert_eq!(two_head_chord.notes.len(), 2);
+    assert_eq!(
+        two_head_chord.ornament,
+        Some(Ornament::new(OrnamentKind::Mordent))
+    );
+
+    // No `placement` on either element: the mark's `default-y` (14) is
+    // below the turn's (34), so it alters the lower auxiliary.
+    assert_eq!(
+        chord(&voice.events[6]).ornament,
+        Some(Ornament {
+            kind: OrnamentKind::Turn,
+            placement: None,
+            accidental_above: None,
+            accidental_below: Some(Accidental::Natural),
+        })
+    );
+
+    assert_eq!(
+        chord(&voice.events[7]).ornament,
+        Some(Ornament {
+            kind: OrnamentKind::InvertedTurn,
+            placement: None,
+            accidental_above: Some(Accidental::Flat),
+            accidental_below: Some(Accidental::Sharp),
+        })
+    );
+
+    // `delayed-turn` is not a mark this model draws, so its accidental mark
+    // is ignored along with it.
+    assert_eq!(chord(&voice.events[8]).ornament, None);
+
+    // `Rest` has no ornament field at all: the trill mark on this rest is
+    // simply not read, and the rest itself still comes through untouched.
+    assert_eq!(voice.events.len(), 10);
+    let _ = rest(&voice.events[9]);
 }
 
 #[test]

@@ -7,9 +7,10 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure,
-    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup, Pitch,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step,
-    Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletRatio, Voice,
+    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletRatio,
+    Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -1035,6 +1036,10 @@ impl<'a> PartReader<'a> {
                     if chord.tremolo.is_none() {
                         chord.tremolo = read_tremolo(element);
                     }
+                    // Same rule for the ornament.
+                    if chord.ornament.is_none() {
+                        chord.ornament = read_ornament(element);
+                    }
                     // A pair boundary draws no bracket, wherever its head
                     // lands.
                     if is_tremolo_pair_boundary(element) {
@@ -1093,6 +1098,9 @@ impl<'a> PartReader<'a> {
                             }
                             if chord.tremolo.is_none() {
                                 chord.tremolo = read_tremolo(element);
+                            }
+                            if chord.ornament.is_none() {
+                                chord.ornament = read_ornament(element);
                             }
                             if is_tremolo_pair_boundary(element) {
                                 chord.tuplet_start = false;
@@ -1306,7 +1314,7 @@ impl<'a> PartReader<'a> {
             fermata: read_fermata(element),
             arpeggio: read_arpeggio(element),
             tremolo: read_tremolo(element),
-            ornament: None,
+            ornament: read_ornament(element),
             lyrics,
         }));
         let event = target.events.len() - 1;
@@ -2487,6 +2495,110 @@ fn is_tremolo_pair_boundary(element: &Element) -> bool {
         tremolo_element(element).and_then(|tremolo| tremolo.attribute("type")),
         Some("start") | Some("stop")
     )
+}
+
+/// The ornament kind one `<ornaments>` child element spells, if it is one
+/// this model draws.
+///
+/// `delayed-turn`, `delayed-inverted-turn`, `vertical-turn`,
+/// `inverted-vertical-turn`, `shake`, `schleifer`, `haydn`,
+/// `other-ornament`, `tremolo` and `wavy-line` are left unrecognised: they
+/// either need a placement rule this model does not have yet or, for
+/// `tremolo`, are read elsewhere.
+fn ornament_kind(name: &str) -> Option<OrnamentKind> {
+    Some(match name {
+        "trill-mark" => OrnamentKind::Trill,
+        "mordent" => OrnamentKind::Mordent,
+        "inverted-mordent" => OrnamentKind::InvertedMordent,
+        "turn" => OrnamentKind::Turn,
+        "inverted-turn" => OrnamentKind::InvertedTurn,
+        _ => return None,
+    })
+}
+
+/// The first supported ornament of a note, from `notations/ornaments/*`,
+/// with the accidental marks that follow it.
+///
+/// The schema groups each `<ornaments>` child as `(ornament,
+/// accidental-mark*)*`: an accidental mark belongs to whichever ornament
+/// element precedes it, so a run of marks is only kept once the chosen
+/// ornament has been seen, and stops at the next ornament element (chosen
+/// or not) in the same group. Only the first recognised ornament in
+/// document order — across every `<notations>` and every `<ornaments>`
+/// group — is read; nothing later can override it.
+fn read_ornament(element: &Element) -> Option<Ornament> {
+    for notations in element.children("notations") {
+        for group in notations.children("ornaments") {
+            let mut chosen = None;
+            let mut marks: Vec<&Element> = Vec::new();
+            for child in group.children_all() {
+                if child.name() == "accidental-mark" {
+                    if chosen.is_some() {
+                        marks.push(child);
+                    }
+                    continue;
+                }
+                if chosen.is_some() {
+                    // A later ornament element closes the run of marks that
+                    // belongs to the one already chosen.
+                    break;
+                }
+                if let Some(kind) = ornament_kind(child.name()) {
+                    chosen = Some((kind, child));
+                }
+                // An unsupported ornament element (a delayed or vertical
+                // turn, a shake, ...) is passed over; a supported one may
+                // still follow it in the same group.
+            }
+            let Some((kind, ornament_element)) = chosen else {
+                continue;
+            };
+            let placement = match ornament_element.attribute("placement") {
+                Some("above") => Some(Placement::Above),
+                Some("below") => Some(Placement::Below),
+                _ => None,
+            };
+            let ornament_y = ornament_element
+                .attribute("default-y")
+                .and_then(|y| y.parse::<f32>().ok());
+            let mut accidental_above = None;
+            let mut accidental_below = None;
+            for mark in marks {
+                let Some(accidental) = mark.text().and_then(parse_accidental) else {
+                    continue;
+                };
+                let below = match mark.attribute("placement") {
+                    Some("above") => false,
+                    Some("below") => true,
+                    // Absent placement: the lower auxiliary's accidental sits
+                    // closer to the note, so a smaller `default-y` than the
+                    // ornament's own puts the mark below it.
+                    _ => match (
+                        mark.attribute("default-y")
+                            .and_then(|y| y.parse::<f32>().ok()),
+                        ornament_y,
+                    ) {
+                        (Some(mark_y), Some(orn_y)) => mark_y < orn_y,
+                        _ => false,
+                    },
+                };
+                // The first mark on a side wins; a schema-valid file does not
+                // write two, but nothing enforces it.
+                if below {
+                    accidental_below.get_or_insert(accidental);
+                } else {
+                    accidental_above.get_or_insert(accidental);
+                }
+            }
+            return Some(Ornament {
+                kind,
+                placement,
+                accidental_above,
+                accidental_below,
+            });
+        }
+    }
+    None
 }
 
 /// The slur ends attached to one note.
