@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, Grace, GroupSymbol, Hairpin, Id, Key, Lyric,
-    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
-    Pitch, Placement, Rest, Score, ScoreInfo, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin,
+    Id, Key, Lyric, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
+    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, SpannerKind, Staff, StemDirection,
+    Step, Syllabic, TimeSignature, TimeSymbol, Transpose, TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -990,6 +990,12 @@ impl<'a> PartReader<'a> {
                     if chord.beams.is_empty() {
                         chord.beams = read_beams(element);
                     }
+                    // The first head in document order to carry a fermata
+                    // decides the chord's; a head with none leaves it to a
+                    // later one.
+                    if chord.fermata.is_none() {
+                        chord.fermata = read_fermata(element);
+                    }
                     let at = Place {
                         measure,
                         staff,
@@ -1030,6 +1036,12 @@ impl<'a> PartReader<'a> {
                             chord.notes.push(note.clone());
                             if chord.beams.is_empty() {
                                 chord.beams = read_beams(element);
+                            }
+                            // A head that crosses into another chord brings
+                            // its fermata to that chord, not the one it was
+                            // written with.
+                            if chord.fermata.is_none() {
+                                chord.fermata = read_fermata(element);
                             }
                             let at = Place {
                                 measure,
@@ -1130,7 +1142,7 @@ impl<'a> PartReader<'a> {
                     tuplet_stop,
                     directions,
                     clef_change,
-                    fermata: None,
+                    fermata: read_fermata(element),
                 }));
                 let event = target.events.len() - 1;
                 bar.starts.entry((staff, voice)).or_default().push((
@@ -1230,7 +1242,7 @@ impl<'a> PartReader<'a> {
             articulations: read_articulations(element),
             directions,
             clef_change,
-            fermata: None,
+            fermata: read_fermata(element),
             arpeggio: None,
             tremolo: None,
             lyrics,
@@ -2237,6 +2249,34 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
         }
     }
     marks
+}
+
+/// The fermata over one note or rest, from `<notations><fermata>`.
+///
+/// Only the first `<fermata>` is read: the schema allows more than one (an
+/// exporter writing both an upright and an inverted copy), and the model
+/// keeps a single fermata per event.
+fn read_fermata(element: &Element) -> Option<Fermata> {
+    let fermata = element
+        .children("notations")
+        .find_map(|notations| notations.child("fermata"))?;
+    // MusicXML's default `type` is upright, so an absent or unrecognised one
+    // reads as `Above` rather than leaving the placement open.
+    let placement = match fermata.attribute("type") {
+        Some("inverted") => Placement::Below,
+        _ => Placement::Above,
+    };
+    let shape = match fermata.text().unwrap_or_default() {
+        "angled" => FermataShape::Short,
+        "square" => FermataShape::Long,
+        "double-angled" => FermataShape::VeryShort,
+        "double-square" => FermataShape::VeryLong,
+        _ => FermataShape::Normal,
+    };
+    Some(Fermata {
+        shape,
+        placement: Some(placement),
+    })
 }
 
 /// The slur ends attached to one note.

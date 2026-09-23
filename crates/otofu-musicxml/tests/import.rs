@@ -5,9 +5,9 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionKind, Duration, EndingStop, Event, GroupSymbol, Hairpin, Id, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score, Spanner, SpannerKind,
-    StemDirection, Step, TimeSignature, TimeSymbol, Transpose,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin, Id,
+    Key, Note, NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Placement, Rest, Score,
+    Spanner, SpannerKind, StemDirection, Step, TimeSignature, TimeSymbol, Transpose,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -357,6 +357,76 @@ fn reads_articulations_in_the_order_they_were_written() {
         chord(&voice.events[1]).articulations,
         vec![Articulation::Tenuto]
     );
+}
+
+#[test]
+fn a_fermata_lands_on_its_note_or_rest() {
+    let score = parse(include_str!("fixtures/fermatas.musicxml"));
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(
+        chord(&upper.events[0]).fermata,
+        Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: Some(Placement::Above),
+        })
+    );
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    let whole_rest = rest(&lower.events[0]);
+    assert_eq!(
+        whole_rest.fermata,
+        Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: Some(Placement::Above),
+        })
+    );
+    // A whole note written as the whole bar in 4/4 is already the correct
+    // length, so the whole-bar-rest heuristic never promotes it to
+    // `Duration::Measure`; only a bar shorter than a whole note needs that.
+    assert_eq!(whole_rest.duration, Duration::new(NoteValue::Whole));
+}
+
+#[test]
+fn a_fermata_on_a_chord_head_belongs_to_the_chord() {
+    let score = parse(include_str!("fixtures/fermatas.musicxml"));
+    let upper = &score.parts[0].staves[0].measures[0].voices[0];
+
+    // The chord's first head carries no fermata; its second, a `<chord/>`
+    // head, carries an inverted, angled one — the chord takes that value.
+    let two_head_chord = chord(&upper.events[1]);
+    assert_eq!(two_head_chord.notes.len(), 2);
+    assert_eq!(
+        two_head_chord.fermata,
+        Some(Fermata {
+            shape: FermataShape::Short,
+            placement: Some(Placement::Below),
+        })
+    );
+}
+
+#[test]
+fn a_barline_fermata_is_skipped() {
+    let score = parse(include_str!("fixtures/fermatas.musicxml"));
+    let part = &score.parts[0];
+
+    // Bar 2's plain notes, beside the barline fermata, carry none.
+    let upper = &part.staves[0].measures[1].voices[0];
+    assert_eq!(chord(&upper.events[0]).fermata, None);
+    let lower = &part.staves[1].measures[1].voices[0];
+    assert_eq!(rest(&lower.events[0]).fermata, None);
+
+    // Exactly the three fermatas bar 1 wrote made it into the score.
+    let count = part
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter(|event| event.fermata().is_some())
+        .count();
+    assert_eq!(count, 3);
 }
 
 #[test]
@@ -1282,6 +1352,43 @@ fn a_second_head_returning_to_a_staff_joins_the_one_the_chord_already_put_there(
     assert_eq!(steps, vec![Step::E, Step::G]);
     assert_eq!(pitched(&chord(&upper.events[1]).notes[0]).step, Step::D);
     assert_eq!(upper.length(&common()), Beats::new(1, 2));
+}
+
+#[test]
+fn a_fermata_on_a_head_that_crosses_into_another_chord_belongs_to_that_chord() {
+    // E4 opens the upper staff; its two `<chord/>` heads are both written on
+    // the lower staff, so neither has an event of its own to join there — the
+    // first, G3, starts one and the second, C3, joins it (the same join this
+    // shape exercises without a fermata in the test above). The fermata sits
+    // on C3 alone: the source wrote one chord, but the reader splits it into
+    // two, and the mark must follow the head into the chord it actually
+    // lands in rather than staying with the one it was written under.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff></note>\
+        <note><chord/><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><staff>2</staff>\
+            <notations><fermata type=\"inverted\"/></notations></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    assert_eq!(chord(&upper.events[0]).fermata, None);
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 1);
+    let joined = chord(&lower.events[0]);
+    let steps: Vec<Step> = joined.notes.iter().map(|note| pitched(note).step).collect();
+    assert_eq!(steps, vec![Step::G, Step::C]);
+    assert_eq!(
+        joined.fermata,
+        Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: Some(Placement::Below),
+        })
+    );
 }
 
 #[test]
