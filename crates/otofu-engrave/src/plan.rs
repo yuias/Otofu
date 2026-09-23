@@ -66,7 +66,9 @@ pub enum Overflow {
     Allow,
     /// Shrink every staff until the music fits, but never past this fraction of
     /// the nominal staff size. Where even that is not enough, a page takes one
-    /// fewer system instead.
+    /// fewer system instead. The exception is a system taller than a whole
+    /// page: a page cannot drop below one system, so it is fitted instead as
+    /// described on [`SystemStyle::least_gap_scale`].
     Shrink { least_scale: f32 },
 }
 

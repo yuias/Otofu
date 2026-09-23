@@ -177,9 +177,31 @@ struct LayoutArgs {
     /// than stretching each in proportion to how much music it holds.
     #[arg(long)]
     equal_measures: bool,
+    /// How far the distances between staves may close up, as a fraction of
+    /// their set values, before a system too tall for the page makes the
+    /// whole score smaller instead. Greater than 0 and at most 1.
+    #[arg(long, value_parser = parse_least_gap_scale)]
+    least_gap_scale: Option<f32>,
     /// Turn the paper on its side.
     #[arg(long)]
     landscape: bool,
+}
+
+/// A `--least-gap-scale` argument. The fit clamps its factor to
+/// `[least_gap_scale, 1]`, so a floor of 0 lets staves touch and a floor
+/// above 1 is no floor at all; neither is a setting anyone means, so a typo
+/// is refused rather than silently clamped.
+fn parse_least_gap_scale(text: &str) -> std::result::Result<f32, String> {
+    let value: f32 = text
+        .parse()
+        .map_err(|_| format!("{text} is not a number"))?;
+    if value > 0.0 && value <= 1.0 {
+        Ok(value)
+    } else {
+        Err(format!(
+            "{value} is out of range: --least-gap-scale must be greater than 0 and at most 1"
+        ))
+    }
 }
 
 /// What a PDF is written for, which is nothing to do with how the music is
@@ -406,6 +428,9 @@ fn layout_options(args: &LayoutArgs) -> EngraveOptions {
             } else {
                 MeasureWidthMode::Proportional
             },
+            least_gap_scale: args
+                .least_gap_scale
+                .unwrap_or(defaults.system.least_gap_scale),
             ..defaults.system
         },
         ..defaults
