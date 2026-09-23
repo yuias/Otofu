@@ -44,9 +44,11 @@ use serde::{Deserialize, Serialize};
 
 mod check;
 mod repair;
+mod source;
 
 pub use check::{DocumentError, Problem, Trouble, lint, pointer};
 pub use repair::{Done, Repair, repair};
+pub use source::apply_source_layout;
 
 /// The format this build reads and writes.
 ///

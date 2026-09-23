@@ -470,6 +470,7 @@ dependencies = [
 name = "otofu-document"
 version = "0.1.0"
 dependencies = [
+ "otofu-drawlist",
  "otofu-engrave",
  "otofu-model",
  "otofu-musicxml",
