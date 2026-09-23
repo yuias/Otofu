@@ -4,7 +4,10 @@
 //! The reader keeps what a user could edit — pitches, written durations,
 //! voices, clefs, keys, metres, barlines and the beaming as written — and drops
 //! the layout a MusicXML file carries, such as positions, stem lengths and
-//! spacing, because the engraver recomputes all of those.
+//! spacing, because the engraver recomputes all of those. The page size,
+//! margins and staff size a file's `<defaults>` declares are the one
+//! exception: the `*_with_layout` functions return them beside the score, as
+//! [`SourceLayout`], for a caller to fold into its own layout settings.
 //!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {
@@ -63,6 +66,7 @@
 
 mod convert;
 mod error;
+mod layout;
 mod mxl;
 mod spanner;
 mod tree;
@@ -72,6 +76,7 @@ use std::path::Path;
 use otofu_model::Score;
 
 pub use error::MusicXmlError;
+pub use layout::{Imported, SourceLayout, SourceMargins, SourcePage};
 
 /// Reads a MusicXML document held in memory.
 ///
@@ -81,18 +86,34 @@ pub use error::MusicXmlError;
 /// `score-partwise` score, if it contains a duration that cannot be
 /// interpreted, or if a note gives no length at all.
 pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
+    Ok(parse_score_with_layout(xml)?.score)
+}
+
+/// Reads a MusicXML document held in memory, together with the page size,
+/// margins and staff space its `<defaults>` declares.
+///
+/// # Errors
+///
+/// Returns an error if the XML is malformed, if the document is not a
+/// `score-partwise` score, if it contains a duration that cannot be
+/// interpreted, or if a note gives no length at all.
+pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // A byte order mark survives a UTF-8 decode and would otherwise be read as
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?;
     let (mut score, ends) = convert::score_from_root(&root)?;
+    let source_layout = layout::read_source_layout(&root);
     // Before the curves are joined, not after: an end names what it connects
     // by id, and nothing carries one until the score adopts it. Nothing
     // outside the model should ever see an unassigned id, and `gather` assigns
     // again for the spanners it builds.
     score.assign_ids();
     spanner::gather(&mut score, ends);
-    Ok(score)
+    Ok(Imported {
+        score,
+        layout: source_layout,
+    })
 }
 
 /// Reads a MusicXML document held as a compressed `.mxl` container.
@@ -107,8 +128,21 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
 /// in it can be identified as the score, if that entry is neither UTF-8 nor
 /// UTF-16 text, or for any reason [`parse_score`] does.
 pub fn parse_mxl(bytes: &[u8]) -> Result<Score, MusicXmlError> {
+    Ok(parse_mxl_with_layout(bytes)?.score)
+}
+
+/// Reads a MusicXML document held as a compressed `.mxl` container, together
+/// with the page size, margins and staff space its `<defaults>` declares. See
+/// [`parse_mxl`] for how the score entry is located.
+///
+/// # Errors
+///
+/// Returns an error if the bytes are not a readable zip archive, if no entry
+/// in it can be identified as the score, if that entry is neither UTF-8 nor
+/// UTF-16 text, or for any reason [`parse_score_with_layout`] does.
+pub fn parse_mxl_with_layout(bytes: &[u8]) -> Result<Imported, MusicXmlError> {
     let xml = mxl::score_text(bytes)?;
-    parse_score(&xml)
+    parse_score_with_layout(&xml)
 }
 
 /// Reads a MusicXML document held in memory as the bytes of a file: a
@@ -120,11 +154,23 @@ pub fn parse_mxl(bytes: &[u8]) -> Result<Score, MusicXmlError> {
 /// Returns an error if plain text is neither UTF-8 nor UTF-16, or for any
 /// reason [`parse_score`] or [`parse_mxl`] does.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Score, MusicXmlError> {
+    Ok(parse_bytes_with_layout(bytes)?.score)
+}
+
+/// Reads a MusicXML document held in memory as the bytes of a file, together
+/// with the page size, margins and staff space its `<defaults>` declares. See
+/// [`parse_bytes`] for how the format is recognised.
+///
+/// # Errors
+///
+/// Returns an error if plain text is neither UTF-8 nor UTF-16, or for any
+/// reason [`parse_score_with_layout`] or [`parse_mxl_with_layout`] does.
+pub fn parse_bytes_with_layout(bytes: &[u8]) -> Result<Imported, MusicXmlError> {
     if bytes.starts_with(b"PK\x03\x04") {
-        return parse_mxl(bytes);
+        return parse_mxl_with_layout(bytes);
     }
     let xml = mxl::decode_text(bytes).ok_or(MusicXmlError::Encoding)?;
-    parse_score(&xml)
+    parse_score_with_layout(&xml)
 }
 
 /// Reads a MusicXML document from a `.musicxml`, `.xml` or `.mxl` file,
@@ -135,13 +181,26 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Score, MusicXmlError> {
 /// Returns an error if the file cannot be read, if plain text is neither
 /// UTF-8 nor UTF-16, or for any reason [`parse_score`] or [`parse_mxl`] does.
 pub fn read_file(path: &Path) -> Result<Score, MusicXmlError> {
+    Ok(read_file_with_layout(path)?.score)
+}
+
+/// Reads a MusicXML document from a `.musicxml`, `.xml` or `.mxl` file,
+/// together with the page size, margins and staff space its `<defaults>`
+/// declares. See [`read_file`] for how the format is recognised.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, if plain text is neither
+/// UTF-8 nor UTF-16, or for any reason [`parse_score_with_layout`] or
+/// [`parse_mxl_with_layout`] does.
+pub fn read_file_with_layout(path: &Path) -> Result<Imported, MusicXmlError> {
     let is_mxl = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("mxl"));
     let bytes = std::fs::read(path)?;
     if is_mxl {
-        return parse_mxl(&bytes);
+        return parse_mxl_with_layout(&bytes);
     }
     let xml = mxl::decode_text(&bytes).ok_or(MusicXmlError::Encoding)?;
-    parse_score(&xml)
+    parse_score_with_layout(&xml)
 }
