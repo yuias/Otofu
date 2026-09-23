@@ -34,7 +34,7 @@ use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
     EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind,
-    StemDirection, Step, TimeSignature, VoiceRef,
+    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -897,6 +897,55 @@ impl Session {
         let mut voice_keys: BTreeSet<(usize, usize, usize, usize)> =
             whole_by_voice.keys().copied().collect();
         voice_keys.extend(tuplet_by_voice.keys().copied());
+
+        // Deleting either chord of a two-chord tremolo — or both at once —
+        // breaks the pair: `is_tuplet_member` puts a pair's chords through
+        // `tuplet_by_voice`, never `whole_by_voice`, so every touched slot is
+        // found there. A chord going in this batch has its stored clone
+        // brought down to its sounding value before `plan_voice` ever turns
+        // it into a rest; a chord left standing gets the same by command,
+        // and loses the flag naming the departed one its other half.
+        let mut pair_repairs = Vec::new();
+        for (&key, tuplet) in &mut tuplet_by_voice {
+            let (part, staff, measure_index, voice_index) = key;
+            let voice =
+                &self.score.parts[part].staves[staff].measures[measure_index].voices[voice_index];
+            let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for &idx in tuplet.keys() {
+                if let Some(pair) = voice.tremolo_pair_of(idx) {
+                    pairs.insert(pair);
+                }
+            }
+            for (first, second) in pairs {
+                match tuplet.get_mut(&first) {
+                    Some(chord) => chord.duration = broken_pair_duration(chord.duration),
+                    None => {
+                        if let Event::Chord(chord) = &voice.events[first] {
+                            pair_repairs.push(Command::SetTremolo {
+                                chord: chord.id,
+                                tremolo: None,
+                            });
+                            pair_repairs.push(Command::SetDuration {
+                                event: chord.id,
+                                duration: broken_pair_duration(chord.duration),
+                            });
+                        }
+                    }
+                }
+                match tuplet.get_mut(&second) {
+                    Some(chord) => chord.duration = broken_pair_duration(chord.duration),
+                    None => {
+                        if let Event::Chord(chord) = &voice.events[second] {
+                            pair_repairs.push(Command::SetDuration {
+                                event: chord.id,
+                                duration: broken_pair_duration(chord.duration),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         let (empty_whole, empty_tuplet) = (BTreeSet::new(), BTreeMap::new());
 
         let mut direction_sets = Vec::new();
@@ -928,6 +977,7 @@ impl Session {
                 .into_iter()
                 .map(|(chord, graces)| Command::SetGraces { chord, graces }),
         );
+        commands.extend(pair_repairs);
 
         (!commands.is_empty()).then_some(commands)
     }
@@ -974,8 +1024,9 @@ impl Session {
         let mut spanner_removals = Vec::new();
         let mut inserts = Vec::new();
         let mut removes = Vec::new();
+        let mut pair_repairs = Vec::new();
 
-        for at in targets {
+        for &at in &targets {
             let Some(event) = self.score.event(at) else {
                 continue;
             };
@@ -1004,6 +1055,39 @@ impl Session {
                     // stays; an arpeggio and a tremolo are chord-only and are
                     // simply not there to carry.
                     rest.fermata = chord.fermata;
+
+                    // Turning either chord of a two-chord tremolo into a rest
+                    // breaks the pair: this slot drops straight to its
+                    // sounding value with no ratio, and a partner left
+                    // standing (not itself among the targets) is brought down
+                    // to match by command, losing the flag naming this one
+                    // its other half.
+                    let voice_events = &measure.voices[at.voice].events;
+                    if let Some((first, second)) =
+                        measure.voices[at.voice].tremolo_pair_of(at.event)
+                    {
+                        rest.duration = broken_pair_duration(chord.duration);
+                        let partner_index = if at.event == first { second } else { first };
+                        let partner_at = EventAt {
+                            event: partner_index,
+                            ..at
+                        };
+                        if !targets.contains(&partner_at)
+                            && let Some(Event::Chord(partner)) = voice_events.get(partner_index)
+                        {
+                            pair_repairs.push(Command::SetDuration {
+                                event: partner.id,
+                                duration: broken_pair_duration(partner.duration),
+                            });
+                            if at.event == second {
+                                pair_repairs.push(Command::SetTremolo {
+                                    chord: partner.id,
+                                    tremolo: None,
+                                });
+                            }
+                        }
+                    }
+
                     inserts.push(Command::InsertEvent {
                         voice,
                         after: Some(chord.id),
@@ -1063,6 +1147,7 @@ impl Session {
         let mut commands = spanner_removals;
         commands.extend(inserts);
         commands.extend(removes);
+        commands.extend(pair_repairs);
 
         (!commands.is_empty()).then_some(commands)
     }
@@ -1660,6 +1745,33 @@ impl Session {
                         clef: None,
                     });
                 }
+
+                // Landing here because the point read closest to a two-chord
+                // tremolo's first chord ending puts the new event between the
+                // pair's two chords: as sure a break as removing one of them,
+                // so both drop to their sounding value and the first loses
+                // the flag naming the second its other half.
+                if let Some(index) = index
+                    && let Some(voice) = found
+                    && let Some((first, second)) = voice.tremolo_pair_of(index)
+                    && first == index
+                    && let (Event::Chord(first_chord), Event::Chord(second_chord)) =
+                        (&voice.events[first], &voice.events[second])
+                {
+                    commands.push(Command::SetTremolo {
+                        chord: first_chord.id,
+                        tremolo: None,
+                    });
+                    commands.push(Command::SetDuration {
+                        event: first_chord.id,
+                        duration: broken_pair_duration(first_chord.duration),
+                    });
+                    commands.push(Command::SetDuration {
+                        event: second_chord.id,
+                        duration: broken_pair_duration(second_chord.duration),
+                    });
+                }
+
                 Some(Entry { onset, commands })
             }
         }
@@ -2075,6 +2187,29 @@ fn is_tuplet_member(event: &Event) -> bool {
         Event::Rest(rest) => {
             rest.duration.tuplet().is_some() || rest.tuplet_start || rest.tuplet_stop
         }
+    }
+}
+
+/// A slot of a broken two-chord tremolo pair, brought down to its sounding
+/// value with the pairing ratio dropped. Anything not written under
+/// [`TREMOLO_PAIR_RATIO`] is returned unchanged, and a value with no shorter
+/// step (the shortest written value already) is left as it is, since halving
+/// it further has nowhere to go.
+fn broken_pair_duration(duration: Duration) -> Duration {
+    match duration {
+        Duration::Written {
+            value,
+            dots,
+            tuplet: Some(ratio),
+        } if ratio == TREMOLO_PAIR_RATIO => match value.halved() {
+            Some(halved) => Duration::Written {
+                value: halved,
+                dots,
+                tuplet: None,
+            },
+            None => duration,
+        },
+        _ => duration,
     }
 }
 

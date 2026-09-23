@@ -11,7 +11,7 @@ use otofu_model::{
     Accidental, Arpeggio, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration,
     Event, Fermata, Grace, GroupSymbol, Id, Key, Lyric, Note, NotePlacement, NoteValue, Part,
     PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Step,
-    Syllabic, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -3533,4 +3533,227 @@ fn a_rolled_note_turned_into_a_rest_loses_the_roll() {
     };
     assert_eq!(chord.arpeggio, None, "a rest has nowhere to hold a roll");
     assert_eq!(chord.tremolo, None, "a rest has nowhere to hold a tremolo");
+}
+
+/// A half-note tremolo pair (sounding a quarter each) followed by a half
+/// rest, filling a 4/4 bar.
+fn tremolo_pair_score(strokes: u8) -> Score {
+    let paired = Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired);
+    first.tremolo = Some(Tremolo::alternating(strokes));
+    let second = Chord::single(Pitch::new(Step::E, 0, 4), paired);
+    scored(vec![vec![
+        Event::Chord(first),
+        Event::Chord(second),
+        rest_of(NoteValue::Half),
+    ]])
+}
+
+#[test]
+fn deleting_the_second_chord_of_a_tremolo_pair_leaves_plain_notes() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(3);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[target])
+        .expect("the second chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let quarter = Duration::new(NoteValue::Quarter);
+    let Event::Chord(chord) = &events[0] else {
+        panic!("the first slot is still a chord")
+    };
+    assert_eq!(
+        chord.duration, quarter,
+        "the first slot drops to its sounding value"
+    );
+    assert_eq!(chord.tremolo, None, "the tremolo goes with the broken pair");
+    let Event::Rest(rest) = &events[1] else {
+        panic!("the second slot is now a plain rest")
+    };
+    assert_eq!(
+        rest.duration, quarter,
+        "the rest left behind holds only the sounding value"
+    );
+    let time = TimeSignature::new(4, 4);
+    assert_eq!(
+        events.iter().map(|e| e.whole_notes(&time)).sum::<Beats>(),
+        Beats::from_integer(1),
+        "the bar still sums to 4/4"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(
+        voice.tremolo_pair_of(0),
+        Some((0, 1)),
+        "the undo restored the pair exactly"
+    );
+    let Event::Chord(restored) = &voice.events[0] else {
+        panic!("the first chord came back")
+    };
+    assert_eq!(restored.tremolo, Some(Tremolo::alternating(3)));
+}
+
+#[test]
+fn deleting_the_first_chord_of_a_tremolo_pair_leaves_plain_notes() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(2);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[target])
+        .expect("the first chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let quarter = Duration::new(NoteValue::Quarter);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the first slot is now a plain rest")
+    };
+    assert_eq!(
+        rest.duration, quarter,
+        "the rest left behind holds only the sounding value"
+    );
+    let Event::Chord(chord) = &events[1] else {
+        panic!("the second slot is still a chord")
+    };
+    assert_eq!(
+        chord.duration, quarter,
+        "the surviving chord drops to its sounding value too"
+    );
+    assert_eq!(
+        chord.tremolo, None,
+        "the second chord never carried the flag"
+    );
+    let time = TimeSignature::new(4, 4);
+    assert_eq!(
+        events.iter().map(|e| e.whole_notes(&time)).sum::<Beats>(),
+        Beats::from_integer(1),
+        "the bar still sums to 4/4"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn turning_a_tremolo_chord_into_a_rest_breaks_the_pair() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(4);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rest_toggle(&[target])
+        .expect("the first chord toggles to a rest");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let quarter = Duration::new(NoteValue::Quarter);
+    let Event::Rest(rest) = &events[0] else {
+        panic!("the toggled chord became a rest")
+    };
+    assert_eq!(rest.duration, quarter, "it lands at its sounding value");
+    let Event::Chord(chord) = &events[1] else {
+        panic!("the partner is still a chord")
+    };
+    assert_eq!(
+        chord.duration, quarter,
+        "the surviving partner drops to its sounding value too"
+    );
+    assert_eq!(chord.tremolo, None, "it never carried the flag itself");
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn changing_a_pitch_keeps_the_pair() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(3);
+    let note = note_id_at(&score, 0, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    session
+        .apply(vec![Command::SetPlacement {
+            note,
+            placement: NotePlacement::Pitched(Pitch::new(Step::D, 0, 4)),
+        }])
+        .expect("a pitch change applies");
+
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    assert_eq!(
+        voice.tremolo_pair_of(0),
+        Some((0, 1)),
+        "the pair survives a pitch change"
+    );
+    let paired = Duration::new(NoteValue::Half).with_tuplet(TREMOLO_PAIR_RATIO);
+    let Event::Chord(first) = &voice.events[0] else {
+        panic!("the first slot is still a chord")
+    };
+    assert_eq!(first.duration, paired);
+    assert_eq!(first.tremolo, Some(Tremolo::alternating(3)));
+}
+
+#[test]
+fn entering_between_the_two_chords_of_a_tremolo_pair_breaks_it() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(5);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    // Read closest to the first chord's own end, which is exactly where the
+    // second chord starts — the nearest-boundary fallback lands the new note
+    // right between the pair.
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::default(),
+        after: Beats::new(1, 4),
+        across: 0.99,
+    };
+    let entry = session
+        .entry(
+            spot,
+            None,
+            Event::Chord(Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(NoteValue::Eighth),
+            )),
+        )
+        .expect("the point is on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 4, "an event landed between the pair");
+    let quarter = Duration::new(NoteValue::Quarter);
+    let Event::Chord(first) = &events[0] else {
+        panic!("the first slot is still a chord")
+    };
+    assert_eq!(
+        first.duration, quarter,
+        "the first slot drops to its sounding value"
+    );
+    assert_eq!(first.tremolo, None, "the tremolo goes with the broken pair");
+    let Event::Chord(second) = &events[2] else {
+        panic!("the second slot is still a chord")
+    };
+    assert_eq!(
+        second.duration, quarter,
+        "the second slot drops to its sounding value too"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
 }
