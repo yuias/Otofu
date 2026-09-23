@@ -833,16 +833,76 @@ const SHRINK_STEP: f32 = 0.97;
 /// fewer. The answer is not to give up the system but to make the music a
 /// little smaller — and smaller everywhere, because two pages of one score set
 /// at two sizes read as two scores.
+///
+/// A system taller than the page's printable height is closed up first (see
+/// [`SystemStyle::least_gap_scale`]), before this shrinking runs at all: the
+/// options it runs on are the caller's own whenever no system is that tall,
+/// so a score that already fits engraves exactly as it did before this fit
+/// existed.
 pub fn engrave(
     score: &Score,
     font: &otofu_font::SmuflFont,
     text: &dyn TextMetrics,
     options: &EngraveOptions,
 ) -> Layout {
-    let nominal = options.staff.space_mm;
     let Overflow::Shrink { least_scale } = options.page.overflow else {
-        return engrave_at(score, font, text, options, nominal, f32::INFINITY);
+        return engrave_at(
+            score,
+            font,
+            text,
+            options,
+            options.staff.space_mm,
+            f32::INFINITY,
+        );
     };
+
+    let nominal = options.staff.space_mm;
+    let staves = staff_keys(score, &options.parts);
+    let span = staff_offsets(score, &staves, options)
+        .last()
+        .copied()
+        .unwrap_or(0.0)
+        + STAFF_SPAN;
+    let room = staff_room(score, options, nominal);
+
+    if span > room {
+        let gaps = span - STAFF_SPAN * staves.len() as f32;
+        let least = options.system.least_gap_scale;
+        let f = fit(staves.len(), gaps, least, room, nominal);
+        let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale);
+
+        // `staff_room`'s heading guess assumes nothing stands above the first
+        // staff line; a tempo mark or a tuplet bracket can make the title
+        // block taller once the system is actually drawn. One refit against
+        // the shortfall is enough: nothing else changes between passes.
+        let footer = first_page_footer(score, options);
+        if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
+            let room = staff_room(score, options, f.space_mm) - overrun;
+            let f = fit(staves.len(), gaps, least, room, f.space_mm);
+            fitted = fitted_options(options, f.gap_factor, f.space_mm);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale);
+        }
+        return layout;
+    }
+
+    shrink_to_fit(score, font, text, options, least_scale)
+}
+
+/// Shrinks the staff size in steps until the page count stops improving or
+/// `least_scale`'s floor is reached.
+///
+/// Each attempt re-breaks the lines, so the height a shrink buys is not
+/// exactly the height it needs; a handful of passes settles it, and the last
+/// resort is exact rather than approximate.
+fn shrink_to_fit(
+    score: &Score,
+    font: &otofu_font::SmuflFont,
+    text: &dyn TextMetrics,
+    options: &EngraveOptions,
+    least_scale: f32,
+) -> Layout {
+    let nominal = options.staff.space_mm;
     let least = nominal * least_scale.clamp(0.05, 1.0);
 
     // What the score would run to with ink allowed into the margin. Holding to
@@ -1221,10 +1281,6 @@ fn staff_offsets(score: &Score, staves: &[StaffKey], options: &EngraveOptions) -
 /// Scale factor for the inter-staff gaps that makes a staff span of
 /// `4 * staves + gaps` fit `room`, never below `least`; 1.0 when it
 /// already fits or there are no gaps.
-#[allow(
-    dead_code,
-    reason = "not yet called from the fit for a system taller than the page"
-)]
 fn gap_factor(staves: usize, gaps: f32, room: f32, least: f32) -> f32 {
     if gaps <= 0.0 {
         return 1.0;
@@ -1237,10 +1293,6 @@ fn gap_factor(staves: usize, gaps: f32, room: f32, least: f32) -> f32 {
 
 /// The options with the three inter-staff gaps multiplied by `factor`
 /// and the staff size set to `space_mm`.
-#[allow(
-    dead_code,
-    reason = "not yet called from the fit for a system taller than the page"
-)]
 fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> EngraveOptions {
     EngraveOptions {
         staff: StaffStyle { space_mm },
@@ -1258,10 +1310,88 @@ fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> Engra
 /// staff spaces of heading and footer fills `body_mm` exactly.
 #[allow(
     dead_code,
-    reason = "not yet called from the fit for a system taller than the page"
+    reason = "only the compression half of the fit runs so far; scaling the \
+              whole staff for a system still too tall at the floor comes next"
 )]
 fn fitting_space(body_mm: f32, span: f32, fixed: f32) -> f32 {
     body_mm / (span + fixed)
+}
+
+/// What it takes to make a system too tall for its page fit: the factor its
+/// gaps close by, and the staff space to draw it at.
+struct Fit {
+    /// Factor applied to `staff_gap`, `part_gap` and `group_gap`.
+    gap_factor: f32,
+    /// Staff space the fitted system is drawn at.
+    space_mm: f32,
+}
+
+/// Compresses a system's inter-staff gaps to make its span fit `room`,
+/// closing them no further than `least`.
+///
+/// A system still too tall with its gaps at the floor needs the whole staff
+/// made smaller instead; that is not implemented yet, so this still returns
+/// `nominal` for that case, leaving the span over `room`.
+fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32) -> Fit {
+    Fit {
+        gap_factor: gap_factor(staves, gaps, room, least),
+        space_mm: nominal,
+    }
+}
+
+/// The room, in staff spaces, a system's staff span may take on the
+/// tightest page at `space_mm`: the printable height less the title block
+/// and the rights line, both measured on a scratch page that is thrown away.
+///
+/// The title block is measured as if nothing stood above the first staff
+/// line, which a tempo mark or a tuplet bracket can still make taller once
+/// the system is actually drawn; `engrave`'s correction pass covers that.
+/// Both the title block and the rights line are non-negative, so the room
+/// this gives is always the tightest page's — the first, under the
+/// heading — without comparing it against a page with no heading at all.
+fn staff_room(score: &Score, options: &EngraveOptions, space_mm: f32) -> f32 {
+    let body =
+        (options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom)
+            / space_mm;
+
+    let mut scratch = new_page(options, space_mm);
+    let heading = emit_headings(score, &mut scratch, options, 0.0, 0.0, 0.0);
+    let heading_height = heading.height_above(0.0, options);
+
+    body - heading_height - first_page_footer(score, options)
+}
+
+/// Height of the rights line at the foot of the first page, in staff spaces,
+/// measured on a scratch page that is thrown away.
+///
+/// Independent of `space_mm` like the heading: the text sizes it is built
+/// from are staff spaces, not millimetres.
+fn first_page_footer(score: &Score, options: &EngraveOptions) -> f32 {
+    let mut scratch = new_page(options, 1.0);
+    emit_copyright(score, &mut scratch, options, 0.0, 0.0, 0.0)
+}
+
+/// The largest amount, in staff spaces, that a page's last staff line falls
+/// below the text block; `None` if every page's staff lines stay inside it.
+///
+/// Measured on the drawn layout rather than assumed, because `staff_room`'s
+/// heading estimate can undershoot once ink above the first staff — a tempo
+/// mark, a tuplet bracket — makes the real title block taller. `footer`, like
+/// `engrave_at`, only narrows the first page: the rights line is only ever
+/// drawn there.
+fn tall_overrun(options: &EngraveOptions, layout: &Layout, footer: f32) -> Option<f32> {
+    let mut worst: f32 = 0.0;
+    for (index, page) in layout.pages.iter().enumerate() {
+        let mut bottom =
+            (options.page.size.height_mm - options.page.margins.bottom) / page.staff_space_mm;
+        if index == 0 {
+            bottom -= footer;
+        }
+        if let Some(last) = page.systems.last().and_then(|system| system.staves.last()) {
+            worst = worst.max(last.top + STAFF_SPAN - bottom);
+        }
+    }
+    (worst > 0.0).then_some(worst)
 }
 
 fn measure_of(score: &Score, key: StaffKey, index: usize) -> Option<&Measure> {

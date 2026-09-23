@@ -2926,6 +2926,112 @@ fn a_page_measured_by_its_ink_shrinks_rather_than_losing_a_system() {
     }
 }
 
+/// Ten single-staff parts with no groups, so every gap between them is
+/// `part_gap`; a full heading and a tempo mark over the top staff push the
+/// title block past `staff_room`'s no-ink guess, which is what makes the
+/// correction pass run.
+fn tall_system_score() -> Score {
+    let mut parts = Vec::new();
+    for index in 0..10 {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Whole));
+        if index == 0 {
+            chord.directions.push(Direction {
+                kind: DirectionKind::Words {
+                    text: "Andante".into(),
+                    italic: true,
+                    bold: false,
+                },
+                placement: None,
+            });
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        parts.push(part(vec![measure]));
+    }
+    Score {
+        info: full_heading(),
+        parts,
+        ..Score::default()
+    }
+}
+
+/// The bottom line of a page's last system's last staff.
+fn last_staff_bottom(page: &otofu_engrave::layout::PageLayout) -> f32 {
+    let staff_span = (staffpos::STAFF_LINES - 1) as f32;
+    page.systems
+        .last()
+        .and_then(|system| system.staves.last())
+        .map(|staff| staff.top + staff_span)
+        .expect("a page holds at least one system")
+}
+
+/// Where a page's text block ends, measured from the top of the page.
+fn text_block_bottom(options: &EngraveOptions, space_mm: f32) -> f32 {
+    (options.page.size.height_mm - options.page.margins.bottom) / space_mm
+}
+
+#[test]
+fn tall_system_closes_gaps() {
+    let font = font_or_skip!();
+    let mut score = tall_system_score();
+    score.assign_ids();
+
+    // Ten single-staff parts with no groups: a natural span of
+    // 4 * 10 + 9 * 12 = 148 sp. At 2.0 mm on A4 the printable body is
+    // 257 / 2.0 = 128.5 sp, and the full heading (title, subtitle, composer)
+    // takes about 16.8 of it with no ink above the first staff assumed,
+    // leaving a room of about 111.7 sp: too little for the natural span, but
+    // well clear of the floored span of 4 * 10 + 9 * 12 * 0.6 = 104.8 sp, so
+    // closing the gaps is enough on its own, even after the correction pass
+    // accounts for the tempo mark's real ink.
+    let mut opts = options();
+    opts.staff.space_mm = 2.0;
+    check_with("tall_system_closes_gaps", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(layout.pages[0].staff_space_mm, opts.staff.space_mm);
+    assert_eq!(layout.pages.len(), 1, "expected one system per page");
+    assert_eq!(layout.pages[0].systems.len(), 1);
+
+    let bottom = text_block_bottom(&opts, layout.pages[0].staff_space_mm);
+    for (index, page) in layout.pages.iter().enumerate() {
+        let low = last_staff_bottom(page);
+        assert!(
+            low <= bottom + 0.01,
+            "page {index}'s last staff line reaches {low}, past {bottom}"
+        );
+    }
+
+    // The gap between two of these staves closed by a partial factor, rather
+    // than staying at its set value (no compression happened) or bottoming
+    // out at the floor (compression alone was not enough).
+    let staves = &layout.pages[0].systems[0].staves;
+    let staff_span = (staffpos::STAFF_LINES - 1) as f32;
+    let gap = staves[1].top - staves[0].top - staff_span;
+    let part_gap = opts.system.part_gap;
+    assert!(
+        gap > part_gap * opts.system.least_gap_scale && gap < part_gap,
+        "gap {gap} is not a partial compression of part_gap {part_gap}"
+    );
+
+    // Left to itself — the opt-out this fit does not touch — the same system
+    // runs off the page, which is the premise the fit above corrects.
+    let mut loose = opts.clone();
+    loose.page.overflow = Overflow::Allow;
+    let spilling = engrave(&score, &font, &NominalText, &loose);
+    assert!(
+        last_staff_bottom(&spilling.pages[0])
+            > text_block_bottom(&loose, spilling.pages[0].staff_space_mm),
+        "premise: the system overflows without the fit"
+    );
+}
+
 #[test]
 fn engraving_is_deterministic() {
     let font = font_or_skip!();
