@@ -813,19 +813,40 @@ fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Readin
         .collect()
 }
 
-/// One rhythmic position within a measure, shared by every staff so that
-/// simultaneous notes line up vertically.
+/// One track's ink at a column: room to clear before the next column's lead,
+/// and the gap that must separate them.
+///
+/// Pooled clearance (today's only mode) keeps exactly one per column,
+/// present even where nothing sounds, merging every staff's and lyric
+/// line's ink into it. `Clearance::PerStaff` (a later change) keeps one per
+/// staff or lyric line instead.
 #[derive(Debug, Clone, Copy)]
-struct Column {
-    onset: Beats,
+struct Extent {
+    /// Which track this extent belongs to, so a later column can find where
+    /// the same track last had ink even if a nearer column carried no
+    /// extent for it. Pooled clearance's one track has no single staff or
+    /// lyric line of its own, so it keys every extent `None`; `PerStaff`
+    /// clearance (a later change) keys each by its `FloorSource`.
+    track: Option<FloorSource>,
     /// Space needed to the left of the column position, for accidentals.
     lead: f32,
     /// Space needed to the right of it, for noteheads and dots.
     body: f32,
+    /// Gap kept between this track's ink and the next column's lead.
+    gap: f32,
     /// What set `lead`, for [`spacing_report`]. Not read by layout itself.
     lead_source: Option<FloorSource>,
     /// What set `body`, for [`spacing_report`]. Not read by layout itself.
     body_source: Option<FloorSource>,
+}
+
+/// One rhythmic position within a measure, shared by every staff so that
+/// simultaneous notes line up vertically.
+#[derive(Debug, Clone)]
+struct Column {
+    onset: Beats,
+    /// Ink to clear at this column, one entry per track; see [`Extent`].
+    extents: Vec<Extent>,
     /// The shortest event sounding from this column's onset onwards: every
     /// chord or visible rest with `start <= onset < start + length`, across
     /// every staff and voice of the plan. `None` when nothing sounds there
@@ -833,13 +854,31 @@ struct Column {
     sounding: Option<Beats>,
 }
 
+impl Column {
+    /// Widest `lead` any track needs at this column.
+    fn lead(&self) -> f32 {
+        self.extents
+            .iter()
+            .map(|extent| extent.lead)
+            .fold(0.0, f32::max)
+    }
+
+    /// Widest `body` any track needs at this column.
+    fn body(&self) -> f32 {
+        self.extents
+            .iter()
+            .map(|extent| extent.body)
+            .fold(0.0, f32::max)
+    }
+}
+
 /// What set an onset gap's ink floor above the spacing curve's ideal width.
 ///
-/// `required = previous.body + COLUMN_GAP + column.lead` pools every staff's
-/// (and lyric line's) ink into one pair of numbers, so this names the larger
-/// of the two contributing sides, not the only ink that pushed the gap open;
-/// a per-track breakdown is `Clearance::PerStaff`'s job, not this one's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Pooled clearance (today's only mode) merges every staff's and lyric
+/// line's ink into one extent per column, so this names the larger of the
+/// two contributing sides, not the only ink that pushed the gap open; a
+/// per-track breakdown is `Clearance::PerStaff`'s job, not this one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FloorSource {
     /// Noteheads, accidentals, dots, seconds, tremolos or a clef change on
     /// one staff.
@@ -3423,18 +3462,26 @@ fn plan_measure(
         columns = vec![
             Column {
                 onset: Beats::from_integer(0),
-                lead: 0.0,
-                body: options.rests.h_bar_width,
-                lead_source: None,
-                body_source: None,
+                extents: vec![Extent {
+                    track: None,
+                    lead: 0.0,
+                    body: options.rests.h_bar_width,
+                    gap: COLUMN_GAP,
+                    lead_source: None,
+                    body_source: None,
+                }],
                 sounding: None,
             },
             Column {
                 onset: length,
-                lead: 0.0,
-                body: 0.0,
-                lead_source: None,
-                body_source: None,
+                extents: vec![Extent {
+                    track: None,
+                    lead: 0.0,
+                    body: 0.0,
+                    gap: COLUMN_GAP,
+                    lead_source: None,
+                    body_source: None,
+                }],
                 sounding: None,
             },
         ];
@@ -3501,21 +3548,29 @@ fn merge_column(
 ) {
     match columns.iter_mut().find(|column| column.onset == onset) {
         Some(column) => {
-            if lead > column.lead {
-                column.lead = lead;
-                column.lead_source = lead_source;
+            let extent = column
+                .extents
+                .first_mut()
+                .expect("pooled clearance keeps one extent per column");
+            if lead > extent.lead {
+                extent.lead = lead;
+                extent.lead_source = lead_source;
             }
-            if body > column.body {
-                column.body = body;
-                column.body_source = body_source;
+            if body > extent.body {
+                extent.body = body;
+                extent.body_source = body_source;
             }
         }
         None => columns.push(Column {
             onset,
-            lead,
-            body,
-            lead_source,
-            body_source,
+            extents: vec![Extent {
+                track: None,
+                lead,
+                body,
+                gap: COLUMN_GAP,
+                lead_source,
+                body_source,
+            }],
             // Filled in once every event of the measure has been walked; see
             // `plan_measure`.
             sounding: None,
@@ -4252,9 +4307,15 @@ fn place_columns(
     let mut positions = Vec::with_capacity(plan.columns.len());
     let mut steps = Vec::with_capacity(plan.columns.len().saturating_sub(1));
     let mut x = 0.0f32;
+    // Where each track last had ink: its column's x position and body, kept
+    // so a later column can measure clear of it even where a nearer column
+    // carried no extent for that track (a sparse `Clearance::PerStaff`
+    // track). Pooled clearance's one track has an extent on every column,
+    // so this is always the immediately preceding column.
+    let mut last: HashMap<Option<FloorSource>, (f32, f32, Option<FloorSource>)> = HashMap::new();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
-            x = column.lead;
+            x = column.lead();
         } else {
             let previous = &plan.columns[index - 1];
             let duration = column.onset - previous.onset;
@@ -4276,7 +4337,34 @@ fn place_columns(
                 },
             };
             let ideal = base * stretch;
-            let required = previous.body + COLUMN_GAP + column.lead;
+            // The widest floor any track asks for at this column: how far
+            // past `x` its last ink plus this column's lead reaches, kept
+            // relative to `x` (rather than as an absolute position) so a
+            // track present on every column, like pooled clearance's, adds
+            // no rounding beyond today's single `previous.body + gap +
+            // lead` sum.
+            let mut required = f32::NEG_INFINITY;
+            let mut floor_source = None;
+            for extent in &column.extents {
+                let (candidate, source) = match last.get(&extent.track) {
+                    Some(&(last_x, last_body, last_body_source)) => (
+                        (last_x - x) + last_body + extent.gap + extent.lead,
+                        // The two sides add rather than compete, so the
+                        // larger is named, not the only cause; see
+                        // `FloorSource`.
+                        if last_body >= extent.lead {
+                            last_body_source
+                        } else {
+                            extent.lead_source
+                        },
+                    ),
+                    None => (extent.lead, extent.lead_source),
+                };
+                if candidate > required {
+                    required = candidate;
+                    floor_source = source;
+                }
+            }
             x += ideal.max(required);
             let floor_excess = (required - ideal).max(0.0);
             steps.push(StepReport {
@@ -4284,25 +4372,22 @@ fn place_columns(
                 ideal,
                 floor_excess,
                 sounding,
-                // The two sides add rather than compete, so the larger is
-                // named, not the only cause; see `FloorSource`.
                 floor_source: if floor_excess > 0.0 {
-                    if previous.body >= column.lead {
-                        previous.body_source
-                    } else {
-                        column.lead_source
-                    }
+                    floor_source
                 } else {
                     None
                 },
             });
         }
         positions.push(x);
+        for extent in &column.extents {
+            last.insert(extent.track, (x, extent.body, extent.body_source));
+        }
     }
     let width = positions
         .iter()
         .zip(&plan.columns)
-        .map(|(x, column)| x + column.body)
+        .map(|(x, column)| x + column.body())
         .fold(0.0f32, f32::max);
     (positions, width + MEASURE_END_PADDING, steps)
 }
@@ -11607,7 +11692,7 @@ mod tests {
         let attributes = resolve_attributes(&score, &staves);
         let (octaves, _) = octave_displacements(&score, &staves, &attributes);
         let plans = plan_measures(&score, &staves, &attributes, &octaves, metrics, &options);
-        plans[0].columns[0].lead
+        plans[0].columns[0].lead()
     }
 
     #[test]
