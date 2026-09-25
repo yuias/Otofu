@@ -1519,6 +1519,13 @@ pub struct Measure {
     /// it, including the twice that needs no printing.
     #[serde(default)]
     pub repeat_times: Option<u8>,
+    /// Whether the source file hid this staff in this measure, as a notation
+    /// program's "hide empty staves" writes it. A request, not an order: the
+    /// engraver leaves the staff out of a system only when every measure the
+    /// system holds carries it and the staff is empty there
+    /// (see `otofu_engrave::HideEmptyStaves`).
+    #[serde(default)]
+    pub hidden_in_source: bool,
 }
 
 impl Measure {
@@ -1932,7 +1939,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.ending_start == b.ending_start
     && a.ending_stop == b.ending_stop
     && a.multiple_rest == b.multiple_rest
-    && a.repeat_times == b.repeat_times);
+    && a.repeat_times == b.repeat_times
+    && a.hidden_in_source == b.hidden_in_source);
 
 eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
 

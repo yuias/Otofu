@@ -1741,6 +1741,7 @@ impl StaffMeasure {
             repeat_times: self.repeat_times,
             ending_start: self.ending_start,
             ending_stop: self.ending_stop,
+            hidden_in_source: false,
         }
     }
 }

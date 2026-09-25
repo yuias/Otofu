@@ -499,3 +499,32 @@ fn a_file_written_before_measures_could_share_a_system_equally_still_opens() {
     let read = Document::from_json(&json).expect("a file silent about how measures share width");
     assert_eq!(read.options.system, EngraveOptions::default().system);
 }
+
+#[test]
+fn a_file_written_before_hidden_staves_existed_still_loads() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(imported())).expect("what was just written");
+    let measure = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0")
+        .expect("the first measure")
+        .as_object_mut()
+        .expect("a measure is an object");
+    assert!(
+        measure.remove("hidden_in_source").is_some(),
+        "the measure should carry hidden_in_source"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about hidden staves");
+    assert!(!read.score.parts[0].staves[0].measures[0].hidden_in_source);
+}
+
+#[test]
+fn a_hidden_staff_mark_survives_being_written_and_read() {
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].hidden_in_source = true;
+
+    let read = Document::from_json(&saved(score.clone())).expect("the document should be read");
+    assert!(read.score.parts[0].staves[0].measures[0].hidden_in_source);
+    assert_eq!(read.score, score);
+}
