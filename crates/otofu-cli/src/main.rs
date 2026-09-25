@@ -7,7 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{Document, DocumentError, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    EngraveOptions, MeasureWidthMode, SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    EngraveOptions, HideEmptyStaves, MeasureWidthMode, SystemStyle, SystemsPerPage, engrave,
+    to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
@@ -184,6 +185,12 @@ struct LayoutArgs {
     /// whole score smaller instead. Greater than 0 and at most 1.
     #[arg(long, value_parser = parse_least_gap_scale)]
     least_gap_scale: Option<f32>,
+    /// Which of a system's staves are left out because they have nothing to
+    /// play in it: `never` shows every staff, `source` (the default) honours
+    /// what the input file marked hidden, `always` also hides an empty staff
+    /// Otofu's own line breaking left that way, except in the first system.
+    #[arg(long, value_enum)]
+    hide_empty_staves: Option<HideEmptyStavesArg>,
     /// Turn the page on its side. A source page that is already wider than
     /// tall is left as it is, rather than turned portrait: the flag is about
     /// which way round the page comes out, not about always swapping it.
@@ -193,6 +200,27 @@ struct LayoutArgs {
     /// and use Otofu's own defaults for whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
+}
+
+/// The model's own [`HideEmptyStaves`], as a type clap can derive a value
+/// parser for. Nothing but the mirror; the orphan rule is why it exists.
+/// Named after the flag's own words rather than the model's (`AsSource`
+/// becomes `Source`), which is what a reader of `--help` expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum HideEmptyStavesArg {
+    Never,
+    Source,
+    Always,
+}
+
+impl From<HideEmptyStavesArg> for HideEmptyStaves {
+    fn from(arg: HideEmptyStavesArg) -> Self {
+        match arg {
+            HideEmptyStavesArg::Never => Self::Never,
+            HideEmptyStavesArg::Source => Self::AsSource,
+            HideEmptyStavesArg::Always => Self::Always,
+        }
+    }
 }
 
 /// A `--least-gap-scale` argument. The fit clamps its factor to
@@ -448,6 +476,10 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         least_gap_scale: args
             .least_gap_scale
             .unwrap_or(defaults.system.least_gap_scale),
+        hide_empty: args
+            .hide_empty_staves
+            .map(HideEmptyStaves::from)
+            .unwrap_or(defaults.system.hide_empty),
         ..defaults.system
     };
     options
@@ -733,5 +765,21 @@ mod tests {
         };
         let options = layout_options(&args, &letter_source());
         assert!(options.page.size.width_mm > options.page.size.height_mm);
+    }
+
+    #[test]
+    fn hide_empty_staves_defaults_to_as_source() {
+        let options = layout_options(&LayoutArgs::default(), &letter_source());
+        assert_eq!(options.system.hide_empty, HideEmptyStaves::AsSource);
+    }
+
+    #[test]
+    fn hide_empty_staves_flag_beats_the_default() {
+        let args = LayoutArgs {
+            hide_empty_staves: Some(HideEmptyStavesArg::Always),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert_eq!(options.system.hide_empty, HideEmptyStaves::Always);
     }
 }
