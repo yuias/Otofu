@@ -197,6 +197,11 @@ mod tests {
     use super::*;
     use crate::layout::GlyphMark;
     use crate::metrics::Metrics;
+    use crate::plan::{EngraveOptions, HideEmptyStaves, engrave};
+    use otofu_model::{
+        Barline, Chord, Clef, Duration, Event, Key, Measure, NoteValue, Part, Pitch, Rest, Score,
+        ScoreInfo, Staff, Step, TimeSignature, Voice,
+    };
 
     /// Loads Bravura, or `None` after explaining why the test is skipped.
     fn bravura() -> Option<otofu_font::SmuflFont> {
@@ -244,5 +249,103 @@ mod tests {
         // the two boxes have the same extent, only swapped between axes.
         assert!((upright.height() - flat.width()).abs() < 1e-4);
         assert!((upright.width() - flat.height()).abs() < 1e-4);
+    }
+
+    /// Two single-staff parts, one resting throughout after its first bar, so
+    /// under `Always` it is left out of every system but the first.
+    fn hidden_staff_score() -> Score {
+        const COUNT: u32 = 24;
+        let note = || {
+            Event::Chord(Chord::single(
+                Pitch::new(Step::C, 0, 4),
+                Duration::new(NoteValue::Whole),
+            ))
+        };
+        let measure = |number: u32, first: bool, event: Event| {
+            let mut measure = Measure::new(number);
+            if first {
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+            }
+            if number == COUNT {
+                measure.right_barline = Barline::Final;
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(event);
+            measure.voices.push(voice);
+            measure
+        };
+        let part1: Vec<Measure> = (1..=COUNT).map(|n| measure(n, n == 1, note())).collect();
+        let part2: Vec<Measure> = (1..=COUNT)
+            .map(|n| {
+                measure(
+                    n,
+                    n == 1,
+                    if n == 1 {
+                        note()
+                    } else {
+                        Event::Rest(Rest::new(Duration::Measure))
+                    },
+                )
+            })
+            .collect();
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![
+                Part {
+                    source_id: "P1".into(),
+                    name: Some("Flute".into()),
+                    staves: vec![Staff::new(part1)],
+                    ..Part::default()
+                },
+                Part {
+                    source_id: "P2".into(),
+                    name: Some("Oboe".into()),
+                    staves: vec![Staff::new(part2)],
+                    ..Part::default()
+                },
+            ],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    #[test]
+    fn a_grid_of_points_over_a_page_with_a_hidden_staff_never_panics() {
+        let Some(font) = bravura() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let score = hidden_staff_score();
+        let mut options = EngraveOptions::default();
+        options.system.hide_empty = HideEmptyStaves::Always;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system_count: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
+        assert!(
+            system_count >= 2,
+            "premise: the score breaks into more than one system, so a later \
+             system leaves the resting part out"
+        );
+
+        for page in &layout.pages {
+            let targets = targets(page, &metrics);
+            let width = page.size.width_mm / page.staff_space_mm;
+            let height = page.size.height_mm / page.staff_space_mm;
+            let mut y = 0.0;
+            while y < height {
+                let mut x = 0.0;
+                while x < width {
+                    // Not asserted on: a point over a hidden staff simply
+                    // lands on nothing. The point is that this never panics.
+                    let _ = at(&targets, Point::new(x, y));
+                    x += 4.0;
+                }
+                y += 4.0;
+            }
+        }
     }
 }

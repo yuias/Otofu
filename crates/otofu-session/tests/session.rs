@@ -5,14 +5,14 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
-use otofu_engrave::{EngraveOptions, Layout};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Beats, Blank, Chord, ChordKind, Clef, Command, Direction, DirectionKind,
-    Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key, Lyric, Note,
-    NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner,
-    SpannerKind, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
-    TupletRatio, Voice, VoiceRef,
+    Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
+    DirectionKind, Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key,
+    Lyric, Measure, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
+    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
+    TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -41,6 +41,11 @@ fn imported() -> Score {
         "../../otofu-musicxml/tests/fixtures/slurs.musicxml"
     ))
     .expect("the fixture should be readable")
+}
+
+/// `opened`, with the layout options chosen rather than the default.
+fn opened_with(score: Score, font: SmuflFont, options: EngraveOptions) -> Session {
+    Session::open(Document::new(score, options), font, Box::new(NominalText))
 }
 
 fn opened(score: Score, font: SmuflFont) -> Session {
@@ -3909,4 +3914,131 @@ fn entering_between_the_two_chords_of_a_tremolo_pair_breaks_it() {
 
     session.undo().expect("undoable");
     assert_restored(session.score(), &before);
+}
+
+/// Two single-staff parts, `COUNT` bars of whole notes; part 2 rests after
+/// its first bar, so under `Always` a later system leaves it out entirely.
+fn hidden_staff_score() -> Score {
+    const COUNT: u32 = 24;
+    let note = || {
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Whole),
+        ))
+    };
+    let measure = |number: u32, first: bool, event: Event| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(event);
+        measure.voices.push(voice);
+        measure
+    };
+    let part1: Vec<Measure> = (1..=COUNT).map(|n| measure(n, n == 1, note())).collect();
+    let part2: Vec<Measure> = (1..=COUNT)
+        .map(|n| {
+            measure(
+                n,
+                n == 1,
+                if n == 1 {
+                    note()
+                } else {
+                    Event::Rest(Rest::new(Duration::Measure))
+                },
+            )
+        })
+        .collect();
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            Part {
+                source_id: "P1".into(),
+                name: Some("Flute".into()),
+                staves: vec![Staff::new(part1)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P2".into(),
+                name: Some("Oboe".into()),
+                staves: vec![Staff::new(part2)],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// The score-measure index (0-based) of a measure inside a system that
+/// leaves the resting part out, for selecting an event with no drawn
+/// position — the case a click can never produce, but the score can.
+fn hidden_system_measure_index(layout: &Layout) -> usize {
+    for page in &layout.pages {
+        for system in &page.systems {
+            if system.staves.len() < 2 {
+                let number = system.staves[0].measures[0].number;
+                return (number - 1) as usize;
+            }
+        }
+    }
+    panic!("expected a system where the resting part is left out")
+}
+
+#[test]
+fn a_grid_of_points_over_a_score_with_a_hidden_staff_never_panics() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.system.hide_empty = HideEmptyStaves::Always;
+    let session = opened_with(hidden_staff_score(), font, options);
+    let space = session.options().staff.space_mm;
+    let width = session.options().page.size.width_mm / space;
+    let height = session.options().page.size.height_mm / space;
+
+    for page in 0..session.page_count() {
+        let mut y = 0.0;
+        while y < height {
+            let mut x = 0.0;
+            while x < width {
+                let _ = session.hit(page, Point::new(x, y), 0.5);
+                let _ = session.spot(page, Point::new(x, y));
+                x += 4.0;
+            }
+            y += 4.0;
+        }
+    }
+}
+
+#[test]
+fn caret_moves_and_an_edit_in_a_hidden_parts_measure_never_panic() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.system.hide_empty = HideEmptyStaves::Always;
+    let score = hidden_staff_score();
+    let mut session = opened_with(score, font, options);
+
+    // Selected through the score, not a click: the rest sits in a measure a
+    // click could never land on, since the staff it belongs to is not drawn.
+    let measure = hidden_system_measure_index(session.layout());
+    let rest_id = match &session.score().parts[1].staves[0].measures[measure].voices[0].events[0] {
+        Event::Rest(rest) => rest.id,
+        Event::Chord(_) => panic!("expected the resting part to hold a rest"),
+    };
+
+    for toward in [Toward::Up, Toward::Down, Toward::Next, Toward::Previous] {
+        let _ = session.adjacent(rest_id, toward);
+    }
+
+    let commands = session
+        .rest_toggle(&[rest_id])
+        .expect("a rest toggles to a note");
+    session.apply(commands).expect("the edit applies");
+    session.undo().expect("the edit undoes");
 }
