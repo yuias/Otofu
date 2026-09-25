@@ -1015,16 +1015,22 @@ fn engrave_at(
         .collect();
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
 
-    // Every system carries the same staves, so the distance from its first
-    // staff line to its last is a constant of the score.
-    let staff_span = staff_offsets(score, &staves, options)
-        .last()
-        .copied()
-        .unwrap_or(0.0)
-        + STAFF_SPAN;
+    // A system's span is the distance from its first staff line to its last;
+    // every system carries the same staves today, so every span is equal, but
+    // a system that leaves out an empty part's staves has a shorter one.
+    let spans: Vec<f32> = breaks
+        .iter()
+        .map(|_| {
+            staff_offsets(score, &staves, options)
+                .last()
+                .copied()
+                .unwrap_or(0.0)
+                + STAFF_SPAN
+        })
+        .collect();
     let pages = assign_pages(
         &extents,
-        staff_span,
+        &spans,
         bottom - top - heading_height - footer_height,
         bottom - top,
         options,
@@ -1044,7 +1050,7 @@ fn engrave_at(
         };
         let gap = system_spacing(
             &extents[page_systems.clone()],
-            staff_span,
+            &spans[page_systems.clone()],
             bottom - page_top,
             options,
             page_index + 1 == pages.len(),
@@ -1062,7 +1068,7 @@ fn engrave_at(
             }
             systems[index].translate(cursor);
             page.systems.push(std::mem::take(&mut systems[index]));
-            previous = Some((cursor + staff_span, cursor + max_y));
+            previous = Some((cursor + spans[index], cursor + max_y));
         }
     }
 
@@ -1080,7 +1086,7 @@ fn engrave_at(
 #[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
-    staff_span: f32,
+    spans: &[f32],
     first_page_height: f32,
     page_height: f32,
     options: &EngraveOptions,
@@ -1108,13 +1114,13 @@ fn assign_pages(
             };
             // A page always takes at least one system, however tall it is.
             if end > start
-                && (top + staff_span > available
+                && (top + spans[end] > available
                     || top + max_y > available + ink_budget
                     || at_system_limit(end - start, options))
             {
                 break;
             }
-            previous = Some((top + staff_span, top + max_y));
+            previous = Some((top + spans[end], top + max_y));
             end += 1;
         }
         pages.push(start..end);
@@ -1141,7 +1147,7 @@ fn at_system_limit(taken: usize, options: &EngraveOptions) -> bool {
 /// bottom margin instead of stopping short of it.
 fn system_spacing(
     extents: &[(f32, f32)],
-    staff_span: f32,
+    spans: &[f32],
     available: f32,
     options: &EngraveOptions,
     is_last_page: bool,
@@ -1154,16 +1160,17 @@ fn system_spacing(
     // staff line, so that spreading the systems cannot push a low note off the
     // page the packing had just made room for.
     let mut previous: Option<(f32, f32)> = None;
-    let mut last_bottom = staff_span;
-    for (min_y, max_y) in extents {
+    let mut last_bottom = spans[0];
+    for (index, (min_y, max_y)) in extents.iter().enumerate() {
+        let span = spans[index];
         let top = match previous {
             None => 0.0,
             Some((staff_bottom, ink_bottom)) => {
                 system_top(staff_bottom, ink_bottom, *min_y, options.system.gap)
             }
         };
-        previous = Some((top + staff_span, top + max_y));
-        last_bottom = top + staff_span.max(*max_y);
+        previous = Some((top + span, top + max_y));
+        last_bottom = top + span.max(*max_y);
     }
     let spare = available - last_bottom;
     let gap = options.system.gap + spare / (extents.len() - 1) as f32;
