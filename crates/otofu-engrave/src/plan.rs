@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -8266,13 +8267,33 @@ fn place_directions(
         .enumerate()
         .map(|(index, staff)| staff_ink(staff, metrics, top + offsets[index]))
         .collect();
-    // Each staff's own beam and stem marks, gathered once before any staff's
-    // marks are mutably borrowed below: what `cross_staff_beam_obstacles`
-    // reads to tell a beam that runs between two staves from one that merely
-    // reaches unusually far within its own — the latter is already counted
-    // in `ink` above, and a row touching it is the existing, general squeeze
-    // compromise `row_above`/`row_below` document, not this fix's concern.
+    // Each staff's own beam and stem marks, read once before any staff's
+    // marks are mutably borrowed below, and the cross-staff beam obstacles of
+    // each gap between two consecutive staves, computed once per gap rather
+    // than once per side of it — and only where some staff bordering that gap
+    // actually places a dynamic or a line of words there, since most gaps
+    // carry neither a cross-staff beam nor a direction that could meet one.
     let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
+    let wants_dodge = |staff: usize, below: bool| {
+        anchors.get(staff).is_some_and(|staff_anchors| {
+            staff_anchors
+                .iter()
+                .any(|anchor| anchor.below == below && direction_reference(anchor).is_some())
+        })
+    };
+    let gap_obstacles: Vec<Vec<&Mark>> = (1..gap_marks.len())
+        .map(|below_staff| {
+            if wants_dodge(below_staff - 1, true) || wants_dodge(below_staff, false) {
+                cross_staff_beam_obstacles(
+                    metrics,
+                    &gap_marks[below_staff - 1],
+                    &gap_marks[below_staff],
+                )
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
 
     for (index, staff_anchors) in anchors.iter().enumerate() {
         if staff_anchors.is_empty() {
@@ -8297,23 +8318,33 @@ fn place_directions(
         let lift = harmony_lift(staff_anchors);
         let raised_over = over - lift;
 
-        let obstacles_below: Vec<&Mark> = gap_marks
-            .get(index + 1)
-            .map(|next| cross_staff_beam_obstacles(metrics, &gap_marks[index], next))
-            .unwrap_or_default();
-        let obstacles_above: Vec<&Mark> = index
+        // `gap_obstacles[g]` is the gap below staff `g` (equally, above staff
+        // `g + 1`), so the row below staff `index` reads its own entry and
+        // the row above it reads the one before.
+        let obstacles_below = gap_obstacles.get(index).map_or(&[][..], Vec::as_slice);
+        let obstacles_above = index
             .checked_sub(1)
-            .and_then(|before| gap_marks.get(before))
-            .map(|previous| cross_staff_beam_obstacles(metrics, previous, &gap_marks[index]))
-            .unwrap_or_default();
+            .and_then(|gap| gap_obstacles.get(gap))
+            .map_or(&[][..], Vec::as_slice);
         let dodged = dodge_directions(
             metrics,
             staff_anchors,
             under,
             raised_over,
-            &obstacles_below,
-            &obstacles_above,
+            obstacles_below,
+            obstacles_above,
         );
+        // What `emit_hairpins` reads to keep a hairpin that shares its event
+        // and side with a dodged dynamic off the dynamic's own new box.
+        let dodged_dynamics: HashMap<(Id, bool), Rect> = staff_anchors
+            .iter()
+            .zip(&dodged)
+            .filter_map(|(anchor, moved)| {
+                let (_, dodged_box) = (*moved)?;
+                matches!(anchor.kind, DirectionKind::Dynamic(_))
+                    .then_some(((anchor.source.id, anchor.below), dodged_box))
+            })
+            .collect();
 
         let mut marks = Marks::new(&mut system.staves[index].marks);
         for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
@@ -8323,25 +8354,19 @@ fn place_directions(
                 (false, _) => raised_over,
             };
             match &anchor.kind {
-                DirectionKind::Dynamic(text) => push_dynamic(
-                    &mut marks.on(anchor.source),
-                    metrics,
-                    text,
-                    dodged[anchor_index].unwrap_or(anchor.middle),
-                    baseline,
-                ),
-                DirectionKind::Words { text, italic, bold } => {
-                    marks.on(anchor.source).push(TextMark {
-                        role: MarkRole::Direction,
-                        content: text.clone(),
-                        position: Point::new(dodged[anchor_index].unwrap_or(anchor.x), baseline),
-                        size: WORDS_SIZE,
-                        align: TextAlign::Start,
-                        style: FontStyle {
-                            italic: *italic,
-                            bold: *bold,
-                        },
-                    })
+                DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
+                    let reference = dodged[anchor_index]
+                        .map(|(reference, _)| reference)
+                        .unwrap_or_else(|| {
+                            direction_reference(anchor)
+                                .expect("Dynamic and Words both answer a reference")
+                        });
+                    for mark in direction_marks(metrics, anchor, reference, baseline)
+                        .into_iter()
+                        .flatten()
+                    {
+                        marks.on(anchor.source).push(mark);
+                    }
                 }
                 // Both are drawn once, from the pairings below.
                 DirectionKind::HairpinStart { .. }
@@ -8388,6 +8413,7 @@ fn place_directions(
             &mut marks,
             metrics,
             staff_anchors,
+            &dodged_dynamics,
             under,
             raised_over,
             left,
@@ -8432,10 +8458,9 @@ fn gap_marks_of(staff: &StaffLayout) -> GapMarks {
 /// gesture that may straddle both staves (see that function's own doc). What
 /// it cannot hide is that one of the group's stems is drawn on the
 /// neighbouring staff and still has to reach the beam's own line to join it
-/// — the one thing true of a beam that runs between two staves and false of
-/// every beam that merely sits far from its own staff, which is already
-/// counted in that staff's `staff_ink` and is not this fix's concern (see the
-/// module's non-goals).
+/// — true of a beam that runs between two staves and false of a beam that
+/// merely sits far from its own staff, which `staff_ink` already counts when
+/// it places that staff's own row.
 fn is_cross_staff_beam(metrics: &Metrics, beam: &Mark, other_staff_stems: &[Mark]) -> bool {
     let rect = hit::bounds(beam, metrics);
     let tolerance = metrics.beam;
@@ -8455,15 +8480,21 @@ fn is_cross_staff_beam(metrics: &Metrics, beam: &Mark, other_staff_stems: &[Mark
 
 /// The beam marks of either staff of a pair that genuinely run between them
 /// — the obstacles a direction row placed in their gap may be dodged clear
-/// of. Every other beam, stem or notehead in the gap is left alone: a row
-/// touching it is the existing, general squeeze compromise `row_above` and
-/// `row_below` already document.
+/// of. Every stem, notehead or beam that is not part of one is left alone: a
+/// row touching it is the squeeze `row_above` and `row_below` already centre
+/// it into when the two staves leave less room than the row needs.
+///
+/// A group broken into several beam segments (a run of sixteenths under one
+/// primary beam and a shorter secondary one, say) is one gesture with one
+/// `Source`: once any of its segments is found to cross, every segment
+/// sharing that source counts as an obstacle, not only the one the stem-tip
+/// test happened to match.
 fn cross_staff_beam_obstacles<'a>(
     metrics: &Metrics,
     upper: &'a GapMarks,
     lower: &'a GapMarks,
 ) -> Vec<&'a Mark> {
-    upper
+    let crossing: HashSet<Source> = upper
         .beams
         .iter()
         .filter(|beam| is_cross_staff_beam(metrics, beam, &lower.stems))
@@ -8473,6 +8504,13 @@ fn cross_staff_beam_obstacles<'a>(
                 .iter()
                 .filter(|beam| is_cross_staff_beam(metrics, beam, &upper.stems)),
         )
+        .filter_map(|beam| beam.source)
+        .collect();
+    upper
+        .beams
+        .iter()
+        .chain(lower.beams.iter())
+        .filter(|beam| beam.source.is_some_and(|source| crossing.contains(&source)))
         .collect()
 }
 
@@ -8490,9 +8528,13 @@ fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
 }
 
 /// The marks one direction would draw at `reference`, for the same kinds
-/// [`direction_reference`] answers — built the same way [`place_directions`]
-/// itself draws them, so the box tested against obstacle ink never disagrees
-/// with what ends up on the page.
+/// [`direction_reference`] answers. [`place_directions`] draws every dynamic
+/// and line of words through this one builder, so the box a dodge tests
+/// against obstacle ink never disagrees with what ends up on the page.
+///
+/// A dynamic is set from the music font, one glyph per letter: the font has
+/// ready-made glyphs for the common marks, but only for those, and spelling
+/// every mark out of its letters is what lets an `sfffz` be set at all.
 fn direction_marks(
     metrics: &Metrics,
     anchor: &DirectionAnchor,
@@ -8638,15 +8680,19 @@ const DODGE_CLEARANCE: f32 = 0.3;
 const DODGE_ATTEMPTS: u8 = 8;
 
 /// Shifts one direction's reference left until its box clears `obstacles`,
-/// without passing `floor`. Answers the (possibly unchanged) reference and
-/// the right edge of the box it ends up with, whether or not that took a
-/// shift — the caller uses the latter as the next direction's own floor.
+/// never letting the box's own left edge pass `floor`, and answers the
+/// (possibly unchanged) reference and box it ends up with — the caller reads
+/// the box's right edge as the next direction's own floor.
 ///
-/// Left only: that is where the source itself puts a dynamic caught this
-/// way, back towards the bar's own start rather than off its note. Where the
-/// floor is reached and the box still collides, the direction is left at the
-/// floor: there is no vertical fallback yet (a follow-up task), so the row's
-/// existing squeeze/centre behaviour is what is left to answer for it.
+/// The floor bounds the *box*, not the reference: a dynamic's reference is
+/// its middle, so clamping the reference alone would still let a wide mark's
+/// left edge cross the floor by half its width. Left only, since that is
+/// where the source itself puts a dynamic caught this way, back towards the
+/// bar's own start rather than off its note. Where the box cannot clear
+/// every obstacle without crossing the floor, the direction is left exactly
+/// where it started, at its own unshifted reference and box: the row keeps
+/// its ordinary squeeze or centred placement rather than a partial shift
+/// that still collides.
 fn dodge_gap_ink(
     metrics: &Metrics,
     anchor: &DirectionAnchor,
@@ -8654,35 +8700,44 @@ fn dodge_gap_ink(
     baseline: f32,
     obstacles: &[&Mark],
     floor: f32,
-) -> (f32, f32) {
-    let mut reference = reference;
-    let mut own = direction_bounds(metrics, anchor, reference, baseline);
+) -> (f32, Rect) {
+    let original = (
+        reference,
+        direction_bounds(metrics, anchor, reference, baseline),
+    );
+    let (mut reference, mut own) = original;
     for _ in 0..DODGE_ATTEMPTS {
         let Some(blocker) = colliding_left_edge(metrics, &own, obstacles) else {
-            break;
+            return (reference, own);
         };
         let needed = own.right - (blocker - DODGE_CLEARANCE);
         if needed <= 0.0 {
+            return (reference, own);
+        }
+        let shift = needed.min(own.left - floor);
+        if shift <= 0.0 {
             break;
         }
-        let candidate = (reference - needed).max(floor);
-        if candidate >= reference {
-            break;
-        }
-        reference = candidate;
-        own = direction_bounds(metrics, anchor, reference, baseline);
+        reference -= shift;
+        own = Rect::new(own.left - shift, own.top, own.right - shift, own.bottom);
     }
-    (reference, own.right)
+    // Ran out of attempts, or the floor was reached with the box still
+    // colliding: undo the dodge rather than leave a partial, still-colliding
+    // shift on the page.
+    if colliding_left_edge(metrics, &own, obstacles).is_some() {
+        return original;
+    }
+    (reference, own)
 }
 
-/// Dodges, for one staff's row, whichever directions' boxes land on beam,
-/// stem or notehead ink running through the gap they were centred in.
+/// Dodges, for one staff's row, whichever directions' boxes land on a beam
+/// that runs between two staves through the gap they were centred in.
 ///
 /// Processed left to right per side (below/above), so an already-dodged
 /// direction is what the next one on the same side may not be pushed into.
-/// Answers a shifted reference per anchor, `None` where nothing moved —
-/// which is every anchor on a row with no such overlap, keeping every
-/// existing render exactly as it was.
+/// Answers a shifted reference and box per anchor, `None` where nothing
+/// moved — which is every anchor on a row with no such overlap, keeping
+/// every existing render exactly as it was.
 fn dodge_directions(
     metrics: &Metrics,
     staff_anchors: &[DirectionAnchor],
@@ -8690,7 +8745,7 @@ fn dodge_directions(
     over: f32,
     obstacles_below: &[&Mark],
     obstacles_above: &[&Mark],
-) -> Vec<Option<f32>> {
+) -> Vec<Option<(f32, Rect)>> {
     let mut shifted = vec![None; staff_anchors.len()];
     let mut order: Vec<usize> = (0..staff_anchors.len())
         .filter(|&i| direction_reference(&staff_anchors[i]).is_some())
@@ -8712,10 +8767,10 @@ fn dodge_directions(
         };
         let reference = direction_reference(anchor).unwrap();
         let floor = anchor.floor.max(last_right[side] + DODGE_CLEARANCE);
-        let (moved, right) = dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
-        last_right[side] = right;
+        let (moved, own) = dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
+        last_right[side] = own.right;
         if (moved - reference).abs() > f32::EPSILON {
-            shifted[i] = Some(moved);
+            shifted[i] = Some((moved, own));
         }
     }
     shifted
@@ -8889,6 +8944,7 @@ fn emit_hairpins(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
+    dodged_dynamics: &HashMap<(Id, bool), Rect>,
     under: f32,
     over: f32,
     left: f32,
@@ -8897,6 +8953,20 @@ fn emit_hairpins(
     let centre = |below: bool| {
         let (above, beneath) = metrics.vertical_extent("dynamicPiano");
         (if below { under } else { over }) + (above + beneath) * 0.5
+    };
+    // A hairpin end that shares its event and side with a dynamic dodged off
+    // a cross-staff beam follows the dynamic to its new box rather than the
+    // event's own onset, so the two still read as one instruction.
+    let edge = |anchor: &DirectionAnchor, right_edge: bool| {
+        dodged_dynamics
+            .get(&(anchor.source.id, anchor.below))
+            .map_or(anchor.x, |dodged_box| {
+                if right_edge {
+                    dodged_box.right
+                } else {
+                    dodged_box.left
+                }
+            })
     };
     let mut used = vec![false; anchors.len()];
 
@@ -8918,7 +8988,7 @@ fn emit_hairpins(
         let end = match stop {
             Some((other, candidate)) => {
                 used[other] = true;
-                candidate.x
+                edge(candidate, false)
             }
             None => (anchor.x + HAIRPIN_STUB).min(right),
         };
@@ -8926,7 +8996,7 @@ fn emit_hairpins(
             &mut marks.on(anchor.source),
             metrics,
             shape,
-            anchor.x,
+            edge(anchor, true),
             end,
             centre(anchor.below),
         );
@@ -8948,7 +9018,7 @@ fn emit_hairpins(
             metrics,
             Hairpin::Crescendo,
             start,
-            anchor.x,
+            edge(anchor, false),
             centre(anchor.below),
         );
     }
@@ -9394,35 +9464,6 @@ fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risin
             DirectionKind::Harmony(_) => vec![if rising { HARMONY_SIZE } else { 0.0 }],
         })
         .fold(0.0f32, f32::max)
-}
-
-/// Sets a dynamic mark from the music font, one glyph per letter.
-///
-/// The font has ready-made glyphs for the common marks, but only for those;
-/// spelling every mark out of its letters is what lets an `sfffz` be set at all,
-/// and the letters are drawn to join up.
-///
-/// Sets a dynamic centred on `middle`, letter by letter from the music font.
-///
-/// Set rather than drawn as one glyph because a mark like `sfz` has no glyph of
-/// its own, and a source may write anything at all.
-fn push_dynamic(marks: &mut Marks<'_>, metrics: &Metrics, text: &str, middle: f32, baseline: f32) {
-    let width: f32 = text
-        .chars()
-        .filter_map(dynamic_glyph)
-        .map(|glyph| metrics.width(glyph))
-        .sum();
-    let mut cursor = middle - width * 0.5;
-    for glyph in text.chars().filter_map(dynamic_glyph) {
-        marks.push(GlyphMark {
-            role: MarkRole::Direction,
-            glyph,
-            position: Point::new(cursor, baseline),
-            scale: 1.0,
-            rotation: 0,
-        });
-        cursor += metrics.width(glyph);
-    }
 }
 
 /// Every column any staff of the system created in this measure, and the
@@ -11297,6 +11338,99 @@ mod tests {
             below,
             floor: f32::MIN,
         }
+    }
+
+    /// A beam-shaped obstacle spanning `[left, right]` at `baseline`, thick
+    /// enough for `ink_in_x_range` to read as real ink.
+    fn beam_obstacle(left: f32, right: f32, baseline: f32) -> Mark {
+        let mut path = otofu_drawlist::Path::new();
+        path.move_to(left, baseline);
+        path.line_to(right, baseline);
+        path.line_to(right, baseline + 0.3);
+        path.line_to(left, baseline + 0.3);
+        path.close();
+        Mark::from(PathMark {
+            role: MarkRole::Beam,
+            path,
+            stroke: None,
+        })
+    }
+
+    /// The floor bounds a dodged direction's *box*, not its reference: a
+    /// dynamic's reference is the middle of a box that extends half its
+    /// width to either side, so clamping the reference alone would still let
+    /// a wide mark's own left edge cross the floor. And where the box cannot
+    /// clear an obstacle without doing that, the direction is left exactly
+    /// where it started rather than at a partial, still-colliding shift.
+    #[test]
+    fn a_dodge_never_lets_its_box_cross_the_floor() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let mut anchor = dynamic_anchor(true);
+        anchor.kind = DirectionKind::Dynamic("ff".to_string());
+        anchor.middle = 10.0;
+        let baseline = 20.0;
+        let beam = beam_obstacle(9.0, 20.0, baseline);
+        let obstacles = [&beam];
+
+        let (_, natural_box) =
+            dodge_gap_ink(&metrics, &anchor, anchor.middle, baseline, &[], f32::MIN);
+        assert!(
+            natural_box.right > 9.0,
+            "the fixture is only useful if the dynamic's natural box actually \
+             reaches the beam: {natural_box:?}"
+        );
+
+        // Too little room left of the natural box to clear a beam that reaches
+        // to x=20: the dodge must give up rather than leave the box's own
+        // left edge past the floor.
+        let tight_floor = natural_box.left - 0.05;
+        let (reference, box_) = dodge_gap_ink(
+            &metrics,
+            &anchor,
+            anchor.middle,
+            baseline,
+            &obstacles,
+            tight_floor,
+        );
+        assert_eq!(
+            (reference, box_),
+            (anchor.middle, natural_box),
+            "a dodge that cannot clear its obstacle without crossing the floor \
+             must leave the direction exactly where it started"
+        );
+
+        // Generous room clears the beam fully, and the box's own left edge
+        // never passes the floor even though it is well short of the
+        // reference that would cross it.
+        let generous_floor = natural_box.left - 5.0;
+        let (_, cleared_box) = dodge_gap_ink(
+            &metrics,
+            &anchor,
+            anchor.middle,
+            baseline,
+            &obstacles,
+            generous_floor,
+        );
+        assert!(
+            cleared_box.left >= generous_floor - 1e-4,
+            "the box's own left edge must never cross the floor: {cleared_box:?} \
+             vs floor {generous_floor}"
+        );
+        assert!(
+            cleared_box.right <= 9.0 - DODGE_CLEARANCE + 1e-4,
+            "the cleared box should sit clear of the beam: {cleared_box:?}"
+        );
     }
 
     #[test]

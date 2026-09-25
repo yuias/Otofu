@@ -2091,52 +2091,81 @@ fn directions_engrave_as_expected() {
     check("directions", &direction_score(), &font);
 }
 
-/// Two bars of a two-staff piano part. The first beams four eighths on the
-/// upper staff with the middle two shifted onto the lower one — the beam
-/// stays on the upper staff's own measure (see `move_shifted_marks`), but two
-/// of its stems are drawn on the lower staff, squeezing the row a "pp"
-/// belonging to the lower staff (placed above it, at the bar's own start) is
-/// centred in right onto the beam. The second bar beams four eighths that
-/// never leave the upper staff, with its own "pp" below it as a control: its
-/// gap holds nothing a direction there could run into, so nothing should move
-/// it.
+/// Three bars of a two-staff piano part. The first and third each beam four
+/// eighths on the upper staff with the middle two shifted onto the lower one
+/// — the beam stays on the upper staff's own measure (see
+/// `move_shifted_marks`), but two of its stems are drawn on the lower staff,
+/// squeezing the row a "pp" belonging to the lower staff (placed above it,
+/// under the beam) is centred in right onto it. The third bar repeats the
+/// shape mid-system, not at its opening, where the measure's content start
+/// has no clef, key or time to make room for. The second bar beams four
+/// eighths that never leave the upper staff, with its own "pp" below it as a
+/// control: its gap holds nothing a direction there could run into, so
+/// nothing should move it.
 fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
     let pitches = [(Step::C, 5), (Step::C, 3), (Step::D, 3), (Step::E, 5)];
+
+    // A leading rest, so the beam's own leftmost stem lands to the right of
+    // the bar's content start; the beamed group itself, with its middle two
+    // chords shifted onto the lower staff; then enough rest to fill the bar.
+    let crossing_upper_voice = || {
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+        for (index, &(step, octave)) in pitches.iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Eighth),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                3 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            if (1..3).contains(&index) {
+                chord.staff_shift = 1;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        voice.events.push(Event::Rest(Rest::new(Duration::dotted(
+            NoteValue::Quarter,
+            1,
+        ))));
+        voice
+    };
+    // Matches the upper voice's own leading rest, so this chord starts at the
+    // same onset as the beam's own leader and is naturally drawn under it —
+    // the squeeze `row_above` centres the row into. The direction's floor is
+    // the *measure's* own content start regardless, well left of that onset,
+    // which is the room the dodge has to clear the beam into.
+    let crossing_lower_voice = || {
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+        let mut chord = Chord::single(
+            Pitch::new(Step::C, 0, 2),
+            Duration::dotted(NoteValue::Half, 1),
+        );
+        chord.directions = vec![Direction {
+            kind: DirectionKind::Dynamic("pp".into()),
+            placement: Some(Placement::Above),
+        }];
+        voice.events.push(Event::Chord(chord));
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+        voice
+    };
 
     let mut crossing = Measure::new(1);
     crossing.attributes.clef = Some(Clef::TREBLE);
     crossing.attributes.key = Some(Key::C_MAJOR);
     crossing.attributes.time = Some(TimeSignature::new(4, 4));
-    let mut voice = Voice::new(1);
-    // A leading rest, so the beam's own leftmost stem lands to the right of
-    // the bar's content start — room the "pp" below, anchored at that same
-    // content start on the other staff, is dodged into.
-    voice
-        .events
-        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
-    for (index, &(step, octave)) in pitches.iter().enumerate() {
-        let mut chord = Chord::single(
-            Pitch::new(step, 0, octave),
-            Duration::new(NoteValue::Eighth),
-        );
-        chord.beams = vec![match index {
-            0 => BeamAction::Begin,
-            3 => BeamAction::End,
-            _ => BeamAction::Continue,
-        }];
-        if (1..3).contains(&index) {
-            chord.staff_shift = 1;
-        }
-        voice.events.push(Event::Chord(chord));
-    }
-    voice.events.push(Event::Rest(Rest::new(Duration::dotted(
-        NoteValue::Quarter,
-        1,
-    ))));
-    crossing.voices.push(voice);
+    crossing.voices.push(crossing_upper_voice());
 
     let mut plain = Measure::new(2);
-    plain.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
     for (index, &(step, octave)) in pitches.iter().enumerate() {
         let mut chord = Chord::single(
@@ -2161,38 +2190,24 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
     plain.voices.push(voice);
 
+    let mut crossing_mid = Measure::new(3);
+    crossing_mid.right_barline = Barline::Final;
+    crossing_mid.voices.push(crossing_upper_voice());
+
     let mut lower_crossing = Measure::new(1);
     lower_crossing.attributes.clef = Some(Clef::BASS);
-    let mut voice = Voice::new(1);
-    // Matches the upper voice's own leading rest, so this chord starts at the
-    // same onset as the beam's own leader and is naturally drawn under it —
-    // the squeeze `row_above` centres the row into. The direction's floor is
-    // the *measure's* own content start regardless, well left of that onset,
-    // which is the room the dodge has to clear the beam into.
-    voice
-        .events
-        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
-    let mut chord1 = Chord::single(
-        Pitch::new(Step::C, 0, 2),
-        Duration::dotted(NoteValue::Half, 1),
-    );
-    chord1.directions = vec![Direction {
-        kind: DirectionKind::Dynamic("pp".into()),
-        placement: Some(Placement::Above),
-    }];
-    voice.events.push(Event::Chord(chord1));
-    voice
-        .events
-        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
-    lower_crossing.voices.push(voice);
+    lower_crossing.voices.push(crossing_lower_voice());
 
     let mut lower_plain = Measure::new(2);
-    lower_plain.right_barline = Barline::Final;
     let mut voice = Voice::new(1);
     voice
         .events
         .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
     lower_plain.voices.push(voice);
+
+    let mut lower_crossing_mid = Measure::new(3);
+    lower_crossing_mid.right_barline = Barline::Final;
+    lower_crossing_mid.voices.push(crossing_lower_voice());
 
     let mut score = Score {
         info: ScoreInfo::default(),
@@ -2200,8 +2215,8 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             source_id: "P1".into(),
             name: Some("Piano".into()),
             staves: vec![
-                Staff::new(vec![crossing, plain]),
-                Staff::new(vec![lower_crossing, lower_plain]),
+                Staff::new(vec![crossing, plain, crossing_mid]),
+                Staff::new(vec![lower_crossing, lower_plain, lower_crossing_mid]),
             ],
             ..Part::default()
         }],
@@ -2254,32 +2269,46 @@ fn a_dynamic_dodged_off_a_cross_staff_beam_clears_it_and_the_control_does_not_mo
             })
             .or_insert(rect);
     }
-    assert_eq!(boxes.len(), 2, "expected the two \"pp\" directions");
+    assert_eq!(
+        boxes.len(),
+        3,
+        "expected the two crossing bars' \"pp\"s and the control"
+    );
 
-    let beams: Vec<Rect> = system.staves[0].measures[0]
-        .marks
-        .iter()
-        .filter(|mark| mark.role() == MarkRole::Beam)
-        .map(|mark| bounds(mark, &metrics))
-        .collect();
-    assert_eq!(beams.len(), 1, "expected one beam for the crossing group");
-    let beam = beams[0];
     let overlaps = |a: &Rect, b: &Rect| {
         a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
     };
 
-    let crossing_chord = chord_at(&score, 1, 0, 0, 1);
-    let crossing_box = boxes[&Source::new(crossing_chord.id)];
-    assert!(
-        !overlaps(&crossing_box, &beam),
-        "the dynamic over the crossing beam should no longer overlap it: {crossing_box:?} vs {beam:?}"
-    );
-    let content_start = system.staves[1].measures[0].left;
-    assert!(
-        crossing_box.left >= content_start,
-        "a dodge should never push a direction left of its own bar's music: \
-         {crossing_box:?} vs content start {content_start}"
-    );
+    // One crossing bar's own "pp" no longer overlaps its beam, and its box's
+    // left edge never crosses the *measure's* own content start — the x of
+    // the column at onset zero, which is exactly the content start here
+    // since a rest asks for no lead of its own (`event_extent`).
+    let check_crossing_bar = |measure: usize| {
+        let beams: Vec<Rect> = system.staves[0].measures[measure]
+            .marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Beam)
+            .map(|mark| bounds(mark, &metrics))
+            .collect();
+        assert_eq!(beams.len(), 1, "expected one beam for the crossing group");
+        let beam = beams[0];
+
+        let crossing_chord = chord_at(&score, 1, measure, 0, 1);
+        let crossing_box = boxes[&Source::new(crossing_chord.id)];
+        assert!(
+            !overlaps(&crossing_box, &beam),
+            "the dynamic over the crossing beam should no longer overlap it: \
+             {crossing_box:?} vs {beam:?}"
+        );
+        let content_start = system.staves[1].measures[measure].columns[0].x;
+        assert!(
+            crossing_box.left >= content_start - 1e-4,
+            "a dodge should never push a direction's box left of its own \
+             measure's content start: {crossing_box:?} vs content start {content_start}"
+        );
+    };
+    check_crossing_bar(0);
+    check_crossing_bar(2);
 
     let control_chord = chord_at(&score, 0, 1, 0, 0);
     let control_box = boxes[&Source::new(control_chord.id)];
