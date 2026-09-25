@@ -1019,6 +1019,7 @@ fn engrave_at(
             let system = emit_system(
                 score,
                 &shown.staves,
+                &staves,
                 &shown.attributes,
                 &octaves,
                 &shown.octave_spans,
@@ -3316,8 +3317,9 @@ fn plan_indents(
     // Furniture alone does not: a bracket stands left of the systemic barline
     // and into the margin, which is where a reader expects it.
     let room = |is_first: bool| {
-        let (labels, reach) =
-            plan_labels(score, staves, offsets, metrics, options, is_first, several);
+        let (labels, reach) = plan_labels(
+            score, staves, staves, offsets, metrics, options, is_first, several,
+        );
         if labels.is_empty() {
             0.0
         } else {
@@ -3460,6 +3462,7 @@ fn equal_stretches(plans: &[MeasurePlan], spacing: &Spacing, width: f32) -> Vec<
 fn emit_system(
     score: &Score,
     staves: &[StaffKey],
+    unfiltered: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
     octaves: &HashMap<Id, i8>,
     octave_spans: &[OctaveSpan],
@@ -3755,12 +3758,21 @@ fn emit_system(
     // ink once, up front.
     emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right);
     place_directions(&mut system, metrics, &directions, &offsets, top);
-    emit_system_furniture(&mut system, metrics, score, staves, &offsets, top);
+    emit_system_furniture(
+        &mut system,
+        metrics,
+        score,
+        staves,
+        unfiltered,
+        &offsets,
+        top,
+    );
     emit_labels(
         &mut system,
         metrics,
         score,
         staves,
+        unfiltered,
         &offsets,
         options,
         top,
@@ -3880,6 +3892,7 @@ struct Label {
 fn plan_labels(
     score: &Score,
     staves: &[StaffKey],
+    unfiltered: &[StaffKey],
     offsets: &[f32],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -3887,7 +3900,7 @@ fn plan_labels(
     several: bool,
 ) -> (Vec<Label>, Vec<f32>) {
     let style = options.part_names;
-    let mut reach = plan_furniture(score, staves, offsets, metrics).1;
+    let mut reach = plan_furniture(score, staves, unfiltered, offsets, metrics).1;
     let shown = match style.show {
         PartNames::Always => true,
         PartNames::Never => false,
@@ -4004,6 +4017,7 @@ fn emit_labels(
     metrics: &Metrics,
     score: &Score,
     staves: &[StaffKey],
+    unfiltered: &[StaffKey],
     offsets: &[f32],
     options: &EngraveOptions,
     top: f32,
@@ -4012,7 +4026,11 @@ fn emit_labels(
 ) {
     let size = options.part_names.size;
     let mut marks = Marks::new(&mut system.marks);
-    for label in plan_labels(score, staves, offsets, metrics, options, is_first, several).0 {
+    for label in plan_labels(
+        score, staves, unfiltered, offsets, metrics, options, is_first, several,
+    )
+    .0
+    {
         marks.on(label.source).push(TextMark {
             role: label.role,
             content: label.text,
@@ -4419,6 +4437,7 @@ fn emit_system_furniture(
     metrics: &Metrics,
     score: &Score,
     staves: &[StaffKey],
+    unfiltered: &[StaffKey],
     offsets: &[f32],
     top: f32,
 ) {
@@ -4436,7 +4455,7 @@ fn emit_system_furniture(
         thickness: metrics.thin_barline,
     });
 
-    for piece in plan_furniture(score, staves, offsets, metrics).0 {
+    for piece in plan_furniture(score, staves, unfiltered, offsets, metrics).0 {
         let (piece_top, piece_bottom) = (top + piece.top, top + piece.bottom);
         let marks = &mut Marks::of(&mut system.marks, piece.source);
         match piece.symbol {
@@ -4477,6 +4496,7 @@ struct FurniturePiece {
 fn plan_furniture(
     score: &Score,
     staves: &[StaffKey],
+    unfiltered: &[StaffKey],
     offsets: &[f32],
     metrics: &Metrics,
 ) -> (Vec<FurniturePiece>, Vec<f32>) {
@@ -4525,6 +4545,19 @@ fn plan_furniture(
             let first = staves.iter().position(|key| group.contains(key.part))?;
             let last = staves.iter().rposition(|key| group.contains(key.part))?;
             Some((group, first, last))
+        })
+        .filter(|(group, first, last)| {
+            // A bracket or line left with one visible staff says nothing a
+            // barline alone does not, once it spanned more than one staff in
+            // the whole score; a brace over one staff still says "these
+            // belong together" (what Finale draws), so it stays.
+            group.symbol == GroupSymbol::Brace
+                || first != last
+                || unfiltered
+                    .iter()
+                    .filter(|key| group.contains(key.part))
+                    .count()
+                    <= 1
         })
         .collect();
 

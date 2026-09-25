@@ -820,6 +820,74 @@ fn hide_empty_score(hidden_until: Option<u32>) -> Score {
     score
 }
 
+/// A bracketed family of three parts and a braced family of two, `COUNT`
+/// bars of whole notes as in `hide_empty_score`. Each family's second and
+/// (for the bracket) third part rest throughout but bar 1, so under
+/// `Always` a later system leaves each family with one visible member — the
+/// case a bracket and a brace disagree on.
+fn hide_empty_groups_score() -> Score {
+    const COUNT: u32 = 24;
+
+    let measure = |number: u32, first: bool, resting: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(if resting {
+            Event::Rest(Rest::new(Duration::Measure))
+        } else {
+            note(Step::C, 4, NoteValue::Whole)
+        });
+        measure.voices.push(voice);
+        measure
+    };
+    let sounding: Vec<Measure> = (1..=COUNT).map(|n| measure(n, n == 1, false)).collect();
+    let rests_after_first: Vec<Measure> = (1..=COUNT).map(|n| measure(n, n == 1, n != 1)).collect();
+
+    let named = |id: &str, name: &str, measures: Vec<Measure>| Part {
+        source_id: id.into(),
+        name: Some(name.into()),
+        staves: vec![Staff::new(measures)],
+        ..Part::default()
+    };
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            named("P1", "Violin I", sounding.clone()),
+            named("P2", "Violin II", rests_after_first.clone()),
+            named("P3", "Viola", rests_after_first.clone()),
+            named("P4", "Flute I", sounding),
+            named("P5", "Flute II", rests_after_first),
+        ],
+        groups: vec![
+            PartGroup {
+                first: 0,
+                end: 3,
+                symbol: GroupSymbol::Bracket,
+                name: Some("Strings".into()),
+                ..PartGroup::default()
+            },
+            PartGroup {
+                first: 3,
+                end: 5,
+                symbol: GroupSymbol::Brace,
+                name: Some("Flutes".into()),
+                ..PartGroup::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
 /// A one-staff "Voice" part, hidden by the source in every bar it holds, and
 /// a two-staff "Piano" part that always plays — `count` bars of whole notes,
 /// so a default A4 page still breaks it into several systems.
@@ -8040,6 +8108,48 @@ fn hide_empty_staves_as_source_honours_the_marked_range() {
         system3.staves.len(),
         6,
         "the mark stops at bar 19, so the third system shows the part again"
+    );
+}
+
+/// A bracketed family of three parts and a braced family of two: hiding
+/// leaves each with one visible member, where a bracket over one remaining
+/// staff is dropped and a brace is kept.
+#[test]
+fn hide_empty_staves_groups_drops_a_bracket_left_with_one_staff() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.hide_empty = HideEmptyStaves::Always;
+    let score = hide_empty_groups_score();
+    check_with("hide_empty_staves_groups", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert!(
+        systems.len() >= 2,
+        "premise: the score breaks into more than one system"
+    );
+    let system2 = systems[1];
+    assert_eq!(
+        system2.staves.len(),
+        2,
+        "the second system leaves out both families' rests-after-bar-1 members"
+    );
+
+    let bracket_group = Source::new(score.groups[0].id);
+    let brace_group = Source::new(score.groups[1].id);
+    let has_mark = |system: &SystemLayout, role: MarkRole, source: Source| {
+        system
+            .marks()
+            .any(|mark| mark.role() == role && mark.source == Some(source))
+    };
+    assert!(
+        !has_mark(system2, MarkRole::Bracket, bracket_group),
+        "a bracket left with one visible staff, once it covered more in the \
+         whole score, draws nothing a barline alone does not"
+    );
+    assert!(
+        has_mark(system2, MarkRole::Brace, brace_group),
+        "a brace over one visible staff still says the family belongs together"
     );
 }
 
