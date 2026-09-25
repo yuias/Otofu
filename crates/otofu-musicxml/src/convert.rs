@@ -529,6 +529,10 @@ struct PartReader<'a> {
     /// The metre in force, which a `<time>` sets and later bars inherit.
     time: Option<TimeSignature>,
     staff_count: usize,
+    /// Whether the source hid each staff's notation, per
+    /// `<staff-details print-object>`, carried forward from the measure that
+    /// sets it until the next marker for that staff.
+    hidden: Vec<bool>,
     staves: Vec<Staff>,
     /// Numbers of the measures already emitted, used to back-fill a staff that
     /// only appears part way through the part.
@@ -566,6 +570,7 @@ impl<'a> PartReader<'a> {
             divisions: None,
             time: None,
             staff_count: 1,
+            hidden: Vec::new(),
             staves: Vec::new(),
             numbers: Vec::new(),
             counter: 0,
@@ -791,6 +796,32 @@ impl<'a> PartReader<'a> {
             self.staff_count = self.staff_count.max(count.max(1));
         }
         ensure_staves(measures, self.staff_count);
+
+        // Finale's "Optimize" writes this as a per-measure marker on the
+        // system's first bar; the state it sets applies from here onward
+        // until the next marker for the same staff. `push_measure` stamps it
+        // onto every measure of the stretch, not just the one carrying the
+        // marker, once the bar's staves are all known.
+        for details in element.children("staff-details") {
+            let hide = match details.attribute("print-object") {
+                Some("no") => true,
+                Some("yes") => false,
+                // No `print-object` (staff lines, tuning) or an unrecognised
+                // value changes nothing.
+                _ => continue,
+            };
+            match details.attribute("number") {
+                Some(text) => {
+                    let staff = staff_index(Some(text));
+                    self.ensure_hidden(staff + 1);
+                    self.hidden[staff] = hide;
+                }
+                None => {
+                    self.ensure_hidden(self.staff_count);
+                    self.hidden.iter_mut().for_each(|entry| *entry = hide);
+                }
+            }
+        }
 
         if self.transpose.is_none() {
             self.transpose = read_transpose(element);
@@ -1680,11 +1711,26 @@ impl<'a> PartReader<'a> {
         let count = self.staff_count.max(measures.len()).max(1);
         self.staff_count = count;
         self.grow_staves(count);
+        // Read after every child of the bar (in particular its
+        // `<attributes>`) so a marker anywhere in the bar has already taken
+        // effect, matching how Finale places it in the bar it opens.
+        self.ensure_hidden(count);
+        let hidden = self.hidden.clone();
         measures.resize_with(count, StaffMeasure::default);
-        for (staff, measure) in self.staves.iter_mut().zip(measures) {
-            staff.measures.push(measure.into_measure(number));
+        for (staff, (staff_state, measure)) in self.staves.iter_mut().zip(measures).enumerate() {
+            staff_state
+                .measures
+                .push(measure.into_measure(number, hidden[staff]));
         }
         self.numbers.push(number);
+    }
+
+    /// Grows `hidden` to at least `count` staves, a newly seen staff
+    /// defaulting to shown since nothing has marked it otherwise.
+    fn ensure_hidden(&mut self, count: usize) {
+        if self.hidden.len() < count {
+            self.hidden.resize(count, false);
+        }
     }
 
     fn grow_staves(&mut self, count: usize) {
@@ -1725,7 +1771,7 @@ impl StaffMeasure {
         &mut self.voices[index]
     }
 
-    fn into_measure(mut self, number: u32) -> Measure {
+    fn into_measure(mut self, number: u32, hidden_in_source: bool) -> Measure {
         // A measure's voices are held in ascending order of number, so that a
         // voice removed and put back by an undo lands where it was. The source
         // presents them in whatever order it writes them in.
@@ -1741,7 +1787,7 @@ impl StaffMeasure {
             repeat_times: self.repeat_times,
             ending_start: self.ending_start,
             ending_stop: self.ending_stop,
-            hidden_in_source: false,
+            hidden_in_source,
         }
     }
 }
