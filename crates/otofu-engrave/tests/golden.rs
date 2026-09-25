@@ -18,8 +18,9 @@ use otofu_engrave::layout::{
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
 use otofu_engrave::{
-    BrokenWordHyphen, EndingStyle, EngraveOptions, Layout, LeftOpenEnding, LyricStyle, Margins,
-    MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemStyle, engrave, to_drawlist,
+    BrokenWordHyphen, EndingStyle, EngraveOptions, HideEmptyStaves, Layout, LeftOpenEnding,
+    LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemStyle, engrave,
+    to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -698,6 +699,193 @@ fn narrow_measure_score(count: u32) -> Score {
         parts: vec![part(measures)],
         ..Score::default()
     }
+}
+
+/// A score for the `hide_empty_staves` goldens: four single-staff parts and
+/// one two-staff part, `COUNT` bars of whole notes so a default A4 page
+/// breaks it into three systems.
+///
+/// Part 2 rests throughout on a full-measure rest, with a dynamic on some of
+/// them to check that a direction on a rest does not keep an empty staff from
+/// hiding. The two-staff part's second staff rests everywhere but bar 1, so
+/// its part never counts as empty (the first staff always plays) while its
+/// own staff is empty in every system but the one holding bar 1.
+///
+/// `hidden_until`, when given, marks part 2's bars up to and including that
+/// number as hidden by the source; later bars carry no mark.
+fn hide_empty_score(hidden_until: Option<u32>) -> Score {
+    const COUNT: u32 = 24;
+
+    let sounding = |number: u32, first: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::C, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let resting = |number: u32, first: bool, dynamic: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let rest = if dynamic {
+            Rest {
+                directions: vec![Direction {
+                    kind: DirectionKind::Dynamic("mp".into()),
+                    placement: None,
+                }],
+                ..Rest::new(Duration::Measure)
+            }
+        } else {
+            Rest::new(Duration::Measure)
+        };
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(rest));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let part1: Vec<Measure> = (1..=COUNT).map(|n| sounding(n, n == 1)).collect();
+    let mut part2: Vec<Measure> = (1..=COUNT)
+        .map(|n| resting(n, n == 1, n % 6 == 0))
+        .collect();
+    if let Some(until) = hidden_until {
+        for measure in &mut part2 {
+            measure.hidden_in_source = measure.number <= until;
+        }
+    }
+    let part3: Vec<Measure> = (1..=COUNT).map(|n| sounding(n, n == 1)).collect();
+    let part4: Vec<Measure> = (1..=COUNT).map(|n| sounding(n, n == 1)).collect();
+    let piano_upper: Vec<Measure> = (1..=COUNT).map(|n| sounding(n, n == 1)).collect();
+    let piano_lower: Vec<Measure> = (1..=COUNT)
+        .map(|n| {
+            if n == 1 {
+                sounding(n, true)
+            } else {
+                resting(n, false, false)
+            }
+        })
+        .collect();
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            Part {
+                source_id: "P1".into(),
+                name: Some("Flute".into()),
+                staves: vec![Staff::new(part1)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P2".into(),
+                name: Some("Oboe".into()),
+                staves: vec![Staff::new(part2)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P3".into(),
+                name: Some("Clarinet".into()),
+                staves: vec![Staff::new(part3)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P4".into(),
+                name: Some("Bassoon".into()),
+                staves: vec![Staff::new(part4)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P5".into(),
+                name: Some("Piano".into()),
+                staves: vec![Staff::new(piano_upper), Staff::new(piano_lower)],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A one-staff "Voice" part, hidden by the source in every bar it holds, and
+/// a two-staff "Piano" part that always plays — `count` bars of whole notes,
+/// so a default A4 page still breaks it into several systems.
+///
+/// Built to exercise `PartNames::WhenSeveral`: with the voice hidden in
+/// every system, the piano is the only staff a system ever shows, and
+/// whether it is named still has to be decided from the whole score (two
+/// parts), not from what one system happens to leave visible.
+fn hidden_voice_and_piano_score(count: u32) -> Score {
+    let sounding = |number: u32, first: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == count {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::C, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let resting_hidden = |number: u32, first: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == count {
+            measure.right_barline = Barline::Final;
+        }
+        measure.hidden_in_source = true;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let voice_part: Vec<Measure> = (1..=count).map(|n| resting_hidden(n, n == 1)).collect();
+    let piano_upper: Vec<Measure> = (1..=count).map(|n| sounding(n, n == 1)).collect();
+    let piano_lower: Vec<Measure> = (1..=count).map(|n| sounding(n, n == 1)).collect();
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            Part {
+                source_id: "P1".into(),
+                name: Some("Voice".into()),
+                staves: vec![Staff::new(voice_part)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P2".into(),
+                name: Some("Piano".into()),
+                abbreviation: Some("Pno.".into()),
+                staves: vec![Staff::new(piano_upper), Staff::new(piano_lower)],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
 }
 
 /// A measure packed with `count` notes of `value`, wide enough to be
@@ -7780,4 +7968,269 @@ fn slurs_draw_as_expected() {
 fn graces_draw_as_expected() {
     let font = font_or_skip!();
     drawn("grace_notes", &grace_score(), &font);
+}
+
+/// The score breaks, at these settings, into three systems of bars 1-9,
+/// 10-19 and 20-24. The full first system is tall enough to stand alone on
+/// its page; the shorter second and third, once the empty part leaves them,
+/// share the next one.
+#[test]
+fn hide_empty_staves_always_hides_an_empty_part_after_the_first_system() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.hide_empty = HideEmptyStaves::Always;
+    let score = hide_empty_score(None);
+    check_with("hide_empty_staves_always", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let system1 = &layout.pages[0].systems[0];
+    let system2 = &layout.pages[1].systems[0];
+    assert_eq!(
+        system1.staves.len(),
+        6,
+        "the first system always shows every staff"
+    );
+    assert_eq!(
+        system2.staves.len(),
+        5,
+        "the second system leaves out the part that plays nothing in it"
+    );
+
+    let span = |system: &SystemLayout| system.staves.last().unwrap().top - system.staves[0].top;
+    assert!(
+        span(system2) < span(system1),
+        "a system holding fewer staves has a shorter span: {} vs {}",
+        span(system2),
+        span(system1)
+    );
+}
+
+/// The same score, but the empty part's bars 1-19 are marked hidden by the
+/// source: it hides in the first two systems, where the mark and the
+/// emptiness agree, and shows in the third, which the mark never reached.
+#[test]
+fn hide_empty_staves_as_source_honours_the_marked_range() {
+    let font = font_or_skip!();
+    let opts = options();
+    assert_eq!(
+        opts.system.hide_empty,
+        HideEmptyStaves::AsSource,
+        "premise: the default is what this golden exercises"
+    );
+    let score = hide_empty_score(Some(19));
+    check_with("hide_empty_staves_source", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    // Both hidden systems are shorter than the full one, so here — unlike the
+    // `Always` golden — a page holds two of them.
+    let system1 = &layout.pages[0].systems[0];
+    let system2 = &layout.pages[0].systems[1];
+    let system3 = &layout.pages[1].systems[0];
+    assert_eq!(
+        system1.staves.len(),
+        5,
+        "the source's mark is honoured in the first system too"
+    );
+    assert_eq!(
+        system2.staves.len(),
+        5,
+        "the mark still covers every bar of the second system"
+    );
+    assert_eq!(
+        system3.staves.len(),
+        6,
+        "the mark stops at bar 19, so the third system shows the part again"
+    );
+}
+
+/// `PartNames::WhenSeveral` asks the whole score, not what a system leaves
+/// visible: a system that hides every part but the piano still names it,
+/// because the score as a whole has two parts.
+#[test]
+fn a_lone_visible_part_still_gets_its_name_from_the_whole_score() {
+    let font = font_or_skip!();
+    let opts = options();
+    assert_eq!(
+        opts.system.hide_empty,
+        HideEmptyStaves::AsSource,
+        "premise: the voice hides on the strength of its own source mark"
+    );
+    let score = hidden_voice_and_piano_score(24);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert!(
+        systems.len() >= 2,
+        "premise: the score breaks into more than one system"
+    );
+    assert_eq!(
+        systems[0].staves.len(),
+        2,
+        "premise: the voice hides even in the first system"
+    );
+
+    let piano = score.parts[1].id;
+    let text_marks = |system: &SystemLayout, role: MarkRole| -> Vec<(Source, String)> {
+        system
+            .marks()
+            .filter_map(|mark| match (&mark.kind, mark.source) {
+                (MarkKind::Text(text), Some(source)) if text.role == role => {
+                    Some((source, text.content.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(
+        text_marks(systems[0], MarkRole::PartName)
+            .contains(&(Source::nth(piano, Part::NAME), "Piano".to_owned())),
+        "the piano is the only staff system 1 shows, but the score still has two parts"
+    );
+
+    let later = systems.last().unwrap();
+    let abbreviations = text_marks(later, MarkRole::PartName);
+    if !abbreviations.is_empty() {
+        assert!(
+            abbreviations.contains(&(Source::nth(piano, Part::ABBREVIATION), "Pno.".to_owned())),
+            "a later system abbreviates the piano's name the same way"
+        );
+    }
+}
+
+/// Three single-staff parts, one bar per system (see
+/// `one_measure_per_system_options`): "Hidden" plays bars 1 and 3 but rests,
+/// source-hidden, through bar 2; "Line" carries an octave line from bar 1 to
+/// bar 3 and always plays; "Always" always plays too, so the middle system
+/// still holds two staves once "Hidden" leaves it — a wrong remap would land
+/// the line on "Always" rather than silently finding no staff at all.
+fn octave_line_below_a_hidden_part_score() -> Score {
+    let mut hidden1 = Measure::new(1);
+    hidden1.attributes.clef = Some(Clef::TREBLE);
+    hidden1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Whole));
+    hidden1.voices.push(voice);
+
+    let mut hidden2 = Measure::new(2);
+    hidden2.hidden_in_source = true;
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+    hidden2.voices.push(voice);
+
+    let mut hidden3 = Measure::new(3);
+    hidden3.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Whole));
+    hidden3.voices.push(voice);
+
+    let playing = |number: u32, first: bool, step: Step| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == 3 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(step, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let line_bars: Vec<Measure> = (1..=3).map(|n| playing(n, n == 1, Step::G)).collect();
+    let always_bars: Vec<Measure> = (1..=3).map(|n| playing(n, n == 1, Step::E)).collect();
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            Part {
+                source_id: "P1".into(),
+                name: Some("Hidden".into()),
+                staves: vec![Staff::new(vec![hidden1, hidden2, hidden3])],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P2".into(),
+                name: Some("Line".into()),
+                staves: vec![Staff::new(line_bars)],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P3".into(),
+                name: Some("Always".into()),
+                staves: vec![Staff::new(always_bars)],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+
+    let chord_id = |score: &Score, measure: usize| match &score.parts[1].staves[0].measures[measure]
+        .voices[0]
+        .events[0]
+    {
+        Event::Chord(chord) => chord.id,
+        Event::Rest(_) => panic!("expected a chord at part 2 measure {measure}"),
+    };
+    let spanner = Spanner::new(
+        SpannerKind::OctaveLine { octaves: 1 },
+        chord_id(&score, 0),
+        chord_id(&score, 2),
+    );
+    score.parts[1].spanners.push(spanner);
+    score.assign_ids();
+    score
+}
+
+/// The remap `Shown::build` applies to a spanner's `staff_index` when a
+/// staff above it hides is exercised here: the octave line's own part is not
+/// the one that hides, but its position in the unfiltered `staves` list
+/// shifts once the part above it is left out of the middle system.
+#[test]
+fn an_octave_line_stays_on_its_own_staff_once_a_staff_above_it_hides() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = octave_line_below_a_hidden_part_score();
+    let layout = engrave(
+        &score,
+        &font,
+        &NominalText,
+        &one_measure_per_system_options(),
+    );
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert_eq!(systems.len(), 3, "premise: one system per bar");
+
+    let middle = systems[1];
+    assert_eq!(
+        middle.staves.len(),
+        2,
+        "premise: \"Hidden\" leaves the middle system, \"Line\" and \"Always\" stay"
+    );
+
+    let spanner = score.parts[1].spanners[0].id;
+    let line_marks: Vec<&Mark> = middle
+        .marks()
+        .filter(|mark| {
+            mark.source == Some(Source::new(spanner)) && mark.role() == MarkRole::OctaveLine
+        })
+        .collect();
+    assert!(
+        !line_marks.is_empty(),
+        "the pass-through segment should be drawn on the middle system"
+    );
+
+    let line_staff_top = middle.staves[0].top;
+    let always_staff_top = middle.staves[1].top;
+    for mark in &line_marks {
+        let y = {
+            let b = bounds(mark, &metrics);
+            0.5 * (b.top + b.bottom)
+        };
+        assert!(
+            (y - line_staff_top).abs() < (y - always_staff_top).abs(),
+            "the line stands nearer its own staff (top {line_staff_top}) than the other \
+             visible one (top {always_staff_top}); a broken remap would land it on the wrong \
+             staff instead of failing loudly"
+        );
+    }
 }

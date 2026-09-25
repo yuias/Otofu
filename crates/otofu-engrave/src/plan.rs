@@ -7,6 +7,7 @@
 //! what makes justification possible: the same measure is measured once and
 //! drawn at whatever width the system ends up giving it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
@@ -974,8 +975,15 @@ fn engrave_at(
     let bottom = page_height - options.page.margins.bottom / space_mm;
     let width = (right - left).max(1.0);
 
+    // Asked of the whole score rather than of whatever a system leaves
+    // visible: a system that hides every part but one still names it where
+    // the score as a whole has more than one part (see `plan_labels`).
+    let mut named_parts: Vec<usize> = staves.iter().map(|key| key.part).collect();
+    named_parts.dedup();
+    let several = named_parts.len() > 1;
+
     let offsets = staff_offsets(score, &staves, options);
-    let indents = plan_indents(score, &staves, &offsets, &metrics, options);
+    let indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
     let breaks = break_systems(&plans, options, width, &indents);
 
     let mut layout = Layout::default();
@@ -983,21 +991,38 @@ fn engrave_at(
     let heading = emit_headings(score, &mut page, options, left, right, top);
     let footer_height = emit_copyright(score, &mut page, options, left, right, bottom);
 
+    // Resolving a spanner end to (staff, measure) is shared across every
+    // system's `visible_staves` call, so it is built once here rather than
+    // once per system.
+    let places = EventPlaces::build(score, &staves);
+
     // Systems are engraved at the origin first: how much room one needs depends
     // on what it contains — a high ledger line, a tuplet bracket — and not on
     // the number of staves, so its height cannot be known before it is drawn.
-    let mut systems: Vec<SystemLayout> = breaks
+    let (mut systems, spans): (Vec<SystemLayout>, Vec<f32>) = breaks
         .iter()
         .enumerate()
         .map(|(index, range)| {
             let indent = indents.of(index);
-            emit_system(
+            let first = plans[range.start].index;
+            let last_plan = &plans[range.end - 1];
+            let last = last_plan.index + last_plan.span - 1;
+            let visible = visible_staves(
                 score,
                 &staves,
-                &attributes,
+                first..=last,
+                options.system.hide_empty,
+                index == 0,
+                &places,
+            );
+            let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
+            let system = emit_system(
+                score,
+                &shown.staves,
+                &shown.attributes,
                 &octaves,
-                &octave_spans,
-                &trill_spans,
+                &shown.octave_spans,
+                &shown.trill_spans,
                 &plans[range.clone()],
                 &metrics,
                 options,
@@ -1006,28 +1031,24 @@ fn engrave_at(
                 0.0,
                 index + 1 == breaks.len(),
                 index == 0,
-            )
+                several,
+            );
+            // A system's span is the distance from its first staff line to its
+            // last; a system that leaves out an empty part's staves has a
+            // shorter one than the score's full span.
+            let span = staff_offsets(score, &shown.staves, options)
+                .last()
+                .copied()
+                .unwrap_or(0.0)
+                + STAFF_SPAN;
+            (system, span)
         })
-        .collect();
+        .unzip();
     let extents: Vec<(f32, f32)> = systems
         .iter()
         .map(|system| system_extent(system, &metrics))
         .collect();
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
-
-    // A system's span is the distance from its first staff line to its last;
-    // every system carries the same staves today, so every span is equal, but
-    // a system that leaves out an empty part's staves has a shorter one.
-    let spans: Vec<f32> = breaks
-        .iter()
-        .map(|_| {
-            staff_offsets(score, &staves, options)
-                .last()
-                .copied()
-                .unwrap_or(0.0)
-                + STAFF_SPAN
-        })
-        .collect();
     let pages = assign_pages(
         &extents,
         &spans,
@@ -1556,6 +1577,10 @@ fn event_position(
 /// system that falls wholly inside a line's range and owes it a pass-through
 /// segment, and [`Ends::of`] reads it to tell a valid line's ends from a
 /// rejected one's.
+///
+/// `Copy`: cheap to filter into a per-system list when a staff hides (see
+/// [`Shown`]) without borrowing back into the unfiltered one.
+#[derive(Clone, Copy)]
 struct OctaveSpan {
     staff_index: usize,
     spanner: Id,
@@ -1683,6 +1708,9 @@ fn octave_displacements(
 /// [`Ends::of`] builds `trill_above` from it rather than re-deriving each
 /// line's validity and side on its own, so the two questions cannot drift
 /// apart the way they would if computed twice.
+///
+/// `Copy`, for the same reason as [`OctaveSpan`].
+#[derive(Clone, Copy)]
 struct TrillSpan {
     staff_index: usize,
     spanner: Id,
@@ -2066,7 +2094,6 @@ struct EventPlaces {
 }
 
 impl EventPlaces {
-    #[allow(dead_code)] // wired into `engrave_at` by a later task
     fn build(score: &Score, staves: &[StaffKey]) -> Self {
         let mut at = HashMap::new();
         for (staff_index, key) in staves.iter().enumerate() {
@@ -2087,6 +2114,15 @@ impl EventPlaces {
                         at.insert(chord.id, (staff_index, measure_index));
                         for note in &chord.notes {
                             at.insert(note.id, (staff_index, measure_index));
+                        }
+                        // A grace has no duration of its own, but a spanner can
+                        // still end on one, and it belongs to the chord's staff
+                        // and measure exactly as the chord's own notes do.
+                        for grace in &chord.graces {
+                            at.insert(grace.id, (staff_index, measure_index));
+                            for note in &grace.notes {
+                                at.insert(note.id, (staff_index, measure_index));
+                            }
                         }
                     }
                 }
@@ -2185,7 +2221,6 @@ fn staff_hidden_in_source(
 /// tall-system fit's full-span measure stays exact; a source's own hidden
 /// mark is honoured in the first system too, since that is the author's own
 /// choice.
-#[allow(dead_code)] // wired into `engrave_at` by a later task
 fn visible_staves(
     score: &Score,
     staves: &[StaffKey],
@@ -2239,6 +2274,85 @@ fn visible_staves(
     }
 
     visible
+}
+
+/// The staves, attribute rows, octave spans and trill spans of one system
+/// after [`visible_staves`] has run, with octave and trill spans'
+/// `staff_index` renumbered into the filtered list. Borrowed unchanged when
+/// every staff shows, which is what keeps a score with no hidden staff
+/// engraving exactly as it did before hiding existed.
+struct Shown<'a> {
+    staves: Cow<'a, [StaffKey]>,
+    attributes: Cow<'a, [Vec<StaffAttributes>]>,
+    octave_spans: Cow<'a, [OctaveSpan]>,
+    trill_spans: Cow<'a, [TrillSpan]>,
+}
+
+impl<'a> Shown<'a> {
+    fn build(
+        staves: &'a [StaffKey],
+        attributes: &'a [Vec<StaffAttributes>],
+        octave_spans: &'a [OctaveSpan],
+        trill_spans: &'a [TrillSpan],
+        visible: &[bool],
+    ) -> Self {
+        if visible.iter().all(|shown| *shown) {
+            return Self {
+                staves: Cow::Borrowed(staves),
+                attributes: Cow::Borrowed(attributes),
+                octave_spans: Cow::Borrowed(octave_spans),
+                trill_spans: Cow::Borrowed(trill_spans),
+            };
+        }
+
+        // Old position in `staves` to its position in the filtered list, or
+        // `None` where the staff hides; a span ending on a hidden staff is
+        // dropped defensively (rule 1 keeps that from happening in practice).
+        let mut remap = vec![None; staves.len()];
+        let mut next = 0;
+        for (old, shown) in visible.iter().enumerate() {
+            if *shown {
+                remap[old] = Some(next);
+                next += 1;
+            }
+        }
+
+        let filtered_staves = staves
+            .iter()
+            .zip(visible)
+            .filter_map(|(key, shown)| shown.then_some(*key))
+            .collect();
+        let filtered_attributes = attributes
+            .iter()
+            .zip(visible)
+            .filter_map(|(row, shown)| shown.then_some(row.clone()))
+            .collect();
+        let filtered_octaves = octave_spans
+            .iter()
+            .filter_map(|span| {
+                remap[span.staff_index].map(|staff_index| OctaveSpan {
+                    staff_index,
+                    ..*span
+                })
+            })
+            .collect();
+        let filtered_trills = trill_spans
+            .iter()
+            .filter_map(|span| {
+                remap[span.staff_index].map(|staff_index| TrillSpan {
+                    staff_index,
+                    ..*span
+                })
+            })
+            .collect();
+
+        Self {
+            staves: Cow::Owned(filtered_staves),
+            attributes: Cow::Owned(filtered_attributes),
+            octave_spans: Cow::Owned(filtered_octaves),
+            trill_spans: Cow::Owned(filtered_trills),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3195,13 +3309,15 @@ fn plan_indents(
     offsets: &[f32],
     metrics: &Metrics,
     options: &EngraveOptions,
+    several: bool,
 ) -> Indents {
     // Measured from the labels themselves rather than from the widest one, so
     // that a name beside a deeply nested staff is what widens the indent.
     // Furniture alone does not: a bracket stands left of the systemic barline
     // and into the margin, which is where a reader expects it.
     let room = |is_first: bool| {
-        let (labels, reach) = plan_labels(score, staves, offsets, metrics, options, is_first);
+        let (labels, reach) =
+            plan_labels(score, staves, offsets, metrics, options, is_first, several);
         if labels.is_empty() {
             0.0
         } else {
@@ -3356,6 +3472,7 @@ fn emit_system(
     top: f32,
     is_last: bool,
     is_first: bool,
+    several: bool,
 ) -> SystemLayout {
     // Every system but the last always fills the line. The last does too,
     // unless it is short enough that stretching it would read as a mistake
@@ -3648,8 +3765,9 @@ fn emit_system(
         options,
         top,
         is_first,
+        several,
     );
-    emit_measure_numbers(&mut system, options, plans, &edges, top);
+    emit_measure_numbers(&mut system, score, staves, options, plans, &edges, top);
     emit_endings(
         &mut system,
         metrics,
@@ -3752,6 +3870,13 @@ struct Label {
 /// outside whatever the group symbols take and a group's name outside the part
 /// names, so the two passes share one running reach, and the one returned is
 /// what a system's indent is measured from.
+///
+/// `several` decides [`PartNames::WhenSeveral`] and is asked of the whole
+/// score, not of `staves`: a system that leaves out every staff but one
+/// still names it where the score as a whole has more than one part, the
+/// same way a lone visible instrument in a full orchestra score keeps its
+/// name.
+#[allow(clippy::too_many_arguments)]
 fn plan_labels(
     score: &Score,
     staves: &[StaffKey],
@@ -3759,17 +3884,14 @@ fn plan_labels(
     metrics: &Metrics,
     options: &EngraveOptions,
     is_first: bool,
+    several: bool,
 ) -> (Vec<Label>, Vec<f32>) {
     let style = options.part_names;
     let mut reach = plan_furniture(score, staves, offsets, metrics).1;
     let shown = match style.show {
         PartNames::Always => true,
         PartNames::Never => false,
-        PartNames::WhenSeveral => {
-            let mut parts: Vec<usize> = staves.iter().map(|key| key.part).collect();
-            parts.dedup();
-            parts.len() > 1
-        }
+        PartNames::WhenSeveral => several,
     };
     if !shown {
         return (Vec::new(), reach);
@@ -3886,10 +4008,11 @@ fn emit_labels(
     options: &EngraveOptions,
     top: f32,
     is_first: bool,
+    several: bool,
 ) {
     let size = options.part_names.size;
     let mut marks = Marks::new(&mut system.marks);
-    for label in plan_labels(score, staves, offsets, metrics, options, is_first).0 {
+    for label in plan_labels(score, staves, offsets, metrics, options, is_first, several).0 {
         marks.on(label.source).push(TextMark {
             role: label.role,
             content: label.text,
@@ -4528,6 +4651,8 @@ const BRACE_DESIGN_HEIGHT: f32 = 4.0;
 /// piece starts, and the number would only crowd the title.
 fn emit_measure_numbers(
     system: &mut SystemLayout,
+    score: &Score,
+    staves: &[StaffKey],
     options: &EngraveOptions,
     plans: &[MeasurePlan],
     edges: &[f32],
@@ -4551,7 +4676,15 @@ fn emit_measure_numbers(
         // reprints, and high enough to clear it — which is what keeps a number
         // of any width off the music, since it never grows downwards.
         let x = edges[index] + if index == 0 { style.indent } else { 0.0 };
-        marks.on(Source::new(plan.id)).push(TextMark {
+        // `plan.id` is the topmost staff of the whole score, which a system
+        // may have left out; the mark instead belongs to whatever measure is
+        // actually drawn at this system's own first staff, so a click on the
+        // number resolves to a measure this system shows.
+        let owner = staves
+            .first()
+            .and_then(|key| measure_of(score, *key, plan.index))
+            .map_or(plan.id, |measure| measure.id);
+        marks.on(Source::new(owner)).push(TextMark {
             role: MarkRole::MeasureNumber,
             content: plan.number.to_string(),
             position: Point::new(x, top - style.gap),
