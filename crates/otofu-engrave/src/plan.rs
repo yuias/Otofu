@@ -34,7 +34,7 @@ use crate::layout::{
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
-use crate::spacing::{Spacing, SpacingRule};
+use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
 
@@ -813,21 +813,41 @@ fn event_readings(context: &ReadingContext, measure: &Measure) -> Vec<Vec<Readin
         .collect()
 }
 
+/// Which track an [`Extent`] belongs to.
+///
+/// Finer than a [`FloorSource`]: a lyric line is one verse of one staff, and
+/// a verse has no `FloorSource` variant of its own (the report only ever
+/// names the staff or lyric line, not which verse). `Clearance::AllStaves`
+/// keys every extent `Pooled`, so `place_columns` finds one shared history
+/// for the whole column; `Clearance::PerStaff` keys each by the staff or
+/// verse it belongs to, so a later column can find where that one track last
+/// had ink even where a nearer column carried no extent for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Track {
+    /// Pooled clearance's one track, present on every column.
+    Pooled,
+    Staff {
+        part: usize,
+        staff: usize,
+    },
+    Lyric {
+        part: usize,
+        staff: usize,
+        verse: u8,
+    },
+}
+
 /// One track's ink at a column: room to clear before the next column's lead,
 /// and the gap that must separate them.
 ///
-/// Pooled clearance (today's only mode) keeps exactly one per column,
+/// Pooled clearance (`Clearance::AllStaves`) keeps exactly one per column,
 /// present even where nothing sounds, merging every staff's and lyric
-/// line's ink into it. `Clearance::PerStaff` (a later change) keeps one per
-/// staff or lyric line instead.
+/// line's ink into it. `Clearance::PerStaff` keeps one per staff or lyric
+/// line instead, and only where that track actually has ink.
 #[derive(Debug, Clone, Copy)]
 struct Extent {
-    /// Which track this extent belongs to, so a later column can find where
-    /// the same track last had ink even if a nearer column carried no
-    /// extent for it. Pooled clearance's one track has no single staff or
-    /// lyric line of its own, so it keys every extent `None`; `PerStaff`
-    /// clearance (a later change) keys each by its `FloorSource`.
-    track: Option<FloorSource>,
+    /// Which track this extent belongs to; see [`Track`].
+    track: Track,
     /// Space needed to the left of the column position, for accidentals.
     lead: f32,
     /// Space needed to the right of it, for noteheads and dots.
@@ -3305,6 +3325,7 @@ fn plan_measure(
     let mut spans: Vec<(Beats, Beats)> = Vec::new();
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
+    let clearance = options.spacing.clearance;
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
@@ -3363,6 +3384,7 @@ fn plan_measure(
                     event,
                     fills_measure,
                     accidentals.lead(voice_index, event_index),
+                    clearance == Clearance::AllStaves,
                 );
                 let (mut lead, mut body) = (extent.lead, extent.body);
                 if let Event::Chord(chord) = event
@@ -3380,27 +3402,106 @@ fn plan_measure(
                     let staff_ink = onset_ink_lead(metrics, measure, time, &accidentals, onset);
                     lead = lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                 }
-                let staff_source = |lyric: bool| {
-                    Some(if lyric {
-                        FloorSource::Lyric {
-                            part: key.part,
-                            staff: key.staff,
+                match clearance {
+                    Clearance::AllStaves => {
+                        let staff_source = |lyric: bool| {
+                            Some(if lyric {
+                                FloorSource::Lyric {
+                                    part: key.part,
+                                    staff: key.staff,
+                                }
+                            } else {
+                                FloorSource::Staff {
+                                    part: key.part,
+                                    staff: key.staff,
+                                }
+                            })
+                        };
+                        merge_extent(
+                            &mut columns,
+                            onset,
+                            Track::Pooled,
+                            lead,
+                            body,
+                            COLUMN_GAP,
+                            staff_source(extent.lead_is_lyric),
+                            staff_source(extent.body_is_lyric),
+                        );
+                    }
+                    Clearance::PerStaff => {
+                        // The staff a chord's own ink is drawn on: the one its
+                        // voice belongs to, or the one `staff_shift` moved it
+                        // to. Cleared against both when shifted, so a beam or
+                        // stem still reaching back to the home staff cannot
+                        // run into that staff's ink either — the escape this
+                        // clearance takes where it cannot be sure how far a
+                        // cross-staff chord's own ink reaches.
+                        let drawn = match event {
+                            Event::Chord(chord) => {
+                                shift_target(staves, staff_index, chord.staff_shift)
+                                    .map(|target| staves[target])
+                            }
+                            Event::Rest(_) => None,
+                        };
+                        let mut targets = vec![*key];
+                        if let Some(drawn) = drawn
+                            && drawn != *key
+                        {
+                            targets.push(drawn);
                         }
-                    } else {
-                        FloorSource::Staff {
-                            part: key.part,
-                            staff: key.staff,
+                        for target in targets {
+                            merge_extent(
+                                &mut columns,
+                                onset,
+                                Track::Staff {
+                                    part: target.part,
+                                    staff: target.staff,
+                                },
+                                lead,
+                                body,
+                                COLUMN_GAP,
+                                Some(FloorSource::Staff {
+                                    part: target.part,
+                                    staff: target.staff,
+                                }),
+                                Some(FloorSource::Staff {
+                                    part: target.part,
+                                    staff: target.staff,
+                                }),
+                            );
                         }
-                    })
-                };
-                merge_column(
-                    &mut columns,
-                    onset,
-                    lead,
-                    body,
-                    staff_source(extent.lead_is_lyric),
-                    staff_source(extent.body_is_lyric),
-                );
+                        // Each syllable clears only its own verse's line: a
+                        // wide word in one verse must not push a neighbouring
+                        // verse's syllables apart.
+                        if let Event::Chord(chord) = event
+                            && !chord.lyrics.is_empty()
+                        {
+                            let head = metrics.width(chord_head(metrics, chord));
+                            for lyric in &chord.lyrics {
+                                let width = lyric_width(metrics, options, lyric);
+                                let overhang = (width - head) * 0.5;
+                                let source = Some(FloorSource::Lyric {
+                                    part: key.part,
+                                    staff: key.staff,
+                                });
+                                merge_extent(
+                                    &mut columns,
+                                    onset,
+                                    Track::Lyric {
+                                        part: key.part,
+                                        staff: key.staff,
+                                        verse: lyric.number,
+                                    },
+                                    overhang,
+                                    head + overhang,
+                                    options.lyrics.separation,
+                                    source,
+                                    source,
+                                );
+                            }
+                        }
+                    }
+                }
                 onset += event.whole_notes(time);
             }
             // The measure's own end is a column too, so that the last note gets
@@ -3411,7 +3512,24 @@ fn plan_measure(
             // set a column past every note in the measure and widen it to a
             // full bar.
             if !fills_whole_measure(voice) {
-                merge_column(&mut columns, onset, 0.0, 0.0, None, None);
+                match clearance {
+                    Clearance::AllStaves => {
+                        merge_extent(
+                            &mut columns,
+                            onset,
+                            Track::Pooled,
+                            0.0,
+                            0.0,
+                            COLUMN_GAP,
+                            None,
+                            None,
+                        );
+                    }
+                    // No track's ink actually reaches the measure's end here,
+                    // so no extent is added for one; `place_columns` still
+                    // spaces up to the column, it just asks nothing of it.
+                    Clearance::PerStaff => ensure_column(&mut columns, onset),
+                }
             }
         }
     }
@@ -3433,8 +3551,34 @@ fn plan_measure(
         // its columns and a single column spans nothing. A bar of deferred
         // rests already has the opening one; a bar holding nothing at all has
         // neither, and would otherwise come out as two barlines side by side.
-        merge_column(&mut columns, Beats::from_integer(0), 0.0, 0.0, None, None);
-        merge_column(&mut columns, time.measure_length(), 0.0, 0.0, None, None);
+        match clearance {
+            Clearance::AllStaves => {
+                merge_extent(
+                    &mut columns,
+                    Beats::from_integer(0),
+                    Track::Pooled,
+                    0.0,
+                    0.0,
+                    COLUMN_GAP,
+                    None,
+                    None,
+                );
+                merge_extent(
+                    &mut columns,
+                    time.measure_length(),
+                    Track::Pooled,
+                    0.0,
+                    0.0,
+                    COLUMN_GAP,
+                    None,
+                    None,
+                );
+            }
+            Clearance::PerStaff => {
+                ensure_column(&mut columns, Beats::from_integer(0));
+                ensure_column(&mut columns, time.measure_length());
+            }
+        }
     }
 
     columns.sort_by_key(|a| a.onset);
@@ -3463,7 +3607,7 @@ fn plan_measure(
             Column {
                 onset: Beats::from_integer(0),
                 extents: vec![Extent {
-                    track: None,
+                    track: Track::Pooled,
                     lead: 0.0,
                     body: options.rests.h_bar_width,
                     gap: COLUMN_GAP,
@@ -3475,7 +3619,7 @@ fn plan_measure(
             Column {
                 onset: length,
                 extents: vec![Extent {
-                    track: None,
+                    track: Track::Pooled,
                     lead: 0.0,
                     body: 0.0,
                     gap: COLUMN_GAP,
@@ -3531,27 +3675,57 @@ fn plan_measure(
     }
 }
 
-/// Merges one event's `(lead, body)` into the column at `onset`, pooling
-/// across every staff and voice sounding there.
+/// The column at `onset`, creating an empty one (no extents) if none exists
+/// yet.
+///
+/// Used on its own for a column that carries no ink of its own — a voice's
+/// end, or the measure's end under `Clearance::PerStaff` (see
+/// [`plan_measure`]) — so the column still exists for `place_columns` to
+/// space up to, without asking any track to clear past it.
+fn ensure_column(columns: &mut Vec<Column>, onset: Beats) {
+    if !columns.iter().any(|column| column.onset == onset) {
+        columns.push(Column {
+            onset,
+            extents: Vec::new(),
+            // Filled in once every event of the measure has been walked; see
+            // `plan_measure`.
+            sounding: None,
+        });
+    }
+}
+
+/// Merges one event's `(lead, body)` into `track`'s extent at the column at
+/// `onset`, creating either as needed.
 ///
 /// A source is kept alongside each of `lead` and `body` for
 /// [`spacing_report`]; it is only ever replaced by a strictly greater value,
 /// so a tie keeps whichever source got there first, the same as the f32
-/// values themselves would under `.max()`.
-fn merge_column(
+/// values themselves would under `.max()`. `Clearance::AllStaves` always
+/// merges into `Track::Pooled`, so every column keeps exactly one extent,
+/// present even where nothing sounds; `Clearance::PerStaff` gives each
+/// track its own, added only where it has ink.
+#[allow(clippy::too_many_arguments)]
+fn merge_extent(
     columns: &mut Vec<Column>,
     onset: Beats,
+    track: Track,
     lead: f32,
     body: f32,
+    gap: f32,
     lead_source: Option<FloorSource>,
     body_source: Option<FloorSource>,
 ) {
-    match columns.iter_mut().find(|column| column.onset == onset) {
-        Some(column) => {
-            let extent = column
-                .extents
-                .first_mut()
-                .expect("pooled clearance keeps one extent per column");
+    ensure_column(columns, onset);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.onset == onset)
+        .expect("just ensured");
+    match column
+        .extents
+        .iter_mut()
+        .find(|extent| extent.track == track)
+    {
+        Some(extent) => {
             if lead > extent.lead {
                 extent.lead = lead;
                 extent.lead_source = lead_source;
@@ -3561,19 +3735,13 @@ fn merge_column(
                 extent.body_source = body_source;
             }
         }
-        None => columns.push(Column {
-            onset,
-            extents: vec![Extent {
-                track: None,
-                lead,
-                body,
-                gap: COLUMN_GAP,
-                lead_source,
-                body_source,
-            }],
-            // Filled in once every event of the measure has been walked; see
-            // `plan_measure`.
-            sounding: None,
+        None => column.extents.push(Extent {
+            track,
+            lead,
+            body,
+            gap,
+            lead_source,
+            body_source,
         }),
     }
 }
@@ -3749,12 +3917,19 @@ struct EventExtent {
 }
 
 /// How much room an event needs on each side of its column position.
+///
+/// `fold_lyrics` pools a chord's widest syllable into the same `(lead,
+/// body)` its ink asks for (`Clearance::AllStaves`); `Clearance::PerStaff`
+/// asks for `false` and measures each verse's own box separately (see
+/// `plan_measure`), since a syllable belongs on its lyric line's track, not
+/// the staff's.
 fn event_extent(
     metrics: &Metrics,
     options: &EngraveOptions,
     event: &Event,
     fills_measure: bool,
     accidental_lead: f32,
+    fold_lyrics: bool,
 ) -> EventExtent {
     match event {
         Event::Chord(chord) => {
@@ -3768,24 +3943,26 @@ fn event_extent(
                 // here.
                 body += head - metrics.stem;
             }
-            // A syllable is centred on its notehead and is usually wider than
-            // it, so the column has to hold the words as well as the music or
-            // one syllable is written over the next.
-            let widest = chord
-                .lyrics
-                .iter()
-                .map(|lyric| lyric_width(metrics, options, lyric))
-                .fold(0.0f32, f32::max);
             let (mut lead_is_lyric, mut body_is_lyric) = (false, false);
-            if widest > 0.0 {
-                let overhang = (widest - head) * 0.5 + options.lyrics.separation * 0.5;
-                if overhang > lead {
-                    lead = overhang;
-                    lead_is_lyric = true;
-                }
-                if head + overhang > body {
-                    body = head + overhang;
-                    body_is_lyric = true;
+            if fold_lyrics {
+                // A syllable is centred on its notehead and is usually wider
+                // than it, so the column has to hold the words as well as the
+                // music or one syllable is written over the next.
+                let widest = chord
+                    .lyrics
+                    .iter()
+                    .map(|lyric| lyric_width(metrics, options, lyric))
+                    .fold(0.0f32, f32::max);
+                if widest > 0.0 {
+                    let overhang = (widest - head) * 0.5 + options.lyrics.separation * 0.5;
+                    if overhang > lead {
+                        lead = overhang;
+                        lead_is_lyric = true;
+                    }
+                    if head + overhang > body {
+                        body = head + overhang;
+                        body_is_lyric = true;
+                    }
                 }
             }
             EventExtent {
@@ -4312,7 +4489,7 @@ fn place_columns(
     // carried no extent for that track (a sparse `Clearance::PerStaff`
     // track). Pooled clearance's one track has an extent on every column,
     // so this is always the immediately preceding column.
-    let mut last: HashMap<Option<FloorSource>, (f32, f32, Option<FloorSource>)> = HashMap::new();
+    let mut last: HashMap<Track, (f32, f32, Option<FloorSource>)> = HashMap::new();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
             x = column.lead();
@@ -4358,7 +4535,11 @@ fn place_columns(
                             extent.lead_source
                         },
                     ),
-                    None => (extent.lead, extent.lead_source),
+                    // No history for this track yet: its ink has no earlier
+                    // column to clear, only the measure's own start, so the
+                    // floor is `extent.lead` itself, kept relative to `x` like
+                    // every other candidate here.
+                    None => (extent.lead - x, extent.lead_source),
                 };
                 if candidate > required {
                     required = candidate;
@@ -14034,6 +14215,324 @@ mod tests {
             (step.ideal - spacing.ideal_width(Beats::new(1, 8))).abs() < 1e-4,
             "ideal should equal the plain curve at the step's own duration: {}",
             step.ideal
+        );
+    }
+
+    /// Every notehead's and accidental's box on one staff of one system,
+    /// left to right.
+    fn ink_boxes(layout: &Layout, metrics: &Metrics, part: usize, staff: usize) -> Vec<Rect> {
+        let staff_layout = layout.pages[0].systems[0]
+            .staves
+            .iter()
+            .find(|s| s.part == part && s.staff == staff)
+            .expect("the staff should be in the first system");
+        let mut boxes: Vec<Rect> = staff_layout
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| matches!(mark.role(), MarkRole::Notehead | MarkRole::Accidental))
+            .map(|mark| hit::bounds(mark, metrics))
+            .collect();
+        boxes.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+        boxes
+    }
+
+    fn assert_no_overlap(boxes: &[Rect], what: &str) {
+        for pair in boxes.windows(2) {
+            assert!(
+                pair[1].left >= pair[0].right - 1e-4,
+                "{what}: {:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    /// Two single-staff parts whose eighth notes interleave a sixteenth
+    /// apart: each staff's own notes are an eighth apart and need no floor
+    /// beyond the curve, but pooled clearance still forces a column every
+    /// sixteenth, and prices every one of them against the other staff's
+    /// ink too.
+    fn interleaved_staves_score() -> Score {
+        let eighth = Duration::new(NoteValue::Eighth);
+        let sixteenth = Duration::new(NoteValue::Sixteenth);
+
+        let mut top = Measure::new(1);
+        top.attributes.clef = Some(Clef::TREBLE);
+        top.attributes.time = Some(TimeSignature::new(1, 4));
+        top.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            eighth,
+        )));
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            eighth,
+        )));
+        top.voices.push(voice);
+
+        let mut bottom = Measure::new(1);
+        bottom.attributes.clef = Some(Clef::TREBLE);
+        bottom.attributes.time = Some(TimeSignature::new(1, 4));
+        bottom.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::G, 0, 4),
+            eighth,
+        )));
+        voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
+        bottom.voices.push(voice);
+
+        score_of(vec![
+            part_of("P1", vec![vec![top]]),
+            part_of("P2", vec![vec![bottom]]),
+        ])
+    }
+
+    #[test]
+    fn per_staff_clearance_narrows_interleaved_staves_without_colliding() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+        let metrics = Metrics::new(&font, &text);
+
+        let mut score = interleaved_staves_score();
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        let all_staves =
+            spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
+
+        options.spacing.clearance = Clearance::PerStaff;
+        let per_staff =
+            spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
+        assert!(
+            per_staff < all_staves,
+            "per-staff clearance should narrow interleaved onsets: {per_staff} vs {all_staves}"
+        );
+
+        let layout = engrave(&score, &font, &text, &options);
+        assert_no_overlap(&ink_boxes(&layout, &metrics, 0, 0), "top staff");
+        assert_no_overlap(&ink_boxes(&layout, &metrics, 1, 0), "bottom staff");
+    }
+
+    /// One staff of running sixteenths, each sung a wide syllable, over a
+    /// second, unsung staff whose own notes are further apart. Pooled
+    /// clearance prices every sixteenth against the widest syllable; per-staff
+    /// clearance only asks the sung staff's own track for that room.
+    fn wide_syllables_score(second_verse: Option<&'static str>) -> Score {
+        let sixteenth = Duration::new(NoteValue::Sixteenth);
+        let quarter = Duration::new(NoteValue::Quarter);
+
+        let mut sung = Measure::new(1);
+        sung.attributes.clef = Some(Clef::TREBLE);
+        sung.attributes.time = Some(TimeSignature::new(1, 4));
+        sung.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, syllable) in ["Won", "der", "ful", "ly"].iter().enumerate() {
+            let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), sixteenth);
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: (*syllable).into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+            });
+            if index == 2
+                && let Some(text) = second_verse
+            {
+                chord.lyrics.push(Lyric {
+                    number: 2,
+                    text: text.into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        sung.voices.push(voice);
+
+        let mut played = Measure::new(1);
+        played.attributes.clef = Some(Clef::BASS);
+        played.attributes.time = Some(TimeSignature::new(1, 4));
+        played.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 3),
+            quarter,
+        )));
+        played.voices.push(voice);
+
+        score_of(vec![
+            part_of("P1", vec![vec![sung]]),
+            part_of("P2", vec![vec![played]]),
+        ])
+    }
+
+    #[test]
+    fn per_staff_clearance_narrows_wide_syllables_and_keeps_their_separation() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+        let metrics = Metrics::new(&font, &text);
+
+        let mut score = wide_syllables_score(None);
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        let all_staves =
+            spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
+
+        options.spacing.clearance = Clearance::PerStaff;
+        let per_staff =
+            spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
+        assert!(
+            per_staff < all_staves,
+            "per-staff clearance should narrow a staff of syllables: {per_staff} vs {all_staves}"
+        );
+
+        let layout = engrave(&score, &font, &text, &options);
+        let staff = layout.pages[0].systems[0]
+            .staves
+            .iter()
+            .find(|s| s.part == 0 && s.staff == 0)
+            .expect("the sung staff should be in the first system");
+        let mut lyrics: Vec<Rect> = staff
+            .marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Lyric)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .collect();
+        lyrics.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+        for pair in lyrics.windows(2) {
+            assert!(
+                pair[1].left - pair[0].right >= options.lyrics.separation - 1e-3,
+                "consecutive syllables should keep at least the verse's separation: \
+                 {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_syllable_in_one_verse_moves_only_that_verses_neighbours() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+
+        let mut narrow = wide_syllables_score(Some("La"));
+        narrow.assign_ids();
+        let narrow_report = spacing_report(&narrow, &font, &text, &options);
+
+        let mut wide = wide_syllables_score(Some("Won-der-ful-ly-extra-wide"));
+        wide.assign_ids();
+        let wide_report = spacing_report(&wide, &font, &text, &options);
+
+        // Verse 1's own syllables are sung on chords 0..4 regardless of verse
+        // 2's width, so its own track's floor never changes; only the step
+        // touching verse 2's wide word should grow.
+        let narrow_steps = &narrow_report.systems[0].measures_detail[0].steps;
+        let wide_steps = &wide_report.systems[0].measures_detail[0].steps;
+        assert_eq!(narrow_steps.len(), wide_steps.len());
+        for (index, (a, b)) in narrow_steps.iter().zip(wide_steps).enumerate() {
+            if index == 1 {
+                // The step onto the third syllable, where verse 2's word sits.
+                assert!(
+                    b.ideal + b.floor_excess > a.ideal + a.floor_excess,
+                    "the step next to the wide verse-2 word should grow"
+                );
+            } else {
+                assert!(
+                    (a.ideal + a.floor_excess - (b.ideal + b.floor_excess)).abs() < 1e-3,
+                    "step {index} should be unaffected by verse 2's word: {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    /// A chord on the lower staff of a grand staff piano part, shifted onto
+    /// the upper staff, immediately followed there by a note of the upper
+    /// staff's own voice.
+    fn cross_staff_chord_score() -> Score {
+        let sixteenth = Duration::new(NoteValue::Sixteenth);
+
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(1, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
+        let mut own = Chord::single(Pitch::new(Step::C, 1, 5), sixteenth);
+        own.notes[0].accidental = Some(Accidental::Sharp);
+        voice.events.push(Event::Chord(own));
+        voice
+            .events
+            .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))));
+        upper.voices.push(voice);
+
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(1, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut shifted = Chord::single(Pitch::new(Step::A, 1, 4), sixteenth);
+        shifted.staff_shift = -1;
+        shifted.notes[0].accidental = Some(Accidental::Sharp);
+        voice.events.push(Event::Chord(shifted));
+        voice
+            .events
+            .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))));
+        voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
+        lower.voices.push(voice);
+
+        score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])])
+    }
+
+    #[test]
+    fn a_cross_staff_chord_keeps_clear_of_the_staff_it_is_drawn_on() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+        let metrics = Metrics::new(&font, &text);
+
+        let mut score = cross_staff_chord_score();
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+
+        let report = spacing_report(&score, &font, &text, &options);
+        let steps = &report.systems[0].measures_detail[0].steps;
+        let step = steps
+            .first()
+            .expect("a step from the shifted chord to the upper staff's own note");
+        assert!(
+            step.floor_excess > 0.0,
+            "the upper staff's own note should be held off the shifted chord's ink: {step:?}"
+        );
+        assert_eq!(
+            step.floor_source,
+            Some(FloorSource::Staff { part: 0, staff: 0 }),
+            "the floor should be named against the staff the chord is drawn on"
+        );
+
+        let layout = engrave(&score, &font, &text, &options);
+        assert_no_overlap(
+            &ink_boxes(&layout, &metrics, 0, 0),
+            "the staff the shifted chord is drawn on",
         );
     }
 }

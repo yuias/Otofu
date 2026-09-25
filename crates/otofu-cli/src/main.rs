@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{Document, DocumentError, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    EngraveOptions, HideEmptyStaves, MeasureWidthMode, SpacingRule, SystemStyle, SystemsPerPage,
-    engrave, to_drawlist,
+    Clearance, EngraveOptions, HideEmptyStaves, MeasureWidthMode, SpacingRule, SystemStyle,
+    SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
@@ -222,6 +222,12 @@ struct LayoutArgs {
     /// still takes the space it would take alone.
     #[arg(long, value_enum)]
     spacing_rule: Option<SpacingRuleArg>,
+    /// What ink one column has to clear: `all-staves` (the default) pools
+    /// every staff's and lyric line's ink into one floor per column;
+    /// `per-staff` clears each staff, and each lyric line, only against its
+    /// own earlier ink.
+    #[arg(long, value_enum)]
+    clearance: Option<ClearanceArg>,
 }
 
 /// The model's own [`SpacingRule`], as a type clap can derive a value parser
@@ -237,6 +243,23 @@ impl From<SpacingRuleArg> for SpacingRule {
         match arg {
             SpacingRuleArg::InterOnset => Self::InterOnset,
             SpacingRuleArg::ShortestSounding => Self::ShortestSounding,
+        }
+    }
+}
+
+/// The model's own [`Clearance`], as a type clap can derive a value parser
+/// for. Nothing but the mirror; the orphan rule is why it exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ClearanceArg {
+    AllStaves,
+    PerStaff,
+}
+
+impl From<ClearanceArg> for Clearance {
+    fn from(arg: ClearanceArg) -> Self {
+        match arg {
+            ClearanceArg::AllStaves => Self::AllStaves,
+            ClearanceArg::PerStaff => Self::PerStaff,
         }
     }
 }
@@ -525,6 +548,10 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         .spacing_rule
         .map(SpacingRule::from)
         .unwrap_or(defaults.spacing.rule);
+    options.spacing.clearance = args
+        .clearance
+        .map(Clearance::from)
+        .unwrap_or(defaults.spacing.clearance);
     options
 }
 
@@ -922,5 +949,21 @@ mod tests {
         };
         let options = layout_options(&args, &letter_source());
         assert_eq!(options.spacing.rule, SpacingRule::ShortestSounding);
+    }
+
+    #[test]
+    fn clearance_defaults_to_all_staves() {
+        let options = layout_options(&LayoutArgs::default(), &letter_source());
+        assert_eq!(options.spacing.clearance, Clearance::AllStaves);
+    }
+
+    #[test]
+    fn clearance_flag_beats_the_default() {
+        let args = LayoutArgs {
+            clearance: Some(ClearanceArg::PerStaff),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert_eq!(options.spacing.clearance, Clearance::PerStaff);
     }
 }
