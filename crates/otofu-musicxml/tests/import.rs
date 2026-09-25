@@ -659,14 +659,33 @@ fn reads_ornaments() {
         })
     );
 
-    // `delayed-turn` is not a mark this model draws, so its accidental mark
-    // is ignored along with it.
-    assert_eq!(chord(&voice.events[8]).ornament, None);
+    // No `placement` on the `delayed-turn` itself, so `Ornament::placement`
+    // is `None`; no `default-y` on either element puts the accidental above.
+    assert_eq!(
+        chord(&voice.events[8]).ornament,
+        Some(Ornament {
+            kind: OrnamentKind::DelayedTurn,
+            placement: None,
+            accidental_above: Some(Accidental::Sharp),
+            accidental_below: None,
+        })
+    );
+    assert_eq!(
+        chord(&voice.events[9]).ornament,
+        Some(Ornament::new(OrnamentKind::DelayedInvertedTurn))
+    );
+    assert_eq!(
+        chord(&voice.events[10]).ornament,
+        Some(Ornament::new(OrnamentKind::SlashedTurn))
+    );
+
+    // `shake` is not a mark this model draws, so it is simply skipped.
+    assert_eq!(chord(&voice.events[11]).ornament, None);
 
     // `Rest` has no ornament field at all: the trill mark on this rest is
     // simply not read, and the rest itself still comes through untouched.
-    assert_eq!(voice.events.len(), 10);
-    let _ = rest(&voice.events[9]);
+    assert_eq!(voice.events.len(), 13);
+    let _ = rest(&voice.events[12]);
 }
 
 #[test]

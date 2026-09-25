@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- A single-staff part covering every ornament kind the reader supports, the
      accidental marks that can ride on one, and the cases that must be
-     skipped: an unsupported ornament (`delayed-turn`), an ornament on a
-     rest, and a `<chord/>` head that alone carries the mark. -->
+     skipped: an unsupported ornament (`shake`), an ornament on a rest, and
+     a `<chord/>` head that alone carries the mark. -->
 <score-partwise version="4.0">
   <part-list>
     <score-part id="P1">
@@ -14,7 +14,7 @@
       <attributes>
         <divisions>2</divisions>
         <time>
-          <beats>9</beats>
+          <beats>12</beats>
           <beat-type>4</beat-type>
         </time>
         <clef>
@@ -160,6 +160,48 @@
           <ornaments>
             <delayed-turn/>
             <accidental-mark>sharp</accidental-mark>
+          </ornaments>
+        </notations>
+      </note>
+      <note>
+        <pitch>
+          <step>E</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>2</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <notations>
+          <ornaments>
+            <delayed-inverted-turn/>
+          </ornaments>
+        </notations>
+      </note>
+      <note>
+        <pitch>
+          <step>D</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>2</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <notations>
+          <ornaments>
+            <turn slash="yes"/>
+          </ornaments>
+        </notations>
+      </note>
+      <note>
+        <pitch>
+          <step>C</step>
+          <octave>4</octave>
+        </pitch>
+        <duration>2</duration>
+        <voice>1</voice>
+        <type>quarter</type>
+        <notations>
+          <ornaments>
+            <shake/>
           </ornaments>
         </notations>
       </note>

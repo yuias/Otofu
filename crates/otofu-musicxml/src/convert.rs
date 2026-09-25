@@ -2511,19 +2511,28 @@ fn is_tremolo_pair_boundary(element: &Element) -> bool {
 /// The ornament kind one `<ornaments>` child element spells, if it is one
 /// this model draws.
 ///
-/// `delayed-turn`, `delayed-inverted-turn`, `vertical-turn`,
-/// `inverted-vertical-turn`, `shake`, `schleifer`, `haydn` and
-/// `other-ornament` are left unrecognised: they need a placement rule this
-/// model does not have yet. `tremolo` and `wavy-line` are read elsewhere —
-/// a tremolo mark by [`read_tremolo`], a wavy line as a spanner by
-/// [`read_wavy_lines`], since neither is a single-chord [`Ornament`].
-fn ornament_kind(name: &str) -> Option<OrnamentKind> {
-    Some(match name {
+/// `vertical-turn`, `inverted-vertical-turn`, `shake`, `schleifer`, `haydn`
+/// and `other-ornament` are left unrecognised: they need a placement rule
+/// this model does not have yet. `tremolo` and `wavy-line` are read
+/// elsewhere — a tremolo mark by [`read_tremolo`], a wavy line as a spanner
+/// by [`read_wavy_lines`], since neither is a single-chord [`Ornament`].
+/// `long`, `approach` and `departure` on a mordent are not distinguished:
+/// the plain mark is read regardless.
+fn ornament_kind(element: &Element) -> Option<OrnamentKind> {
+    Some(match element.name() {
         "trill-mark" => OrnamentKind::Trill,
         "mordent" => OrnamentKind::Mordent,
         "inverted-mordent" => OrnamentKind::InvertedMordent,
-        "turn" => OrnamentKind::Turn,
+        "turn" => {
+            if element.attribute("slash") == Some("yes") {
+                OrnamentKind::SlashedTurn
+            } else {
+                OrnamentKind::Turn
+            }
+        }
         "inverted-turn" => OrnamentKind::InvertedTurn,
+        "delayed-turn" => OrnamentKind::DelayedTurn,
+        "delayed-inverted-turn" => OrnamentKind::DelayedInvertedTurn,
         _ => return None,
     })
 }
@@ -2555,12 +2564,12 @@ fn read_ornament(element: &Element) -> Option<Ornament> {
                     // belongs to the one already chosen.
                     break;
                 }
-                if let Some(kind) = ornament_kind(child.name()) {
+                if let Some(kind) = ornament_kind(child) {
                     chosen = Some((kind, child));
                 }
-                // An unsupported ornament element (a delayed or vertical
-                // turn, a shake, ...) is passed over; a supported one may
-                // still follow it in the same group.
+                // An unsupported ornament element (a vertical turn, a
+                // shake, ...) is passed over; a supported one may still
+                // follow it in the same group.
             }
             let Some((kind, ornament_element)) = chosen else {
                 continue;
