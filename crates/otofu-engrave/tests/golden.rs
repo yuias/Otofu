@@ -3426,6 +3426,177 @@ fn tall_system_still_overruns_under_the_opt_out() {
     );
 }
 
+/// Twelve single-staff parts, no groups, no heading, `COUNT` bars of whole
+/// notes as in `hide_empty_score`. The last six parts play only in bar 1 and
+/// rest afterward, so a system that leaves bar 1 behind hides them under
+/// `HideEmptyStaves::Always`, sized so the resulting 6-staff systems are
+/// short enough, once packed to the floor, to share a page.
+fn pairs_short_systems_score() -> Score {
+    const COUNT: u32 = 24;
+
+    let sounding = |number: u32, first: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(note(Step::C, 4, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let resting = |number: u32, first: bool| {
+        let mut measure = Measure::new(number);
+        if first {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        if number == COUNT {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Rest(Rest::new(Duration::Measure)));
+        measure.voices.push(voice);
+        measure
+    };
+
+    let full: Vec<Measure> = (1..=COUNT).map(|n| sounding(n, n == 1)).collect();
+    let thins_after_bar_1: Vec<Measure> = (1..=COUNT)
+        .map(|n| {
+            if n == 1 {
+                sounding(n, true)
+            } else {
+                resting(n, false)
+            }
+        })
+        .collect();
+
+    let parts: Vec<Part> = (0..12)
+        .map(|index| Part {
+            source_id: format!("P{}", index + 1),
+            staves: vec![Staff::new(if index < 6 {
+                full.clone()
+            } else {
+                thins_after_bar_1.clone()
+            })],
+            ..Part::default()
+        })
+        .collect();
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts,
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A page whose next system does not fit at the score's own gaps closes its
+/// own systems' gaps further, down to `least_gap_scale`, to take it — but
+/// only in a score the tall fit already had to close up.
+#[test]
+fn a_page_closes_up_to_take_a_shorter_system() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.hide_empty = HideEmptyStaves::Always;
+    let score = pairs_short_systems_score();
+
+    // A4 at 1.75 mm gives a printable body of about 257 / 1.75 = 146.9 sp.
+    // The full 12-staff system has a natural span of 4*12 + 11*12 = 180 sp,
+    // over that room, so the tall fit runs; the floored span
+    // 4*12 + 11*12*0.6 = 127.2 sp is well clear of it, so closing the gaps is
+    // enough on its own and the staff is not shrunk (measured: the score's
+    // `part_gap` of 12 sp closes to about 8.99 sp between two staves, a
+    // factor of about 0.75). A 6-staff system is then about
+    // 4*6 + 5*8.99 = 68.9 sp at that gap: two of them plus the 13 sp system
+    // gap is about 150.8 sp, past the room, so they do not share a page
+    // without packing. Measured: packing them closes the gap a little
+    // further, to about 8.42 sp, well short of the 12*0.6 = 7.2 sp floor —
+    // this pair needs only a small further squeeze, not the floor.
+    check_with("tall_score_pairs_short_systems", &score, &font, &opts);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        layout.pages.len(),
+        2,
+        "expected the two short systems to share a page"
+    );
+    assert_eq!(layout.pages[0].systems.len(), 1);
+    assert_eq!(
+        layout.pages[0].systems[0].staves.len(),
+        12,
+        "the first system always shows every staff"
+    );
+    assert_eq!(
+        layout.pages[1].systems.len(),
+        2,
+        "the second page packs the two short systems"
+    );
+    for system in &layout.pages[1].systems {
+        assert_eq!(
+            system.staves.len(),
+            6,
+            "the empty parts are hidden once bar 1 is behind them"
+        );
+    }
+    for page in &layout.pages {
+        assert_eq!(
+            page.staff_space_mm, opts.staff.space_mm,
+            "closing the gaps is enough on its own; the staff is not shrunk"
+        );
+    }
+
+    let bottom = text_block_bottom(&opts, layout.pages[0].staff_space_mm);
+    for (index, page) in layout.pages.iter().enumerate() {
+        let low = last_staff_bottom(page);
+        assert!(
+            low <= bottom + 0.01,
+            "page {index}'s last staff line reaches {low}, past {bottom}"
+        );
+    }
+
+    let staff_span = (staffpos::STAFF_LINES - 1) as f32;
+    let gap_of = |system: &SystemLayout| system.staves[1].top - system.staves[0].top - staff_span;
+    let page1_gap = gap_of(&layout.pages[0].systems[0]);
+    let page2_gap = gap_of(&layout.pages[1].systems[0]);
+    let part_gap = opts.system.part_gap;
+    assert!(
+        page2_gap < page1_gap,
+        "page 2's gap {page2_gap} should be closer than page 1's {page1_gap}"
+    );
+    assert!(
+        page2_gap >= part_gap * opts.system.least_gap_scale - 1e-3,
+        "page 2's gap {page2_gap} fell below the floor"
+    );
+
+    // Premise: with hiding off, every system keeps its full 12 staves, and a
+    // full system's floored span alone leaves no room for a second one.
+    let mut never = opts.clone();
+    never.system.hide_empty = HideEmptyStaves::Never;
+    let unpaired = engrave(&score, &font, &NominalText, &never);
+    assert_eq!(
+        unpaired.pages.len(),
+        3,
+        "premise: nothing is short enough to pair"
+    );
+    for page in &unpaired.pages {
+        assert_eq!(page.systems.len(), 1);
+    }
+
+    // Premise: the opt-out this fit does not touch runs no fit and so packs
+    // nothing either.
+    let mut loose = opts.clone();
+    loose.page.overflow = Overflow::Allow;
+    let spilling = engrave(&score, &font, &NominalText, &loose);
+    assert_eq!(spilling.pages.len(), 3, "premise: no fit means no packing");
+}
+
 #[test]
 fn engraving_is_deterministic() {
     let font = font_or_skip!();

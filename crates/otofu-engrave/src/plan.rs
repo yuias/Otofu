@@ -189,7 +189,11 @@ pub struct SystemStyle {
     pub measure_widths: MeasureWidthMode,
     /// How far the distances between staves may close up, as a fraction of
     /// their set values, before a system too tall for the page makes the whole
-    /// score smaller instead. Only a system taller than the page is affected.
+    /// score smaller instead. In a score where that closing-up has run, this
+    /// is also the floor a single page's systems may close further to, down
+    /// from the score's own gaps, when doing so lets the page take another
+    /// system. Scores whose systems all fit the page are unaffected either
+    /// way.
     pub least_gap_scale: f32,
     /// Which staves a system may leave out.
     pub hide_empty: HideEmptyStaves,
@@ -863,7 +867,9 @@ const SHRINK_STEP: f32 = 0.97;
 /// [`SystemStyle::least_gap_scale`]), before this shrinking runs at all: the
 /// options it runs on are the caller's own whenever no system is that tall,
 /// so a score that already fits engraves exactly as it did before this fit
-/// existed.
+/// existed. In a score where that closing-up ran, a page may close its own
+/// systems' gaps further still, to the same floor, when that lets it take
+/// another system.
 pub fn engrave(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -971,8 +977,8 @@ fn shrink_to_fit(
 
 /// Lays out a score at one staff size, closing a page's gaps down to
 /// `pack_floor` (relative to `options`' own gaps) where that lets it take
-/// another system; `pack_floor >= 1.0` turns packing off. Not yet applied:
-/// only asserted sane, until the packing routine that reads it is added.
+/// another system; `pack_floor >= 1.0` turns packing off, and `assign_pages`
+/// runs exactly as it did before packing existed.
 fn engrave_at(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -1010,6 +1016,12 @@ fn engrave_at(
     let several = named_parts.len() > 1;
 
     let offsets = staff_offsets(score, &staves, options);
+    // Indents are computed once, at the score's own gaps (factor 1), and never
+    // revisited for a packed page: a brace spans the staves it braces, so its
+    // width depends on the gap between them, and a packed page's closed-up
+    // gaps make it narrower than the indent reserved for it here. The indent
+    // is therefore wider than it needs to be on a packed page, never
+    // narrower, so nothing overlaps.
     let indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
     let breaks = break_systems(&plans, options, width, &indents);
 
@@ -1027,8 +1039,8 @@ fn engrave_at(
     // needs depends on what it contains — a high ledger line, a tuplet
     // bracket — and not on the number of staves, so its height cannot be
     // known before it is drawn. Shared between the first pass below and a
-    // page's re-emission at closed-up gaps, once that exists, so both draw a
-    // system from exactly one body.
+    // packed page's re-emission at closed-up gaps, so both draw a system
+    // from exactly one body.
     let emit = |index: usize, opts: &EngraveOptions| -> (SystemLayout, f32, Vec<StaffKey>) {
         let range = &breaks[index];
         let indent = indents.of(index);
@@ -1073,25 +1085,65 @@ fn engrave_at(
         (system, span, shown.staves.into_owned())
     };
 
-    let (mut systems, spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
+    // The shown staves of each system, kept alongside the first pass' spans:
+    // `pack_pages`' `span_at` needs them to re-derive a system's span at
+    // another gap factor without re-emitting it just to ask.
+    let mut shown_staves: Vec<Vec<StaffKey>> = Vec::with_capacity(breaks.len());
+    let (mut systems, mut spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
         .map(|index| {
-            let (system, span, _shown) = emit(index, options);
+            let (system, span, shown) = emit(index, options);
+            shown_staves.push(shown);
             (system, span)
         })
         .unzip();
-    let extents: Vec<(f32, f32)> = systems
+    let mut extents: Vec<(f32, f32)> = systems
         .iter()
         .map(|system| system_extent(system, &metrics))
         .collect();
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
-    let pages = assign_pages(
-        &extents,
-        &spans,
-        bottom - top - heading_height - footer_height,
-        bottom - top,
-        options,
-        ink_budget,
-    );
+    let first_page_height = bottom - top - heading_height - footer_height;
+    let page_height = bottom - top;
+
+    let pages: Vec<std::ops::Range<usize>> = if pack_floor >= 1.0 {
+        assign_pages(
+            &extents,
+            &spans,
+            first_page_height,
+            page_height,
+            options,
+            ink_budget,
+        )
+    } else {
+        let span_at = |index: usize, factor: f32| -> f32 {
+            staff_offsets(
+                score,
+                &shown_staves[index],
+                &with_gap_factor(options, factor),
+            )
+            .last()
+            .copied()
+            .unwrap_or(0.0)
+                + STAFF_SPAN
+        };
+        let room = PageRoom {
+            first_page_height,
+            page_height,
+            ink_budget,
+        };
+        let packed = pack_pages(&extents, &spans, &span_at, &room, options, pack_floor);
+        for (range, factor) in &packed {
+            if *factor < 1.0 {
+                let packed_options = with_gap_factor(options, *factor);
+                for index in range.clone() {
+                    let (system, span, _shown) = emit(index, &packed_options);
+                    extents[index] = system_extent(&system, &metrics);
+                    spans[index] = span;
+                    systems[index] = system;
+                }
+            }
+        }
+        packed.into_iter().map(|(range, _factor)| range).collect()
+    };
 
     for (page_index, page_systems) in pages.iter().enumerate() {
         if page_index > 0 {
@@ -1189,13 +1241,6 @@ fn assign_pages(
 }
 
 /// The page shape `pack_pages` lays systems out against.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "not yet called from engrave_at, which still calls assign_pages directly"
-    )
-)]
 struct PageRoom {
     /// Printable height below the title block, on the first page.
     first_page_height: f32,
@@ -1210,25 +1255,11 @@ struct PageRoom {
 /// the predicate and the placed page from tripping `tall_overrun`'s strict
 /// `> 0.0` test, which would refit the whole score over a difference too
 /// small to see.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "not yet called from engrave_at, which still calls assign_pages directly"
-    )
-)]
 const PACK_SLACK: f32 = 0.05;
 
 /// What `page_fits` and `pack_pages` need to know about the score's systems:
 /// their extents and spans at the score's own gaps (factor 1), and a
 /// function giving any system's span at any gap factor.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "not yet called from engrave_at, which still calls assign_pages directly"
-    )
-)]
 struct SystemMetrics<'a> {
     /// Topmost and bottommost ink of each system, relative to its first
     /// staff's top line, at factor 1.
@@ -1249,13 +1280,6 @@ struct SystemMetrics<'a> {
 /// passing factor valid.
 ///
 /// Separate from `pack_pages` so a test can probe it directly.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "not yet called from engrave_at, which still calls assign_pages directly"
-    )
-)]
 fn page_fits(
     range: std::ops::Range<usize>,
     factor: f32,
@@ -1299,13 +1323,6 @@ fn page_fits(
 /// decides a page's systems, and at `0.0` (the placement pass) a page count
 /// that grew from the approximation is exactly what the existing shrink loop
 /// already reacts to.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "not yet called from engrave_at, which still calls assign_pages directly"
-    )
-)]
 fn pack_pages(
     extents: &[(f32, f32)],
     spans: &[f32],
