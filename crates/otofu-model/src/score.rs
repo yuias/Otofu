@@ -504,6 +504,10 @@ pub enum SpannerKind {
     /// lower), −1 is 8vb. The notes keep the pitch they sound at, so
     /// removing the line puts them back where that pitch belongs.
     OctaveLine { octaves: i8 },
+    /// A trill's wavy line over a run of chords. Its ends are chords: the
+    /// first and the last under the line. The `tr` itself, when written, is
+    /// the start chord's [`Ornament`]; a line may also stand without one.
+    TrillLine,
 }
 
 /// A curve running between two events, held as one thing.
@@ -974,6 +978,13 @@ pub enum OrnamentKind {
     Turn,
     /// MusicXML `inverted-turn`.
     InvertedTurn,
+    /// MusicXML `delayed-turn`: a turn drawn after the note, between its
+    /// onset and the next one.
+    DelayedTurn,
+    /// MusicXML `delayed-inverted-turn`.
+    DelayedInvertedTurn,
+    /// MusicXML `turn` with `slash="yes"`.
+    SlashedTurn,
 }
 
 impl OrnamentKind {
@@ -983,9 +994,16 @@ impl OrnamentKind {
             Self::Trill => "ornamentTrill",
             Self::Mordent => "ornamentMordent",
             Self::InvertedMordent => "ornamentShortTrill",
-            Self::Turn => "ornamentTurn",
-            Self::InvertedTurn => "ornamentTurnInverted",
+            Self::Turn | Self::DelayedTurn => "ornamentTurn",
+            Self::InvertedTurn | Self::DelayedInvertedTurn => "ornamentTurnInverted",
+            Self::SlashedTurn => "ornamentTurnSlash",
         }
+    }
+
+    /// Whether the mark is drawn between this chord and the next onset of
+    /// its voice rather than over the chord.
+    pub const fn is_delayed(self) -> bool {
+        matches!(self, Self::DelayedTurn | Self::DelayedInvertedTurn)
     }
 }
 
@@ -2866,6 +2884,33 @@ mod tests {
             OrnamentKind::InvertedTurn.glyph_name(),
             "ornamentTurnInverted"
         );
+        assert_eq!(OrnamentKind::DelayedTurn.glyph_name(), "ornamentTurn");
+        assert_eq!(
+            OrnamentKind::DelayedInvertedTurn.glyph_name(),
+            "ornamentTurnInverted"
+        );
+        assert_eq!(OrnamentKind::SlashedTurn.glyph_name(), "ornamentTurnSlash");
+    }
+
+    #[test]
+    fn delayed_kinds_are_delayed() {
+        assert!(OrnamentKind::DelayedTurn.is_delayed());
+        assert!(OrnamentKind::DelayedInvertedTurn.is_delayed());
+        assert!(!OrnamentKind::Turn.is_delayed());
+        assert!(!OrnamentKind::InvertedTurn.is_delayed());
+        assert!(!OrnamentKind::SlashedTurn.is_delayed());
+        assert!(!OrnamentKind::Trill.is_delayed());
+        assert!(!OrnamentKind::Mordent.is_delayed());
+        assert!(!OrnamentKind::InvertedMordent.is_delayed());
+    }
+
+    #[test]
+    fn trill_line_kind_round_trips() {
+        let json =
+            serde_json::to_string(&SpannerKind::TrillLine).expect("a spanner kind serialises");
+        assert_eq!(json, r#""TrillLine""#);
+        let read: SpannerKind = serde_json::from_str(&json).expect("it reads back");
+        assert_eq!(read, SpannerKind::TrillLine);
     }
 
     #[test]

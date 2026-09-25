@@ -133,7 +133,7 @@ fn span(
         let chord = chord_at(score, staff, measure, voice, event);
         match kind {
             SpannerKind::Tie => chord.notes[0].id,
-            SpannerKind::Slur | SpannerKind::OctaveLine { .. } => chord.id,
+            SpannerKind::Slur | SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine => chord.id,
         }
     };
     let spanner = Spanner::new(kind, id_of(score, from), id_of(score, to));

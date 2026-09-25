@@ -1074,7 +1074,8 @@ impl Score {
             (SpannerKind::Tie, Located::Note { event, .. })
             | (SpannerKind::Tie, Located::GraceNote { event, .. }) => Ok(event.part),
             (SpannerKind::Slur, Located::Chord(event))
-            | (SpannerKind::OctaveLine { .. }, Located::Chord(event)) => Ok(event.part),
+            | (SpannerKind::OctaveLine { .. }, Located::Chord(event))
+            | (SpannerKind::TrillLine, Located::Chord(event)) => Ok(event.part),
             (_, found) => Err(EditError::WrongKind { id, found }),
         };
         let from = wants(spanner.from, self.found(spanner.from)?)?;

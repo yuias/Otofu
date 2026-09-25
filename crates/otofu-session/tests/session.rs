@@ -1812,6 +1812,45 @@ fn a_tied_note_and_a_slurred_chord_take_their_curve_with_them() {
 }
 
 #[test]
+fn deleting_a_trill_line_end_removes_the_line() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let line_from = event_id(&score, 0, 0, 0);
+    let line_to = event_id(&score, 0, 0, 3);
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::TrillLine, line_from, line_to));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&[line_to])
+        .expect("the stop chord is deletable");
+    session
+        .apply(commands)
+        .expect("the batch applies with its line");
+
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the line went with the chord it ended on"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+    assert_eq!(
+        session.score().parts[0].spanners.len(),
+        1,
+        "undo brought the line back too"
+    );
+}
+
+#[test]
 fn moving_the_first_note_of_a_tie_removes_it_and_undo_restores_it() {
     let font = font_or_skip!();
     let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::C)]]);
