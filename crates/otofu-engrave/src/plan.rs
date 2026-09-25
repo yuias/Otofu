@@ -878,6 +878,7 @@ pub fn engrave(
             options,
             options.staff.space_mm,
             f32::INFINITY,
+            1.0,
         );
     };
 
@@ -896,8 +897,15 @@ pub fn engrave(
         let gaps = span - STAFF_SPAN * staves.len() as f32;
         let least = options.system.least_gap_scale;
         let f = fit(staves.len(), gaps, least, room, nominal, body_mm);
+        // The floor for closing a page's gaps further, relative to the gaps
+        // `fitted` already carries: `least_gap_scale` divided by the factor
+        // just applied, never read back from `fitted` itself, which would
+        // compound to `least * least`. Above 1 (the staff was shrunk instead
+        // of only closed up) every gap is already at the floor, so packing
+        // is off.
+        let mut pack_floor = (least / f.gap_factor).min(1.0);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
 
         // `staff_room`'s heading guess assumes nothing stands above the first
         // staff line; a tempo mark or a tuplet bracket can make the title
@@ -907,13 +915,14 @@ pub fn engrave(
         if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
             let room = staff_room(score, options, f.space_mm) - overrun;
             let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
+            pack_floor = (least / f.gap_factor).min(1.0);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            layout = shrink_to_fit(score, font, text, &fitted, least_scale);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
         }
         return layout;
     }
 
-    shrink_to_fit(score, font, text, options, least_scale)
+    shrink_to_fit(score, font, text, options, least_scale, 1.0)
 }
 
 /// Shrinks the staff size in steps until the page count stops improving or
@@ -928,19 +937,28 @@ fn shrink_to_fit(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
     least_scale: f32,
+    pack_floor: f32,
 ) -> Layout {
     let nominal = options.staff.space_mm;
     let least = nominal * least_scale.clamp(0.05, 1.0);
 
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
-    let wanted = engrave_at(score, font, text, options, nominal, f32::INFINITY)
-        .pages
-        .len();
+    let wanted = engrave_at(
+        score,
+        font,
+        text,
+        options,
+        nominal,
+        f32::INFINITY,
+        pack_floor,
+    )
+    .pages
+    .len();
 
     let mut space = nominal;
     loop {
-        let layout = engrave_at(score, font, text, options, space, 0.0);
+        let layout = engrave_at(score, font, text, options, space, 0.0, pack_floor);
         if layout.pages.len() <= wanted || space <= least {
             return layout;
         }
@@ -948,6 +966,10 @@ fn shrink_to_fit(
     }
 }
 
+/// Lays out a score at one staff size, closing a page's gaps down to
+/// `pack_floor` (relative to `options`' own gaps) where that lets it take
+/// another system; `pack_floor >= 1.0` turns packing off. Not yet applied:
+/// only asserted sane, until the packing routine that reads it is added.
 fn engrave_at(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -955,7 +977,9 @@ fn engrave_at(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
+    pack_floor: f32,
 ) -> Layout {
+    debug_assert!(pack_floor > 0.0);
     let metrics = Metrics::new(font, text);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
@@ -996,52 +1020,59 @@ fn engrave_at(
     // once per system.
     let places = EventPlaces::build(score, &staves);
 
-    // Systems are engraved at the origin first: how much room one needs depends
-    // on what it contains — a high ledger line, a tuplet bracket — and not on
-    // the number of staves, so its height cannot be known before it is drawn.
-    let (mut systems, spans): (Vec<SystemLayout>, Vec<f32>) = breaks
-        .iter()
-        .enumerate()
-        .map(|(index, range)| {
-            let indent = indents.of(index);
-            let first = plans[range.start].index;
-            let last_plan = &plans[range.end - 1];
-            let last = last_plan.index + last_plan.span - 1;
-            let visible = visible_staves(
-                score,
-                &staves,
-                first..=last,
-                options.system.hide_empty,
-                index == 0,
-                &places,
-            );
-            let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
-            let system = emit_system(
-                score,
-                &shown.staves,
-                &staves,
-                &shown.attributes,
-                &octaves,
-                &shown.octave_spans,
-                &shown.trill_spans,
-                &plans[range.clone()],
-                &metrics,
-                options,
-                left + indent,
-                width - indent,
-                0.0,
-                index + 1 == breaks.len(),
-                index == 0,
-                several,
-            );
-            // A system's span is the distance from its first staff line to its
-            // last; a system that leaves out an empty part's staves has a
-            // shorter one than the score's full span.
-            let span = staff_offsets(score, &shown.staves, options)
-                .last()
-                .copied()
-                .unwrap_or(0.0)
-                + STAFF_SPAN;
+    // Emits one system at the given options, at the origin: how much room it
+    // needs depends on what it contains — a high ledger line, a tuplet
+    // bracket — and not on the number of staves, so its height cannot be
+    // known before it is drawn. Shared between the first pass below and a
+    // page's re-emission at closed-up gaps, once that exists, so both draw a
+    // system from exactly one body.
+    let emit = |index: usize, opts: &EngraveOptions| -> (SystemLayout, f32, Vec<StaffKey>) {
+        let range = &breaks[index];
+        let indent = indents.of(index);
+        let first = plans[range.start].index;
+        let last_plan = &plans[range.end - 1];
+        let last = last_plan.index + last_plan.span - 1;
+        let visible = visible_staves(
+            score,
+            &staves,
+            first..=last,
+            opts.system.hide_empty,
+            index == 0,
+            &places,
+        );
+        let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
+        let system = emit_system(
+            score,
+            &shown.staves,
+            &staves,
+            &shown.attributes,
+            &octaves,
+            &shown.octave_spans,
+            &shown.trill_spans,
+            &plans[range.clone()],
+            &metrics,
+            opts,
+            left + indent,
+            width - indent,
+            0.0,
+            index + 1 == breaks.len(),
+            index == 0,
+            several,
+        );
+        // A system's span is the distance from its first staff line to its
+        // last; a system that leaves out an empty part's staves has a
+        // shorter one than the score's full span.
+        let span = staff_offsets(score, &shown.staves, opts)
+            .last()
+            .copied()
+            .unwrap_or(0.0)
+            + STAFF_SPAN;
+        (system, span, shown.staves.into_owned())
+    };
+
+    let (mut systems, spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
+        .map(|index| {
+            let (system, span, _shown) = emit(index, options);
             (system, span)
         })
         .unzip();
@@ -1348,11 +1379,10 @@ fn gap_factor(staves: usize, gaps: f32, room: f32, least: f32) -> f32 {
     ((room - fixed) / gaps).max(least).min(1.0)
 }
 
-/// The options with the three inter-staff gaps multiplied by `factor`
-/// and the staff size set to `space_mm`.
-fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> EngraveOptions {
+/// `options` with the three inter-staff gaps multiplied by `factor` and
+/// nothing else changed.
+fn with_gap_factor(options: &EngraveOptions, factor: f32) -> EngraveOptions {
     EngraveOptions {
-        staff: StaffStyle { space_mm },
         system: SystemStyle {
             staff_gap: options.system.staff_gap * factor,
             part_gap: options.system.part_gap * factor,
@@ -1360,6 +1390,15 @@ fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> Engra
             ..options.system
         },
         ..options.clone()
+    }
+}
+
+/// The options with the three inter-staff gaps multiplied by `factor`
+/// and the staff size set to `space_mm`.
+fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> EngraveOptions {
+    EngraveOptions {
+        staff: StaffStyle { space_mm },
+        ..with_gap_factor(options, factor)
     }
 }
 
