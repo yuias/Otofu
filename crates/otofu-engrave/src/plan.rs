@@ -2196,9 +2196,11 @@ fn staff_is_empty(
     })
 }
 
-/// Whether the source hid `key`'s staff in every measure of `measures`.
-/// A measure missing from this staff counts as not hidden, so a part is
-/// never hidden on the strength of a measure it does not have.
+/// Whether the source hid `key`'s staff in any measure of `measures`.
+/// Otofu breaks its own lines, so a system rarely lines up with one the
+/// source hid a staff in; the caller also requires the staff to be empty
+/// here, so the mark only has to show the author wanted it out of the way.
+/// A measure missing from this staff counts as not hidden.
 fn staff_hidden_in_source(
     score: &Score,
     key: StaffKey,
@@ -2206,7 +2208,7 @@ fn staff_hidden_in_source(
 ) -> bool {
     measures
         .into_iter()
-        .all(|index| measure_of(score, key, index).is_some_and(|measure| measure.hidden_in_source))
+        .any(|index| measure_of(score, key, index).is_some_and(|measure| measure.hidden_in_source))
 }
 
 /// Which of `staves` a system holding score measures `measures` shows.
@@ -10415,10 +10417,11 @@ mod tests {
     }
 
     #[test]
-    fn as_source_hides_only_when_every_measure_of_the_range_is_flagged() {
+    fn as_source_hides_an_empty_staff_the_source_flagged_in_part_of_the_range() {
         let score = score_of(vec![
             part_of("P1", vec![vec![hidden(rest_measure(1)), rest_measure(2)]]),
             part_of("P2", vec![vec![chord_measure(1), chord_measure(2)]]),
+            part_of("P3", vec![vec![rest_measure(1), rest_measure(2)]]),
         ]);
         let staves = staff_keys(&score, &Parts::All);
         let places = EventPlaces::build(&score, &staves);
@@ -10432,8 +10435,8 @@ mod tests {
         );
         assert_eq!(
             visible,
-            vec![true, true],
-            "only the first of the two measures carries the flag"
+            vec![false, true, true],
+            "a flag in one measure hides an empty staff; no flag keeps one"
         );
     }
 
