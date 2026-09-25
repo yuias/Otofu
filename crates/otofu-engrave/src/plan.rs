@@ -130,6 +130,22 @@ pub enum SystemsPerPage {
     AtMost(usize),
 }
 
+/// Which of a system's staves a source's own "hide empty staves" mark, or
+/// Otofu's own judgement, may leave out because they have nothing to play in
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HideEmptyStaves {
+    /// Every system shows every staff.
+    Never,
+    /// A part is left out of a system where the source file hid its staves
+    /// in every measure of that system and they are empty there.
+    #[default]
+    AsSource,
+    /// As `AsSource`, and also every part whose staves are empty in a
+    /// system, except in the first system.
+    Always,
+}
+
 /// How the staves and systems of a page are stacked.
 ///
 /// The gaps are measured staff line to staff line, and only read correctly as
@@ -174,6 +190,8 @@ pub struct SystemStyle {
     /// their set values, before a system too tall for the page makes the whole
     /// score smaller instead. Only a system taller than the page is affected.
     pub least_gap_scale: f32,
+    /// Which staves a system may leave out.
+    pub hide_empty: HideEmptyStaves,
 }
 
 /// How a justified system's width is shared among its measures.
@@ -211,6 +229,9 @@ impl Default for SystemStyle {
             // Floors of 5.7 / 7.2 / 9.0 sp, close to Finale's 9.3 sp between
             // staves and still clear of a dynamic plus a ledger line or two.
             least_gap_scale: 0.6,
+            // Honours what an imported source already chose to hide; Otofu's
+            // own line breaks never hide a staff by themselves unless asked.
+            hide_empty: HideEmptyStaves::AsSource,
         }
     }
 }
@@ -2026,6 +2047,191 @@ fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_cou
             })
         })
     })
+}
+
+/// `Id` of a chord or one of its notes to the staff and measure it sits in,
+/// indexed by position in `staves`. Built once per `engrave_at` (not per
+/// system) so that resolving a spanner end costs a lookup rather than a walk
+/// of the whole score, and shared unchanged across every system's
+/// [`visible_staves`] call.
+struct EventPlaces {
+    at: HashMap<Id, (usize, usize)>,
+}
+
+impl EventPlaces {
+    #[allow(dead_code)] // wired into `engrave_at` by a later task
+    fn build(score: &Score, staves: &[StaffKey]) -> Self {
+        let mut at = HashMap::new();
+        for (staff_index, key) in staves.iter().enumerate() {
+            let Some(measures) = score
+                .parts
+                .get(key.part)
+                .and_then(|part| part.staves.get(key.staff))
+                .map(|staff| &staff.measures)
+            else {
+                continue;
+            };
+            for (measure_index, measure) in measures.iter().enumerate() {
+                for voice in &measure.voices {
+                    for event in &voice.events {
+                        let Event::Chord(chord) = event else {
+                            continue;
+                        };
+                        at.insert(chord.id, (staff_index, measure_index));
+                        for note in &chord.notes {
+                            at.insert(note.id, (staff_index, measure_index));
+                        }
+                    }
+                }
+            }
+        }
+        Self { at }
+    }
+}
+
+/// Whether a spanner of the staff's own part reaches into `measures` from an
+/// end on this staff — a slur, octave line or trill line passing through a
+/// system with nothing else on this staff still keeps it from being counted
+/// as empty.
+fn spanner_keeps_staff(
+    spanner: &Spanner,
+    staff_index: usize,
+    measures: &std::ops::RangeInclusive<usize>,
+    places: &EventPlaces,
+) -> bool {
+    let ends = [spanner.from, spanner.to]
+        .into_iter()
+        .filter_map(|id| places.at.get(&id).copied());
+    let mut touches = false;
+    let mut span_start = None;
+    let mut span_end = None;
+    for (staff, measure) in ends {
+        if staff == staff_index {
+            touches = true;
+        }
+        span_start = Some(span_start.map_or(measure, |start: usize| start.min(measure)));
+        span_end = Some(span_end.map_or(measure, |end: usize| end.max(measure)));
+    }
+    let (Some(start), Some(end)) = (span_start, span_end) else {
+        return false;
+    };
+    touches && start <= *measures.end() && end >= *measures.start()
+}
+
+/// Whether every voice of `key`'s staff rests through every measure of
+/// `measures`, and no spanner of its part keeps it. Directions, dynamics,
+/// clef changes and fermatas on a rest do not keep the staff — only a chord
+/// or a passing-through spanner does. A measure missing from this staff
+/// counts as not empty, the same safe default a newly inserted measure gets.
+fn staff_is_empty(
+    score: &Score,
+    staves: &[StaffKey],
+    staff_index: usize,
+    measures: std::ops::RangeInclusive<usize>,
+    places: &EventPlaces,
+) -> bool {
+    let key = staves[staff_index];
+    let rests_only = measures.clone().into_iter().all(|index| {
+        measure_of(score, key, index).is_some_and(|measure| {
+            measure.voices.iter().all(|voice| {
+                voice
+                    .events
+                    .iter()
+                    .all(|event| matches!(event, Event::Rest(_)))
+            })
+        })
+    });
+    if !rests_only {
+        return false;
+    }
+    score.parts.get(key.part).is_none_or(|part| {
+        !part
+            .spanners
+            .iter()
+            .any(|spanner| spanner_keeps_staff(spanner, staff_index, &measures, places))
+    })
+}
+
+/// Whether the source hid `key`'s staff in every measure of `measures`.
+/// A measure missing from this staff counts as not hidden, so a part is
+/// never hidden on the strength of a measure it does not have.
+fn staff_hidden_in_source(
+    score: &Score,
+    key: StaffKey,
+    measures: std::ops::RangeInclusive<usize>,
+) -> bool {
+    measures
+        .into_iter()
+        .all(|index| measure_of(score, key, index).is_some_and(|measure| measure.hidden_in_source))
+}
+
+/// Which of `staves` a system holding score measures `measures` shows.
+/// `true` = drawn. Never all false: a system with nothing to play anywhere
+/// still shows its first part, so there is always something to break the
+/// system on.
+///
+/// A part hides only when every staff of it hides: a grand staff whose
+/// source flag marks one staff only therefore shows both, which also keeps a
+/// cross-staff chord shift valid. Automatic hiding (`HideEmptyStaves::Always`'s
+/// own condition, beyond what `AsSource` already covers) never touches the
+/// first system, so every instrument is named there in full and the
+/// tall-system fit's full-span measure stays exact; a source's own hidden
+/// mark is honoured in the first system too, since that is the author's own
+/// choice.
+#[allow(dead_code)] // wired into `engrave_at` by a later task
+fn visible_staves(
+    score: &Score,
+    staves: &[StaffKey],
+    measures: std::ops::RangeInclusive<usize>,
+    mode: HideEmptyStaves,
+    is_first_system: bool,
+    places: &EventPlaces,
+) -> Vec<bool> {
+    let mut visible = vec![true; staves.len()];
+    if mode == HideEmptyStaves::Never || staves.is_empty() {
+        return visible;
+    }
+
+    let mut start = 0;
+    while start < staves.len() {
+        let part = staves[start].part;
+        let end = staves[start..]
+            .iter()
+            .position(|key| key.part != part)
+            .map_or(staves.len(), |offset| start + offset);
+        let indices = start..end;
+
+        let empty = |i: usize| staff_is_empty(score, staves, i, measures.clone(), places);
+        let as_source = indices
+            .clone()
+            .all(|i| empty(i) && staff_hidden_in_source(score, staves[i], measures.clone()));
+        let hide = match mode {
+            HideEmptyStaves::Never => unreachable!("returned above"),
+            HideEmptyStaves::AsSource => as_source,
+            HideEmptyStaves::Always => {
+                as_source || (!is_first_system && indices.clone().all(empty))
+            }
+        };
+        if hide {
+            for i in indices.clone() {
+                visible[i] = false;
+            }
+        }
+        start = end;
+    }
+
+    // A system never hides every staff, so a score with nothing to play
+    // anywhere still shows something to break the system on.
+    if visible.iter().all(|shown| !shown) {
+        let first_part = staves[0].part;
+        for (i, key) in staves.iter().enumerate() {
+            if key.part == first_part {
+                visible[i] = true;
+            }
+        }
+    }
+
+    visible
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9822,5 +10028,324 @@ mod tests {
             "space_mm = {}, expected {expected}",
             f.space_mm
         );
+    }
+
+    /// A part of one staff per entry of `staff_measures`.
+    fn part_of(source_id: &str, staff_measures: Vec<Vec<Measure>>) -> Part {
+        Part {
+            source_id: source_id.into(),
+            staves: staff_measures.into_iter().map(Staff::new).collect(),
+            ..Part::default()
+        }
+    }
+
+    /// A score with ids assigned, ready for `visible_staves`.
+    fn score_of(parts: Vec<Part>) -> Score {
+        let mut score = Score {
+            parts,
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    fn rest_measure(number: u32) -> Measure {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        measure.voices.push(voice);
+        measure
+    }
+
+    /// A whole-measure rest carrying a dynamic, to check that a direction on a
+    /// rest does not by itself keep a staff from counting as empty.
+    fn rest_measure_with_dynamic(number: u32) -> Measure {
+        let mut measure = rest_measure(number);
+        if let Event::Rest(rest) = &mut measure.voices[0].events[0] {
+            rest.directions.push(Direction {
+                kind: DirectionKind::Dynamic("p".into()),
+                placement: None,
+            });
+        }
+        measure
+    }
+
+    fn chord_measure(number: u32) -> Measure {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Whole),
+        )));
+        measure.voices.push(voice);
+        measure
+    }
+
+    fn hidden(mut measure: Measure) -> Measure {
+        measure.hidden_in_source = true;
+        measure
+    }
+
+    /// The id of the chord in a single-voice, single-event measure.
+    fn chord_id(measure: &Measure) -> Id {
+        match &measure.voices[0].events[0] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => panic!("expected a chord"),
+        }
+    }
+
+    #[test]
+    fn a_rest_direction_does_not_keep_an_empty_staff_and_always_hides_it_past_the_first_system() {
+        // A second, unrelated part with a note keeps the "never hide
+        // everything" fallback from masking what is under test here.
+        let score = score_of(vec![
+            part_of("P1", vec![vec![rest_measure_with_dynamic(1)]]),
+            part_of("P2", vec![vec![chord_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![false, true]);
+    }
+
+    #[test]
+    fn always_still_shows_an_empty_staff_in_the_first_system() {
+        // A second, reliably visible part means the assertion below can only
+        // pass if the first-system exemption itself works, rather than by
+        // accident of the "never hide everything" fallback rescuing a sole
+        // part.
+        let score = score_of(vec![
+            part_of("P1", vec![vec![rest_measure_with_dynamic(1)]]),
+            part_of("P2", vec![vec![chord_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Always,
+            true,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true]);
+    }
+
+    #[test]
+    fn a_chord_keeps_a_staff_visible() {
+        let score = score_of(vec![
+            part_of("P1", vec![vec![chord_measure(1)]]),
+            part_of("P2", vec![vec![chord_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true]);
+    }
+
+    /// Builds the score `a_slur_passing_through_an_all_rest_system_keeps_its_staff`
+    /// and its negative control share: a part rests through the middle of
+    /// three measures, and a second, reliably visible part alongside it.
+    /// `with_slur` decides whether the first part's outer chords are joined
+    /// by a slur.
+    fn slur_through_rest_score(with_slur: bool) -> Score {
+        let mut score = score_of(vec![
+            part_of(
+                "P1",
+                vec![vec![chord_measure(1), rest_measure(2), chord_measure(3)]],
+            ),
+            part_of(
+                "P2",
+                vec![vec![chord_measure(1), chord_measure(2), chord_measure(3)]],
+            ),
+        ]);
+        if with_slur {
+            let from = chord_id(&score.parts[0].staves[0].measures[0]);
+            let to = chord_id(&score.parts[0].staves[0].measures[2]);
+            score.parts[0]
+                .spanners
+                .push(Spanner::new(SpannerKind::Slur, from, to));
+            score.assign_ids();
+        }
+        score
+    }
+
+    #[test]
+    fn a_slur_passing_through_an_all_rest_system_keeps_its_staff() {
+        let score = slur_through_rest_score(true);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        // The middle system holds only the rest measure; the slur reaches
+        // into it from both sides.
+        let visible = visible_staves(
+            &score,
+            &staves,
+            1..=1,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true]);
+    }
+
+    #[test]
+    fn a_staff_resting_through_a_system_hides_without_a_slur_reaching_in() {
+        let score = slur_through_rest_score(false);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            1..=1,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![false, true]);
+    }
+
+    #[test]
+    fn a_two_staff_part_shows_both_staves_when_only_one_is_empty() {
+        // A separate, reliably visible part rules out the "never hide
+        // everything" fallback from rescuing both of this part's own staves.
+        let score = score_of(vec![
+            part_of("P1", vec![vec![rest_measure(1)], vec![chord_measure(1)]]),
+            part_of("P2", vec![vec![chord_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true, true]);
+    }
+
+    #[test]
+    fn as_source_hides_only_when_every_measure_of_the_range_is_flagged() {
+        let score = score_of(vec![
+            part_of("P1", vec![vec![hidden(rest_measure(1)), rest_measure(2)]]),
+            part_of("P2", vec![vec![chord_measure(1), chord_measure(2)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=1,
+            HideEmptyStaves::AsSource,
+            false,
+            &places,
+        );
+        assert_eq!(
+            visible,
+            vec![true, true],
+            "only the first of the two measures carries the flag"
+        );
+    }
+
+    #[test]
+    fn as_source_honours_a_fully_flagged_range_even_in_the_first_system() {
+        // A second part keeps the "never hide everything" fallback from
+        // masking the hide under test.
+        let score = score_of(vec![
+            part_of(
+                "P1",
+                vec![vec![hidden(rest_measure(1)), hidden(rest_measure(2))]],
+            ),
+            part_of("P2", vec![vec![chord_measure(1), chord_measure(2)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=1,
+            HideEmptyStaves::AsSource,
+            true,
+            &places,
+        );
+        assert_eq!(visible, vec![false, true]);
+    }
+
+    #[test]
+    fn as_source_with_the_flag_on_a_staff_holding_a_note_shows_it() {
+        let score = score_of(vec![
+            part_of("P1", vec![vec![hidden(chord_measure(1))]]),
+            part_of("P2", vec![vec![chord_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::AsSource,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true]);
+    }
+
+    #[test]
+    fn never_shows_every_staff_however_empty_or_flagged() {
+        // Both parts are empty and fully flagged, which `AsSource` and
+        // `Always` would both hide; `Never` must show both regardless, so
+        // this cannot pass merely because the "never hide everything"
+        // fallback rescues a sole surviving part.
+        let score = score_of(vec![
+            part_of("P1", vec![vec![hidden(rest_measure(1))]]),
+            part_of("P2", vec![vec![hidden(rest_measure(1))]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Never,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, true]);
+    }
+
+    #[test]
+    fn hiding_every_part_keeps_the_first_one_shown() {
+        let score = score_of(vec![
+            part_of("P1", vec![vec![rest_measure(1)]]),
+            part_of("P2", vec![vec![rest_measure(1)]]),
+        ]);
+        let staves = staff_keys(&score, &Parts::All);
+        let places = EventPlaces::build(&score, &staves);
+        let visible = visible_staves(
+            &score,
+            &staves,
+            0..=0,
+            HideEmptyStaves::Always,
+            false,
+            &places,
+        );
+        assert_eq!(visible, vec![true, false]);
     }
 }

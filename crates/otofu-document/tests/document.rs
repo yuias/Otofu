@@ -3,7 +3,7 @@
 use otofu_document::{
     Document, DocumentError, Done, Problem, Trouble, VERSION, lint, pointer, repair,
 };
-use otofu_engrave::EngraveOptions;
+use otofu_engrave::{EngraveOptions, HideEmptyStaves};
 use otofu_model::{Event, Located, PartGroup, Score, SpannerKind};
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -527,4 +527,25 @@ fn a_hidden_staff_mark_survives_being_written_and_read() {
     let read = Document::from_json(&saved(score.clone())).expect("the document should be read");
     assert!(read.score.parts[0].staves[0].measures[0].hidden_in_source);
     assert_eq!(read.score, score);
+}
+
+#[test]
+fn a_file_written_before_staves_could_hide_still_opens() {
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let system = value
+        .pointer_mut("/options/system")
+        .expect("a document carries its system settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        system.remove("hide_empty").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about hiding empty staves");
+    assert_eq!(read.options.system.hide_empty, HideEmptyStaves::AsSource);
 }

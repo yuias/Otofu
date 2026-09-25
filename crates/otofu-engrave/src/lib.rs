@@ -66,8 +66,9 @@ pub use layout::{
 pub use paint::to_drawlist;
 pub use place::{Spot, spot};
 pub use plan::{
-    BeamStyle, BrokenWordHyphen, EndingStyle, EngraveOptions, HeadingStyle, LeftOpenEnding,
-    LyricStyle, Margins, MeasureNumberStyle, MeasureNumbers, MeasureWidthMode, Overflow, PageStyle,
-    PartNameStyle, PartNames, Parts, RestStyle, StaffStyle, SystemStyle, SystemsPerPage, engrave,
+    BeamStyle, BrokenWordHyphen, EndingStyle, EngraveOptions, HeadingStyle, HideEmptyStaves,
+    LeftOpenEnding, LyricStyle, Margins, MeasureNumberStyle, MeasureNumbers, MeasureWidthMode,
+    Overflow, PageStyle, PartNameStyle, PartNames, Parts, RestStyle, StaffStyle, SystemStyle,
+    SystemsPerPage, engrave,
 };
 pub use spacing::Spacing;
