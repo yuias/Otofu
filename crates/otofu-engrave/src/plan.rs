@@ -5245,6 +5245,24 @@ fn emit_chord(
         .map(|(index, _)| note_x(index) + head_width)
         .fold(x + head_width, f32::max);
 
+    // A delayed ornament sits between the chord and the next onset rather
+    // than over it, so its centre is not the notehead's; computed once here
+    // (dot_column just settled) for both the stemmed and stemless paths below.
+    let delayed_ornament_centre = chord.ornament.and_then(|ornament| {
+        ornament.kind.is_delayed().then(|| {
+            // The last dot's own right edge, not `dots_width`'s spacing width
+            // (which folds in the gap before the first dot).
+            let right_edge = dot_column
+                + f32::from(chord.duration.dots()) * (metrics.width("augmentationDot") + DOT_GAP);
+            let next_x = if placement.last_in_measure {
+                placement.columns.barline_left
+            } else {
+                column_x_at(placement.columns, placement.next_onset)
+            };
+            (right_edge + next_x) * 0.5
+        })
+    });
+
     let mut ledgers: Vec<i32> = Vec::new();
     for (index, position) in positions.iter().copied().enumerate() {
         let note = &chord.notes[index];
@@ -5441,8 +5459,16 @@ fn emit_chord(
             None,
             articulation_ink,
         );
-        let ornament_ink =
-            emit_ornament(marks, metrics, chord, centre, staff_top, ink, stem_up, None);
+        let ornament_ink = emit_ornament(
+            marks,
+            metrics,
+            chord,
+            delayed_ornament_centre.unwrap_or(centre),
+            staff_top,
+            ink,
+            stem_up,
+            None,
+        );
         collect_trill_anchors(
             curves,
             metrics,
@@ -5499,7 +5525,14 @@ fn emit_chord(
         articulation_ink,
     );
     let ornament_ink = emit_ornament(
-        marks, metrics, chord, centre, staff_top, ink, stem_up, beam_tip,
+        marks,
+        metrics,
+        chord,
+        delayed_ornament_centre.unwrap_or(centre),
+        staff_top,
+        ink,
+        stem_up,
+        beam_tip,
     );
     collect_trill_anchors(
         curves,
@@ -6070,7 +6103,8 @@ const WIGGLE_ADVANCE: f32 = 0.948;
 #[derive(Debug, Clone, Copy)]
 struct OrnamentInk {
     /// Ink `(top, bottom)` of the whole stack; `(f32::MAX, f32::MIN)` when
-    /// there is none, so a fermata need not clear it.
+    /// there is none (or it is delayed, see E), so a fermata need not clear
+    /// it.
     ink: (f32, f32),
     /// Right edge and vertical middle of the ornament glyph itself, when one
     /// was drawn over the chord.
@@ -6197,9 +6231,19 @@ fn emit_ornament(
         bottom = bottom.max(fextent.1);
     }
 
-    OrnamentInk {
-        ink: (top, bottom),
-        glyph: Some((glyph_right, glyph_middle)),
+    if ornament.kind.is_delayed() {
+        // Drawn beside the chord rather than over it, so it neither pushes a
+        // fermata on the same chord outward nor starts a wavy line (only a
+        // `tr` does that).
+        OrnamentInk {
+            ink: (f32::MAX, f32::MIN),
+            glyph: None,
+        }
+    } else {
+        OrnamentInk {
+            ink: (top, bottom),
+            glyph: Some((glyph_right, glyph_middle)),
+        }
     }
 }
 

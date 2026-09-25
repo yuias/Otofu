@@ -5423,6 +5423,177 @@ fn ornament_accidentals_engrave_as_expected() {
     );
 }
 
+/// One treble staff, one 4/4 bar: a quarter G4 with a delayed turn, a dotted
+/// quarter A4 with a delayed inverted turn and a sharp below it, an eighth
+/// B4 with a slashed turn, and a quarter C5 — the bar's last event — with a
+/// delayed turn and a fermata.
+fn delayed_turns_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    bar1.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+    g4.ornament = Some(Ornament::new(OrnamentKind::DelayedTurn));
+    voice.events.push(Event::Chord(g4));
+
+    let mut a4 = Chord::single(
+        Pitch::new(Step::A, 0, 4),
+        Duration::dotted(NoteValue::Quarter, 1),
+    );
+    a4.ornament = Some(Ornament {
+        accidental_below: Some(Accidental::Sharp),
+        ..Ornament::new(OrnamentKind::DelayedInvertedTurn)
+    });
+    voice.events.push(Event::Chord(a4));
+
+    let mut b4 = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Eighth));
+    b4.ornament = Some(Ornament::new(OrnamentKind::SlashedTurn));
+    voice.events.push(Event::Chord(b4));
+
+    let mut c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    c5.ornament = Some(Ornament::new(OrnamentKind::DelayedTurn));
+    c5.fermata = Some(Fermata::default());
+    voice.events.push(Event::Chord(c5));
+
+    bar1.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn delayed_turns_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = delayed_turns_score();
+    score.assign_ids();
+    check("delayed_turns", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let g4 = chord_at(&score, 0, 0, 0, 0);
+    let a4 = chord_at(&score, 0, 0, 0, 1);
+    let b4 = chord_at(&score, 0, 0, 0, 2);
+    let c5 = chord_at(&score, 0, 0, 0, 3);
+
+    let head_width = metrics.width("noteheadBlack");
+
+    // Every delayed/slashed turn mark is role Ornament, sourced by its chord.
+    for chord in [g4, b4, c5] {
+        let mark = mark_of(staff, MarkRole::Ornament, chord.id);
+        assert_eq!(mark.source, Some(Source::new(chord.id)));
+    }
+    for mark in marks_of(staff, MarkRole::Ornament, a4.id) {
+        assert_eq!(mark.source, Some(Source::new(a4.id)));
+    }
+
+    // The G4's turn sits between the chord and the A4, centred on the gap.
+    let g4_turn = mark_of(staff, MarkRole::Ornament, g4.id);
+    assert_eq!(glyph_name(g4_turn), "ornamentTurn");
+    let g4_turn_bounds = bounds(g4_turn, &metrics);
+    let g4_turn_centre = (g4_turn_bounds.left + g4_turn_bounds.right) * 0.5;
+    let g4_right = notehead_position(staff, g4.notes[0].id).x + head_width;
+    let a4_left = notehead_position(staff, a4.notes[0].id).x;
+    assert!(
+        g4_turn_centre > g4_right && g4_turn_centre < a4_left,
+        "the delayed turn should sit between the chord and the next onset"
+    );
+    assert!(
+        (g4_turn_centre - (g4_right + a4_left) * 0.5).abs() < 0.01,
+        "the delayed turn should centre on the gap it fills"
+    );
+
+    // The A4's turn clears its own augmentation dot, and its sharp stacks
+    // below it (the near side for an ornament placed above).
+    let a4_marks = marks_of(staff, MarkRole::Ornament, a4.id);
+    let a4_turn = *a4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "ornamentTurnInverted")
+        .expect("no inverted turn drawn on A4");
+    let a4_sharp = *a4_marks
+        .iter()
+        .find(|mark| glyph_name(mark) == "accidentalSharp")
+        .expect("no sharp drawn on A4");
+    let a4_dot = mark_of(staff, MarkRole::AugmentationDot, a4.notes[0].id);
+    assert!(
+        bounds(a4_turn, &metrics).left >= bounds(a4_dot, &metrics).right - 0.01,
+        "the delayed inverted turn should clear its own augmentation dot"
+    );
+    assert!(
+        bounds(a4_sharp, &metrics).top > bounds(a4_turn, &metrics).bottom,
+        "the sharp should stack below the turn"
+    );
+    let a4_turn_centre = (bounds(a4_turn, &metrics).left + bounds(a4_turn, &metrics).right) * 0.5;
+    let a4_dot_right = bounds(a4_dot, &metrics).right;
+    let b4_left = notehead_position(staff, b4.notes[0].id).x;
+    assert!(
+        (a4_turn_centre - (a4_dot_right + b4_left) * 0.5).abs() < 0.01,
+        "the delayed inverted turn should centre on the gap after the dot"
+    );
+
+    // The slashed turn draws Bravura's dedicated glyph, centred on the head
+    // like any other (non-delayed) ornament.
+    let b4_turn = mark_of(staff, MarkRole::Ornament, b4.id);
+    assert_eq!(glyph_name(b4_turn), "ornamentTurnSlash");
+    let b4_turn_bounds = bounds(b4_turn, &metrics);
+    let b4_turn_centre = (b4_turn_bounds.left + b4_turn_bounds.right) * 0.5;
+    let b4_head_centre = notehead_position(staff, b4.notes[0].id).x + head_width * 0.5;
+    assert!(
+        (b4_turn_centre - b4_head_centre).abs() < 0.01,
+        "the slashed turn should centre on the head"
+    );
+
+    // The C5 is the bar's last event, so its turn runs up to the barline
+    // rather than to a next onset.
+    let c5_turn = mark_of(staff, MarkRole::Ornament, c5.id);
+    let c5_turn_bounds = bounds(c5_turn, &metrics);
+    let c5_turn_centre = (c5_turn_bounds.left + c5_turn_bounds.right) * 0.5;
+    let c5_right = notehead_position(staff, c5.notes[0].id).x + head_width;
+    let bar1_measure_id = staff_of(&score, 0, 0).measures[0].id;
+    let barline_left = marks_of(staff, MarkRole::Barline, bar1_measure_id)
+        .iter()
+        .map(|mark| bounds(mark, &metrics).left)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        barline_left < f32::MAX,
+        "the bar's own barline should be drawn"
+    );
+    assert!(
+        c5_turn_centre > c5_right && c5_turn_centre < barline_left,
+        "the delayed turn should sit between the C5 and the barline"
+    );
+
+    // Its fermata sits exactly where a fermata alone would: the delayed turn
+    // does not push it outward, since it sits beside the chord, not over it.
+    let c5_fermata_y =
+        |staff: &StaffLayout, id: Id| match &mark_of(staff, MarkRole::Fermata, id).kind {
+            MarkKind::Glyph(glyph) => glyph.position.y,
+            _ => panic!("expected a glyph mark"),
+        };
+    let with_turn_y = c5_fermata_y(staff, c5.id);
+
+    let mut without_turn = delayed_turns_score();
+    let mut plain_c5 = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    plain_c5.fermata = Some(Fermata::default());
+    without_turn.parts[0].staves[0].measures[0].voices[0].events[3] = Event::Chord(plain_c5);
+    without_turn.assign_ids();
+    let without_layout = engrave(&without_turn, &font, &NominalText, &options());
+    let without_staff = &without_layout.pages[0].systems[0].staves[0];
+    let without_c5 = chord_at(&without_turn, 0, 0, 0, 3);
+    let without_turn_y = c5_fermata_y(without_staff, without_c5.id);
+    assert!(
+        (with_turn_y - without_turn_y).abs() < 1e-4,
+        "a delayed turn on the same chord should not move its fermata"
+    );
+}
+
 /// One treble staff, three bars: a half `tr` G4 whose trill line starts and
 /// stops on itself, followed by a half A4; a quarter C5 with no `tr` whose
 /// line stops on the following quarter D5, followed by a half rest; and a
@@ -7011,6 +7182,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("fermatas", fermata_score()),
         ("ornaments", ornaments_score()),
         ("ornament accidentals", ornament_accidentals_score()),
+        ("delayed turns", delayed_turns_score()),
         ("trill lines", trill_lines_score()),
         (
             "trill line across systems",

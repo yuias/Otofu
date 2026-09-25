@@ -1,0 +1,30 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=14.871 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.435 y=14.429 scale=1.000
+        line Stem x1=22.555 y1=14.261 x2=22.555 y2=10.929 w=0.120
+        glyph Ornament ornamentTurn x=32.602 y=10.429 scale=1.000
+        glyph Notehead noteheadBlack x=44.429 y=13.929 scale=1.000
+        glyph AugmentationDot augmentationDot x=45.909 y=13.929 scale=1.000
+        line Stem x1=45.549 y1=13.761 x2=45.549 y2=10.429 w=0.120
+        glyph Ornament accidentalSharp x=58.809 y=9.093 scale=0.600
+        glyph Ornament ornamentTurnInverted x=58.193 y=8.053 scale=1.000
+        glyph Notehead noteheadBlack x=71.906 y=13.429 scale=1.000
+        line Stem x1=71.966 y1=13.597 x2=71.966 y2=16.929 w=0.120
+        glyph Flag flag8thDown x=71.906 y=17.061 scale=1.000
+        glyph Ornament ornamentTurnSlash x=71.576 y=10.569 scale=1.000
+        glyph Notehead noteheadBlack x=87.235 y=12.929 scale=1.000
+        line Stem x1=87.295 y1=13.097 x2=87.295 y2=16.429 w=0.120
+        glyph Ornament ornamentTurn x=98.472 y=10.929 scale=1.000
+        glyph Fermata fermataAbove x=86.615 y=10.917 scale=1.000
+        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
