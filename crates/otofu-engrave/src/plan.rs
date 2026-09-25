@@ -1041,7 +1041,10 @@ fn engrave_at(
     // known before it is drawn. Shared between the first pass below and a
     // packed page's re-emission at closed-up gaps, so both draw a system
     // from exactly one body.
-    let emit = |index: usize, opts: &EngraveOptions| -> (SystemLayout, f32, Vec<StaffKey>) {
+    let emit = |index: usize,
+                opts: &EngraveOptions,
+                needs: &[f32]|
+     -> (SystemLayout, f32, Vec<StaffKey>) {
         let range = &breaks[index];
         let indent = indents.of(index);
         let first = plans[range.start].index;
@@ -1067,6 +1070,7 @@ fn engrave_at(
             &plans[range.clone()],
             &metrics,
             opts,
+            needs,
             left + indent,
             width - indent,
             0.0,
@@ -1077,7 +1081,7 @@ fn engrave_at(
         // A system's span is the distance from its first staff line to its
         // last; a system that leaves out an empty part's staves has a
         // shorter one than the score's full span.
-        let span = staff_offsets(score, &shown.staves, opts)
+        let span = apply_needs(staff_offsets(score, &shown.staves, opts), needs)
             .last()
             .copied()
             .unwrap_or(0.0)
@@ -1089,13 +1093,38 @@ fn engrave_at(
     // `pack_pages`' `span_at` needs them to re-derive a system's span at
     // another gap factor without re-emitting it just to ask.
     let mut shown_staves: Vec<Vec<StaffKey>> = Vec::with_capacity(breaks.len());
+    // A staff's lyrics are placed a fixed distance below its own ink, with no
+    // knowledge of what the next staff draws above its top line — a beam
+    // reaching up out of a busy accompaniment, say. Where that ink meets the
+    // lyrics, `settle_lyric_needs` reopens the boundary just enough to clear
+    // it, redrawing the system until nothing more is needed; every other
+    // system is untouched. The needs found are kept alongside the spans for
+    // `span_at` below, and reused as the starting floor if a packed page
+    // closes this system's gaps back up.
+    //
+    // `settle_lyric_needs` only widens a boundary it measured as short
+    // against whatever gap it was drawn with at factor 1; a boundary whose
+    // need is less than its factor-1 gap but more than a *smaller* factor's
+    // never shows up short there, and would be silently forgotten. So every
+    // boundary is re-measured once more against the fully settled system —
+    // `lyric_needs` is gap-independent once the ink itself does not move
+    // with the gap, which factor-1 settling already made true here — and the
+    // larger of the two is kept, so `span_at` and a packed re-emission always
+    // agree on the true floor, not just the part of it factor 1 happened to
+    // need.
+    let mut lyric_needs_by_system: Vec<Vec<f32>> = Vec::with_capacity(breaks.len());
     let (mut systems, mut spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
         .map(|index| {
-            let (system, span, shown) = emit(index, options);
+            let (system, span, shown, needs) =
+                settle_lyric_needs(&metrics, Vec::new(), |needs| emit(index, options, needs));
             shown_staves.push(shown);
+            let raw = lyric_needs(&system, &metrics);
+            let floor: Vec<f32> = needs.iter().zip(&raw).map(|(&n, &r)| n.max(r)).collect();
+            lyric_needs_by_system.push(floor);
             (system, span)
         })
         .unzip();
+
     let mut extents: Vec<(f32, f32)> = systems
         .iter()
         .map(|system| system_extent(system, &metrics))
@@ -1114,11 +1143,20 @@ fn engrave_at(
             ink_budget,
         )
     } else {
+        // `lyric_needs_by_system` already holds the true, gap-independent
+        // floor for every sung boundary (see the comment where it is built
+        // above) — not just the ones factor 1 happened to draw short — so a
+        // smaller factor's narrower nominal gap still cannot fall below it;
+        // `apply_needs` takes the larger of the two, which is why `span_at`
+        // agrees with what a packed re-emission actually draws.
         let span_at = |index: usize, factor: f32| -> f32 {
-            staff_offsets(
-                score,
-                &shown_staves[index],
-                &with_gap_factor(options, factor),
+            apply_needs(
+                staff_offsets(
+                    score,
+                    &shown_staves[index],
+                    &with_gap_factor(options, factor),
+                ),
+                &lyric_needs_by_system[index],
             )
             .last()
             .copied()
@@ -1135,10 +1173,20 @@ fn engrave_at(
             if *factor < 1.0 {
                 let packed_options = with_gap_factor(options, *factor);
                 for index in range.clone() {
-                    let (system, span, _shown) = emit(index, &packed_options);
+                    // A boundary that cleared at factor 1 can collide again
+                    // once the gap is closed up, so this is settled afresh
+                    // rather than trusting the factor-1 needs alone; they are
+                    // still the starting floor, so this pass never draws a
+                    // narrower boundary than factor 1 already found necessary.
+                    let (system, span, _shown, needs) = settle_lyric_needs(
+                        &metrics,
+                        lyric_needs_by_system[index].clone(),
+                        |needs| emit(index, &packed_options, needs),
+                    );
                     extents[index] = system_extent(&system, &metrics);
                     spans[index] = span;
                     systems[index] = system;
+                    lyric_needs_by_system[index] = needs;
                 }
             }
         }
@@ -1614,6 +1662,275 @@ fn staff_offsets(score: &Score, staves: &[StaffKey], options: &EngraveOptions) -
         offsets.push(y);
     }
     offsets
+}
+
+/// `offsets`, with each boundary's gap widened to at least `needs[i]` (the
+/// least top-to-top distance boundary `i` must have so a sung staff's lyrics
+/// clear the staff below; see [`lyric_needs`]) and every following offset
+/// carried down by the same amount — the same way one system's own gap grows
+/// and pushes the rest of the page down with it.
+///
+/// A need is a floor, not an addition: closing up gaps at a packing factor
+/// below 1.0 shrinks the nominal gap `needs` was measured against, and the
+/// floor has to win there too, or closing the page back up recreates the
+/// collision `needs` was found to fix.
+///
+/// `needs` may be shorter than `offsets` (the common case, where nothing
+/// needs to move is a no-op) or empty. `needs[0]`, if present, is unused:
+/// there is no staff above the first to widen a boundary against.
+fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
+    let mut previous = 0.0;
+    let mut top = 0.0;
+    let mut widened = Vec::with_capacity(offsets.len());
+    for (index, offset) in offsets.into_iter().enumerate() {
+        let gap = offset - previous;
+        previous = offset;
+        let need = needs.get(index).copied().unwrap_or(0.0);
+        top += gap.max(need);
+        widened.push(top);
+    }
+    widened
+}
+
+/// The least top-to-top distance each boundary of an already-drawn `system`
+/// must have, indexed like [`staff_offsets`]'s result, so that no sung
+/// staff's lyrics — and the row of dynamics, hairpins and pedal marks placed
+/// under them — meet the ink of the staff below it. `needs[0]`, if present,
+/// is unused. See [`settle_lyric_needs`]'s doc comment for how a caller is
+/// expected to use this, repeatedly, to reach a boundary that actually
+/// clears rather than one that merely looked clear on the drawing this
+/// measured.
+///
+/// The gap between two staves is otherwise a fixed distance, deaf to what
+/// either staff draws into it: a busy accompaniment's beam can reach up out
+/// of the lower staff as easily as a verse can reach down out of the upper
+/// one. Only a staff that carries lyrics is checked, so a system with no sung
+/// staff is untouched; see [`lyric_ink_below`] for what of that staff's own
+/// ink counts, and [`staff_ink_without_directions`] for the staff below.
+fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
+    let mut needs = vec![0.0; system.staves.len()];
+    for index in 0..system.staves.len().saturating_sub(1) {
+        let above = &system.staves[index];
+        if !above
+            .marks
+            .iter()
+            .any(|mark| mark.role() == MarkRole::Lyric)
+        {
+            continue;
+        }
+        let below = &system.staves[index + 1];
+        let lowest_rel = lyric_ink_below(above, metrics, below.top) - above.top;
+        let highest_rel =
+            staff_ink_without_directions(below, metrics, below.top, above.top + STAFF_SPAN).0
+                - below.top;
+        needs[index + 1] = INK_CLEARANCE + lowest_rel - highest_rel;
+    }
+    needs
+}
+
+/// How far a sung staff's own lyrics, the row of dynamics, hairpins and
+/// pedal marks placed under it, and an octave line reach down, measured from
+/// `staff.top`.
+///
+/// `staff_ink`'s everything is too much for this: a note's own stems and
+/// beams were already fine before the staff had lyrics, and a curve leaving
+/// this staff for the one below is drawn on the staff it leaves (see
+/// [`emit_curves`]), reaching towards the gap on purpose, not as a collision
+/// — counting it here would open a boundary the two staves' own ink never
+/// asked for. Only what hangs below everything else on a sung staff, the
+/// lyrics and whatever direction row or octave line shares their clearance,
+/// can newly reach into the gap once the staff is sung.
+///
+/// A mark reaching past `limit` (the staff below's own top line) is left out
+/// regardless of role: nothing an ordinary lyric or direction row draws goes
+/// anywhere near that far — only a cross-staff curve leaving this staff for
+/// the one below (drawn on the staff it leaves, same as above, but this time
+/// stretching the *whole* way across the gap rather than just into it) does,
+/// and that is the same "not a collision" case, just one [`MarkRole`] alone
+/// cannot tell apart from a genuine reach.
+fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics, limit: f32) -> f32 {
+    let mut lowest = staff.top + STAFF_SPAN;
+    let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+    for mark in measures.chain(staff.marks.iter()) {
+        if !matches!(
+            mark.role(),
+            MarkRole::Lyric
+                | MarkRole::Direction
+                | MarkRole::Hairpin
+                | MarkRole::Pedal
+                | MarkRole::OctaveLine
+        ) {
+            continue;
+        }
+        let (_, below) = mark_extent(mark, metrics);
+        if below > limit {
+            continue;
+        }
+        lowest = lowest.max(below);
+    }
+    lowest
+}
+
+/// [`staff_ink`], with a row of directions, hairpins, pedal marks or a chord
+/// name left out, and with the same cross-staff exclusion [`lyric_ink_below`]
+/// applies, mirrored: a mark reaching past `limit` (the staff above's own
+/// bottom line) is left out, since nothing but a curve leaving this staff
+/// for the one above reaches that far.
+///
+/// [`lyric_needs`] uses this for the staff *below* a sung one, whose own
+/// above-placed row (a tempo, an instrument cue) is centred by
+/// [`row_above`]/[`row_below`] between whatever ink already stands on each
+/// side of it, exactly as [`lyric_ink_below`]'s own doc comment describes for
+/// the staff above — but here the staff's own notes and beams are what
+/// matters, not the row: a boundary that already reads back the row's
+/// current, possibly still-squeezed position (rather than where it settles)
+/// would open up for a reason unrelated to lyrics, past what
+/// [`settle_lyric_needs`]'s multi-pass correction (built for [`row_below`])
+/// is there to fix.
+fn staff_ink_without_directions(
+    staff: &StaffLayout,
+    metrics: &Metrics,
+    staff_top: f32,
+    limit: f32,
+) -> (f32, f32) {
+    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
+    let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+    for mark in measures.chain(staff.marks.iter()) {
+        if matches!(
+            mark.role(),
+            MarkRole::Barline
+                | MarkRole::Direction
+                | MarkRole::Hairpin
+                | MarkRole::Pedal
+                | MarkRole::ChordSymbol
+        ) {
+            continue;
+        }
+        let (above, below) = mark_extent(mark, metrics);
+        if above < limit {
+            continue;
+        }
+        highest = highest.min(above);
+        lowest = lowest.max(below);
+    }
+    (highest, lowest)
+}
+
+/// Emits a system with [`lyric_needs`] settled: `draw` is called once at
+/// `floor` (the caller's own starting needs, `Vec::new()` where there are
+/// none), then, as long as measuring the drawing it produced turns up a
+/// boundary whose own gap, as actually drawn, still falls short of what was
+/// just measured for it, again — drawn at most three times in total (the
+/// first at `floor`, then up to two corrections), since a need already found
+/// is never allowed to shrink back down (see `correct` below) and every
+/// boundary converges within a couple of passes once it does not. The last
+/// drawing is not re-measured again afterwards: if the loop runs out of
+/// passes while a boundary is still short, what is returned is whatever that
+/// last drawing came out to, not a further-corrected estimate of it.
+/// Comparing against the drawn gap itself, rather than the previous pass's
+/// stored need, means a boundary whose need turns out to be less than its
+/// own nominal gap — nothing to open up — never forces an unneeded extra
+/// drawing, which matters on an edit-and-redraw path that otherwise pays for
+/// this on every sung system, collision or not.
+///
+/// A boundary whose gap was already opened by a previous pass (`floor`, or
+/// this function's own previous iteration) and still comes up short is not
+/// treated as still needing exactly its newly measured shortfall: `row_below`
+/// centres a row that does not fit between the lyrics and the staff below,
+/// so widening the boundary by that shortfall only moves the row half as far
+/// — the centring splits whatever room was added evenly between the row and
+/// the staff below — leaving half of it as a new, smaller shortfall next
+/// time. Correcting for that (asking for twice the new shortfall past the
+/// gap already given) reaches the point where the row stops being centred
+/// and holds still in one further pass instead of many ever-smaller ones. A
+/// boundary opened for the first time, or one whose row was never centred to
+/// begin with (no row, or one that already fit — both hold the row at a
+/// fixed distance from the staff's own ink, unmoved by how far the boundary
+/// opens), is not corrected this way: there, the newly measured shortfall
+/// already is the answer, and doubling it would overshoot.
+///
+/// The doubling assumes the residual comes from exactly this centring — a
+/// row of directions on the staff *below*, whose own squeeze this function
+/// does not otherwise correct for (see [`lyric_needs`]'s doc comment), is
+/// excluded from what it measures for that reason, as is a cross-staff curve
+/// (see [`lyric_ink_below`]'s doc comment). Nothing stops some other,
+/// unforeseen source of ink from moving with the gap in a way that does not
+/// halve, though: this is checked for and guarded against explicitly (a
+/// shortfall that has not at least halved since the pass before reverts that
+/// boundary to what it already had, rather than doubling into a second guess
+/// on top of a wrong first one), because unlike a shortfall that merely takes
+/// a few extra passes to reach zero, one that does not shrink at the rate
+/// doubling assumes would otherwise have this function widen the boundary
+/// further each pass without ever converging to the least gap that clears.
+///
+/// `floor` lets a packed page's re-emission at closed-up gaps start from what
+/// the same system already needed at its own, wider gaps, in case closing
+/// them back up would otherwise recreate that collision before this pass
+/// gets a chance to measure it.
+fn settle_lyric_needs<F>(
+    metrics: &Metrics,
+    floor: Vec<f32>,
+    draw: F,
+) -> (SystemLayout, f32, Vec<StaffKey>, Vec<f32>)
+where
+    F: Fn(&[f32]) -> (SystemLayout, f32, Vec<StaffKey>),
+{
+    // A boundary this pass measured a fresh shortfall for, corrected as the
+    // doc comment above describes where the boundary was already open
+    // (`opened`, the need it was drawn with this pass, `0.0` the first time)
+    // beforehand.
+    let correct = |opened: f32, found: f32| -> f32 {
+        if opened > 0.0 && found > opened {
+            found + (found - opened)
+        } else {
+            found
+        }
+    };
+    let mut needs = floor;
+    let (mut system, mut span, mut shown) = draw(&needs);
+    needs.resize(system.staves.len(), 0.0);
+    // The shortfall each boundary measured last pass (`0.0` where there was
+    // none, or none yet), so this pass can tell whether it halved the way
+    // `row_below`'s centring guarantees, rather than trusting every pass's
+    // correction equally regardless of what it is correcting for.
+    let mut previous_shortfall = vec![0.0; needs.len()];
+    for _ in 0..2 {
+        let found = lyric_needs(&system, metrics);
+        let mut corrected = needs.clone();
+        let mut short = false;
+        for (index, staff) in system.staves.iter().enumerate() {
+            let gap = if index == 0 {
+                0.0
+            } else {
+                staff.top - system.staves[index - 1].top
+            };
+            let shortfall = found[index] - gap;
+            if shortfall <= 1e-4 {
+                previous_shortfall[index] = 0.0;
+                continue;
+            }
+            let opened = needs[index];
+            let before = previous_shortfall[index];
+            if opened > 0.0 && before > 0.0 && shortfall > before * 0.5 + 1e-4 {
+                // Did not halve: whatever is reaching into this boundary is
+                // not settling the way a centred direction row does, so it is
+                // left at what it already had rather than corrected further.
+                // `previous_shortfall[index]` is left as it was, not reset,
+                // so a boundary that is still not halving next pass reverts
+                // again instead of getting one more, unguarded correction.
+                continue;
+            }
+            corrected[index] = corrected[index].max(correct(opened, found[index]));
+            previous_shortfall[index] = shortfall;
+            short = true;
+        }
+        if !short {
+            break;
+        }
+        needs = corrected;
+        (system, span, shown) = draw(&needs);
+    }
+    (system, span, shown, needs)
 }
 
 /// Scale factor for the inter-staff gaps that makes a staff span of
@@ -3761,6 +4078,7 @@ fn emit_system(
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
+    needs: &[f32],
     left: f32,
     width: f32,
     top: f32,
@@ -3807,7 +4125,10 @@ fn emit_system(
             .first()
             .map_or(0.0, |plan| plan.prefix_at_system_start);
 
-    let offsets = staff_offsets(score, staves, options);
+    // `needs` floors a boundary's gap where a previous pass over this same
+    // system found a staff's lyrics reaching into the ink of the staff below;
+    // see `lyric_needs`.
+    let offsets = apply_needs(staff_offsets(score, staves, options), needs);
     // A chord shifted onto another staff needs that staff's top before its own
     // measure is emitted, so this is worked out once for the whole system
     // rather than as each staff comes up in the loop below.
@@ -9843,7 +10164,8 @@ fn emit_copyright(
 mod tests {
     use super::*;
     use otofu_model::{
-        ChordKind, Duration, Harmony, HarmonyNote, Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo,
+        ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, Staff, Step, TREMOLO_PAIR_RATIO,
+        Tremolo,
     };
 
     #[test]
@@ -11029,5 +11351,519 @@ mod tests {
             &places,
         );
         assert_eq!(visible, vec![true, false]);
+    }
+
+    /// `verses` verses under a treble staff, over a second part whose one
+    /// note is `pitch` — high enough, and with enough verses below it, the
+    /// last verse's ink lands on the second staff, since the gap between the
+    /// two staves is otherwise a fixed distance, blind to either staff's ink.
+    fn verse_over_note_score(verses: u8, pitch: Pitch) -> Score {
+        let mut sung = Measure::new(1);
+        sung.attributes.clef = Some(Clef::TREBLE);
+        sung.attributes.time = Some(TimeSignature::new(4, 4));
+        sung.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+        for number in 1..=verses {
+            chord.lyrics.push(Lyric {
+                number,
+                text: "La".into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+            });
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        sung.voices.push(voice);
+
+        let mut played = Measure::new(1);
+        played.attributes.clef = Some(Clef::TREBLE);
+        played.attributes.time = Some(TimeSignature::new(4, 4));
+        played.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            pitch,
+            Duration::new(NoteValue::Whole),
+        )));
+        played.voices.push(voice);
+
+        score_of(vec![
+            part_of("P1", vec![vec![sung]]),
+            part_of("P2", vec![vec![played]]),
+        ])
+    }
+
+    #[test]
+    fn lyrics_that_meet_the_staff_below_push_it_down_to_clear_them() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+
+        // Several ledger lines above the staff, well into where the fixed
+        // nominal gap would otherwise leave the third verse.
+        let high = Pitch::new(Step::C, 0, 7);
+        let score = verse_over_note_score(3, high);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert!(
+            opened > nominal + 1e-3,
+            "the boundary should have opened up beyond its nominal {nominal}, got {opened}"
+        );
+        let lyric_bottom = staff_ink(&system.staves[0], &metrics, system.staves[0].top).1;
+        let played_top = staff_ink(&system.staves[1], &metrics, system.staves[1].top).0;
+        assert!(
+            lyric_bottom + INK_CLEARANCE <= played_top + 1e-3,
+            "the verses should clear the staff below by {INK_CLEARANCE}, \
+             lyric_bottom={lyric_bottom}, played_top={played_top}"
+        );
+    }
+
+    #[test]
+    fn lyrics_that_clear_the_staff_below_leave_its_nominal_gap_alone() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let options = EngraveOptions::default();
+
+        // A plain note within its own staff, nowhere near the verses above.
+        let ordinary = Pitch::new(Step::G, 0, 4);
+        let score = verse_over_note_score(1, ordinary);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert_eq!(
+            opened, nominal,
+            "nothing collided, so the boundary should keep its nominal gap"
+        );
+    }
+
+    /// After `engrave`, no boundary of any system should still need more
+    /// room than the gap it was drawn with — the same check
+    /// `settle_lyric_needs` iterates against, so this probes whether it
+    /// actually converged rather than restating its own claim.
+    fn assert_lyrics_settled(layout: &Layout, metrics: &Metrics) {
+        for (page_index, page) in layout.pages.iter().enumerate() {
+            for (system_index, system) in page.systems.iter().enumerate() {
+                let needs = lyric_needs(system, metrics);
+                for (index, need) in needs.iter().enumerate().skip(1) {
+                    let gap = system.staves[index].top - system.staves[index - 1].top;
+                    assert!(
+                        *need <= gap + 1e-3,
+                        "page {page_index} system {system_index} boundary {index} still \
+                         needs {} sp more than its {gap} sp gap",
+                        need - gap
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_below_placed_dynamic_and_hairpin_on_a_sung_staff_clear_the_staff_below() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+
+        let mut sung = Measure::new(1);
+        sung.attributes.clef = Some(Clef::TREBLE);
+        sung.attributes.time = Some(TimeSignature::new(4, 4));
+        sung.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: "La".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+        });
+        // Asked below explicitly: a sung staff otherwise puts everything but
+        // the lyrics above it, so this is what actually stacks a row under
+        // the lyrics and gives `row_below`'s squeeze/settle something to do.
+        chord.directions.push(Direction {
+            kind: DirectionKind::Dynamic("p".into()),
+            placement: Some(Placement::Below),
+        });
+        chord.directions.push(Direction {
+            kind: DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Crescendo,
+            },
+            placement: Some(Placement::Below),
+        });
+        chord.directions.push(Direction {
+            kind: DirectionKind::HairpinStop { number: 1 },
+            placement: Some(Placement::Below),
+        });
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        sung.voices.push(voice);
+
+        // Several ledger lines above the staff, so the lyrics and the
+        // below-row together are busy enough to need the boundary widened.
+        let mut played = Measure::new(1);
+        played.attributes.clef = Some(Clef::TREBLE);
+        played.attributes.time = Some(TimeSignature::new(4, 4));
+        played.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 7),
+            Duration::new(NoteValue::Whole),
+        )));
+        played.voices.push(voice);
+
+        let score = score_of(vec![
+            part_of("P1", vec![vec![sung]]),
+            part_of("P2", vec![vec![played]]),
+        ]);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert!(
+            opened > nominal + 1e-3,
+            "premise: the boundary should have opened up beyond its nominal {nominal}, \
+             got {opened}"
+        );
+        assert_lyrics_settled(&layout, &metrics);
+    }
+
+    #[test]
+    fn a_tall_pages_sung_staff_still_clears_once_packing_closes_its_gaps() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        // Mirrors the tall-score golden fixture: ten single-staff parts push
+        // the natural span well past the printable body, tripping the gap
+        // packing this test means to exercise.
+        options.staff.space_mm = 2.0;
+
+        let mut parts = Vec::new();
+        for index in 0..10 {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let pitch = if index == 1 {
+                // Ledgered well above its staff, so the boundary below the
+                // sung staff still needs widening once packing closes it up.
+                Pitch::new(Step::C, 0, 7)
+            } else {
+                Pitch::new(Step::C, 0, 4)
+            };
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+            if index == 0 {
+                chord.lyrics.push(Lyric {
+                    number: 1,
+                    text: "La".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            parts.push(part_of(&format!("P{index}"), vec![vec![measure]]));
+        }
+        let score = score_of(parts);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+
+        // Premise: fitting the page closed at least one gap below its
+        // nominal value, i.e. packing actually engaged.
+        let system = &layout.pages[0].systems[0];
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let closed = (1..system.staves.len())
+            .any(|index| system.staves[index].top - system.staves[index - 1].top < nominal - 1e-3);
+        assert!(
+            closed,
+            "premise: packing should have closed at least one gap"
+        );
+        // Premise: the sung boundary actually needed more than a packed
+        // ordinary one, so `assert_lyrics_settled` below is exercising the
+        // floor this test means to check rather than passing on an instance
+        // that never collided in the first place.
+        let sung_gap = system.staves[1].top - system.staves[0].top;
+        let packed_gap = system.staves[2].top - system.staves[1].top;
+        assert!(
+            sung_gap > packed_gap + 1e-3,
+            "premise: the sung boundary's need should have won over a packed \
+             ordinary gap, sung={sung_gap} packed={packed_gap}"
+        );
+
+        assert_lyrics_settled(&layout, &metrics);
+    }
+
+    /// One two-staff measure per system: the first sung, over a staff whose
+    /// note is ledgered just enough that the boundary's true need (about
+    /// 15.5 sp) sits under the nominal 16 sp gap — nothing for a factor-1
+    /// settle to find short — but over what packing alone would close an
+    /// ordinary boundary down to; the second is two plain notes, with
+    /// nothing to widen at all. Narrow enough that only one measure fits a
+    /// line, so two measures make two systems rather than one wide one.
+    fn sung_and_plain_systems_score() -> Score {
+        let sung_measure = |lyric: bool| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let mut chord =
+                Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+            if lyric {
+                chord.lyrics.push(Lyric {
+                    number: 1,
+                    text: "La".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            measure
+        };
+        let played_measure = |pitch: Pitch| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(Chord::single(
+                pitch,
+                Duration::new(NoteValue::Whole),
+            )));
+            measure.voices.push(voice);
+            measure
+        };
+        score_of(vec![
+            part_of("P1", vec![vec![sung_measure(true), sung_measure(false)]]),
+            part_of(
+                "P2",
+                vec![vec![
+                    played_measure(Pitch::new(Step::C, 0, 7)),
+                    played_measure(Pitch::new(Step::C, 0, 4)),
+                ]],
+            ),
+        ])
+    }
+
+    /// A sung boundary whose need is less than the factor-1 nominal gap, but
+    /// more than an ordinary boundary's gap once packing has closed it up:
+    /// the case `lyric_needs_by_system` has to carry forward even though
+    /// `settle_lyric_needs` never found it short at factor 1. Calls
+    /// `engrave_at` directly, at the score's own unscaled options, so that
+    /// packing comes only from its own `pack_floor` argument — not entangled
+    /// with `fit`'s separate, and separately imprecise, upfront guess at a
+    /// page-filling gap factor.
+    #[test]
+    fn a_boundarys_lyric_need_that_only_bites_once_packed_still_fits_the_page() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        // Narrow enough that a single two-staff measure fills the line on
+        // its own, so the score's two measures break into two systems.
+        options.page.size = PageSize::new(60.0, 124.0);
+        let score = sung_and_plain_systems_score();
+
+        let layout = engrave_at(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &options,
+            options.staff.space_mm,
+            f32::INFINITY,
+            options.system.least_gap_scale,
+        );
+        assert_eq!(layout.pages.len(), 1, "premise: both systems share a page");
+        let systems = &layout.pages[0].systems;
+        assert_eq!(systems.len(), 2, "premise: two systems, one per measure");
+
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let sung_gap = systems[0].staves[1].top - systems[0].staves[0].top;
+        let plain_gap = systems[1].staves[1].top - systems[1].staves[0].top;
+        assert!(
+            plain_gap < nominal - 1e-3,
+            "premise: packing should have closed the plain system's ordinary \
+             boundary below nominal {nominal}, got {plain_gap}"
+        );
+        assert!(
+            sung_gap < nominal - 1e-3,
+            "premise: the sung boundary's need should fit under the factor-1 \
+             nominal {nominal} — this is what a factor-1-only settle would \
+             have missed — got {sung_gap}"
+        );
+        assert!(
+            sung_gap > plain_gap + 1e-3,
+            "premise: the sung boundary's need should still exceed the \
+             packed, plain boundary, sung={sung_gap} plain={plain_gap}"
+        );
+
+        // The bug this guards against: `span_at` under-predicting the sung
+        // system's height (because its boundary was never short at factor 1)
+        // lets `pack_pages` fit both systems at a factor too small for it,
+        // and the packed drawing — which widens the boundary correctly
+        // regardless, since `settle_lyric_needs` measures fresh every time —
+        // then runs the page past its bottom margin.
+        let low = systems
+            .last()
+            .and_then(|system| system.staves.last())
+            .map(|staff| staff.top + STAFF_SPAN)
+            .expect("at least one staff");
+        let bottom =
+            (options.page.size.height_mm - options.page.margins.bottom) / options.staff.space_mm;
+        assert!(
+            low <= bottom + 0.01,
+            "the last staff line reaches {low}, past the text block's {bottom}"
+        );
+
+        assert_lyrics_settled(&layout, &metrics);
+    }
+
+    /// A two-staff part: the lower plays a chord that opens a slur, then
+    /// rests; the upper rests, then sings the chord the slur closes on. The
+    /// slur is drawn on the staff it leaves — the lower one (see
+    /// `emit_curves`) — reaching up towards the upper staff on purpose, the
+    /// same as a cross-staff beam would.
+    fn sung_staff_with_a_cross_staff_slur_score() -> Score {
+        let mut lower_sounds = Measure::new(1);
+        lower_sounds.attributes.clef = Some(Clef::TREBLE);
+        lower_sounds.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Whole),
+        )));
+        lower_sounds.voices.push(voice);
+        let mut lower_rests = Measure::new(2);
+        lower_rests.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        lower_rests.voices.push(voice);
+
+        let mut upper_rests = Measure::new(1);
+        upper_rests.attributes.clef = Some(Clef::TREBLE);
+        upper_rests.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        upper_rests.voices.push(voice);
+        let mut upper_sings = Measure::new(2);
+        upper_sings.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: "La".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+        });
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        upper_sings.voices.push(voice);
+
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![
+                vec![upper_rests, upper_sings],
+                vec![lower_sounds, lower_rests],
+            ],
+        )]);
+
+        let from = match &score.parts[0].staves[1].measures[0].voices[0].events[0] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => unreachable!(),
+        };
+        let to = match &score.parts[0].staves[0].measures[1].voices[0].events[0] {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => unreachable!(),
+        };
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Slur, from, to));
+        score.assign_ids();
+        score
+    }
+
+    /// A cross-staff curve reaching from the staff below into a sung staff's
+    /// own ink must not make [`settle_lyric_needs`] widen the boundary
+    /// without bound: excluded from [`lyric_needs`]'s measurements by the
+    /// same cross-staff heuristic that keeps a note's own reach from being
+    /// mistaken for one (see `lyric_ink_below`'s and
+    /// `staff_ink_without_directions`'s doc comments), and, were that filter
+    /// ever to miss a case like it, caught by the halving check in
+    /// `settle_lyric_needs` instead of compounding a wrong correction pass
+    /// after pass.
+    #[test]
+    fn a_cross_staff_slur_into_a_sung_staff_does_not_run_the_gap_away() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        let score = sung_staff_with_a_cross_staff_slur_score();
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert!(
+            opened <= nominal + 3.0 + 1e-3,
+            "a cross-staff slur should not run the boundary away without \
+             bound, nominal={nominal}, opened={opened}"
+        );
+        assert_lyrics_settled(&layout, &metrics);
     }
 }

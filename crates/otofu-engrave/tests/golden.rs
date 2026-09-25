@@ -1093,6 +1093,66 @@ fn song_score() -> Score {
     }
 }
 
+/// A sung staff with three verses over a second staff whose run of high,
+/// beamed notes carries ledger lines well above its own top line — the gap
+/// between the two staves is a fixed distance, blind to either staff's own
+/// ink, so the last verse can land on ink reaching up out of the staff below.
+fn verse_over_high_ledgered_notes_score() -> Score {
+    let mut sung = Measure::new(1);
+    sung.attributes.clef = Some(Clef::TREBLE);
+    sung.attributes.key = Some(Key::C_MAJOR);
+    sung.attributes.time = Some(TimeSignature::new(4, 4));
+    sung.right_barline = Barline::Final;
+    let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+    for number in 1..=3 {
+        chord.lyrics.push(Lyric {
+            number,
+            text: "La".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+        });
+    }
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(chord));
+    sung.voices.push(voice);
+
+    let high = |step: Step, octave: i8| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Eighth),
+        ))
+    };
+    let mut played = Measure::new(1);
+    played.attributes.clef = Some(Clef::TREBLE);
+    played.attributes.key = Some(Key::C_MAJOR);
+    played.attributes.time = Some(TimeSignature::new(4, 4));
+    played.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(high(Step::B, 5));
+    voice.events.push(high(Step::C, 6));
+    voice.events.push(high(Step::D, 6));
+    voice.events.push(high(Step::E, 6));
+    voice.events.push(note(Step::C, 5, NoteValue::Half));
+    played.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![
+            Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![sung])],
+                ..Part::default()
+            },
+            Part {
+                source_id: "P2".into(),
+                staves: vec![Staff::new(vec![played])],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    }
+}
+
 /// Two voices writing accidentals at the same moment.
 ///
 /// Beat by beat: two within a sixth of each other, which have to take separate
@@ -2275,6 +2335,18 @@ fn lyrics_engrave_as_expected() {
 fn lyric_spanners_engrave_as_expected() {
     let font = font_or_skip!();
     check("lyric_spanners", &broken_song_score(), &font);
+}
+
+/// The third verse would otherwise land on ledger-line ink reaching up out of
+/// the staff below; see `verse_over_high_ledgered_notes_score`.
+#[test]
+fn a_verse_block_clears_notes_reaching_up_from_the_staff_below() {
+    let font = font_or_skip!();
+    check(
+        "verse_clears_staff_below",
+        &verse_over_high_ledgered_notes_score(),
+        &font,
+    );
 }
 
 /// The other house's answer to the same break: the line carrying the rest of
