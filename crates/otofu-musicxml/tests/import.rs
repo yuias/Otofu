@@ -2777,6 +2777,66 @@ fn an_octave_shift_offset_clamps_at_the_bars_start() {
     octave_line(part, c4).expect("an octave line starting on the voice 2 C4 chord");
 }
 
+#[test]
+fn reads_wavy_lines() {
+    let score = parse(include_str!("fixtures/wavy_lines.musicxml"));
+    let part = &score.parts[0];
+
+    let bar1 = &part.staves[0].measures[0].voices[0];
+    let c5 = chord(&bar1.events[0]);
+    assert_eq!(c5.ornament, Some(Ornament::new(OrnamentKind::Trill)));
+
+    let bar2 = &part.staves[0].measures[1].voices[0];
+    let d5 = chord(&bar2.events[0]).id;
+
+    let bar3 = &part.staves[0].measures[2].voices[0];
+    let f5 = chord(&bar3.events[0]).id;
+
+    // The whole note's wavy line (number defaults to 1) and its slur, which
+    // reuses that same number, pair independently rather than crossing.
+    let trill_line = part
+        .spanners
+        .iter()
+        .find(|spanner| spanner.kind == SpannerKind::TrillLine && spanner.from == c5.id)
+        .expect("a wavy line from the whole note");
+    assert_eq!(trill_line.to, d5);
+    assert_eq!(trill_line.placement, None);
+
+    let slur = part
+        .spanners
+        .iter()
+        .find(|spanner| spanner.kind == SpannerKind::Slur && spanner.from == c5.id)
+        .expect("a slur from the whole note, kept separate from the wavy line");
+    assert_eq!(slur.to, d5);
+
+    // The quarter note's own start and stop (number 2, placed below) pair
+    // with each other: a spanner whose ends are the same chord.
+    let self_line = part
+        .spanners
+        .iter()
+        .find(|spanner| spanner.kind == SpannerKind::TrillLine && spanner.from == f5)
+        .expect("a wavy line starting and stopping on the quarter note");
+    assert_eq!(self_line.to, f5);
+    assert_eq!(self_line.placement, Some(Placement::Below));
+
+    // The `continue` on the next quarter opens and closes nothing, so only
+    // the two lines above and the one slur exist: nothing extra was paired.
+    assert_eq!(
+        part.spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::TrillLine)
+            .count(),
+        2
+    );
+    assert_eq!(
+        part.spanners
+            .iter()
+            .filter(|spanner| spanner.kind == SpannerKind::Slur)
+            .count(),
+        1
+    );
+}
+
 /// The chord name a direction holds, panicking on anything else: every
 /// direction the chord-name tests build is expected to be one.
 fn harmony(direction: &Direction) -> &Harmony {

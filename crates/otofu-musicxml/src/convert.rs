@@ -1354,6 +1354,17 @@ impl<'a> PartReader<'a> {
                 note: None,
             },
         ));
+        self.ends.extend(read_wavy_lines(
+            element,
+            Place {
+                measure,
+                staff,
+                voice,
+                event,
+                grace: None,
+                note: None,
+            },
+        ));
         self.take_pending_octaves(
             staff,
             onset,
@@ -2501,10 +2512,11 @@ fn is_tremolo_pair_boundary(element: &Element) -> bool {
 /// this model draws.
 ///
 /// `delayed-turn`, `delayed-inverted-turn`, `vertical-turn`,
-/// `inverted-vertical-turn`, `shake`, `schleifer`, `haydn`,
-/// `other-ornament`, `tremolo` and `wavy-line` are left unrecognised: they
-/// either need a placement rule this model does not have yet or, for
-/// `tremolo`, are read elsewhere.
+/// `inverted-vertical-turn`, `shake`, `schleifer`, `haydn` and
+/// `other-ornament` are left unrecognised: they need a placement rule this
+/// model does not have yet. `tremolo` and `wavy-line` are read elsewhere —
+/// a tremolo mark by [`read_tremolo`], a wavy line as a spanner by
+/// [`read_wavy_lines`], since neither is a single-chord [`Ornament`].
 fn ornament_kind(name: &str) -> Option<OrnamentKind> {
     Some(match name {
         "trill-mark" => OrnamentKind::Trill,
@@ -2630,6 +2642,55 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
                 },
                 at,
             });
+        }
+    }
+    ends
+}
+
+/// The wavy-line ends a `<note>` marks, from `notations/ornaments/wavy-line`.
+///
+/// `continue` carries no geometry of its own, like a slur's, so only starts
+/// and stops are kept. A start with no `placement` of its own takes the
+/// placement of a `trill-mark` in the same `<ornaments>` group, since a
+/// source states the mark's side but often not the line's.
+fn read_wavy_lines(element: &Element, at: Place) -> Vec<SpannerEnd> {
+    let mut ends = Vec::new();
+    for notations in element.children("notations") {
+        for group in notations.children("ornaments") {
+            let trill_mark_placement =
+                group
+                    .child("trill-mark")
+                    .and_then(|mark| match mark.attribute("placement") {
+                        Some("above") => Some(Placement::Above),
+                        Some("below") => Some(Placement::Below),
+                        _ => None,
+                    });
+            for wavy_line in group.children("wavy-line") {
+                let starts = match wavy_line.attribute("type") {
+                    Some("start") => true,
+                    Some("stop") => false,
+                    _ => continue,
+                };
+                let placement = match wavy_line.attribute("placement") {
+                    Some("above") => Some(Placement::Above),
+                    Some("below") => Some(Placement::Below),
+                    _ if starts => trill_mark_placement,
+                    _ => None,
+                };
+                ends.push(SpannerEnd {
+                    kind: SpannerKind::TrillLine,
+                    starts,
+                    stops: !starts,
+                    key: EndKey::Trill(
+                        wavy_line
+                            .attribute("number")
+                            .and_then(|number| number.parse().ok())
+                            .unwrap_or(1),
+                    ),
+                    placement,
+                    at,
+                });
+            }
         }
     }
     ends

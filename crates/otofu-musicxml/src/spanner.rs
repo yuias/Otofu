@@ -15,6 +15,11 @@
 //! at all: a source may write one that closes nothing, and a grace note
 //! folded into the chord it ornaments can take the slur that reached it out
 //! of the score.
+//!
+//! What is paired: ties (`<tied>`), octave lines (`<octave-shift>`), slurs
+//! (`<slur>`) and a trill's wavy line (`<wavy-line>`), each kept apart from
+//! the others by its own `EndKey` variant even where a source reuses the
+//! same `number` across them.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -50,6 +55,10 @@ pub(crate) enum EndKey {
     /// Kept apart from `Number`, which a slur also writes as 1 throughout,
     /// so a line and a slur sharing a number never pair with each other.
     Octave(u8),
+    /// A trill's wavy line, and the `<wavy-line>` `number` the source gave
+    /// it. Kept apart from `Number`, so a wavy line and a slur sharing a
+    /// number never pair with each other.
+    Trill(u8),
 }
 
 /// Where an end sits inside a part.
