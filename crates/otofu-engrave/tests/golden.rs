@@ -2091,17 +2091,22 @@ fn directions_engrave_as_expected() {
     check("directions", &direction_score(), &font);
 }
 
-/// Three bars of a two-staff piano part. The first and third each beam four
+/// Four bars of a two-staff piano part. The first and third each beam four
 /// eighths on the upper staff with the middle two shifted onto the lower one
 /// — the beam stays on the upper staff's own measure (see
 /// `move_shifted_marks`), but two of its stems are drawn on the lower staff,
 /// squeezing the row a "pp" belonging to the lower staff (placed above it,
 /// under the beam) is centred in right onto it. The third bar repeats the
 /// shape mid-system, not at its opening, where the measure's content start
-/// has no clef, key or time to make room for. The second bar beams four
-/// eighths that never leave the upper staff, with its own "pp" below it as a
-/// control: its gap holds nothing a direction there could run into, so
-/// nothing should move it.
+/// has no clef, key or time to make room for. The fourth repeats that same
+/// squeeze with no leading rest at all, so the beam's own left edge sits
+/// right at the bar's own content start: sliding its "pp" left as far as the
+/// floor allows is not enough room to clear it, so it is the one bar in the
+/// score where the horizontal dodge itself gives up and the vertical
+/// fallback is what has to clear it (see `dodge_vertically`). The second bar
+/// beams four eighths that never leave the upper staff, with its own "pp"
+/// below it as a control: its gap holds nothing a direction there could run
+/// into, so nothing should move it.
 fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
     let pitches = [(Step::C, 5), (Step::C, 3), (Step::D, 3), (Step::E, 5)];
 
@@ -2158,6 +2163,47 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
         voice
     };
+    // Same shape, but with no leading rest at all: the beam's own left edge
+    // now sits right at the bar's own content start, leaving the dodge no
+    // room to slide left into — the horizontal dodge has to give up, leaving
+    // the vertical fallback to clear the beam instead. This is the squeeze
+    // DebuMandSample's own bar 2 "pp" runs into: not an unusually wide
+    // dynamic, an unusually narrow gap before the beam.
+    let crossing_upper_voice_squeezed = || {
+        let mut voice = Voice::new(1);
+        for (index, &(step, octave)) in pitches.iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Eighth),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                3 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            if (1..3).contains(&index) {
+                chord.staff_shift = 1;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        voice
+    };
+    let crossing_lower_voice_squeezed = || {
+        let mut voice = Voice::new(1);
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 2), Duration::new(NoteValue::Half));
+        chord.directions = vec![Direction {
+            kind: DirectionKind::Dynamic("pp".into()),
+            placement: Some(Placement::Above),
+        }];
+        voice.events.push(Event::Chord(chord));
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        voice
+    };
 
     let mut crossing = Measure::new(1);
     crossing.attributes.clef = Some(Clef::TREBLE);
@@ -2191,8 +2237,13 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
     plain.voices.push(voice);
 
     let mut crossing_mid = Measure::new(3);
-    crossing_mid.right_barline = Barline::Final;
     crossing_mid.voices.push(crossing_upper_voice());
+
+    let mut crossing_squeezed = Measure::new(4);
+    crossing_squeezed.right_barline = Barline::Final;
+    crossing_squeezed
+        .voices
+        .push(crossing_upper_voice_squeezed());
 
     let mut lower_crossing = Measure::new(1);
     lower_crossing.attributes.clef = Some(Clef::BASS);
@@ -2206,8 +2257,13 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
     lower_plain.voices.push(voice);
 
     let mut lower_crossing_mid = Measure::new(3);
-    lower_crossing_mid.right_barline = Barline::Final;
     lower_crossing_mid.voices.push(crossing_lower_voice());
+
+    let mut lower_crossing_squeezed = Measure::new(4);
+    lower_crossing_squeezed.right_barline = Barline::Final;
+    lower_crossing_squeezed
+        .voices
+        .push(crossing_lower_voice_squeezed());
 
     let mut score = Score {
         info: ScoreInfo::default(),
@@ -2215,8 +2271,13 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             source_id: "P1".into(),
             name: Some("Piano".into()),
             staves: vec![
-                Staff::new(vec![crossing, plain, crossing_mid]),
-                Staff::new(vec![lower_crossing, lower_plain, lower_crossing_mid]),
+                Staff::new(vec![crossing, plain, crossing_mid, crossing_squeezed]),
+                Staff::new(vec![
+                    lower_crossing,
+                    lower_plain,
+                    lower_crossing_mid,
+                    lower_crossing_squeezed,
+                ]),
             ],
             ..Part::default()
         }],
@@ -2271,19 +2332,18 @@ fn a_dynamic_dodged_off_a_cross_staff_beam_clears_it_and_the_control_does_not_mo
     }
     assert_eq!(
         boxes.len(),
-        3,
-        "expected the two crossing bars' \"pp\"s and the control"
+        4,
+        "expected the three crossing bars' dynamics and the control"
     );
 
     let overlaps = |a: &Rect, b: &Rect| {
         a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
     };
 
-    // One crossing bar's own "pp" no longer overlaps its beam, and its box's
-    // left edge never crosses the *measure's* own content start — the x of
-    // the column at onset zero, which is exactly the content start here
-    // since a rest asks for no lead of its own (`event_extent`).
-    let check_crossing_bar = |measure: usize| {
+    // One crossing bar's own "pp" no longer overlaps its beam.
+    // `event` is 1 where a leading rest comes before the chord, 0 for the
+    // fourth bar's own voice, which has none.
+    let check_crossing_bar = |measure: usize, event: usize| {
         let beams: Vec<Rect> = system.staves[0].measures[measure]
             .marks
             .iter()
@@ -2293,22 +2353,89 @@ fn a_dynamic_dodged_off_a_cross_staff_beam_clears_it_and_the_control_does_not_mo
         assert_eq!(beams.len(), 1, "expected one beam for the crossing group");
         let beam = beams[0];
 
-        let crossing_chord = chord_at(&score, 1, measure, 0, 1);
+        let crossing_chord = chord_at(&score, 1, measure, 0, event);
         let crossing_box = boxes[&Source::new(crossing_chord.id)];
         assert!(
             !overlaps(&crossing_box, &beam),
             "the dynamic over the crossing beam should no longer overlap it: \
              {crossing_box:?} vs {beam:?}"
         );
+        crossing_box
+    };
+    // The first and third bars' own box's left edge also never crosses the
+    // *measure's* own content start — the x of the column at onset zero,
+    // which is exactly the content start here since a rest asks for no lead
+    // of its own (`event_extent`). The fourth bar's box is not slid at all
+    // (see below), so this does not apply to it: its natural, centred box
+    // straddles its own content start, since the note it belongs to starts
+    // right there.
+    for measure in [0, 2] {
+        let crossing_box = check_crossing_bar(measure, 1);
         let content_start = system.staves[1].measures[measure].columns[0].x;
         assert!(
             crossing_box.left >= content_start - 1e-4,
             "a dodge should never push a direction's box left of its own \
              measure's content start: {crossing_box:?} vs content start {content_start}"
         );
-    };
-    check_crossing_bar(0);
-    check_crossing_bar(2);
+    }
+
+    // The fourth bar has no leading rest, so its beam's own left edge sits
+    // right at its own content start — no room for the horizontal dodge to
+    // slide its "pp" into, so it is the one bar where the vertical fallback
+    // is what has to clear the beam instead: its box still clears it
+    // (`check_crossing_bar`'s own assertion), but does so without sliding —
+    // its centre stays on its own notehead — and clears both staves' own ink
+    // over its x-range too, not only the beam.
+    let squeezed_box = check_crossing_bar(3, 0);
+    let squeezed_chord = chord_at(&score, 1, 3, 0, 0);
+    let squeezed_note = squeezed_chord.notes[0].id;
+    let squeezed_notehead = system.staves[1].measures[3]
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph)
+                if glyph.role == MarkRole::Notehead
+                    && mark.source.is_some_and(|source| source.id == squeezed_note) =>
+            {
+                Some(bounds(mark, &metrics))
+            }
+            _ => None,
+        })
+        .expect("squeezed chord's own notehead");
+    let squeezed_middle = (squeezed_box.left + squeezed_box.right) * 0.5;
+    let squeezed_notehead_middle = (squeezed_notehead.left + squeezed_notehead.right) * 0.5;
+    assert!(
+        (squeezed_middle - squeezed_notehead_middle).abs() < 0.3,
+        "the vertical fallback moves a direction's baseline, not its x: \
+         dynamic {squeezed_middle}, notehead {squeezed_notehead_middle}"
+    );
+    let ink_in_squeezed_bar: Vec<Rect> = system
+        .staves
+        .iter()
+        .filter_map(|staff| staff.measures.get(3))
+        .flat_map(|measure| &measure.marks)
+        .filter(|mark| {
+            matches!(
+                mark.role(),
+                MarkRole::Notehead
+                    | MarkRole::Accidental
+                    | MarkRole::AugmentationDot
+                    | MarkRole::Stem
+                    | MarkRole::Flag
+                    | MarkRole::Beam
+                    | MarkRole::LedgerLine
+                    | MarkRole::Rest
+            )
+        })
+        .map(|mark| bounds(mark, &metrics))
+        .collect();
+    for ink in &ink_in_squeezed_bar {
+        assert!(
+            !overlaps(&squeezed_box, ink),
+            "the vertically dodged dynamic should clear every staff's own ink \
+             in the gap, not only the beam: {squeezed_box:?} vs {ink:?}"
+        );
+    }
 
     let control_chord = chord_at(&score, 0, 1, 0, 0);
     let control_box = boxes[&Source::new(control_chord.id)];

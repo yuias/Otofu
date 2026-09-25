@@ -8333,6 +8333,10 @@ fn place_directions(
             raised_over,
             obstacles_below,
             obstacles_above,
+            &system.staves,
+            offsets,
+            top,
+            index,
         );
         // What `emit_hairpins` reads to keep a hairpin that shares its event
         // and side with a dodged dynamic off the dynamic's own new box.
@@ -8340,7 +8344,7 @@ fn place_directions(
             .iter()
             .zip(&dodged)
             .filter_map(|(anchor, moved)| {
-                let (_, dodged_box) = (*moved)?;
+                let (_, _, dodged_box) = (*moved)?;
                 matches!(anchor.kind, DirectionKind::Dynamic(_))
                     .then_some(((anchor.source.id, anchor.below), dodged_box))
             })
@@ -8348,15 +8352,17 @@ fn place_directions(
 
         let mut marks = Marks::new(&mut system.staves[index].marks);
         for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
-            let baseline = match (anchor.below, &anchor.kind) {
-                (true, _) => under,
-                (false, DirectionKind::Harmony(_)) => over,
-                (false, _) => raised_over,
-            };
+            let baseline = dodged[anchor_index]
+                .map(|(_, baseline, _)| baseline)
+                .unwrap_or(match (anchor.below, &anchor.kind) {
+                    (true, _) => under,
+                    (false, DirectionKind::Harmony(_)) => over,
+                    (false, _) => raised_over,
+                });
             match &anchor.kind {
                 DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
                     let reference = dodged[anchor_index]
-                        .map(|(reference, _)| reference)
+                        .map(|(reference, _, _)| reference)
                         .unwrap_or_else(|| {
                             direction_reference(anchor)
                                 .expect("Dynamic and Words both answer a reference")
@@ -8681,8 +8687,10 @@ const DODGE_ATTEMPTS: u8 = 8;
 
 /// Shifts one direction's reference left until its box clears `obstacles`,
 /// never letting the box's own left edge pass `floor`, and answers the
-/// (possibly unchanged) reference and box it ends up with — the caller reads
-/// the box's right edge as the next direction's own floor.
+/// (possibly unchanged) reference and box it ends up with, and whether that
+/// box is actually clear — the caller reads the box's right edge as the next
+/// direction's own floor, and falls back to [`dodge_vertically`] where it is
+/// not.
 ///
 /// The floor bounds the *box*, not the reference: a dynamic's reference is
 /// its middle, so clamping the reference alone would still let a wide mark's
@@ -8690,9 +8698,10 @@ const DODGE_ATTEMPTS: u8 = 8;
 /// where the source itself puts a dynamic caught this way, back towards the
 /// bar's own start rather than off its note. Where the box cannot clear
 /// every obstacle without crossing the floor, the direction is left exactly
-/// where it started, at its own unshifted reference and box: the row keeps
-/// its ordinary squeeze or centred placement rather than a partial shift
-/// that still collides.
+/// where it started, at its own unshifted reference and box, and `false` is
+/// answered for it: the row's ordinary squeeze or centred placement is not
+/// what is left to answer for it any more, now that the caller has a second
+/// dodge to try first.
 fn dodge_gap_ink(
     metrics: &Metrics,
     anchor: &DirectionAnchor,
@@ -8700,7 +8709,7 @@ fn dodge_gap_ink(
     baseline: f32,
     obstacles: &[&Mark],
     floor: f32,
-) -> (f32, Rect) {
+) -> (f32, Rect, bool) {
     let original = (
         reference,
         direction_bounds(metrics, anchor, reference, baseline),
@@ -8708,11 +8717,11 @@ fn dodge_gap_ink(
     let (mut reference, mut own) = original;
     for _ in 0..DODGE_ATTEMPTS {
         let Some(blocker) = colliding_left_edge(metrics, &own, obstacles) else {
-            return (reference, own);
+            return (reference, own, true);
         };
         let needed = own.right - (blocker - DODGE_CLEARANCE);
         if needed <= 0.0 {
-            return (reference, own);
+            return (reference, own, true);
         }
         let shift = needed.min(own.left - floor);
         if shift <= 0.0 {
@@ -8725,19 +8734,124 @@ fn dodge_gap_ink(
     // colliding: undo the dodge rather than leave a partial, still-colliding
     // shift on the page.
     if colliding_left_edge(metrics, &own, obstacles).is_some() {
-        return original;
+        return (original.0, original.1, false);
     }
-    (reference, own)
+    (reference, own, true)
+}
+
+/// Where sliding left cannot clear a direction's box of the beam blocking it
+/// (see [`dodge_gap_ink`]), tries moving it vertically instead, at its own
+/// original x, into whichever of the two bands the gap has either side of the
+/// beam's own ink there has room for it — the one nearer the direction's own
+/// staff first. Answers the baseline that clears it, or `None` where neither
+/// band does, which leaves the direction exactly where [`dodge_gap_ink`] left
+/// it: still on the beam.
+///
+/// A band's height is read the same x-aware way the beam's own ink is (see
+/// `ink_in_x_range`): the *nearer* staff's own ink over the direction's x
+/// range, not its whole extent, since only what actually stands in the
+/// direction's own path there is in its way. The beam obstacle is one of that
+/// staff's own marks in the case its home is on that side (see
+/// `is_cross_staff_beam`), and is skipped so it is not counted twice, once as
+/// itself and once as the ink shrinking the room either side of it.
+///
+/// Both edges of a band ask for [`DODGE_CLEARANCE`], not the wider
+/// [`INK_CLEARANCE`] two full staves keep between each other: this fallback
+/// only ever runs inside a gap that `row_above`/`row_below` already could not
+/// give its ordinary [`DIRECTION_GAP`], so asking a full staff-to-staff
+/// clearance of both a beam and a staff squeezed into what is left of it
+/// would fail almost everywhere the fallback is needed at all.
+#[allow(clippy::too_many_arguments)]
+fn dodge_vertically(
+    metrics: &Metrics,
+    anchor: &DirectionAnchor,
+    reference: f32,
+    baseline: f32,
+    obstacles: &[&Mark],
+    own_staff: &StaffLayout,
+    own_top: f32,
+    far_staff: &StaffLayout,
+    far_top: f32,
+) -> Option<f32> {
+    let own = direction_bounds(metrics, anchor, reference, baseline);
+    let x_range = (own.left, own.right);
+    let (beam_top, beam_bottom) = obstacles
+        .iter()
+        .filter_map(|mark| ink_in_x_range(mark, metrics, x_range))
+        .fold(None, |acc: Option<(f32, f32)>, (top, bottom)| {
+            Some(acc.map_or((top, bottom), |(t, b)| (t.min(top), b.max(bottom))))
+        })?;
+    let skip_beams: HashSet<Source> = obstacles.iter().filter_map(|mark| mark.source).collect();
+    let own_ink = staff_ink_in_x_range(own_staff, metrics, own_top, x_range, &skip_beams);
+    let far_ink = staff_ink_in_x_range(far_staff, metrics, far_top, x_range, &skip_beams);
+    let height = own.bottom - own.top;
+    let needed = height + 2.0 * DODGE_CLEARANCE;
+    // The band nearer the direction's own staff, then the one nearer the
+    // other: `anchor.below` says which staff of the pair is which.
+    let bands = if anchor.below {
+        [(own_ink.1, beam_top), (beam_bottom, far_ink.0)]
+    } else {
+        [(beam_bottom, own_ink.0), (far_ink.1, beam_top)]
+    };
+    for (zone_top, zone_bottom) in bands {
+        if zone_bottom - zone_top >= needed {
+            // Centred in the band, as `row_above`/`row_below` already centre
+            // a squeezed row between two staves rather than hug either one.
+            let box_top = zone_top + (zone_bottom - zone_top - height) * 0.5;
+            return Some(baseline + (box_top - own.top));
+        }
+    }
+    None
+}
+
+/// The same ink [`staff_ink`] reads, restricted to `x_range` the way
+/// [`ink_in_x_range`] restricts one mark's own — what [`dodge_vertically`]
+/// reads as the room a staff's own ink leaves it, rather than the whole
+/// staff's extent, which would count ink far outside the direction's own x
+/// as if it stood in its way. `skip_beams` leaves out the very beam
+/// [`dodge_vertically`] is dodging around, wherever it happens to be drawn on
+/// this staff's own measures as its home (see `is_cross_staff_beam`): reading
+/// it here as well as in the beam's own y-extent would count it twice, and
+/// close a band that is in fact open.
+fn staff_ink_in_x_range(
+    staff: &StaffLayout,
+    metrics: &Metrics,
+    staff_top: f32,
+    x_range: (f32, f32),
+    skip_beams: &HashSet<Source>,
+) -> (f32, f32) {
+    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
+    let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+    for mark in measures.chain(staff.marks.iter()) {
+        if mark.role() == MarkRole::Barline {
+            continue;
+        }
+        if mark.role() == MarkRole::Beam
+            && mark
+                .source
+                .is_some_and(|source| skip_beams.contains(&source))
+        {
+            continue;
+        }
+        if let Some((above, below)) = ink_in_x_range(mark, metrics, x_range) {
+            highest = highest.min(above);
+            lowest = lowest.max(below);
+        }
+    }
+    (highest, lowest)
 }
 
 /// Dodges, for one staff's row, whichever directions' boxes land on a beam
-/// that runs between two staves through the gap they were centred in.
+/// that runs between two staves through the gap they were centred in —
+/// sliding a box left first (see [`dodge_gap_ink`]), and where that cannot
+/// clear it, trying to move it vertically instead (see [`dodge_vertically`]).
 ///
 /// Processed left to right per side (below/above), so an already-dodged
 /// direction is what the next one on the same side may not be pushed into.
-/// Answers a shifted reference and box per anchor, `None` where nothing
-/// moved — which is every anchor on a row with no such overlap, keeping
-/// every existing render exactly as it was.
+/// Answers a shifted reference, baseline and box per anchor, `None` where
+/// nothing moved — which is every anchor on a row with no such overlap,
+/// keeping every existing render exactly as it was.
+#[allow(clippy::too_many_arguments)]
 fn dodge_directions(
     metrics: &Metrics,
     staff_anchors: &[DirectionAnchor],
@@ -8745,7 +8859,11 @@ fn dodge_directions(
     over: f32,
     obstacles_below: &[&Mark],
     obstacles_above: &[&Mark],
-) -> Vec<Option<(f32, Rect)>> {
+    staves: &[StaffLayout],
+    offsets: &[f32],
+    top: f32,
+    index: usize,
+) -> Vec<Option<(f32, f32, Rect)>> {
     let mut shifted = vec![None; staff_anchors.len()];
     let mut order: Vec<usize> = (0..staff_anchors.len())
         .filter(|&i| direction_reference(&staff_anchors[i]).is_some())
@@ -8754,6 +8872,20 @@ fn dodge_directions(
         direction_reference(&staff_anchors[a])
             .unwrap()
             .total_cmp(&direction_reference(&staff_anchors[b]).unwrap())
+    });
+    let own_staff = &staves[index];
+    let own_top = top + offsets[index];
+    // The neighbouring staff either side of `index`, and its own top: what a
+    // vertical fallback reads as the far edge of whichever band it tries.
+    // Absent at a system's own top or bottom edge, where there is no such
+    // staff for a band to open towards.
+    let far_below = staves
+        .get(index + 1)
+        .map(|staff| (staff, top + offsets[index + 1]));
+    let far_above = index.checked_sub(1).and_then(|before| {
+        staves
+            .get(before)
+            .map(|staff| (staff, top + offsets[before]))
     });
     let mut last_right = [f32::MIN, f32::MIN];
     for i in order {
@@ -8767,10 +8899,31 @@ fn dodge_directions(
         };
         let reference = direction_reference(anchor).unwrap();
         let floor = anchor.floor.max(last_right[side] + DODGE_CLEARANCE);
-        let (moved, own) = dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
+        let (moved, own, cleared) =
+            dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
+        let (moved_baseline, own) = if cleared {
+            (baseline, own)
+        } else {
+            let far = if anchor.below { far_below } else { far_above };
+            far.and_then(|(far_staff, far_top)| {
+                dodge_vertically(
+                    metrics, anchor, reference, baseline, obstacles, own_staff, own_top, far_staff,
+                    far_top,
+                )
+            })
+            .map(|new_baseline| {
+                (
+                    new_baseline,
+                    direction_bounds(metrics, anchor, reference, new_baseline),
+                )
+            })
+            .unwrap_or((baseline, own))
+        };
         last_right[side] = own.right;
-        if (moved - reference).abs() > f32::EPSILON {
-            shifted[i] = Some((moved, own));
+        if (moved - reference).abs() > f32::EPSILON
+            || (moved_baseline - baseline).abs() > f32::EPSILON
+        {
+            shifted[i] = Some((moved, moved_baseline, own));
         }
     }
     shifted
@@ -11383,7 +11536,7 @@ mod tests {
         let beam = beam_obstacle(9.0, 20.0, baseline);
         let obstacles = [&beam];
 
-        let (_, natural_box) =
+        let (_, natural_box, _) =
             dodge_gap_ink(&metrics, &anchor, anchor.middle, baseline, &[], f32::MIN);
         assert!(
             natural_box.right > 9.0,
@@ -11395,13 +11548,17 @@ mod tests {
         // to x=20: the dodge must give up rather than leave the box's own
         // left edge past the floor.
         let tight_floor = natural_box.left - 0.05;
-        let (reference, box_) = dodge_gap_ink(
+        let (reference, box_, cleared) = dodge_gap_ink(
             &metrics,
             &anchor,
             anchor.middle,
             baseline,
             &obstacles,
             tight_floor,
+        );
+        assert!(
+            !cleared,
+            "a dodge left on its floor is not clear of its obstacle"
         );
         assert_eq!(
             (reference, box_),
@@ -11414,13 +11571,17 @@ mod tests {
         // never passes the floor even though it is well short of the
         // reference that would cross it.
         let generous_floor = natural_box.left - 5.0;
-        let (_, cleared_box) = dodge_gap_ink(
+        let (_, cleared_box, cleared) = dodge_gap_ink(
             &metrics,
             &anchor,
             anchor.middle,
             baseline,
             &obstacles,
             generous_floor,
+        );
+        assert!(
+            cleared,
+            "generous room should let the dodge clear its obstacle"
         );
         assert!(
             cleared_box.left >= generous_floor - 1e-4,
@@ -11430,6 +11591,81 @@ mod tests {
         assert!(
             cleared_box.right <= 9.0 - DODGE_CLEARANCE + 1e-4,
             "the cleared box should sit clear of the beam: {cleared_box:?}"
+        );
+    }
+
+    /// [`dodge_vertically`] tries the band nearer the direction's own staff
+    /// first, falls back to the far one where the near band is too short, and
+    /// gives up — answering `None` — where neither is.
+    #[test]
+    fn a_vertical_dodge_prefers_the_near_band_then_the_far_one_then_gives_up() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        // Placed above its own staff, so the own staff is the lower of the
+        // pair the gap sits between: the near band is the one under the beam,
+        // the far one the one above it.
+        let anchor = dynamic_anchor(false);
+        let (reference, baseline) = (0.0, 10.0);
+        let natural = direction_bounds(&metrics, &anchor, reference, baseline);
+        let beam = beam_obstacle(natural.left - 1.0, natural.right + 1.0, 5.0);
+        let obstacles = [&beam];
+        let empty_staff = |top: f32| StaffLayout {
+            top,
+            ..StaffLayout::default()
+        };
+
+        // The near band, between the beam (bottom at 5.3) and the own staff
+        // (top at 20.0), is generous; the far one is not read at all.
+        let own = empty_staff(20.0);
+        let far = empty_staff(-30.0);
+        let near_baseline = dodge_vertically(
+            &metrics, &anchor, reference, baseline, &obstacles, &own, own.top, &far, far.top,
+        )
+        .expect("a generous near band should let the dodge clear the beam");
+        let near_box = direction_bounds(&metrics, &anchor, reference, near_baseline);
+        assert!(
+            near_box.top >= 5.3 + DODGE_CLEARANCE - 1e-4
+                && near_box.bottom <= 20.0 - DODGE_CLEARANCE + 1e-4,
+            "the box should land clear of the beam, inside the near band: {near_box:?}"
+        );
+
+        // Shrink the near band under what the box needs; the far one, between
+        // the far staff (bottom at -16.0) and the beam (top at 5.0), still
+        // has room.
+        let own = empty_staff(5.5);
+        let far = empty_staff(-20.0);
+        let far_baseline = dodge_vertically(
+            &metrics, &anchor, reference, baseline, &obstacles, &own, own.top, &far, far.top,
+        )
+        .expect("a generous far band should let the dodge clear the beam even once the near one is too tight");
+        let far_box = direction_bounds(&metrics, &anchor, reference, far_baseline);
+        assert!(
+            far_box.top >= -16.0 + DODGE_CLEARANCE - 1e-4
+                && far_box.bottom <= 5.0 - DODGE_CLEARANCE + 1e-4,
+            "the box should land clear of the beam, inside the far band: {far_box:?}"
+        );
+
+        // Shrink both bands under what the box needs: neither fits, so the
+        // fallback gives up rather than leave the box somewhere still
+        // colliding.
+        let own = empty_staff(5.4);
+        let far = empty_staff(4.5);
+        assert_eq!(
+            dodge_vertically(
+                &metrics, &anchor, reference, baseline, &obstacles, &own, own.top, &far, far.top,
+            ),
+            None,
+            "with neither band big enough, the vertical dodge should give up"
         );
     }
 
