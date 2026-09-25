@@ -34,7 +34,7 @@ use crate::layout::{
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
-use crate::spacing::Spacing;
+use crate::spacing::{Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
 
@@ -826,6 +826,11 @@ struct Column {
     lead_source: Option<FloorSource>,
     /// What set `body`, for [`spacing_report`]. Not read by layout itself.
     body_source: Option<FloorSource>,
+    /// The shortest event sounding from this column's onset onwards: every
+    /// chord or visible rest with `start <= onset < start + length`, across
+    /// every staff and voice of the plan. `None` when nothing sounds there
+    /// (the measure's end column, or a multi-rest span).
+    sounding: Option<Beats>,
 }
 
 /// What set an onset gap's ink floor above the spacing curve's ideal width.
@@ -3254,6 +3259,11 @@ fn plan_measure(
     options: &EngraveOptions,
 ) -> MeasurePlan {
     let mut columns: Vec<Column> = Vec::new();
+    // `(start, length)` of every chord and visible rest, across every staff
+    // and voice, for `Column::sounding` (`SpacingRule::ShortestSounding`).
+    // An invisible rest is never drawn, so it does not set what a reader
+    // sees as the shortest note sounding at a gap.
+    let mut spans: Vec<(Beats, Beats)> = Vec::new();
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
 
@@ -3296,6 +3306,13 @@ fn plan_measure(
                 {
                     onset += event.whole_notes(time);
                     continue;
+                }
+                let sounds = match event {
+                    Event::Chord(_) => true,
+                    Event::Rest(rest) => rest.visible,
+                };
+                if sounds {
+                    spans.push((onset, event.whole_notes(time)));
                 }
                 let fills_measure = match event {
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
@@ -3382,6 +3399,15 @@ fn plan_measure(
     }
 
     columns.sort_by_key(|a| a.onset);
+    // The shortest span covering each column's onset; `None` where nothing
+    // sounds there, e.g. the measure's own end column.
+    for column in &mut columns {
+        column.sounding = spans
+            .iter()
+            .filter(|(start, length)| *start <= column.onset && column.onset < *start + *length)
+            .map(|(_, length)| *length)
+            .min();
+    }
     if span > 1 {
         // The bar is one shape, not a row of events: a column for its own width
         // and one for the measure's end, so that the rest still stretches with
@@ -3401,6 +3427,7 @@ fn plan_measure(
                 body: options.rests.h_bar_width,
                 lead_source: None,
                 body_source: None,
+                sounding: None,
             },
             Column {
                 onset: length,
@@ -3408,6 +3435,7 @@ fn plan_measure(
                 body: 0.0,
                 lead_source: None,
                 body_source: None,
+                sounding: None,
             },
         ];
     }
@@ -3488,6 +3516,9 @@ fn merge_column(
             body,
             lead_source,
             body_source,
+            // Filled in once every event of the measure has been walked; see
+            // `plan_measure`.
+            sounding: None,
         }),
     }
 }
@@ -4227,7 +4258,24 @@ fn place_columns(
         } else {
             let previous = &plan.columns[index - 1];
             let duration = column.onset - previous.onset;
-            let ideal = spacing.ideal_width(duration) * stretch;
+            // `ShortestSounding` prices a step by the note it is a piece of,
+            // pro-rated by how much of that note the step covers, so a note
+            // cut into pieces by another voice's onsets still costs, in
+            // total, what it would cost whole. `unit > duration` only when
+            // the shortest note ends mid-step (an invisible rest follows,
+            // which gets no column of its own); falling back to the plain
+            // curve there keeps that case unchanged.
+            let (base, sounding) = match spacing.rule {
+                SpacingRule::InterOnset => (spacing.ideal_width(duration), None),
+                SpacingRule::ShortestSounding => match previous.sounding {
+                    Some(unit) if duration < unit => (
+                        spacing.ideal_width(unit) * (beats_to_f32(duration) / beats_to_f32(unit)),
+                        Some(unit),
+                    ),
+                    _ => (spacing.ideal_width(duration), None),
+                },
+            };
+            let ideal = base * stretch;
             let required = previous.body + COLUMN_GAP + column.lead;
             x += ideal.max(required);
             let floor_excess = (required - ideal).max(0.0);
@@ -4235,6 +4283,7 @@ fn place_columns(
                 duration,
                 ideal,
                 floor_excess,
+                sounding,
                 // The two sides add rather than compete, so the larger is
                 // named, not the only cause; see `FloorSource`.
                 floor_source: if floor_excess > 0.0 {
@@ -4300,6 +4349,11 @@ pub struct StepReport {
     /// What set the floor: a staff, or a lyric line. `None` when
     /// `floor_excess` is 0.
     pub floor_source: Option<FloorSource>,
+    /// The shortest sounding note or rest `ideal` was pro-rated against, under
+    /// [`SpacingRule::ShortestSounding`]. `None` under
+    /// [`SpacingRule::InterOnset`], or where the step's own duration was used
+    /// because nothing shorter sounded across it.
+    pub sounding: Option<Beats>,
 }
 
 /// How one measure's width was spent.
@@ -11256,7 +11310,7 @@ mod tests {
     use super::*;
     use otofu_model::{
         ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, Staff, Step, TREMOLO_PAIR_RATIO,
-        Tremolo,
+        Tremolo, TupletRatio,
     };
 
     #[test]
@@ -13705,5 +13759,196 @@ mod tests {
                 index += 1;
             }
         }
+    }
+
+    /// One staff, one measure at `time`, one voice per element of `voices`.
+    fn one_measure_score(time: TimeSignature, voices: Vec<Vec<Event>>) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(time);
+        measure.right_barline = Barline::Final;
+        for (index, events) in voices.into_iter().enumerate() {
+            let mut voice = Voice::new(index as u8 + 1);
+            voice.events = events;
+            measure.voices.push(voice);
+        }
+        Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![measure])],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    }
+
+    /// Bravura, for a `spacing_report`-based test; `None` where the asset
+    /// fetch script has not been run, which the caller turns into a skip.
+    fn spacing_test_font() -> Option<otofu_font::SmuflFont> {
+        let dir = otofu_font::assets_dir()?;
+        Some(
+            otofu_font::SmuflFont::load_bravura(&dir)
+                .expect("Bravura should load from the found assets"),
+        )
+    }
+
+    /// `EngraveOptions::default()` with a page too narrow for even one
+    /// measure's natural width, so a lone-measure system's only system is
+    /// never stretched to fill a line: `solve_stretch_for` leaves a system
+    /// already wider than its target at stretch 1, and every system is the
+    /// first and last one where there is only one measure, which stretches
+    /// even a `justify_last: false` system otherwise.
+    fn unstretched_options() -> EngraveOptions {
+        let mut options = EngraveOptions::default();
+        options.page.size = PageSize {
+            width_mm: 5.0,
+            height_mm: 297.0,
+        };
+        options.page.margins = Margins {
+            top: 20.0,
+            right: 0.0,
+            bottom: 20.0,
+            left: 0.0,
+        };
+        options
+    }
+
+    /// Six sextuplet sixteenths against four plain sixteenths, one
+    /// quarter-note bar. `InterOnset` charges
+    /// every one of the 8 merged steps the curve's minimum; `ShortestSounding`
+    /// prices every step by the sextuplet (the shortest note sounding), so
+    /// the eight pieces add up to what the six sextuplet notes cost alone.
+    #[test]
+    fn shortest_sounding_prices_a_cut_note_by_its_whole_width() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+
+        let sextuplet_sixteenth =
+            Duration::new(NoteValue::Sixteenth).with_tuplet(TupletRatio::new(6, 4));
+        let plain_sixteenth = Duration::new(NoteValue::Sixteenth);
+        let voice_a: Vec<Event> = (0..6)
+            .map(|_| {
+                Event::Chord(Chord::single(
+                    Pitch::new(Step::C, 0, 4),
+                    sextuplet_sixteenth,
+                ))
+            })
+            .collect();
+        let voice_b: Vec<Event> = (0..4)
+            .map(|_| Event::Chord(Chord::single(Pitch::new(Step::C, 0, 5), plain_sixteenth)))
+            .collect();
+        let mut score = one_measure_score(TimeSignature::new(1, 4), vec![voice_a, voice_b]);
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        assert_eq!(options.spacing.rule, SpacingRule::InterOnset);
+        let inter_onset = spacing_report(&score, &font, &text, &options);
+        let inter_onset_ideal: f32 = inter_onset.systems[0].measures_detail[0]
+            .steps
+            .iter()
+            .map(|step| step.ideal)
+            .sum();
+        assert!(
+            (inter_onset_ideal - 9.6).abs() < 1e-3,
+            "InterOnset ideal sum: {inter_onset_ideal}"
+        );
+
+        options.spacing.rule = SpacingRule::ShortestSounding;
+        let shortest_sounding = spacing_report(&score, &font, &text, &options);
+        let shortest_sounding_ideal: f32 = shortest_sounding.systems[0].measures_detail[0]
+            .steps
+            .iter()
+            .map(|step| step.ideal)
+            .sum();
+        assert!(
+            (shortest_sounding_ideal - 7.2).abs() < 1e-3,
+            "ShortestSounding ideal sum: {shortest_sounding_ideal}"
+        );
+    }
+
+    /// Quarter against eighths: every onset any voice makes is one the other
+    /// voice already lands on, so every step's duration already equals the
+    /// shortest note sounding across it, and pro-rating changes nothing.
+    #[test]
+    fn nested_rhythms_give_the_same_ideal_under_both_rules() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+
+        let quarter = Duration::new(NoteValue::Quarter);
+        let eighth = Duration::new(NoteValue::Eighth);
+        let voice_a = vec![Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            quarter,
+        ))];
+        let voice_b = vec![
+            Event::Chord(Chord::single(Pitch::new(Step::C, 0, 5), eighth)),
+            Event::Chord(Chord::single(Pitch::new(Step::C, 0, 5), eighth)),
+        ];
+        let mut score = one_measure_score(TimeSignature::new(1, 4), vec![voice_a, voice_b]);
+        score.assign_ids();
+
+        let mut options = EngraveOptions::default();
+        let inter_onset = spacing_report(&score, &font, &text, &options);
+        options.spacing.rule = SpacingRule::ShortestSounding;
+        let shortest_sounding = spacing_report(&score, &font, &text, &options);
+
+        let inter_onset_steps = &inter_onset.systems[0].measures_detail[0].steps;
+        let shortest_sounding_steps = &shortest_sounding.systems[0].measures_detail[0].steps;
+        assert_eq!(inter_onset_steps.len(), shortest_sounding_steps.len());
+        for (a, b) in inter_onset_steps.iter().zip(shortest_sounding_steps) {
+            assert!(
+                (a.ideal - b.ideal).abs() < 1e-4,
+                "nested rhythms should cost the same under both rules: {} vs {}",
+                a.ideal,
+                b.ideal
+            );
+        }
+    }
+
+    /// A sixteenth followed by an unprinted sixteenth (no column of its own)
+    /// then an eighth: the shortest note sounding at the first column ends
+    /// mid-step, so the step past it falls back to the plain curve instead
+    /// of pro-rating against a unit the step outgrows.
+    #[test]
+    fn a_note_followed_by_an_invisible_rest_does_not_prorate_the_step_after_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+
+        let sixteenth = Duration::new(NoteValue::Sixteenth);
+        let eighth = Duration::new(NoteValue::Eighth);
+        let voice = vec![
+            Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), sixteenth)),
+            Event::Rest(Rest::spacer(sixteenth)),
+            Event::Chord(Chord::single(Pitch::new(Step::C, 0, 4), eighth)),
+        ];
+        let mut score = one_measure_score(TimeSignature::new(1, 4), vec![voice]);
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        options.spacing.rule = SpacingRule::ShortestSounding;
+        let report = spacing_report(&score, &font, &text, &options);
+        let steps = &report.systems[0].measures_detail[0].steps;
+        let step = steps.first().expect("the bar has at least one step");
+        assert_eq!(
+            step.sounding, None,
+            "the step past the invisible rest should not be pro-rated"
+        );
+        let spacing = Spacing::default();
+        assert!(
+            (step.ideal - spacing.ideal_width(Beats::new(1, 8))).abs() < 1e-4,
+            "ideal should equal the plain curve at the step's own duration: {}",
+            step.ideal
+        );
     }
 }

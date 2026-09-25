@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 
 use otofu_model::Beats;
 
+/// How the space between two neighbouring onsets is decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SpacingRule {
+    /// By the distance between the two onsets alone.
+    #[default]
+    InterOnset,
+    /// By the shortest note or rest sounding across the gap, in proportion
+    /// to how much of it the gap covers, so a note cut into pieces by
+    /// another voice's onsets still takes the space it would take alone,
+    /// instead of the concave curve charging each piece close to what it
+    /// would charge the whole note.
+    ShortestSounding,
+}
+
 /// Parameters of the spacing function.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Spacing {
@@ -19,6 +33,9 @@ pub struct Spacing {
     pub reference: Beats,
     /// Space never falls below this, however short the note.
     pub minimum: f32,
+    /// How a step's ideal width is decided; see [`SpacingRule`].
+    #[serde(default)]
+    pub rule: SpacingRule,
 }
 
 impl Default for Spacing {
@@ -37,6 +54,7 @@ impl Default for Spacing {
             // share this width. Move `base` or `reference` and that boundary
             // moves with them.
             minimum: 1.2,
+            rule: SpacingRule::InterOnset,
         }
     }
 }

@@ -72,4 +72,4 @@ pub use plan::{
     RestStyle, SpacingReport, StaffStyle, StepReport, SystemReport, SystemStyle, SystemsPerPage,
     engrave, spacing_report,
 };
-pub use spacing::Spacing;
+pub use spacing::{Spacing, SpacingRule};
