@@ -890,11 +890,8 @@ pub fn engrave(
 
     let nominal = options.staff.space_mm;
     let staves = staff_keys(score, &options.parts);
-    let span = staff_offsets(score, &staves, options)
-        .last()
-        .copied()
-        .unwrap_or(0.0)
-        + STAFF_SPAN;
+    let offsets = staff_offsets(score, &staves, options);
+    let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
     let room = staff_room(score, options, nominal);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
@@ -912,7 +909,8 @@ pub fn engrave(
             let f = fit(staves.len(), gaps, least, room, nominal, body_mm);
             let mut pack_floor = (least / f.gap_factor).min(1.0);
             let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+            let mut layout =
+                shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
 
             // `staff_room`'s heading guess assumes nothing stands above the
             // first staff line; a tempo mark or a tuplet bracket can make the
@@ -925,96 +923,89 @@ pub fn engrave(
                 let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
                 pack_floor = (least / f.gap_factor).min(1.0);
                 fitted = fitted_options(options, f.gap_factor, f.space_mm);
-                layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+                layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
             }
             return layout;
         }
-        return shrink_to_fit(score, font, text, options, least_scale, 1.0);
+        return shrink_to_fit(score, font, text, options, least_scale, 1.0, None);
     }
 
     // A sung staff's lyrics can widen a boundary past what `staff_offsets`
     // alone predicts (see `lyric_needs`), which both the gate above and
     // `fit` are blind to on their own. Measuring that needs one throwaway
     // pass at the score's own gaps: a boundary's need depends on ink that is
-    // actually drawn, not on anything known before that. The systems this
-    // pass breaks into are the same ones any other gap factor or staff space
-    // would break into too — `break_systems`' width budget is independent of
-    // both — so the needs measured here stay valid for the fit below.
+    // actually drawn, not on anything known before that.
+    //
+    // The probe's own systems are not reused past this pass: `break_systems`'
+    // width budget depends on the staff space and, once a same-instrument
+    // boundary widens (see `plan_indents`), on the indent too — both of which
+    // the fit below is free to change — so the fit's own systems can merge
+    // two of the probe's, or split one apart, and a floor kept per probe
+    // system would not carry over to whichever system its boundary ends up
+    // in. Reduced instead to one floor per boundary of the *whole* staff
+    // list — the largest any probe system drew that adjacent pair to —
+    // `fit_with_floors` is run once over that whole list, exactly as `fit`
+    // already was before floors existed: a system is always a contiguous run
+    // of the full list, so the floor it can ask for is never more than the
+    // full list's own.
     let metrics = Metrics::new(font, text);
     let probe = engrave_at(score, font, text, options, nominal, f32::INFINITY, 1.0);
-    let floors: Vec<Vec<(f32, f32)>> = probe
-        .pages
-        .iter()
-        .flat_map(|page| &page.systems)
-        .map(|system| {
-            let needs = lyric_needs(system, &metrics);
-            let keys: Vec<StaffKey> = system
-                .staves
-                .iter()
-                .map(|staff| StaffKey {
-                    part: staff.part,
-                    staff: staff.staff,
-                })
-                .collect();
-            let offsets = staff_offsets(score, &keys, options);
-            offsets
-                .windows(2)
-                .enumerate()
-                .map(|(index, pair)| {
-                    let g = pair[1] - pair[0] - STAFF_SPAN;
-                    let h = (needs.get(index + 1).copied().unwrap_or(0.0) - STAFF_SPAN).max(0.0);
-                    (g, h)
-                })
-                .collect()
-        })
+    let mut floors = vec![0.0f32; staves.len()];
+    for system in probe.pages.iter().flat_map(|page| &page.systems) {
+        let raw = lyric_needs(system, &metrics);
+        for local in 1..system.staves.len() {
+            let key = StaffKey {
+                part: system.staves[local].part,
+                staff: system.staves[local].staff,
+            };
+            let previous = StaffKey {
+                part: system.staves[local - 1].part,
+                staff: system.staves[local - 1].staff,
+            };
+            let Some(global) = staves.iter().position(|&candidate| candidate == key) else {
+                continue;
+            };
+            // Only an adjacent pair in the full list: a staff hidden between
+            // two shown ones on the probe's system would otherwise credit
+            // their boundary with a floor that belongs to no single gap of
+            // the full list.
+            if global == 0 || staves[global - 1] != previous {
+                continue;
+            }
+            // `raw`, freshly measured, and the top-to-top gap the probe
+            // actually settled on can differ: `settle_lyric_needs` can revert
+            // a correction that stopped halving rather than track the
+            // freshest measurement (see its own doc comment), so a boundary
+            // it left open wider than `raw` now says is still owed that
+            // width.
+            let drawn = system.staves[local].top - system.staves[local - 1].top;
+            let need = raw.get(local).copied().unwrap_or(0.0).max(drawn);
+            floors[global] = floors[global].max((need - STAFF_SPAN).max(0.0));
+        }
+    }
+    let boundaries: Vec<(f32, f32)> = offsets
+        .windows(2)
+        .enumerate()
+        .map(|(index, pair)| (pair[1] - pair[0] - STAFF_SPAN, floors[index + 1]))
         .collect();
 
-    // The tightest fit any single system — or the score's own full staff
-    // list, for the boundaries no system's needs floor at all — asks for: a
-    // smaller gap factor closes further, and where two asked for the same
-    // factor (both already down to `least`) a smaller staff space is the one
-    // still scaling.
+    // Reduces to `fit` exactly where no boundary has a floor — the same fit
+    // the score took before floors existed.
     let tightest = |room: f32, nominal: f32| -> Fit {
-        let whole = fit(
-            staves.len(),
-            span - STAFF_SPAN * staves.len() as f32,
-            least,
-            room,
-            nominal,
-            body_mm,
-        );
-        floors.iter().fold(whole, |worst, boundaries| {
-            let f = fit_with_floors(
-                boundaries.len() + 1,
-                boundaries,
-                least,
-                room,
-                nominal,
-                body_mm,
-            );
-            if f.gap_factor < worst.gap_factor
-                || (f.gap_factor == worst.gap_factor && f.space_mm < worst.space_mm)
-            {
-                f
-            } else {
-                worst
-            }
-        })
+        fit_with_floors(staves.len(), &boundaries, least, room, nominal, body_mm)
     };
-    // Whether any system's true span, its lyric floors included, needs
+    // Whether the score's true span, its lyric floors included, needs
     // closing up at all — not just what the raw offsets alone would show.
     let over = span > room
-        || floors.iter().any(|boundaries| {
-            let system_span = STAFF_SPAN * (boundaries.len() + 1) as f32
-                + boundaries.iter().map(|&(g, h)| g.max(h)).sum::<f32>();
-            system_span > room
-        });
+        || STAFF_SPAN * staves.len() as f32
+            + boundaries.iter().map(|&(g, h)| g.max(h)).sum::<f32>()
+            > room;
 
     if over {
         let f = tightest(room, nominal);
         let mut pack_floor = (least / f.gap_factor).min(1.0);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
 
         // As above: one refit against the shortfall a taller-than-guessed
         // title block leaves is enough, the lyric floors above included,
@@ -1025,12 +1016,23 @@ pub fn engrave(
             let f = tightest(room, f.space_mm);
             pack_floor = (least / f.gap_factor).min(1.0);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
         }
         return layout;
     }
 
-    shrink_to_fit(score, font, text, options, least_scale, 1.0)
+    // The probe above was already drawn at these exact options, at `nominal`,
+    // with ink allowed into the margin and packing off — precisely what
+    // `shrink_to_fit` would otherwise draw again just to count its pages.
+    shrink_to_fit(
+        score,
+        font,
+        text,
+        options,
+        least_scale,
+        1.0,
+        Some(probe.pages.len()),
+    )
 }
 
 /// Shrinks the staff size in steps until the page count stops improving or
@@ -1039,6 +1041,11 @@ pub fn engrave(
 /// Each attempt re-breaks the lines, so the height a shrink buys is not
 /// exactly the height it needs; a handful of passes settles it, and the last
 /// resort is exact rather than approximate.
+///
+/// `wanted`, where the caller already drew the score at `options`' own staff
+/// space with ink allowed into the margin (a sung score's probe pass in
+/// [`engrave`], say), is that same page count, so this does not draw it a
+/// second time just to ask; `None` draws it here instead.
 fn shrink_to_fit(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -1046,23 +1053,26 @@ fn shrink_to_fit(
     options: &EngraveOptions,
     least_scale: f32,
     pack_floor: f32,
+    wanted: Option<usize>,
 ) -> Layout {
     let nominal = options.staff.space_mm;
     let least = nominal * least_scale.clamp(0.05, 1.0);
 
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
-    let wanted = engrave_at(
-        score,
-        font,
-        text,
-        options,
-        nominal,
-        f32::INFINITY,
-        pack_floor,
-    )
-    .pages
-    .len();
+    let wanted = wanted.unwrap_or_else(|| {
+        engrave_at(
+            score,
+            font,
+            text,
+            options,
+            nominal,
+            f32::INFINITY,
+            pack_floor,
+        )
+        .pages
+        .len()
+    });
 
     let mut space = nominal;
     loop {
@@ -1253,11 +1263,24 @@ fn engrave_at(
 
     // A same-instrument boundary — the span a brace over a part's own staves
     // covers (see `plan_furniture`) — can be drawn wider than `offsets` alone
-    // shows once a sung staff's lyrics open it. Measured from what the pass
+    // shows once a sung staff's lyrics open it, and so can a boundary inside
+    // a drawn *group* brace (a choir of single-staff parts braced together,
+    // say): both are spans `plan_furniture` draws a brace over, so both are
+    // widths the indent has to grow to match. Measured from what the pass
     // above just drew, and only ever grows the indent (a boundary never
     // draws narrower than `offsets` says, only wider), so one more pass is
     // enough: a system that did not need widening the first time still does
     // not need it once the indent, alone, has grown.
+    let brace_groups: Vec<(usize, usize)> = score
+        .groups
+        .iter()
+        .filter(|group| group.symbol == GroupSymbol::Brace)
+        .filter_map(|group| {
+            let first = staves.iter().position(|key| group.contains(key.part))?;
+            let last = staves.iter().rposition(|key| group.contains(key.part))?;
+            Some((first, last))
+        })
+        .collect();
     let mut indent_needs = vec![0.0f32; staves.len()];
     let mut brace_widened = false;
     for (system, shown) in systems.iter().zip(&shown_staves) {
@@ -1269,9 +1292,12 @@ fn engrave_at(
             if global == 0 || staves[global - 1] != previous {
                 continue;
             }
-            if staff_boundary(&score.groups, staves[global - 1], staves[global])
-                != StaffBoundary::SameInstrument
-            {
+            let same_instrument = staff_boundary(&score.groups, staves[global - 1], staves[global])
+                == StaffBoundary::SameInstrument;
+            let in_brace_group = brace_groups
+                .iter()
+                .any(|&(first, last)| first < global && global <= last);
+            if !same_instrument && !in_brace_group {
                 continue;
             }
             let drawn = system.staves[local].top - system.staves[local - 1].top;
@@ -11820,6 +11846,136 @@ mod tests {
         }
     }
 
+    /// Two single-staff parts under one *group* brace (a choir voice pair,
+    /// say), rather than a part's own multi-staff grand staff: the boundary
+    /// between them is `StaffBoundary::SameGroup`, not `SameInstrument`, so
+    /// it is `plan_furniture`'s group-level brace (see the "Named groups"
+    /// pass there) that grows once the upper voice's lyrics open the
+    /// boundary, and it is that brace `plan_indents` has to leave room for.
+    #[test]
+    fn a_group_braced_boundary_also_widens_its_own_indent() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+
+        let mut sung = Measure::new(1);
+        sung.attributes.clef = Some(Clef::TREBLE);
+        sung.attributes.time = Some(TimeSignature::new(4, 4));
+        sung.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+        for number in 1..=3 {
+            chord.lyrics.push(Lyric {
+                number,
+                text: "La".into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+            });
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        sung.voices.push(voice);
+
+        let mut played = Measure::new(1);
+        played.attributes.clef = Some(Clef::TREBLE);
+        played.attributes.time = Some(TimeSignature::new(4, 4));
+        played.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 7),
+            Duration::new(NoteValue::Whole),
+        )));
+        played.voices.push(voice);
+
+        let mut soprano = part_of("P1", vec![vec![sung]]);
+        soprano.name = Some("Soprano".into());
+        let mut alto = part_of("P2", vec![vec![played]]);
+        alto.name = Some("Alto".into());
+
+        let mut score = Score {
+            parts: vec![soprano, alto],
+            groups: vec![PartGroup {
+                first: 0,
+                end: 2,
+                symbol: GroupSymbol::Brace,
+                ..PartGroup::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+
+        let layout = engrave_at(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &options,
+            options.staff.space_mm,
+            f32::INFINITY,
+            options.system.least_gap_scale,
+        );
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two single-staff parts");
+
+        let staves = staff_keys(&score, &options.parts);
+        assert_eq!(
+            staff_boundary(&score.groups, staves[0], staves[1]),
+            StaffBoundary::SameGroup,
+            "premise: the boundary is a group's, not a part's own"
+        );
+
+        let nominal_gap = STAFF_SPAN + options.system.part_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert!(
+            opened > nominal_gap + 1e-3,
+            "premise: the group's boundary should have opened up beyond its \
+             nominal {nominal_gap}, got {opened}"
+        );
+
+        // What `plan_indents` alone would have reserved, blind to the
+        // widened boundary above.
+        let offsets = staff_offsets(&score, &staves, &options);
+        let naive_indents = plan_indents(&score, &staves, &offsets, &metrics, &options, true);
+        let left = options.page.margins.left / options.staff.space_mm;
+        let naive_content_left = left + naive_indents.first;
+        assert!(
+            system.left > naive_content_left + 1e-3,
+            "the indent should have grown past what the unwidened offsets \
+             alone reserve, system.left={} naive={naive_content_left}",
+            system.left
+        );
+
+        for mark in &system.marks {
+            match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Brace => {
+                    assert!(
+                        glyph.position.x >= left - 1e-3,
+                        "the group brace should not reach past the left margin, \
+                         x={} left={left}",
+                        glyph.position.x
+                    );
+                }
+                MarkKind::Text(text) if text.role == MarkRole::GroupName => {
+                    let width = metrics.text.width(&text.content, false, false) * text.size;
+                    let text_left = text.position.x - width;
+                    assert!(
+                        text_left >= left - 1e-3,
+                        "the group name should not reach past the left margin, \
+                         left_edge={text_left} left={left}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
     #[test]
     fn lyrics_that_meet_the_staff_below_push_it_down_to_clear_them() {
         let Some(assets) = otofu_font::assets_dir() else {
@@ -12111,6 +12267,116 @@ mod tests {
         assert!(
             tall_overrun(&options, &layout, footer).is_none(),
             "the sung system's last staff should not fall past the bottom margin"
+        );
+    }
+
+    /// A score whose probe pass (drawn one measure per system, at the score's
+    /// own gaps) never sees two colliding boundaries in the same system, but
+    /// whose fitted pass — once the fit's own smaller staff space widens the
+    /// page enough, in staff spaces, for both measures to share a line —
+    /// merges them into one: boundary (0, 1) collides only in the first
+    /// measure, boundary (4, 5) only in the second, so a per-probe-system
+    /// floor (what this fixture is built to rule out; see `engrave`'s doc
+    /// comment on `floors`) would never have asked for both at once, even
+    /// though the merged system draws both simultaneously.
+    #[test]
+    fn a_re_broken_systems_merged_lyric_floors_still_fit_the_page() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let mut options = EngraveOptions::default();
+        options.staff.space_mm = 2.0;
+
+        let mut parts = Vec::new();
+        for index in 0..6 {
+            let mut measures = Vec::new();
+            for measure_index in 0..2 {
+                let mut measure = Measure::new(1);
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.right_barline = Barline::Final;
+                let pitch =
+                    if (index == 1 && measure_index == 0) || (index == 5 && measure_index == 1) {
+                        Pitch::new(Step::C, 0, 8)
+                    } else {
+                        Pitch::new(Step::C, 0, 4)
+                    };
+                let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+                if (index == 0 && measure_index == 0) || (index == 4 && measure_index == 1) {
+                    for number in 1..=3 {
+                        chord.lyrics.push(Lyric {
+                            number,
+                            text: "La".into(),
+                            syllabic: Syllabic::Single,
+                            extend: false,
+                        });
+                    }
+                }
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(chord));
+                measure.voices.push(voice);
+                measures.push(measure);
+            }
+            parts.push(part_of(&format!("P{index}"), vec![measures]));
+        }
+        let score = score_of(parts);
+
+        // A room of 70 sp sits between what one of the two collisions asks
+        // for alone (about 73 sp, floored) and what both ask for together
+        // (about 86 sp), found by hand against this fixture's own measured
+        // needs; bisected here against `staff_room` directly, rather than
+        // pinned to a page size that would silently stop meaning that once
+        // the font or the style defaults change.
+        let target_room = 70.0;
+        let (mut low, mut high) = (60.0f32, 400.0);
+        for _ in 0..40 {
+            let mid = 0.5 * (low + high);
+            let mut probe_options = options.clone();
+            probe_options.page.size = PageSize::new(300.0, mid);
+            if staff_room(&score, &probe_options, probe_options.staff.space_mm) < target_room {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        let height = 0.5 * (low + high);
+        // Wide enough that the probe, at the score's own staff space, keeps
+        // the two measures on separate systems; narrow enough that the
+        // fit's own smaller staff space (which grows every width in staff
+        // spaces) lets them share one.
+        options.page.size = PageSize::new(90.0, height);
+
+        let probe = engrave_at(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &options,
+            options.staff.space_mm,
+            f32::INFINITY,
+            1.0,
+        );
+        let probe_systems: usize = probe.pages.iter().map(|page| page.systems.len()).sum();
+        assert_eq!(probe_systems, 2, "premise: the probe keeps two systems");
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let final_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
+        assert_eq!(
+            final_systems, 1,
+            "premise: the fit's own staff space should have merged the two \
+             measures into one system"
+        );
+
+        let footer = first_page_footer(&score, &options);
+        assert!(
+            tall_overrun(&options, &layout, footer).is_none(),
+            "the merged system's last staff should not fall past the bottom margin"
         );
     }
 
