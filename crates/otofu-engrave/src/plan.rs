@@ -942,6 +942,7 @@ fn engrave_at(
 
     let attributes = resolve_attributes(score, &staves);
     let (octaves, octave_spans) = octave_displacements(score, &staves, &attributes);
+    let trill_spans = trill_spans(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
@@ -975,6 +976,7 @@ fn engrave_at(
                 &attributes,
                 &octaves,
                 &octave_spans,
+                &trill_spans,
                 &plans[range.clone()],
                 &metrics,
                 options,
@@ -1643,25 +1645,90 @@ fn octave_displacements(
     (displaced, spans)
 }
 
-/// Whether a trill line is drawn above the staff, for a line whose ends are
-/// both chords of one part and one staff; `None` for one that crosses either,
-/// which the engraver drops rather than anchors, as it drops an octave
-/// line's own invalid pairings.
+/// The measures one valid trill line spans, on the staff it is drawn
+/// against, and which side of the staff it draws on.
+///
+/// Mirrors [`OctaveSpan`]: only a line [`trill_spans`] accepted produces one
+/// of these, so the list doubles as the set of valid lines the same way
+/// `octave_spans` does — `emit_system` reads it for a system that falls
+/// wholly inside a line's range and owes it a pass-through segment, and
+/// [`Ends::of`] builds `trill_above` from it rather than re-deriving each
+/// line's validity and side on its own, so the two questions cannot drift
+/// apart the way they would if computed twice.
+struct TrillSpan {
+    staff_index: usize,
+    spanner: Id,
+    above: bool,
+    /// See [`OctaveSpan::start`]/[`OctaveSpan::end`].
+    start: usize,
+    end: usize,
+}
+
+/// Every valid trill line's measure range and drawn side.
+///
+/// The validity rule is [`octave_displacements`]'s: both ends chords of one
+/// part and one staff, [`event_position`] resolving for each. A line that
+/// fails it is skipped here, and so is filtered out wherever `Ends` is asked
+/// which lines touch a chord, exactly as a rejected octave line is.
+fn trill_spans(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+) -> Vec<TrillSpan> {
+    let mut spans = Vec::new();
+    for part in &score.parts {
+        for spanner in &part.spanners {
+            if spanner.kind != SpannerKind::TrillLine {
+                continue;
+            }
+            let (Some(Located::Chord(from)), Some(Located::Chord(to))) =
+                (score.locate(spanner.from), score.locate(spanner.to))
+            else {
+                continue;
+            };
+            if from.part != to.part || from.staff != to.staff {
+                continue;
+            }
+            let Some(staff_index) = staves
+                .iter()
+                .position(|key| key.part == from.part && key.staff == from.staff)
+            else {
+                continue;
+            };
+            let key = staves[staff_index];
+            let staff_attributes = &attributes[staff_index];
+            let (Some(start), Some(end)) = (
+                event_position(score, key, staff_attributes, from),
+                event_position(score, key, staff_attributes, to),
+            ) else {
+                continue;
+            };
+            let (start, end) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            spans.push(TrillSpan {
+                staff_index,
+                spanner: spanner.id,
+                above: trill_side(score, spanner, from),
+                start: start.0,
+                end: end.0,
+            });
+        }
+    }
+    spans
+}
+
+/// Which side a trill line draws on, once its ends are already known to be
+/// chords of one part and one staff.
 ///
 /// The spanner's own `placement` wins when the source set one. Otherwise the
 /// line follows a `Trill` on its start chord — above unless that ornament was
 /// placed below — and sits above when there is no `tr` at all.
-fn trill_line_above(score: &Score, spanner: &Spanner) -> Option<bool> {
-    let (Some(Located::Chord(from)), Some(Located::Chord(to))) =
-        (score.locate(spanner.from), score.locate(spanner.to))
-    else {
-        return None;
-    };
-    if from.part != to.part || from.staff != to.staff {
-        return None;
-    }
+fn trill_side(score: &Score, spanner: &Spanner, from: EventAt) -> bool {
     if let Some(placement) = spanner.placement {
-        return Some(placement != Placement::Below);
+        return placement != Placement::Below;
     }
     let below = matches!(
         score.event(from),
@@ -1671,7 +1738,7 @@ fn trill_line_above(score: &Score, spanner: &Spanner) -> Option<bool> {
                     && ornament.placement == Some(Placement::Below)
             })
     );
-    Some(!below)
+    !below
 }
 
 /// Gap between a mid-measure clef and whatever stands to its right.
@@ -3060,6 +3127,7 @@ fn emit_system(
     attributes: &[Vec<StaffAttributes>],
     octaves: &HashMap<Id, i8>,
     octave_spans: &[OctaveSpan],
+    trill_spans: &[TrillSpan],
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -3116,7 +3184,7 @@ fn emit_system(
     // Directions wait until every staff is drawn: a dynamic under one staff of
     // a grand staff belongs in the gap above the next one, so where its row
     // goes depends on a staff that has not been engraved yet.
-    let ends = Ends::of(score, octave_spans);
+    let ends = Ends::of(score, octave_spans, trill_spans);
     let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
     // Curves wait for the same reason and one of its own: a tie or a slur may
     // leave one staff of a part and land on another, so neither end can be
@@ -3239,20 +3307,46 @@ fn emit_system(
     // may not yet have been emitted while the loop above is still running.
     move_shifted_marks(&mut system, shifted);
 
+    // The measures this system holds, so a line whose range strictly contains
+    // them — no end of its own on this system, but drawn on it all the same —
+    // can be told apart from one that starts or stops here. Worked out here,
+    // ahead of the trill lines below, since a trill's own pass-through
+    // segments need it as much as an octave line's do.
+    let first_measure = plans.first().map_or(0, |plan| plan.index);
+    let last_measure = plans
+        .last()
+        .map_or(first_measure, |plan| plan.index + plan.span - 1);
+
     // Drawn early, right after a shifted chord's marks have found their
     // target staff: before the lyrics, so a lyric row below the staff clears
     // a below-side line rather than passing under it, and well before the
-    // octave lines, so their own `staff_ink` sees the wiggles too.
-    for (staff, trills) in system.staves.iter_mut().zip(trills_by_staff) {
-        if !trills.is_empty() {
-            emit_trill_lines(
-                &mut Marks::new(&mut staff.marks),
-                metrics,
-                &trills,
-                music_left,
-                right,
-            );
+    // octave lines, so their own `staff_ink` sees the wiggles too. A
+    // pass-through segment clears the bare staff edge rather than whatever
+    // ink the chords under it carry — the line's height is set at its own
+    // ends, not raised over a higher chord in between, the same rule that
+    // puts an anchored end without a `tr` at the bare edge too.
+    for (staff_index, (staff, trills)) in system.staves.iter_mut().zip(trills_by_staff).enumerate()
+    {
+        let passing_through: Vec<&TrillSpan> = trill_spans
+            .iter()
+            .filter(|span| {
+                span.staff_index == staff_index
+                    && span.start < first_measure
+                    && span.end > last_measure
+            })
+            .collect();
+        if trills.is_empty() && passing_through.is_empty() {
+            continue;
         }
+        emit_trill_lines(
+            &mut Marks::new(&mut staff.marks),
+            metrics,
+            &trills,
+            &passing_through,
+            staff_tops[staff_index],
+            music_left,
+            right,
+        );
     }
 
     // Only now does a staff's ink include what a shift moved onto or off of
@@ -3274,14 +3368,6 @@ fn emit_system(
             right,
         );
     }
-
-    // The measures this system holds, so a line whose range strictly contains
-    // them — no end of its own on this system, but drawn on it all the same —
-    // can be told apart from one that starts or stops here.
-    let first_measure = plans.first().map_or(0, |plan| plan.index);
-    let last_measure = plans
-        .last()
-        .map_or(first_measure, |plan| plan.index + plan.span - 1);
 
     // After the lyrics, since `staff_ink` picks up their marks by then and an
     // 8vb on a sung staff has to clear the syllables under it, not just the
@@ -4300,12 +4386,15 @@ struct Ends {
     /// for a reversed line; a line with no entry here is one
     /// `octave_displacements` rejected, and is not anchored at all.
     octave_reversed: HashMap<Id, bool>,
-    /// Spanner id to whether a trill line is drawn above the staff, for every
-    /// [`SpannerKind::TrillLine`] whose ends [`trill_line_above`] accepted. A
-    /// line with no entry here is one it rejected — crossing staves or
-    /// parts — and is not anchored: [`collect_trill_anchors`] filters
-    /// `touching` results by membership in this map, as `octave_reversed`
-    /// filters `touching_octave`'s.
+    /// Spanner id to whether a trill line is drawn above the staff, for
+    /// every [`SpannerKind::TrillLine`] [`trill_spans`] accepted. A line
+    /// with no entry here is one it rejected — crossing staves or parts, or
+    /// naming an event [`event_position`] cannot place — and is not
+    /// anchored: [`collect_trill_anchors`] filters `touching` results by
+    /// membership in this map, as `octave_reversed` filters
+    /// `touching_octave`'s. Built from `trill_spans` rather than re-deriving
+    /// each line's side here, so a line's validity (decided by
+    /// `trill_spans`) and its side cannot disagree.
     trill_above: HashMap<Id, bool>,
 }
 
@@ -4314,24 +4403,22 @@ struct Ends {
 type CurveEnd = (Id, SpannerKind, Option<Placement>, bool);
 
 impl Ends {
-    fn of(score: &Score, octave_spans: &[OctaveSpan]) -> Self {
+    fn of(score: &Score, octave_spans: &[OctaveSpan], trill_spans: &[TrillSpan]) -> Self {
         let mut at: HashMap<Id, Vec<_>> = HashMap::new();
-        let mut trill_above: HashMap<Id, bool> = HashMap::new();
         for part in &score.parts {
             for spanner in &part.spanners {
                 let mark = |starts| (spanner.id, spanner.kind, spanner.placement, starts);
                 at.entry(spanner.from).or_default().push(mark(true));
                 at.entry(spanner.to).or_default().push(mark(false));
-                if spanner.kind == SpannerKind::TrillLine
-                    && let Some(above) = trill_line_above(score, spanner)
-                {
-                    trill_above.insert(spanner.id, above);
-                }
             }
         }
         let octave_reversed = octave_spans
             .iter()
             .map(|span| (span.spanner, span.reversed))
+            .collect();
+        let trill_above = trill_spans
+            .iter()
+            .map(|span| (span.spanner, span.above))
             .collect();
         Self {
             at,
@@ -7374,10 +7461,20 @@ fn push_octave_line(
 /// the octave line's: a start finds the unused stop of the same spanner, a
 /// start with no stop runs to `right`, and a stop with no start begins at
 /// `left` and uses the stop's own `middle` rather than a start's.
+///
+/// `passing_through` is drawn independently of the anchor pairing above: a
+/// line whose range strictly contains this system has no end here to anchor
+/// on, so it is drawn `left..right` at the bare staff edge — a line's height
+/// is set by its ends, not raised over a chord in between, so a system with
+/// no end of its own has nothing else to set it by, same as an anchored end
+/// with no `tr`.
+#[allow(clippy::too_many_arguments)]
 fn emit_trill_lines(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[TrillAnchor],
+    passing_through: &[&TrillSpan],
+    staff_top: f32,
     left: f32,
     right: f32,
 ) {
@@ -7416,6 +7513,21 @@ fn emit_trill_lines(
             anchor.x,
             anchor.middle,
         );
+    }
+
+    for span in passing_through {
+        let limit = outward_limit(
+            metrics,
+            span.above,
+            staff_top,
+            (staff_top, staff_top + STAFF_SPAN),
+            false,
+            None,
+        );
+        let (_, extent) =
+            place_outside(metrics, "wiggleTrill", 1.0, span.above, limit, ORNAMENT_GAP);
+        let middle = (extent.0 + extent.1) * 0.5;
+        push_trill_line(marks, metrics, span.spanner, left, right, middle);
     }
 }
 

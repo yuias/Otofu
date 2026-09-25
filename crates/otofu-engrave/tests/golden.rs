@@ -5617,6 +5617,161 @@ fn trill_lines_engrave_as_expected() {
     );
 }
 
+/// A trill line running from bar 1 to bar 3: a `tr` G4 filling bar 1, a bare
+/// B4 filling bar 2 (under the line but naming neither of its ends), and a
+/// a quarter rest, quarter C5 (the stop) and quarter D5, and a closing
+/// quarter rest — the leading rest clears space between the system's own
+/// left edge and the C5 the line actually stops on, so a stub starting from
+/// music left reads as distinct from one anchored on the C5 itself.
+fn trill_line_across_systems_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Whole));
+    g4.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    voice.events.push(Event::Chord(g4));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Whole));
+    bar2.voices.push(voice);
+
+    let mut bar3 = Measure::new(3);
+    bar3.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    bar3.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, bar2, bar3])],
+        ..Score::default()
+    };
+    span(
+        &mut score,
+        SpannerKind::TrillLine,
+        (0, 0, 0, 0),
+        (0, 2, 0, 1),
+    );
+    score
+}
+
+/// A page left with only a couple of staff spaces of usable width, so that
+/// even the plainest bar's own natural width exceeds it: `break_systems`
+/// always keeps at least one measure per system regardless of width, so this
+/// forces exactly one measure per system. Nothing drawn is actually
+/// shrunk to fit: a measure keeps its natural width because `solve_stretch`
+/// returns a stretch of 1.0 whenever that width already exceeds the page's.
+fn one_measure_per_system_options() -> EngraveOptions {
+    let mut opts = options();
+    opts.page.margins.left = 104.0;
+    opts.page.margins.right = 104.0;
+    opts
+}
+
+/// Mirrors `WIGGLE_ADVANCE` in `plan.rs`, which is private there: the most a
+/// run of wiggles stops short of an edge it has no note to clear.
+const WIGGLE_ADVANCE: f32 = 0.948;
+
+/// A trill line spanning three systems, one bar apiece: the opening one has
+/// a start and no stop, the middle one holds neither end and is owed a
+/// pass-through segment, and the closing one has a stop and no start.
+#[test]
+fn trill_line_crosses_systems() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = trill_line_across_systems_score();
+    let layout = engrave(
+        &score,
+        &font,
+        &NominalText,
+        &one_measure_per_system_options(),
+    );
+
+    let spanner = score.parts[0].spanners[0].id;
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert_eq!(
+        systems.len(),
+        3,
+        "one bar per system should give exactly one system per bar"
+    );
+
+    fn wiggles_of<'a>(system: &'a SystemLayout, metrics: &Metrics, spanner: Id) -> Vec<&'a Mark> {
+        let mut marks: Vec<&Mark> = system
+            .marks()
+            .filter(|mark| {
+                mark.source == Some(Source::new(spanner)) && mark.role() == MarkRole::TrillLine
+            })
+            .collect();
+        marks.sort_by(|a, b| {
+            bounds(a, metrics)
+                .left
+                .partial_cmp(&bounds(b, metrics).left)
+                .unwrap()
+        });
+        marks
+    }
+    for &system in &systems {
+        assert!(
+            !wiggles_of(system, &metrics, spanner).is_empty(),
+            "every system this line crosses should draw at least one wiggle"
+        );
+    }
+
+    let c5 = chord_at(&score, 0, 2, 0, 1);
+    let d5 = chord_at(&score, 0, 2, 0, 2);
+
+    // System 1 opens the line: no stop of its own here, so it runs to the
+    // system's own right edge, stopping short by less than one wiggle.
+    let first_system_wiggles = wiggles_of(systems[0], &metrics, spanner);
+    let first_last = *first_system_wiggles.last().unwrap();
+    assert!(
+        systems[0].right - bounds(first_last, &metrics).right < WIGGLE_ADVANCE,
+        "system 1's wiggles should reach within one wiggle of the system's right edge"
+    );
+
+    // System 2 holds neither end: the pass-through segment runs the full
+    // music width, from its own left edge to within one wiggle of its right.
+    let second_system_wiggles = wiggles_of(systems[1], &metrics, spanner);
+    let second_first = *second_system_wiggles.first().unwrap();
+    let second_last = *second_system_wiggles.last().unwrap();
+    assert!(
+        bounds(second_first, &metrics).left < systems[1].left + 5.0,
+        "system 2's line should start close to its own left edge, with no note of its own to anchor on"
+    );
+    assert!(
+        systems[1].right - bounds(second_last, &metrics).right < WIGGLE_ADVANCE,
+        "system 2's wiggles should reach within one wiggle of the system's right edge"
+    );
+
+    // System 3 closes the line: no start of its own here, so it opens at
+    // music left, well before the C5 it actually stops on, and ends before
+    // the D5 that follows the stop chord.
+    let third_system_wiggles = wiggles_of(systems[2], &metrics, spanner);
+    let third_first = *third_system_wiggles.first().unwrap();
+    let third_last = *third_system_wiggles.last().unwrap();
+    let staff = &systems[2].staves[0];
+    let c5_left = notehead_position(staff, c5.notes[0].id).x;
+    let d5_left = notehead_position(staff, d5.notes[0].id).x;
+    assert!(
+        bounds(third_first, &metrics).left < c5_left - 1.0,
+        "system 3's line should start well before the C5 it stops on, at music left"
+    );
+    assert!(
+        bounds(third_last, &metrics).right < d5_left,
+        "system 3's line should stop before the D5 that follows the stop chord"
+    );
+}
+
 /// A rolled chord with no arrow, one rolled up and one down (the up chord
 /// carries an accidental to clear), a `Together` chord, and on the lower
 /// staff a plain roll plus one shifted onto the upper staff.
@@ -6774,6 +6929,10 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("ornaments", ornaments_score()),
         ("ornament accidentals", ornament_accidentals_score()),
         ("trill lines", trill_lines_score()),
+        (
+            "trill line across systems",
+            trill_line_across_systems_score(),
+        ),
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),
