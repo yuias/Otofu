@@ -822,6 +822,25 @@ struct Column {
     lead: f32,
     /// Space needed to the right of it, for noteheads and dots.
     body: f32,
+    /// What set `lead`, for [`spacing_report`]. Not read by layout itself.
+    lead_source: Option<FloorSource>,
+    /// What set `body`, for [`spacing_report`]. Not read by layout itself.
+    body_source: Option<FloorSource>,
+}
+
+/// What set an onset gap's ink floor above the spacing curve's ideal width.
+///
+/// `required = previous.body + COLUMN_GAP + column.lead` pools every staff's
+/// (and lyric line's) ink into one pair of numbers, so this names the larger
+/// of the two contributing sides, not the only ink that pushed the gap open;
+/// a per-track breakdown is `Clearance::PerStaff`'s job, not this one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloorSource {
+    /// Noteheads, accidentals, dots, seconds, tremolos or a clef change on
+    /// one staff.
+    Staff { part: usize, staff: usize },
+    /// A lyric syllable under one staff.
+    Lyric { part: usize, staff: usize },
 }
 
 /// The measured shape of one measure across all staves.
@@ -3282,13 +3301,14 @@ fn plan_measure(
                     Event::Rest(rest) => rest_fills_measure(rest, voice, voice_count),
                     Event::Chord(_) => false,
                 };
-                let (mut lead, mut body) = event_extent(
+                let extent = event_extent(
                     metrics,
                     options,
                     event,
                     fills_measure,
                     accidentals.lead(voice_index, event_index),
                 );
+                let (mut lead, mut body) = (extent.lead, extent.body);
                 if let Event::Chord(chord) = event
                     && displaced[voice_index][event_index]
                 {
@@ -3304,7 +3324,27 @@ fn plan_measure(
                     let staff_ink = onset_ink_lead(metrics, measure, time, &accidentals, onset);
                     lead = lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                 }
-                merge_column(&mut columns, onset, lead, body);
+                let staff_source = |lyric: bool| {
+                    Some(if lyric {
+                        FloorSource::Lyric {
+                            part: key.part,
+                            staff: key.staff,
+                        }
+                    } else {
+                        FloorSource::Staff {
+                            part: key.part,
+                            staff: key.staff,
+                        }
+                    })
+                };
+                merge_column(
+                    &mut columns,
+                    onset,
+                    lead,
+                    body,
+                    staff_source(extent.lead_is_lyric),
+                    staff_source(extent.body_is_lyric),
+                );
                 onset += event.whole_notes(time);
             }
             // The measure's own end is a column too, so that the last note gets
@@ -3315,7 +3355,7 @@ fn plan_measure(
             // set a column past every note in the measure and widen it to a
             // full bar.
             if !fills_whole_measure(voice) {
-                merge_column(&mut columns, onset, 0.0, 0.0);
+                merge_column(&mut columns, onset, 0.0, 0.0, None, None);
             }
         }
     }
@@ -3337,8 +3377,8 @@ fn plan_measure(
         // its columns and a single column spans nothing. A bar of deferred
         // rests already has the opening one; a bar holding nothing at all has
         // neither, and would otherwise come out as two barlines side by side.
-        merge_column(&mut columns, Beats::from_integer(0), 0.0, 0.0);
-        merge_column(&mut columns, time.measure_length(), 0.0, 0.0);
+        merge_column(&mut columns, Beats::from_integer(0), 0.0, 0.0, None, None);
+        merge_column(&mut columns, time.measure_length(), 0.0, 0.0, None, None);
     }
 
     columns.sort_by_key(|a| a.onset);
@@ -3359,11 +3399,15 @@ fn plan_measure(
                 onset: Beats::from_integer(0),
                 lead: 0.0,
                 body: options.rests.h_bar_width,
+                lead_source: None,
+                body_source: None,
             },
             Column {
                 onset: length,
                 lead: 0.0,
                 body: 0.0,
+                lead_source: None,
+                body_source: None,
             },
         ];
     }
@@ -3412,13 +3456,39 @@ fn plan_measure(
     }
 }
 
-fn merge_column(columns: &mut Vec<Column>, onset: Beats, lead: f32, body: f32) {
+/// Merges one event's `(lead, body)` into the column at `onset`, pooling
+/// across every staff and voice sounding there.
+///
+/// A source is kept alongside each of `lead` and `body` for
+/// [`spacing_report`]; it is only ever replaced by a strictly greater value,
+/// so a tie keeps whichever source got there first, the same as the f32
+/// values themselves would under `.max()`.
+fn merge_column(
+    columns: &mut Vec<Column>,
+    onset: Beats,
+    lead: f32,
+    body: f32,
+    lead_source: Option<FloorSource>,
+    body_source: Option<FloorSource>,
+) {
     match columns.iter_mut().find(|column| column.onset == onset) {
         Some(column) => {
-            column.lead = column.lead.max(lead);
-            column.body = column.body.max(body);
+            if lead > column.lead {
+                column.lead = lead;
+                column.lead_source = lead_source;
+            }
+            if body > column.body {
+                column.body = body;
+                column.body_source = body_source;
+            }
         }
-        None => columns.push(Column { onset, lead, body }),
+        None => columns.push(Column {
+            onset,
+            lead,
+            body,
+            lead_source,
+            body_source,
+        }),
     }
 }
 
@@ -3582,13 +3652,24 @@ fn onset_ink_lead(
 }
 
 /// How much room an event needs on each side of its column position.
+struct EventExtent {
+    lead: f32,
+    body: f32,
+    /// Whether the lyric overhang, not the ink, was what set `lead`; see
+    /// [`FloorSource`].
+    lead_is_lyric: bool,
+    /// Whether the lyric overhang, not the ink, was what set `body`.
+    body_is_lyric: bool,
+}
+
+/// How much room an event needs on each side of its column position.
 fn event_extent(
     metrics: &Metrics,
     options: &EngraveOptions,
     event: &Event,
     fills_measure: bool,
     accidental_lead: f32,
-) -> (f32, f32) {
+) -> EventExtent {
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord_head(metrics, chord));
@@ -3609,23 +3690,42 @@ fn event_extent(
                 .iter()
                 .map(|lyric| lyric_width(metrics, options, lyric))
                 .fold(0.0f32, f32::max);
+            let (mut lead_is_lyric, mut body_is_lyric) = (false, false);
             if widest > 0.0 {
                 let overhang = (widest - head) * 0.5 + options.lyrics.separation * 0.5;
-                lead = lead.max(overhang);
-                body = body.max(head + overhang);
+                if overhang > lead {
+                    lead = overhang;
+                    lead_is_lyric = true;
+                }
+                if head + overhang > body {
+                    body = head + overhang;
+                    body_is_lyric = true;
+                }
             }
-            (lead, body)
+            EventExtent {
+                lead,
+                body,
+                lead_is_lyric,
+                body_is_lyric,
+            }
         }
         Event::Rest(rest) if rest.visible => {
             let glyph = rest_glyph(rest, fills_measure);
-            (
-                0.0,
-                metrics.width(glyph) + dots_width(metrics, rest.duration.dots()),
-            )
+            EventExtent {
+                lead: 0.0,
+                body: metrics.width(glyph) + dots_width(metrics, rest.duration.dots()),
+                lead_is_lyric: false,
+                body_is_lyric: false,
+            }
         }
         // A rest that is not printed still holds its column open for the other
         // voices, but asks for no room of its own.
-        Event::Rest(_) => (0.0, 0.0),
+        Event::Rest(_) => EventExtent {
+            lead: 0.0,
+            body: 0.0,
+            lead_is_lyric: false,
+            body_is_lyric: false,
+        },
     }
 }
 
@@ -4105,7 +4205,21 @@ fn accidental_stacks(
 /// Returns the offset of every column from the start of the measure's content
 /// area, plus the total content width.
 fn column_positions(plan: &MeasurePlan, spacing: &Spacing, stretch: f32) -> (Vec<f32>, f32) {
+    let (positions, width, _) = place_columns(plan, spacing, stretch);
+    (positions, width)
+}
+
+/// [`column_positions`], plus one [`StepReport`] per column after the first:
+/// what the spacing curve asked for at that gap, and how far an ink floor
+/// pushed past it. The sibling [`spacing_report`] is built from this so the
+/// widths it reports are always the ones the layout itself used.
+fn place_columns(
+    plan: &MeasurePlan,
+    spacing: &Spacing,
+    stretch: f32,
+) -> (Vec<f32>, f32, Vec<StepReport>) {
     let mut positions = Vec::with_capacity(plan.columns.len());
+    let mut steps = Vec::with_capacity(plan.columns.len().saturating_sub(1));
     let mut x = 0.0f32;
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
@@ -4116,6 +4230,23 @@ fn column_positions(plan: &MeasurePlan, spacing: &Spacing, stretch: f32) -> (Vec
             let ideal = spacing.ideal_width(duration) * stretch;
             let required = previous.body + COLUMN_GAP + column.lead;
             x += ideal.max(required);
+            let floor_excess = (required - ideal).max(0.0);
+            steps.push(StepReport {
+                duration,
+                ideal,
+                floor_excess,
+                // The two sides add rather than compete, so the larger is
+                // named, not the only cause; see `FloorSource`.
+                floor_source: if floor_excess > 0.0 {
+                    if previous.body >= column.lead {
+                        previous.body_source
+                    } else {
+                        column.lead_source
+                    }
+                } else {
+                    None
+                },
+            });
         }
         positions.push(x);
     }
@@ -4124,7 +4255,7 @@ fn column_positions(plan: &MeasurePlan, spacing: &Spacing, stretch: f32) -> (Vec
         .zip(&plan.columns)
         .map(|(x, column)| x + column.body)
         .fold(0.0f32, f32::max);
-    (positions, width + MEASURE_END_PADDING)
+    (positions, width + MEASURE_END_PADDING, steps)
 }
 
 /// The width one measure takes at a given stretch, barlines included.
@@ -4153,6 +4284,149 @@ fn system_natural_width(plans: &[MeasurePlan], spacing: &Spacing) -> f32 {
         .enumerate()
         .map(|(index, plan)| natural_width(plan, spacing, index == 0))
         .sum()
+}
+
+/// One column-to-column gap of a measure: what the spacing curve asked for,
+/// and how far an ink floor pushed past it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepReport {
+    /// Onset distance this step covers, as a fraction of a whole note.
+    pub duration: Beats,
+    /// What [`Spacing::ideal_width`] asked for at this gap, at the system's
+    /// actual stretch.
+    pub ideal: f32,
+    /// What the ink floor added beyond `ideal`; 0 when `ideal` won.
+    pub floor_excess: f32,
+    /// What set the floor: a staff, or a lyric line. `None` when
+    /// `floor_excess` is 0.
+    pub floor_source: Option<FloorSource>,
+}
+
+/// How one measure's width was spent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasureReport {
+    /// Measure number as printed in the score.
+    pub number: u32,
+    /// Room held before the first column: a clef and key at a system start,
+    /// or just the padding and any opening barline inline.
+    pub prefix: f32,
+    /// Room held after the last column, for a barline heavier than plain.
+    pub suffix: f32,
+    /// The measure's content width: the last column's position plus its
+    /// body, padded — what `prefix` and `suffix` do not already cover.
+    pub content: f32,
+    /// One entry per column after the measure's first.
+    pub steps: Vec<StepReport>,
+}
+
+/// How one system's line width was spent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemReport {
+    /// Measure indices (0-based, source order) this system covers.
+    pub measures: std::ops::Range<usize>,
+    /// Width available to the system, past its indent.
+    pub available: f32,
+    /// How far the system is set in from the left margin.
+    pub indent: f32,
+    pub measures_detail: Vec<MeasureReport>,
+}
+
+/// How the engraver spent each system's width, for comparing a layout
+/// against another program's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpacingReport {
+    pub systems: Vec<SystemReport>,
+}
+
+/// Reports the widths [`engrave`] laid `score` out at, measure by measure and
+/// system by system, for comparison against another program's.
+///
+/// System ranges and stretch factors are read off the real [`Layout`]
+/// `engrave` produces (so they can never disagree with what was actually
+/// drawn); the per-measure detail is [`place_columns`] run again at that same
+/// stretch, the identical function [`column_positions`] itself calls. Takes a
+/// font and text metrics rather than `score` and `options` alone because
+/// `engrave` needs them to lay a score out at all; a caller with no text
+/// fonts to hand passes [`otofu_font::NominalText`].
+///
+/// Indents and stretch do not see the second pass a same-instrument boundary
+/// widened by lyrics can trigger inside `engrave` (see its own doc comment);
+/// a score where that happens reports the first pass' narrower indent.
+pub fn spacing_report(
+    score: &Score,
+    font: &otofu_font::SmuflFont,
+    text: &dyn TextMetrics,
+    options: &EngraveOptions,
+) -> SpacingReport {
+    let layout = engrave(score, font, text, options);
+    let Some(space_mm) = layout.pages.first().map(|page| page.staff_space_mm) else {
+        return SpacingReport::default();
+    };
+
+    let metrics = Metrics::new(font, text);
+    let staves = staff_keys(score, &options.parts);
+    let attributes = resolve_attributes(score, &staves);
+    let (octaves, _) = octave_displacements(score, &staves, &attributes);
+    let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
+
+    let page_width = options.page.size.width_mm / space_mm;
+    let left_margin = options.page.margins.left / space_mm;
+    let right_margin = page_width - options.page.margins.right / space_mm;
+    let width = (right_margin - left_margin).max(1.0);
+
+    let total_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
+    let mut systems = Vec::with_capacity(total_systems);
+    let mut plan_index = 0;
+    for page in &layout.pages {
+        for system in &page.systems {
+            let count = system
+                .staves
+                .first()
+                .map_or(0, |staff| staff.measures.len());
+            let range = plan_index..(plan_index + count);
+            let plans_here = &plans[range.clone()];
+            let indent = system.left - left_margin;
+            let available = width - indent;
+            let stretches = system_stretches(
+                plans_here,
+                options,
+                available,
+                systems.is_empty(),
+                systems.len() + 1 == total_systems,
+            );
+
+            let mut measures_detail = Vec::with_capacity(plans_here.len());
+            for (offset, plan) in plans_here.iter().enumerate() {
+                let at_start = offset == 0;
+                let prefix = if at_start {
+                    plan.prefix_at_system_start
+                } else {
+                    plan.prefix_inline
+                };
+                let (_, content, steps) = place_columns(plan, &options.spacing, stretches[offset]);
+                measures_detail.push(MeasureReport {
+                    number: plan.number,
+                    prefix,
+                    suffix: plan.suffix,
+                    content,
+                    steps,
+                });
+            }
+
+            let first_measure = plans_here.first().map_or(plan_index, |plan| plan.index);
+            let last_measure = plans_here
+                .last()
+                .map_or(first_measure, |plan| plan.index + plan.span);
+            systems.push(SystemReport {
+                measures: first_measure..last_measure,
+                available,
+                indent,
+                measures_detail,
+            });
+            plan_index = range.end;
+        }
+    }
+    SpacingReport { systems }
 }
 
 /// How far each system is set in from the left margin.
@@ -4325,6 +4599,40 @@ fn equal_stretches(plans: &[MeasurePlan], spacing: &Spacing, width: f32) -> Vec<
         .collect()
 }
 
+/// The stretch factor each measure of a system is drawn at.
+///
+/// Shared between `emit_system` and [`spacing_report`], so a report's
+/// `content` is always the width the system was actually drawn with, not a
+/// re-derivation of it that could drift apart.
+fn system_stretches(
+    plans: &[MeasurePlan],
+    options: &EngraveOptions,
+    width: f32,
+    is_first: bool,
+    is_last: bool,
+) -> Vec<f32> {
+    // Every system but the last always fills the line. The last does too,
+    // unless it is short enough that stretching it would read as a mistake
+    // rather than as engraving: see `SystemStyle::justify_last_from`.
+    let justified = !is_last
+        || options.system.justify_last
+        || is_first
+        || system_natural_width(plans, &options.spacing)
+            >= options.system.justify_last_from * width;
+    if !justified {
+        vec![1.0; plans.len()]
+    } else {
+        match options.system.measure_widths {
+            // One factor for the whole system: unstretched, this is the same
+            // number for every measure that `solve_stretch` always returned.
+            MeasureWidthMode::Proportional => {
+                vec![solve_stretch(plans, options, width); plans.len()]
+            }
+            MeasureWidthMode::Equal => equal_stretches(plans, &options.spacing, width),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_system(
     score: &Score,
@@ -4345,26 +4653,7 @@ fn emit_system(
     is_first: bool,
     several: bool,
 ) -> SystemLayout {
-    // Every system but the last always fills the line. The last does too,
-    // unless it is short enough that stretching it would read as a mistake
-    // rather than as engraving: see `SystemStyle::justify_last_from`.
-    let justified = !is_last
-        || options.system.justify_last
-        || is_first
-        || system_natural_width(plans, &options.spacing)
-            >= options.system.justify_last_from * width;
-    let stretches: Vec<f32> = if !justified {
-        vec![1.0; plans.len()]
-    } else {
-        match options.system.measure_widths {
-            // One factor for the whole system: unstretched, this is the same
-            // number for every measure that `solve_stretch` always returned.
-            MeasureWidthMode::Proportional => {
-                vec![solve_stretch(plans, options, width); plans.len()]
-            }
-            MeasureWidthMode::Equal => equal_stretches(plans, &options.spacing, width),
-        }
-    };
+    let stretches = system_stretches(plans, options, width, is_first, is_last);
 
     // Measure boundaries are shared by every staff, which is what keeps
     // barlines aligned down the system.
@@ -13340,5 +13629,81 @@ mod tests {
              bound, nominal={nominal}, opened={opened}"
         );
         assert_lyrics_settled(&layout, &metrics);
+    }
+
+    /// One staff, 4/4, two bars of four quarters each.
+    fn two_measure_score() -> Score {
+        let quarter = Duration::new(NoteValue::Quarter);
+        let measures = (0..2u32)
+            .map(|index| {
+                let mut measure = Measure::new(index + 1);
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.right_barline = Barline::Final;
+                let mut voice = Voice::new(1);
+                for step in [Step::C, Step::D, Step::E, Step::F] {
+                    voice
+                        .events
+                        .push(Event::Chord(Chord::single(Pitch::new(step, 0, 4), quarter)));
+                }
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }],
+            ..Score::default()
+        }
+    }
+
+    #[test]
+    fn spacing_report_matches_the_engraved_systems_and_widths() {
+        let font =
+            otofu_font::SmuflFont::load_bravura(&otofu_font::assets_dir().unwrap_or_else(|| {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                std::process::exit(0);
+            }))
+            .expect("Bravura should load from the found assets");
+        let text = otofu_font::NominalText;
+        let options = EngraveOptions::default();
+
+        let mut score = two_measure_score();
+        score.assign_ids();
+        let report = spacing_report(&score, &font, &text, &options);
+        let layout = engrave(&score, &font, &text, &options);
+
+        let engraved_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
+        assert_eq!(report.systems.len(), engraved_systems);
+
+        let mut index = 0;
+        for page in &layout.pages {
+            for system in &page.systems {
+                let system_report = &report.systems[index];
+                let staff = system
+                    .staves
+                    .first()
+                    .expect("a system always shows at least one staff");
+                assert_eq!(system_report.measures.len(), staff.measures.len());
+                for (measure_report, measure_layout) in
+                    system_report.measures_detail.iter().zip(&staff.measures)
+                {
+                    let drawn = measure_layout.right - measure_layout.left;
+                    let reported =
+                        measure_report.prefix + measure_report.content + measure_report.suffix;
+                    assert!(
+                        (drawn - reported).abs() < 1e-3,
+                        "measure {}: engraved width {drawn}, prefix+content+suffix {reported}",
+                        measure_report.number
+                    );
+                }
+                index += 1;
+            }
+        }
     }
 }

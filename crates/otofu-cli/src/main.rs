@@ -83,6 +83,21 @@ struct RenderArgs {
 struct InspectArgs {
     /// MusicXML or MIDI file to read.
     input: PathBuf,
+    /// Print how the engraver spent each system's and measure's width,
+    /// for comparing a layout against another program's.
+    #[arg(long)]
+    widths: bool,
+    #[command(flatten)]
+    layout: LayoutArgs,
+    /// Directory holding the font assets; defaults to the usual locations
+    /// relative to the working directory and the executable. Only read with
+    /// `--widths`, which has to engrave the score to measure it.
+    #[arg(long)]
+    assets: Option<PathBuf>,
+    /// Family to set titles, part names and instructions in; see `render`.
+    /// Only read with `--widths`.
+    #[arg(long, value_name = "FAMILY")]
+    text_font: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -600,7 +615,79 @@ fn inspect(args: InspectArgs) -> Result<()> {
     if let Some(space_mm) = source.staff_space_mm {
         println!("staff    {space_mm:.4} mm space");
     }
+    if args.widths {
+        print_widths(&score, &source, &args)?;
+    }
     Ok(())
+}
+
+/// One line per system and one per measure of `otofu_engrave::spacing_report`,
+/// plus the per-duration totals its measures add up to across the score.
+fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Result<()> {
+    let assets = assets_dir(args.assets.as_deref())?;
+    let font = load_font(&assets)?;
+    let mut fonts = FontLibrary::new();
+    for text in text_fonts(&assets, &args.text_font) {
+        fonts.insert_text(text);
+    }
+    let options = layout_options(&args.layout, source);
+    let report = otofu_engrave::spacing_report(score, &font, &fonts, &options);
+
+    let mut totals: std::collections::BTreeMap<(i64, i64), (f32, f32)> =
+        std::collections::BTreeMap::new();
+    for system in &report.systems {
+        println!(
+            "system   bars {}-{} available {:.2} indent {:.2}",
+            system.measures.start + 1,
+            system.measures.end,
+            system.available,
+            system.indent
+        );
+        for measure in &system.measures_detail {
+            let ideal: f32 = measure.steps.iter().map(|step| step.ideal).sum();
+            let floor_excess: f32 = measure.steps.iter().map(|step| step.floor_excess).sum();
+            let top = measure
+                .steps
+                .iter()
+                .max_by(|a, b| a.floor_excess.total_cmp(&b.floor_excess))
+                .filter(|step| step.floor_excess > 0.0)
+                .and_then(|step| step.floor_source);
+            println!(
+                "measure  {:<5} prefix {:.2} suffix {:.2} content {:.2} ideal {:.2} floor {:.2} top {}",
+                measure.number,
+                measure.prefix,
+                measure.suffix,
+                measure.content,
+                ideal,
+                floor_excess,
+                floor_source_label(top)
+            );
+            for step in &measure.steps {
+                let key = (*step.duration.numer(), *step.duration.denom());
+                let entry = totals.entry(key).or_insert((0.0, 0.0));
+                entry.0 += step.ideal;
+                entry.1 += step.floor_excess;
+            }
+        }
+    }
+    println!("duration totals (ideal / floor excess, summed over the score):");
+    for ((numer, denom), (ideal, floor_excess)) in totals {
+        println!("  {numer}/{denom}: ideal {ideal:.2} floor {floor_excess:.2}");
+    }
+    Ok(())
+}
+
+/// What set an ink floor, in the form `inspect --widths` prints it.
+fn floor_source_label(source: Option<otofu_engrave::FloorSource>) -> String {
+    match source {
+        None => "-".to_string(),
+        Some(otofu_engrave::FloorSource::Staff { part, staff }) => {
+            format!("staff part {part} staff {staff}")
+        }
+        Some(otofu_engrave::FloorSource::Lyric { part, staff }) => {
+            format!("lyric part {part} staff {staff}")
+        }
+    }
 }
 
 fn format_from_extension(path: &Path) -> Result<Format> {

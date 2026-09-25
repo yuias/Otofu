@@ -1,0 +1,43 @@
+//! `inspect --widths` reports Otofu's own widths, measure by measure and
+//! system by system, for comparison against another program's.
+
+use std::process::Command;
+
+/// Needs the music font assets, since `--widths` engraves the score to
+/// measure it; skipped rather than failed where they are not fetched, the
+/// same as the engrave crate's own font-backed tests.
+#[test]
+fn widths_prints_one_line_per_measure() {
+    if otofu_font::assets_dir().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "inspect",
+            "../otofu-musicxml/tests/fixtures/octave_shift.musicxml",
+            "--widths",
+        ])
+        .output()
+        .expect("the binary must run");
+    assert!(
+        output.status.success(),
+        "inspect --widths failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = String::from_utf8(output.stdout).expect("stdout must be utf8");
+    let measure_lines = text
+        .lines()
+        .filter(|line| line.starts_with("measure "))
+        .count();
+    assert_eq!(
+        measure_lines, 8,
+        "expected one `measure` line per measure of the fixture:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with("system")),
+        "expected at least one `system` line:\n{text}"
+    );
+}
