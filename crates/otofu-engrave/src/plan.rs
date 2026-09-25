@@ -16,8 +16,9 @@ use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
     Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
-    Measure, MeasureAttributes, Note, NoteValue, Part, PartGroup, Placement, Rest, RollDirection,
-    Score, ScoreInfo, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, Voice,
+    Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
+    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
+    TimeSymbol, Voice,
 };
 
 use crate::beam;
@@ -1642,6 +1643,37 @@ fn octave_displacements(
     (displaced, spans)
 }
 
+/// Whether a trill line is drawn above the staff, for a line whose ends are
+/// both chords of one part and one staff; `None` for one that crosses either,
+/// which the engraver drops rather than anchors, as it drops an octave
+/// line's own invalid pairings.
+///
+/// The spanner's own `placement` wins when the source set one. Otherwise the
+/// line follows a `Trill` on its start chord — above unless that ornament was
+/// placed below — and sits above when there is no `tr` at all.
+fn trill_line_above(score: &Score, spanner: &Spanner) -> Option<bool> {
+    let (Some(Located::Chord(from)), Some(Located::Chord(to))) =
+        (score.locate(spanner.from), score.locate(spanner.to))
+    else {
+        return None;
+    };
+    if from.part != to.part || from.staff != to.staff {
+        return None;
+    }
+    if let Some(placement) = spanner.placement {
+        return Some(placement != Placement::Below);
+    }
+    let below = matches!(
+        score.event(from),
+        Some(Event::Chord(chord))
+            if chord.ornament.is_some_and(|ornament| {
+                ornament.kind == OrnamentKind::Trill
+                    && ornament.placement == Some(Placement::Below)
+            })
+    );
+    Some(!below)
+}
+
 /// Gap between a mid-measure clef and whatever stands to its right.
 const CLEF_CHANGE_GAP: f32 = 0.5;
 
@@ -3102,6 +3134,11 @@ fn emit_system(
     // set the ink it has to clear, and before the curves and the directions
     // that in turn have to clear it.
     let mut octaves_by_staff: Vec<Vec<OctaveAnchor>> = Vec::with_capacity(staves.len());
+    // A trill line's ends, gathered the same way and drawn right after a
+    // shifted chord's marks have moved: before the lyrics, so a below-side
+    // line is cleared rather than passed under, and well before the octave
+    // lines, so their `staff_ink` sees the wiggles too.
+    let mut trills_by_staff: Vec<Vec<TrillAnchor>> = Vec::with_capacity(staves.len());
     let mut system = SystemLayout {
         left,
         right,
@@ -3192,6 +3229,7 @@ fn emit_system(
         directions.push(std::mem::take(&mut spans.directions));
         shifted.push(std::mem::take(&mut spans.shifted));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
+        trills_by_staff.push(std::mem::take(&mut spans.trills));
 
         system.staves.push(staff);
     }
@@ -3200,6 +3238,22 @@ fn emit_system(
     // nothing before this point could say: the target staff of an early one
     // may not yet have been emitted while the loop above is still running.
     move_shifted_marks(&mut system, shifted);
+
+    // Drawn early, right after a shifted chord's marks have found their
+    // target staff: before the lyrics, so a lyric row below the staff clears
+    // a below-side line rather than passing under it, and well before the
+    // octave lines, so their own `staff_ink` sees the wiggles too.
+    for (staff, trills) in system.staves.iter_mut().zip(trills_by_staff) {
+        if !trills.is_empty() {
+            emit_trill_lines(
+                &mut Marks::new(&mut staff.marks),
+                metrics,
+                &trills,
+                music_left,
+                right,
+            );
+        }
+    }
 
     // Only now does a staff's ink include what a shift moved onto or off of
     // it, so the lyrics' baseline is measured after the move rather than
@@ -3232,7 +3286,9 @@ fn emit_system(
     // After the lyrics, since `staff_ink` picks up their marks by then and an
     // 8vb on a sung staff has to clear the syllables under it, not just the
     // notes; and before `place_directions`, which reads every staff's ink up
-    // front and would not see a line drawn after it.
+    // front and would not see a line drawn after it. The trill lines are
+    // already drawn by here (see above), so this `staff_ink` sees their
+    // wiggles too.
     for (staff_index, (staff, anchors)) in
         system.staves.iter_mut().zip(octaves_by_staff).enumerate()
     {
@@ -4244,6 +4300,13 @@ struct Ends {
     /// for a reversed line; a line with no entry here is one
     /// `octave_displacements` rejected, and is not anchored at all.
     octave_reversed: HashMap<Id, bool>,
+    /// Spanner id to whether a trill line is drawn above the staff, for every
+    /// [`SpannerKind::TrillLine`] whose ends [`trill_line_above`] accepted. A
+    /// line with no entry here is one it rejected — crossing staves or
+    /// parts — and is not anchored: [`collect_trill_anchors`] filters
+    /// `touching` results by membership in this map, as `octave_reversed`
+    /// filters `touching_octave`'s.
+    trill_above: HashMap<Id, bool>,
 }
 
 /// One curve touching one thing: which curve, what it draws, the side the
@@ -4253,11 +4316,17 @@ type CurveEnd = (Id, SpannerKind, Option<Placement>, bool);
 impl Ends {
     fn of(score: &Score, octave_spans: &[OctaveSpan]) -> Self {
         let mut at: HashMap<Id, Vec<_>> = HashMap::new();
+        let mut trill_above: HashMap<Id, bool> = HashMap::new();
         for part in &score.parts {
             for spanner in &part.spanners {
                 let mark = |starts| (spanner.id, spanner.kind, spanner.placement, starts);
                 at.entry(spanner.from).or_default().push(mark(true));
                 at.entry(spanner.to).or_default().push(mark(false));
+                if spanner.kind == SpannerKind::TrillLine
+                    && let Some(above) = trill_line_above(score, spanner)
+                {
+                    trill_above.insert(spanner.id, above);
+                }
             }
         }
         let octave_reversed = octave_spans
@@ -4267,6 +4336,7 @@ impl Ends {
         Self {
             at,
             octave_reversed,
+            trill_above,
         }
     }
 
@@ -4514,12 +4584,18 @@ fn emit_measure(
             x: content_start + offset,
         })
         .collect();
+    // Worked out once and shared with `columns_layout` below, rather than
+    // read twice, since the barline drawn at the measure's own end is this
+    // same form.
+    let closing_barline =
+        right_barline_form(score, key, score_index + plan.span - 1, at_system_end);
     let columns_layout = ColumnLayout {
         columns: &plan.columns,
         offsets: &offsets,
         content_start,
         right,
         length: layout.length,
+        barline_left: right - barline_width(metrics, closing_barline),
     };
 
     if plan.span > 1 {
@@ -4663,6 +4739,8 @@ fn emit_measure(
                                 accidental_step: accidentals.grid(voice_index, index).1,
                                 accidental_inset: accidentals.inset(voice_index, index),
                                 onset,
+                                next_onset: onset + event.whole_notes(&attributes.time),
+                                last_in_measure: index + 1 == voice.events.len(),
                                 columns: &columns_layout,
                             },
                             &mut SpanCollector {
@@ -4767,7 +4845,7 @@ fn emit_measure(
     emit_barline(
         &mut Marks::of(&mut layout.marks, furniture),
         metrics,
-        right_barline_form(score, key, score_index + plan.span - 1, at_system_end),
+        closing_barline,
         right,
         TextAlign::End,
         (staff_top, context.barline_bottom),
@@ -4962,6 +5040,17 @@ struct ChordPlacement<'a> {
     /// This chord's onset within the measure, and the measure's columns —
     /// only read for a direction whose offset carries it off this onset.
     onset: Beats,
+    /// Onset of the next event in this chord's voice: where a delayed
+    /// ornament or a trill line's stop runs up to, when this chord is not
+    /// its voice's last. `onset` plus this chord's own duration, which need
+    /// not agree with the measure's written length — a pickup or an
+    /// overfull voice does not — so `last_in_measure` below is read instead
+    /// of comparing this to `columns.length`.
+    next_onset: Beats,
+    /// Whether this chord is the last event of its voice in the measure, so
+    /// a trill line stopping here runs up to the barline's own ink rather
+    /// than to `next_onset`, which names nothing past the voice's end.
+    last_in_measure: bool,
     columns: &'a ColumnLayout<'a>,
 }
 
@@ -5224,6 +5313,18 @@ fn emit_chord(
         );
         let ornament_ink =
             emit_ornament(marks, metrics, chord, centre, staff_top, ink, stem_up, None);
+        collect_trill_anchors(
+            curves,
+            metrics,
+            chord,
+            x,
+            staff_top,
+            ink,
+            stem_up,
+            None,
+            ornament_ink,
+            placement,
+        );
         emit_fermata(
             marks,
             metrics,
@@ -5231,7 +5332,7 @@ fn emit_chord(
             chord.fermata,
             centre,
             staff_top,
-            (ink.0.min(ornament_ink.0), ink.1.max(ornament_ink.1)),
+            (ink.0.min(ornament_ink.ink.0), ink.1.max(ornament_ink.ink.1)),
             stem_up,
             None,
         );
@@ -5270,6 +5371,18 @@ fn emit_chord(
     let ornament_ink = emit_ornament(
         marks, metrics, chord, centre, staff_top, ink, stem_up, beam_tip,
     );
+    collect_trill_anchors(
+        curves,
+        metrics,
+        chord,
+        x,
+        staff_top,
+        ink,
+        stem_up,
+        beam_tip,
+        ornament_ink,
+        placement,
+    );
     emit_fermata(
         marks,
         metrics,
@@ -5277,7 +5390,7 @@ fn emit_chord(
         chord.fermata,
         centre,
         staff_top,
-        (ink.0.min(ornament_ink.0), ink.1.max(ornament_ink.1)),
+        (ink.0.min(ornament_ink.ink.0), ink.1.max(ornament_ink.ink.1)),
         stem_up,
         beam_tip,
     );
@@ -5293,6 +5406,71 @@ fn emit_chord(
             stem_tip,
             stem_up,
         );
+    }
+}
+
+/// Records this chord's end of every trill line touching it, for
+/// [`emit_trill_lines`] to join once the whole staff has been laid out.
+///
+/// Called after [`emit_ornament`] so a start's `x` and `middle` can sit right
+/// after its `tr`, when it has one on the line's own side.
+#[allow(clippy::too_many_arguments)]
+fn collect_trill_anchors(
+    curves: &mut SpanCollector,
+    metrics: &Metrics,
+    chord: &Chord,
+    chord_x: f32,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+    ornament_ink: OrnamentInk,
+    placement: &ChordPlacement,
+) {
+    for (spanner, _, starts) in curves.ends.touching(chord.id, SpannerKind::TrillLine) {
+        let Some(&above) = curves.ends.trill_above.get(&spanner) else {
+            // A line whose ends do not resolve to one part and one staff is
+            // not anchored at all, as an invalid octave line is not.
+            continue;
+        };
+        // Where a line with no `tr` on this side of it — or either end of a
+        // stop — sits: the wiggle's own row, exactly where a `tr` would have
+        // gone had one been written.
+        let bare_middle = || {
+            let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+            let (_, extent) =
+                place_outside(metrics, "wiggleTrill", 1.0, above, limit, ORNAMENT_GAP);
+            (extent.0 + extent.1) * 0.5
+        };
+        let (x, middle) = if starts {
+            let has_tr = chord.ornament.is_some_and(|ornament| {
+                ornament.kind == OrnamentKind::Trill
+                    && (ornament.placement != Some(Placement::Below)) == above
+            });
+            match (has_tr, ornament_ink.glyph) {
+                (true, Some((right, glyph_middle))) => (right + TRILL_LINE_GAP, glyph_middle),
+                _ => (chord_x, bare_middle()),
+            }
+        } else {
+            // The last event of its voice names no next onset within the
+            // measure to stop short of, so the line runs up to the
+            // barline's own ink instead; `column_x_at` would otherwise place
+            // it at the measure's written length, which a pickup or an
+            // overfull voice does not actually reach.
+            let stop_x = if placement.last_in_measure {
+                placement.columns.barline_left
+            } else {
+                column_x_at(placement.columns, placement.next_onset)
+            } - TRILL_LINE_END_GAP;
+            (stop_x, bare_middle())
+        };
+        curves.spans.trills.push(TrillAnchor {
+            spanner,
+            starts,
+            above,
+            x,
+            middle,
+        });
     }
 }
 
@@ -5754,6 +5932,26 @@ const ORNAMENT_ACCIDENTAL_SCALE: f32 = GRACE_SCALE;
 /// Gap between an ornament and an accidental stacked on it.
 const ORNAMENT_ACCIDENTAL_GAP: f32 = 0.2;
 
+/// Gap between a `tr` and the first wiggle of its line.
+const TRILL_LINE_GAP: f32 = 0.2;
+/// Gap left between the line's last wiggle and the note that follows it.
+const TRILL_LINE_END_GAP: f32 = 0.5;
+/// Horizontal advance of one `wiggleTrill`: its `repeatOffset` in the Bravura
+/// metadata. `Metrics` exposes no repeat offsets, so this is the value read
+/// from the font's own metadata directly.
+const WIGGLE_ADVANCE: f32 = 0.948;
+
+/// What [`emit_ornament`] drew, for whatever has to clear or continue it.
+#[derive(Debug, Clone, Copy)]
+struct OrnamentInk {
+    /// Ink `(top, bottom)` of the whole stack; `(f32::MAX, f32::MIN)` when
+    /// there is none, so a fermata need not clear it.
+    ink: (f32, f32),
+    /// Right edge and vertical middle of the ornament glyph itself, when one
+    /// was drawn over the chord.
+    glyph: Option<(f32, f32)>,
+}
+
 /// Pushes one glyph of the ornament's accidental/glyph stack, centred on
 /// `centre` at `y`.
 fn push_ornament_glyph(
@@ -5774,9 +5972,8 @@ fn push_ornament_glyph(
     });
 }
 
-/// Draws a chord's ornament and its accidentals, returning the whole stack's
-/// ink `(top, bottom)` so a fermata on the same side can clear it;
-/// `(f32::MAX, f32::MIN)` when there is none.
+/// Draws a chord's ornament and its accidentals, returning where it landed
+/// (see [`OrnamentInk`]).
 ///
 /// Placement and the outward-clearing rule are exactly the fermata's: an
 /// ornament sits above the staff and outside the stem, beam and
@@ -5795,9 +5992,12 @@ fn emit_ornament(
     ink: (f32, f32),
     stem_up: bool,
     beam_tip: Option<BeamTip>,
-) -> (f32, f32) {
+) -> OrnamentInk {
     let Some(ornament) = chord.ornament else {
-        return (f32::MAX, f32::MIN);
+        return OrnamentInk {
+            ink: (f32::MAX, f32::MIN),
+            glyph: None,
+        };
     };
     let above = ornament.placement != Some(Placement::Below);
     let glyph = ornament.kind.glyph_name();
@@ -5845,6 +6045,8 @@ fn emit_ornament(
     push_ornament_glyph(marks, metrics, chord.id, glyph, 1.0, centre, y);
     top = top.min(extent.0);
     bottom = bottom.max(extent.1);
+    let glyph_right = centre + metrics.width(glyph) * 0.5;
+    let glyph_middle = (extent.0 + extent.1) * 0.5;
 
     if let Some(accidental) = far {
         let accidental_glyph = accidental.glyph_name();
@@ -5870,7 +6072,10 @@ fn emit_ornament(
         bottom = bottom.max(fextent.1);
     }
 
-    (top, bottom)
+    OrnamentInk {
+        ink: (top, bottom),
+        glyph: Some((glyph_right, glyph_middle)),
+    }
 }
 
 /// Clearance between a stemless tremolo's ink and the head it marks.
@@ -6384,6 +6589,26 @@ struct OctaveAnchor {
     x: f32,
 }
 
+/// One end of a trill's wavy line, remembered while the measures are laid
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrillAnchor {
+    /// See [`TieAnchor::spanner`].
+    spanner: Id,
+    starts: bool,
+    /// Above the staff, or below: fixed once for the whole line rather than
+    /// read per end, so both ends draw on the same side.
+    above: bool,
+    /// Start: just after the `tr` (glyph right edge + [`TRILL_LINE_GAP`]), or
+    /// the chord's left edge when it has no trill mark on that side. Stop:
+    /// the x of the next onset in the chord's voice minus
+    /// [`TRILL_LINE_END_GAP`]; the measure's right barline when the chord is
+    /// the last of its measure.
+    x: f32,
+    /// Vertical middle the wiggles are centred on at this end.
+    middle: f32,
+}
+
 /// One syllable, placed but not yet drawn.
 ///
 /// Collected as the measures of a staff are engraved, and set afterwards,
@@ -6457,6 +6682,7 @@ struct Spans {
     directions: Vec<DirectionAnchor>,
     shifted: Vec<Shifted>,
     octaves: Vec<OctaveAnchor>,
+    trills: Vec<TrillAnchor>,
 }
 
 /// Moves a shifted chord's marks from the home staff's measure they were
@@ -7144,6 +7370,86 @@ fn push_octave_line(
     }
 }
 
+/// Joins the collected wavy-line ends into rows of wiggles; the pairing is
+/// the octave line's: a start finds the unused stop of the same spanner, a
+/// start with no stop runs to `right`, and a stop with no start begins at
+/// `left` and uses the stop's own `middle` rather than a start's.
+fn emit_trill_lines(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    anchors: &[TrillAnchor],
+    left: f32,
+    right: f32,
+) {
+    let mut used = vec![false; anchors.len()];
+
+    for (index, anchor) in anchors.iter().enumerate() {
+        if !anchor.starts {
+            continue;
+        }
+        let partner = anchors.iter().enumerate().find(|(other, candidate)| {
+            *other != index
+                && !used[*other]
+                && !candidate.starts
+                && candidate.spanner == anchor.spanner
+        });
+        let to = match partner {
+            Some((other, candidate)) => {
+                used[other] = true;
+                candidate.x
+            }
+            None => right,
+        };
+        push_trill_line(marks, metrics, anchor.spanner, anchor.x, to, anchor.middle);
+    }
+
+    // Whatever stopped without a start began on the previous system.
+    for (index, anchor) in anchors.iter().enumerate() {
+        if used[index] || anchor.starts {
+            continue;
+        }
+        push_trill_line(
+            marks,
+            metrics,
+            anchor.spanner,
+            left,
+            anchor.x,
+            anchor.middle,
+        );
+    }
+}
+
+/// Draws one trill line's wiggles between `from` and `to`, as many whole
+/// `wiggleTrill` glyphs as fit; none at all when there is no room for one.
+fn push_trill_line(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    spanner: Id,
+    from: f32,
+    to: f32,
+    middle: f32,
+) {
+    let (above, below) = metrics.vertical_extent("wiggleTrill");
+    let y = middle - (above + below) * 0.5;
+    // A wiggle's ink reaches beyond its own advance width on both sides
+    // (Bravura's `wiggleTrill` is wider than it is stepped), so the first
+    // glyph is placed to bring the ink itself to `from`, and the loop stops
+    // once the next one's ink would pass `to`, rather than its origin.
+    let (left, right) = metrics.horizontal_extent("wiggleTrill");
+    let mut marks = marks.on(Source::new(spanner));
+    let mut x = from - left;
+    while x + right <= to {
+        marks.push(GlyphMark {
+            role: MarkRole::TrillLine,
+            glyph: "wiggleTrill",
+            position: Point::new(x, y),
+            scale: 1.0,
+            rotation: 0,
+        });
+        x += WIGGLE_ADVANCE;
+    }
+}
+
 /// The baseline of the row under a staff.
 ///
 /// It sits below that staff's ink and above the next staff's. Where the two
@@ -7338,6 +7644,10 @@ struct ColumnLayout<'a> {
     content_start: f32,
     right: f32,
     length: Beats,
+    /// Left ink edge of the barline drawn at `right`: where a trill line's
+    /// stop runs up to when its chord is the last of its voice, rather than
+    /// `right` itself, which is past the barline's own ink.
+    barline_left: f32,
 }
 
 /// `value` as a plain fraction, for interpolating between two onsets.

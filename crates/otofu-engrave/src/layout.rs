@@ -54,6 +54,7 @@ pub enum MarkRole {
     Pedal,
     OctaveLine,
     ChordSymbol,
+    TrillLine,
 }
 
 /// A music glyph placed at its SMuFL origin.

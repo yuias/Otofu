@@ -5423,6 +5423,200 @@ fn ornament_accidentals_engrave_as_expected() {
     );
 }
 
+/// One treble staff, three bars: a half `tr` G4 whose trill line starts and
+/// stops on itself, followed by a half A4; a quarter C5 with no `tr` whose
+/// line stops on the following quarter D5, followed by a half rest; and a
+/// whole F5 filling its own bar, with a below-side line starting and
+/// stopping on itself, right before a `Final` barline.
+fn trill_lines_score() -> Score {
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut g4 = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Half));
+    g4.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    voice.events.push(Event::Chord(g4));
+    voice.events.push(note(Step::A, 4, NoteValue::Half));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    bar2.voices.push(voice);
+
+    let mut bar3 = Measure::new(3);
+    bar3.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::F, 5, NoteValue::Whole));
+    bar3.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, bar2, bar3])],
+        ..Score::default()
+    };
+    span(
+        &mut score,
+        SpannerKind::TrillLine,
+        (0, 0, 0, 0),
+        (0, 0, 0, 0),
+    );
+    span(
+        &mut score,
+        SpannerKind::TrillLine,
+        (0, 1, 0, 0),
+        (0, 1, 0, 1),
+    );
+    // Built by hand, rather than through `span`, to give it a side: the
+    // helper always leaves `placement` to the engraver.
+    score.assign_ids();
+    let f5 = chord_at(&score, 0, 2, 0, 0).id;
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::TrillLine, f5, f5).with_placement(Some(Placement::Below)));
+    score.assign_ids();
+    score
+}
+
+/// Every mark of a trill line, wherever in the layout it landed.
+fn trill_marks(layout: &Layout, spanner: Id) -> Vec<&Mark> {
+    layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter(|mark| mark.source == Some(Source::new(spanner)))
+        .collect()
+}
+
+#[test]
+fn trill_lines_engrave_as_expected() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = trill_lines_score();
+    score.assign_ids();
+    check("trill_lines", &score, &font);
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let g4 = chord_at(&score, 0, 0, 0, 0);
+    let a4 = chord_at(&score, 0, 0, 0, 1);
+    let c5 = chord_at(&score, 0, 1, 0, 0);
+    let d5_rest = rest_at(&score, 0, 1, 0, 2);
+    let f5 = chord_at(&score, 0, 2, 0, 0);
+
+    let bar1_spanner = score.parts[0].spanners[0].id;
+    let bar2_spanner = score.parts[0].spanners[1].id;
+    let bar3_spanner = score.parts[0].spanners[2].id;
+
+    // Every mark of a trill line is a wiggle, sourced by its spanner: a click
+    // anywhere on it should select the line.
+    let wiggle_x = |mark: &Mark| match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.position.x,
+        _ => panic!("expected a glyph mark"),
+    };
+    for spanner in [bar1_spanner, bar2_spanner, bar3_spanner] {
+        let marks = trill_marks(&layout, spanner);
+        assert!(
+            !marks.is_empty(),
+            "the line should draw at least one wiggle"
+        );
+        for mark in &marks {
+            assert_eq!(mark.role(), MarkRole::TrillLine);
+            assert_eq!(glyph_name(mark), "wiggleTrill");
+        }
+    }
+
+    // Bar 1's wiggles start right of the `tr` and sit at its own height.
+    let tr = mark_of(staff, MarkRole::Ornament, g4.id);
+    let tr_bounds = bounds(tr, &metrics);
+    let tr_middle = (tr_bounds.top + tr_bounds.bottom) * 0.5;
+
+    let mut bar1_wiggles = trill_marks(&layout, bar1_spanner);
+    bar1_wiggles.sort_by(|a, b| wiggle_x(a).partial_cmp(&wiggle_x(b)).unwrap());
+    let first = *bar1_wiggles.first().unwrap();
+    assert!(
+        bounds(first, &metrics).left > tr_bounds.right,
+        "the first wiggle should start right of the tr"
+    );
+    let first_bounds = bounds(first, &metrics);
+    let first_middle = (first_bounds.top + first_bounds.bottom) * 0.5;
+    assert!(
+        (first_middle - tr_middle).abs() < 0.01,
+        "the wiggle should sit at the tr's own height"
+    );
+
+    // The last wiggle stops short of the A4 that follows the line.
+    let last = *bar1_wiggles.last().unwrap();
+    let a4_left = notehead_position(staff, a4.notes[0].id).x;
+    assert!(
+        bounds(last, &metrics).right < a4_left,
+        "the last wiggle should stop before the note that follows the line"
+    );
+
+    // Bar 2's line has no `tr`: it starts at the C5, sits above the staff,
+    // and stops before the half rest that follows the D5 it runs to (D5 is
+    // not the measure's last event, so this exercises `next_onset` rather
+    // than the barline case bar 3 covers below).
+    let mut bar2_wiggles = trill_marks(&layout, bar2_spanner);
+    bar2_wiggles.sort_by(|a, b| wiggle_x(a).partial_cmp(&wiggle_x(b)).unwrap());
+    let bar2_first = *bar2_wiggles.first().unwrap();
+    let c5_left = notehead_position(staff, c5.notes[0].id).x;
+    assert!(
+        bounds(bar2_first, &metrics).left >= c5_left - 0.01,
+        "the line should start at or after the C5"
+    );
+    assert!(
+        bounds(bar2_first, &metrics).bottom < staff.top,
+        "the line should sit above the staff"
+    );
+    let rest_x = match &mark_of(staff, MarkRole::Rest, d5_rest.id).kind {
+        MarkKind::Glyph(glyph) => glyph.position.x,
+        _ => panic!("expected a glyph mark"),
+    };
+    let bar2_last = *bar2_wiggles.last().unwrap();
+    assert!(
+        bounds(bar2_last, &metrics).right < rest_x,
+        "the line should stop before the rest that follows the D5 it runs to"
+    );
+
+    // Bar 3's F5 fills the whole measure, so its line — with no next onset
+    // of its own to stop short of — runs up to the `Final` barline's own
+    // ink instead, clear of both the thin and the thick strokes. Placed
+    // below, it also sits clear of the staff bottom.
+    let mut bar3_wiggles = trill_marks(&layout, bar3_spanner);
+    bar3_wiggles.sort_by(|a, b| wiggle_x(a).partial_cmp(&wiggle_x(b)).unwrap());
+    let bar3_first = *bar3_wiggles.first().unwrap();
+    let f5_left = notehead_position(staff, f5.notes[0].id).x;
+    assert!(
+        bounds(bar3_first, &metrics).left >= f5_left - 0.01,
+        "the line should start at or after the F5"
+    );
+    let staff_bottom = staff.top + staffpos::offset(0);
+    assert!(
+        bounds(bar3_first, &metrics).top > staff_bottom,
+        "the line should sit below the staff"
+    );
+    let bar3_measure_id = staff_of(&score, 0, 0).measures[2].id;
+    let barline_left = marks_of(staff, MarkRole::Barline, bar3_measure_id)
+        .iter()
+        .map(|mark| bounds(mark, &metrics).left)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        barline_left < f32::MAX,
+        "bar 3's own barline should be drawn"
+    );
+    let bar3_last = *bar3_wiggles.last().unwrap();
+    assert!(
+        bounds(bar3_last, &metrics).right < barline_left,
+        "the line should stop clear of the Final barline's own ink, not merely before its x"
+    );
+}
+
 /// A rolled chord with no arrow, one rolled up and one down (the up chord
 /// carries an accidental to clear), a `Together` chord, and on the lower
 /// staff a plain roll plus one shifted onto the upper staff.
@@ -6579,6 +6773,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("fermatas", fermata_score()),
         ("ornaments", ornaments_score()),
         ("ornament accidentals", ornament_accidentals_score()),
+        ("trill lines", trill_lines_score()),
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),
@@ -6658,7 +6853,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 34] = [
+const ALL_ROLES: [MarkRole; 35] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -6693,6 +6888,7 @@ const ALL_ROLES: [MarkRole; 34] = [
     MarkRole::Pedal,
     MarkRole::OctaveLine,
     MarkRole::ChordSymbol,
+    MarkRole::TrillLine,
 ];
 
 /// What the first mark with this role says it draws.

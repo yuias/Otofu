@@ -90,7 +90,8 @@ fn rank(role: MarkRole) -> u8 {
         | MarkRole::Hairpin
         | MarkRole::Pedal
         | MarkRole::Ending
-        | MarkRole::OctaveLine => 2,
+        | MarkRole::OctaveLine
+        | MarkRole::TrillLine => 2,
         // What the measure prints about how it is read.
         MarkRole::Clef | MarkRole::KeySignature | MarkRole::TimeSignature => 3,
         // A chord's own furniture, reached through the chord.
