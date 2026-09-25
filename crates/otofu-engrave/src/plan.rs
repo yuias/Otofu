@@ -898,32 +898,131 @@ pub fn engrave(
     let room = staff_room(score, options, nominal);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
+    // Clamped the way `shrink_to_fit` clamps `least_scale`: a saved
+    // `least_gap_scale` of 0 (or less) would otherwise make `pack_floor`
+    // below 0 or NaN.
+    let least = options.system.least_gap_scale.clamp(0.05, 1.0);
 
-    if span > room {
-        let gaps = span - STAFF_SPAN * staves.len() as f32;
-        // Clamped the way `shrink_to_fit` clamps `least_scale`: a saved
-        // `least_gap_scale` of 0 (or less) would otherwise make `pack_floor`
-        // below 0 or NaN.
-        let least = options.system.least_gap_scale.clamp(0.05, 1.0);
-        let f = fit(staves.len(), gaps, least, room, nominal, body_mm);
-        // The floor for closing a page's gaps further, relative to the gaps
-        // `fitted` already carries: `least_gap_scale` divided by the factor
-        // just applied, never read back from `fitted` itself, which would
-        // compound to `least * least`. Above 1 (the staff was shrunk instead
-        // of only closed up) every gap is already at the floor, so packing
-        // is off.
+    // A score with no sung staff can never have a lyric floor, so it takes
+    // the exact path this function took before floors existed: computed
+    // from `staff_offsets` alone, with no throwaway pass to pay for.
+    if !staves.iter().any(|key| staff_is_sung(score, *key)) {
+        if span > room {
+            let gaps = span - STAFF_SPAN * staves.len() as f32;
+            let f = fit(staves.len(), gaps, least, room, nominal, body_mm);
+            let mut pack_floor = (least / f.gap_factor).min(1.0);
+            let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
+            let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+
+            // `staff_room`'s heading guess assumes nothing stands above the
+            // first staff line; a tempo mark or a tuplet bracket can make the
+            // title block taller once the system is actually drawn. One
+            // refit against the shortfall is enough: nothing else changes
+            // between passes.
+            let footer = first_page_footer(score, options);
+            if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
+                let room = staff_room(score, options, f.space_mm) - overrun;
+                let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
+                pack_floor = (least / f.gap_factor).min(1.0);
+                fitted = fitted_options(options, f.gap_factor, f.space_mm);
+                layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
+            }
+            return layout;
+        }
+        return shrink_to_fit(score, font, text, options, least_scale, 1.0);
+    }
+
+    // A sung staff's lyrics can widen a boundary past what `staff_offsets`
+    // alone predicts (see `lyric_needs`), which both the gate above and
+    // `fit` are blind to on their own. Measuring that needs one throwaway
+    // pass at the score's own gaps: a boundary's need depends on ink that is
+    // actually drawn, not on anything known before that. The systems this
+    // pass breaks into are the same ones any other gap factor or staff space
+    // would break into too — `break_systems`' width budget is independent of
+    // both — so the needs measured here stay valid for the fit below.
+    let metrics = Metrics::new(font, text);
+    let probe = engrave_at(score, font, text, options, nominal, f32::INFINITY, 1.0);
+    let floors: Vec<Vec<(f32, f32)>> = probe
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .map(|system| {
+            let needs = lyric_needs(system, &metrics);
+            let keys: Vec<StaffKey> = system
+                .staves
+                .iter()
+                .map(|staff| StaffKey {
+                    part: staff.part,
+                    staff: staff.staff,
+                })
+                .collect();
+            let offsets = staff_offsets(score, &keys, options);
+            offsets
+                .windows(2)
+                .enumerate()
+                .map(|(index, pair)| {
+                    let g = pair[1] - pair[0] - STAFF_SPAN;
+                    let h = (needs.get(index + 1).copied().unwrap_or(0.0) - STAFF_SPAN).max(0.0);
+                    (g, h)
+                })
+                .collect()
+        })
+        .collect();
+
+    // The tightest fit any single system — or the score's own full staff
+    // list, for the boundaries no system's needs floor at all — asks for: a
+    // smaller gap factor closes further, and where two asked for the same
+    // factor (both already down to `least`) a smaller staff space is the one
+    // still scaling.
+    let tightest = |room: f32, nominal: f32| -> Fit {
+        let whole = fit(
+            staves.len(),
+            span - STAFF_SPAN * staves.len() as f32,
+            least,
+            room,
+            nominal,
+            body_mm,
+        );
+        floors.iter().fold(whole, |worst, boundaries| {
+            let f = fit_with_floors(
+                boundaries.len() + 1,
+                boundaries,
+                least,
+                room,
+                nominal,
+                body_mm,
+            );
+            if f.gap_factor < worst.gap_factor
+                || (f.gap_factor == worst.gap_factor && f.space_mm < worst.space_mm)
+            {
+                f
+            } else {
+                worst
+            }
+        })
+    };
+    // Whether any system's true span, its lyric floors included, needs
+    // closing up at all — not just what the raw offsets alone would show.
+    let over = span > room
+        || floors.iter().any(|boundaries| {
+            let system_span = STAFF_SPAN * (boundaries.len() + 1) as f32
+                + boundaries.iter().map(|&(g, h)| g.max(h)).sum::<f32>();
+            system_span > room
+        });
+
+    if over {
+        let f = tightest(room, nominal);
         let mut pack_floor = (least / f.gap_factor).min(1.0);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
         let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
 
-        // `staff_room`'s heading guess assumes nothing stands above the first
-        // staff line; a tempo mark or a tuplet bracket can make the title
-        // block taller once the system is actually drawn. One refit against
-        // the shortfall is enough: nothing else changes between passes.
+        // As above: one refit against the shortfall a taller-than-guessed
+        // title block leaves is enough, the lyric floors above included,
+        // since they do not move between passes either.
         let footer = first_page_footer(score, options);
         if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
             let room = staff_room(score, options, f.space_mm) - overrun;
-            let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
+            let f = tightest(room, f.space_mm);
             pack_floor = (least / f.gap_factor).min(1.0);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
             layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor);
@@ -1016,14 +1115,17 @@ fn engrave_at(
     let several = named_parts.len() > 1;
 
     let offsets = staff_offsets(score, &staves, options);
-    // Indents are computed once, at the score's own gaps (factor 1), and never
+    // Indents are computed at the score's own gaps (factor 1) and never
     // revisited for a packed page: a brace spans the staves it braces, so its
     // width depends on the gap between them, and a packed page's closed-up
     // gaps make it narrower than the indent reserved for it here. The indent
     // is therefore wider than it needs to be on a packed page, never
-    // narrower, so nothing overlaps.
-    let indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
-    let breaks = break_systems(&plans, options, width, &indents);
+    // narrower, so nothing overlaps — except a same-instrument boundary a
+    // sung staff's lyrics open past its nominal gap (see `lyric_needs`),
+    // which `offsets` alone cannot show; the pass below that measures it and
+    // widens the indent to match restores that invariant.
+    let mut indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
+    let mut breaks = break_systems(&plans, options, width, &indents);
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
@@ -1040,8 +1142,12 @@ fn engrave_at(
     // bracket — and not on the number of staves, so its height cannot be
     // known before it is drawn. Shared between the first pass below and a
     // packed page's re-emission at closed-up gaps, so both draw a system
-    // from exactly one body.
+    // from exactly one body. `indents` and `breaks` are taken as parameters,
+    // not captured, since a system whose brace widens past what they reserve
+    // (see above) needs them recomputed and this redrawn against the result.
     let emit = |index: usize,
+                indents: &Indents,
+                breaks: &[std::ops::Range<usize>],
                 opts: &EngraveOptions,
                 needs: &[f32]|
      -> (SystemLayout, f32, Vec<StaffKey>) {
@@ -1089,41 +1195,99 @@ fn engrave_at(
         (system, span, shown.staves.into_owned())
     };
 
-    // The shown staves of each system, kept alongside the first pass' spans:
-    // `pack_pages`' `span_at` needs them to re-derive a system's span at
-    // another gap factor without re-emitting it just to ask.
-    let mut shown_staves: Vec<Vec<StaffKey>> = Vec::with_capacity(breaks.len());
-    // A staff's lyrics are placed a fixed distance below its own ink, with no
-    // knowledge of what the next staff draws above its top line — a beam
-    // reaching up out of a busy accompaniment, say. Where that ink meets the
-    // lyrics, `settle_lyric_needs` reopens the boundary just enough to clear
-    // it, redrawing the system until nothing more is needed; every other
-    // system is untouched. The needs found are kept alongside the spans for
-    // `span_at` below, and reused as the starting floor if a packed page
-    // closes this system's gaps back up.
-    //
-    // `settle_lyric_needs` only widens a boundary it measured as short
-    // against whatever gap it was drawn with at factor 1; a boundary whose
-    // need is less than its factor-1 gap but more than a *smaller* factor's
-    // never shows up short there, and would be silently forgotten. So every
-    // boundary is re-measured once more against the fully settled system —
-    // `lyric_needs` is gap-independent once the ink itself does not move
-    // with the gap, which factor-1 settling already made true here — and the
-    // larger of the two is kept, so `span_at` and a packed re-emission always
-    // agree on the true floor, not just the part of it factor 1 happened to
-    // need.
-    let mut lyric_needs_by_system: Vec<Vec<f32>> = Vec::with_capacity(breaks.len());
-    let (mut systems, mut spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
-        .map(|index| {
-            let (system, span, shown, needs) =
-                settle_lyric_needs(&metrics, Vec::new(), |needs| emit(index, options, needs));
-            shown_staves.push(shown);
-            let raw = lyric_needs(&system, &metrics);
-            let floor: Vec<f32> = needs.iter().zip(&raw).map(|(&n, &r)| n.max(r)).collect();
-            lyric_needs_by_system.push(floor);
-            (system, span)
-        })
-        .unzip();
+    // Every system drawn by one pass, alongside its span, its shown staves
+    // and the lyric floor `settle_lyric_needs` settled it against; see
+    // `settle_all` below.
+    type SettledSystems = (
+        Vec<SystemLayout>,
+        Vec<f32>,
+        Vec<Vec<StaffKey>>,
+        Vec<Vec<f32>>,
+    );
+
+    // Draws every system and settles its lyric needs (see below), against
+    // whatever `indents`/`breaks` the caller currently has.
+    let settle_all = |indents: &Indents, breaks: &[std::ops::Range<usize>]| -> SettledSystems {
+        // The shown staves of each system, kept alongside the first pass'
+        // spans: `pack_pages`' `span_at` needs them to re-derive a system's
+        // span at another gap factor without re-emitting it just to ask.
+        let mut shown_staves: Vec<Vec<StaffKey>> = Vec::with_capacity(breaks.len());
+        // A staff's lyrics are placed a fixed distance below its own ink, with
+        // no knowledge of what the next staff draws above its top line — a
+        // beam reaching up out of a busy accompaniment, say. Where that ink
+        // meets the lyrics, `settle_lyric_needs` reopens the boundary just
+        // enough to clear it, redrawing the system until nothing more is
+        // needed; every other system is untouched. The needs found are kept
+        // alongside the spans for `span_at` below, and reused as the starting
+        // floor if a packed page closes this system's gaps back up.
+        //
+        // `settle_lyric_needs` only widens a boundary it measured as short
+        // against whatever gap it was drawn with at factor 1; a boundary
+        // whose need is less than its factor-1 gap but more than a *smaller*
+        // factor's never shows up short there, and would be silently
+        // forgotten. So every boundary is re-measured once more against the
+        // fully settled system — `lyric_needs` is gap-independent once the
+        // ink itself does not move with the gap, which factor-1 settling
+        // already made true here — and the larger of the two is kept, so
+        // `span_at` and a packed re-emission always agree on the true floor,
+        // not just the part of it factor 1 happened to need.
+        let mut lyric_needs_by_system: Vec<Vec<f32>> = Vec::with_capacity(breaks.len());
+        let (systems, spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
+            .map(|index| {
+                let (system, span, shown, needs) =
+                    settle_lyric_needs(&metrics, Vec::new(), |needs| {
+                        emit(index, indents, breaks, options, needs)
+                    });
+                shown_staves.push(shown);
+                let raw = lyric_needs(&system, &metrics);
+                let floor: Vec<f32> = needs.iter().zip(&raw).map(|(&n, &r)| n.max(r)).collect();
+                lyric_needs_by_system.push(floor);
+                (system, span)
+            })
+            .unzip();
+        (systems, spans, shown_staves, lyric_needs_by_system)
+    };
+
+    let (mut systems, mut spans, mut shown_staves, mut lyric_needs_by_system) =
+        settle_all(&indents, &breaks);
+
+    // A same-instrument boundary — the span a brace over a part's own staves
+    // covers (see `plan_furniture`) — can be drawn wider than `offsets` alone
+    // shows once a sung staff's lyrics open it. Measured from what the pass
+    // above just drew, and only ever grows the indent (a boundary never
+    // draws narrower than `offsets` says, only wider), so one more pass is
+    // enough: a system that did not need widening the first time still does
+    // not need it once the indent, alone, has grown.
+    let mut indent_needs = vec![0.0f32; staves.len()];
+    let mut brace_widened = false;
+    for (system, shown) in systems.iter().zip(&shown_staves) {
+        for local in 1..shown.len() {
+            let (previous, key) = (shown[local - 1], shown[local]);
+            let Some(global) = staves.iter().position(|&candidate| candidate == key) else {
+                continue;
+            };
+            if global == 0 || staves[global - 1] != previous {
+                continue;
+            }
+            if staff_boundary(&score.groups, staves[global - 1], staves[global])
+                != StaffBoundary::SameInstrument
+            {
+                continue;
+            }
+            let drawn = system.staves[local].top - system.staves[local - 1].top;
+            let nominal = offsets[global] - offsets[global - 1];
+            if drawn > nominal + 1e-4 {
+                indent_needs[global] = indent_needs[global].max(drawn);
+                brace_widened = true;
+            }
+        }
+    }
+    if brace_widened {
+        let widened_offsets = apply_needs(offsets.clone(), &indent_needs);
+        indents = plan_indents(score, &staves, &widened_offsets, &metrics, options, several);
+        breaks = break_systems(&plans, options, width, &indents);
+        (systems, spans, shown_staves, lyric_needs_by_system) = settle_all(&indents, &breaks);
+    }
 
     let mut extents: Vec<(f32, f32)> = systems
         .iter()
@@ -1181,7 +1345,7 @@ fn engrave_at(
                     let (system, span, _shown, needs) = settle_lyric_needs(
                         &metrics,
                         lyric_needs_by_system[index].clone(),
-                        |needs| emit(index, &packed_options, needs),
+                        |needs| emit(index, &indents, &breaks, &packed_options, needs),
                     );
                     extents[index] = system_extent(&system, &metrics);
                     spans[index] = span;
@@ -2009,6 +2173,74 @@ fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f
     let span_min = fixed_span + gaps * least;
     // `room = body_mm / nominal - fixed`, so this recovers `fixed` — the
     // heading and footer, in staff spaces — without measuring it again.
+    let fixed = body_mm / nominal - room;
+    Fit {
+        gap_factor: least,
+        space_mm: fitting_space(body_mm, span_min, fixed),
+    }
+}
+
+/// Like [`fit`], except each boundary of the system carries its own least
+/// top-to-top gap (`boundaries[i] == (g_i, h_i)`: `g_i` the boundary's own
+/// share of `fit`'s `gaps`, `h_i` the floor a sung staff's lyrics put under it
+/// — see [`lyric_needs`] — `0.0` where nothing sings across it), which a
+/// single scale-and-check cannot honour: compressing every boundary by the
+/// same factor can close a floored one past what it is allowed to give up.
+///
+/// Water-fills instead: boundaries whose floor the current factor would
+/// violate are pinned at their floor and taken out of what the factor still
+/// has to close, which can only lower the factor further and so can only pin
+/// more boundaries, never fewer — so this converges in at most
+/// `boundaries.len()` passes. Once every boundary is either compressed by the
+/// one factor or pinned at its own floor, the span left over is scaled the
+/// same way `fit` scales its own floored span.
+///
+/// Every `h_i == 0.0` never pins anything, so this reduces to `fit` term for
+/// term (`boundaries.iter().map(|(g, _)| g).sum() == gaps` is the same sum
+/// `fit` closes) — the reduction this generalises, and the reason a score
+/// with no sung staff never has to call this at all.
+fn fit_with_floors(
+    staves: usize,
+    boundaries: &[(f32, f32)],
+    least: f32,
+    room: f32,
+    nominal: f32,
+    body_mm: f32,
+) -> Fit {
+    let fixed_span = STAFF_SPAN * staves as f32;
+    let mut pinned = vec![false; boundaries.len()];
+    let (factor, floored, open) = loop {
+        let open: f32 = boundaries
+            .iter()
+            .zip(&pinned)
+            .filter(|&(_, &p)| !p)
+            .map(|(&(g, _), _)| g)
+            .sum();
+        let floored: f32 = boundaries
+            .iter()
+            .zip(&pinned)
+            .filter(|&(_, &p)| p)
+            .map(|(&(_, h), _)| h)
+            .sum();
+        let factor = gap_factor(staves, open, room - floored, least);
+        let mut pinned_more = false;
+        for (index, &(g, h)) in boundaries.iter().enumerate() {
+            if !pinned[index] && g * factor < h {
+                pinned[index] = true;
+                pinned_more = true;
+            }
+        }
+        if !pinned_more {
+            break (factor, floored, open);
+        }
+    };
+    if fixed_span + floored + open * factor <= room {
+        return Fit {
+            gap_factor: factor,
+            space_mm: nominal,
+        };
+    }
+    let span_min = fixed_span + floored + open * least;
     let fixed = body_mm / nominal - room;
     Fit {
         gap_factor: least,
@@ -11392,6 +11624,202 @@ mod tests {
         ])
     }
 
+    /// A page just tall enough for the score's raw offsets — no fitting or
+    /// shrinking should even engage on the old gate — but not for the drawn
+    /// span once a sung staff's lyrics widen the boundary below it (see
+    /// `lyric_needs`): the naive gate that only looks at `staff_offsets`
+    /// cannot tell this case from one that genuinely fits, and a lone system
+    /// always takes its page (`assign_pages`' "at least one system"
+    /// rule) regardless of how far it overruns. `engrave` has to measure the
+    /// lyric floor before deciding whether to fit at all.
+    #[test]
+    fn a_sung_staffs_lyric_need_can_overrun_a_page_the_raw_offsets_alone_would_fit() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let mut options = EngraveOptions::default();
+        let high = Pitch::new(Step::C, 0, 7);
+        let score = verse_over_note_score(2, high);
+
+        // A page whose printable height leaves exactly 21 staff spaces of
+        // room: over the raw two-staff span (20 sp) but under what the
+        // lyrics actually need (about 22.1 sp) — found once, by probing
+        // `staff_room` at a throwaway height and solving for the one that
+        // gives this room exactly.
+        let want_room = 21.0;
+        let body_mm =
+            options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
+        let fixed =
+            body_mm / options.staff.space_mm - staff_room(&score, &options, options.staff.space_mm);
+        let height_mm = (want_room + fixed) * options.staff.space_mm
+            + options.page.margins.top
+            + options.page.margins.bottom;
+        options.page.size = PageSize::new(120.0, height_mm);
+
+        let staves = staff_keys(&score, &options.parts);
+        let span = staff_offsets(&score, &staves, &options)
+            .last()
+            .copied()
+            .unwrap_or(0.0)
+            + STAFF_SPAN;
+        let room = staff_room(&score, &options, options.staff.space_mm);
+        assert!(
+            span <= room,
+            "premise: the raw offsets alone should already fit, span={span} room={room}"
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let footer = first_page_footer(&score, &options);
+        assert!(
+            tall_overrun(&options, &layout, footer).is_none(),
+            "the last staff should not fall past the bottom margin"
+        );
+    }
+
+    /// A braced grand staff (two staves of one part) whose upper staff is
+    /// sung, over a note ledgered high enough that the inner, same-instrument
+    /// boundary opens past its nominal gap (see `lyric_needs`). The brace
+    /// `plan_furniture` draws over that boundary grows with it — taller and,
+    /// since `emit_brace` scales the glyph uniformly, wider too — so the
+    /// indent reserved for it (`plan_indents`, at the score's own unwidened
+    /// offsets) has to grow to match, or the brace and the part name beside
+    /// it cross into the page's left margin.
+    #[test]
+    fn a_braced_grand_staffs_sung_boundary_widens_its_own_indent() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+
+        let mut sung = Measure::new(1);
+        sung.attributes.clef = Some(Clef::TREBLE);
+        sung.attributes.time = Some(TimeSignature::new(4, 4));
+        sung.right_barline = Barline::Final;
+        let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Whole));
+        for number in 1..=3 {
+            chord.lyrics.push(Lyric {
+                number,
+                text: "La".into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+            });
+        }
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        sung.voices.push(voice);
+
+        // Several ledger lines above the staff, well into where the fixed
+        // nominal gap would otherwise leave the lyrics.
+        let mut played = Measure::new(1);
+        played.attributes.clef = Some(Clef::TREBLE);
+        played.attributes.time = Some(TimeSignature::new(4, 4));
+        played.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 7),
+            Duration::new(NoteValue::Whole),
+        )));
+        played.voices.push(voice);
+
+        let mut piano = part_of("P1", vec![vec![sung], vec![played]]);
+        piano.name = Some("Piano".into());
+
+        let mut other_measure = Measure::new(1);
+        other_measure.attributes.clef = Some(Clef::TREBLE);
+        other_measure.attributes.time = Some(TimeSignature::new(4, 4));
+        other_measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Whole),
+        )));
+        other_measure.voices.push(voice);
+        let mut other = part_of("P2", vec![vec![other_measure]]);
+        other.name = Some("Flute".into());
+
+        let score = score_of(vec![piano, other]);
+        let layout = engrave_at(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &options,
+            options.staff.space_mm,
+            f32::INFINITY,
+            options.system.least_gap_scale,
+        );
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(
+            system.staves.len(),
+            3,
+            "premise: two staves and a third part"
+        );
+
+        let nominal_gap = STAFF_SPAN + options.system.staff_gap;
+        let opened = system.staves[1].top - system.staves[0].top;
+        assert!(
+            opened > nominal_gap + 1e-3,
+            "premise: the grand staff's own boundary should have opened up \
+             beyond its nominal {nominal_gap}, got {opened}"
+        );
+
+        // What `plan_indents` alone would have reserved, blind to the
+        // widened boundary above — the indent this system would have drawn
+        // at before this fix, and the width the drawn brace and part name
+        // must not fall inside of.
+        let staves = staff_keys(&score, &options.parts);
+        let offsets = staff_offsets(&score, &staves, &options);
+        let naive_indents = plan_indents(&score, &staves, &offsets, &metrics, &options, true);
+        let left = options.page.margins.left / options.staff.space_mm;
+        let naive_content_left = left + naive_indents.first;
+        assert!(
+            system.left > naive_content_left + 1e-3,
+            "the indent should have grown past what the unwidened offsets \
+             alone reserve, system.left={} naive={naive_content_left}",
+            system.left
+        );
+
+        // Nothing drawn beside the system — the brace or the part names —
+        // should fall inside the page's left margin, whatever indent it took
+        // to keep it out.
+        for mark in &system.marks {
+            match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Brace => {
+                    assert!(
+                        glyph.position.x >= left - 1e-3,
+                        "the brace should not reach past the left margin, \
+                         x={} left={left}",
+                        glyph.position.x
+                    );
+                }
+                MarkKind::Text(text) if text.role == MarkRole::PartName => {
+                    let width = metrics.text.width(&text.content, false, false) * text.size;
+                    let text_left = text.position.x - width;
+                    assert!(
+                        text_left >= left - 1e-3,
+                        "the part name should not reach past the left margin, \
+                         left_edge={text_left} left={left}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
     #[test]
     fn lyrics_that_meet_the_staff_below_push_it_down_to_clear_them() {
         let Some(assets) = otofu_font::assets_dir() else {
@@ -11626,6 +12054,64 @@ mod tests {
         );
 
         assert_lyrics_settled(&layout, &metrics);
+    }
+
+    /// The same tall, packed fixture as
+    /// `a_tall_pages_sung_staff_still_clears_once_packing_closes_its_gaps`,
+    /// but checking the page margin rather than the boundary itself: the
+    /// single `tall_overrun` refit `engrave`'s tall branch runs used to close
+    /// every boundary by the same shortfall, including the sung one — which,
+    /// pinned at its lyric floor, does not move, so the whole shortfall
+    /// landed on the other eight boundaries instead of one ninth of it,
+    /// leaving the last staff line short of the margin by whatever the floor
+    /// kept the refit from closing.
+    #[test]
+    fn a_tall_pages_sung_staff_does_not_overrun_the_margin() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let mut options = EngraveOptions::default();
+        options.staff.space_mm = 2.0;
+
+        let mut parts = Vec::new();
+        for index in 0..10 {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let pitch = if index == 1 {
+                Pitch::new(Step::C, 0, 7)
+            } else {
+                Pitch::new(Step::C, 0, 4)
+            };
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+            if index == 0 {
+                chord.lyrics.push(Lyric {
+                    number: 1,
+                    text: "La".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            parts.push(part_of(&format!("P{index}"), vec![vec![measure]]));
+        }
+        let score = score_of(parts);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let footer = first_page_footer(&score, &options);
+        assert!(
+            tall_overrun(&options, &layout, footer).is_none(),
+            "the sung system's last staff should not fall past the bottom margin"
+        );
     }
 
     /// One two-staff measure per system: the first sung, over a staff whose
