@@ -122,6 +122,7 @@
   "role_Hairpin": "hairpin",
   "role_Pedal": "pedal",
   "role_OctaveLine": "octave line",
+  "role_TrillLine": "trill line",
   "role_Fermata": "fermata",
   "role_Arpeggio": "arpeggio",
   "role_Tremolo": "tremolo",
