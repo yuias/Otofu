@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use otofu_drawlist::{FontStyle, PageSize, Point, TextAlign};
+use otofu_drawlist::{FontStyle, PageSize, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
     Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
@@ -8058,6 +8058,11 @@ struct DirectionAnchor {
     /// the column the note happens to start at.
     middle: f32,
     below: bool,
+    /// Where this direction's own measure's music starts: the barline plus
+    /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
+    /// text direction dodging beam ink in the gap (see
+    /// [`dodge_directions`]) may be pushed left, but never past this.
+    floor: f32,
 }
 
 /// A shifted chord's marks, waiting to move from the home staff they were
@@ -8261,6 +8266,13 @@ fn place_directions(
         .enumerate()
         .map(|(index, staff)| staff_ink(staff, metrics, top + offsets[index]))
         .collect();
+    // Each staff's own beam and stem marks, gathered once before any staff's
+    // marks are mutably borrowed below: what `cross_staff_beam_obstacles`
+    // reads to tell a beam that runs between two staves from one that merely
+    // reaches unusually far within its own — the latter is already counted
+    // in `ink` above, and a row touching it is the existing, general squeeze
+    // compromise `row_above`/`row_below` document, not this fix's concern.
+    let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
 
     for (index, staff_anchors) in anchors.iter().enumerate() {
         if staff_anchors.is_empty() {
@@ -8285,8 +8297,26 @@ fn place_directions(
         let lift = harmony_lift(staff_anchors);
         let raised_over = over - lift;
 
+        let obstacles_below: Vec<&Mark> = gap_marks
+            .get(index + 1)
+            .map(|next| cross_staff_beam_obstacles(metrics, &gap_marks[index], next))
+            .unwrap_or_default();
+        let obstacles_above: Vec<&Mark> = index
+            .checked_sub(1)
+            .and_then(|before| gap_marks.get(before))
+            .map(|previous| cross_staff_beam_obstacles(metrics, previous, &gap_marks[index]))
+            .unwrap_or_default();
+        let dodged = dodge_directions(
+            metrics,
+            staff_anchors,
+            under,
+            raised_over,
+            &obstacles_below,
+            &obstacles_above,
+        );
+
         let mut marks = Marks::new(&mut system.staves[index].marks);
-        for anchor in staff_anchors {
+        for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
             let baseline = match (anchor.below, &anchor.kind) {
                 (true, _) => under,
                 (false, DirectionKind::Harmony(_)) => over,
@@ -8297,14 +8327,14 @@ fn place_directions(
                     &mut marks.on(anchor.source),
                     metrics,
                     text,
-                    anchor.middle,
+                    dodged[anchor_index].unwrap_or(anchor.middle),
                     baseline,
                 ),
                 DirectionKind::Words { text, italic, bold } => {
                     marks.on(anchor.source).push(TextMark {
                         role: MarkRole::Direction,
                         content: text.clone(),
-                        position: Point::new(anchor.x, baseline),
+                        position: Point::new(dodged[anchor_index].unwrap_or(anchor.x), baseline),
                         size: WORDS_SIZE,
                         align: TextAlign::Start,
                         style: FontStyle {
@@ -8370,6 +8400,325 @@ fn place_directions(
             emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
         }
     }
+}
+
+/// One staff's own beam and stem marks — what [`cross_staff_beam_obstacles`]
+/// reads to tell a beam that runs between two staves from one that merely
+/// reaches far within its own.
+struct GapMarks {
+    beams: Vec<Mark>,
+    stems: Vec<Mark>,
+}
+
+fn gap_marks_of(staff: &StaffLayout) -> GapMarks {
+    let mut marks = GapMarks {
+        beams: Vec::new(),
+        stems: Vec::new(),
+    };
+    for mark in staff.measures.iter().flat_map(|measure| &measure.marks) {
+        match mark.role() {
+            MarkRole::Beam => marks.beams.push(mark.clone()),
+            MarkRole::Stem => marks.stems.push(mark.clone()),
+            _ => {}
+        }
+    }
+    marks
+}
+
+/// Whether some stem drawn on the *other* staff of a pair ends on `beam`.
+///
+/// `move_shifted_marks` keeps a group's own beam on its home staff regardless
+/// of where the group's chords end up, since it is one mark standing for a
+/// gesture that may straddle both staves (see that function's own doc). What
+/// it cannot hide is that one of the group's stems is drawn on the
+/// neighbouring staff and still has to reach the beam's own line to join it
+/// — the one thing true of a beam that runs between two staves and false of
+/// every beam that merely sits far from its own staff, which is already
+/// counted in that staff's `staff_ink` and is not this fix's concern (see the
+/// module's non-goals).
+fn is_cross_staff_beam(metrics: &Metrics, beam: &Mark, other_staff_stems: &[Mark]) -> bool {
+    let rect = hit::bounds(beam, metrics);
+    let tolerance = metrics.beam;
+    other_staff_stems.iter().any(|stem| {
+        let MarkKind::Line(line) = &stem.kind else {
+            return false;
+        };
+        [line.from, line.to].into_iter().any(|tip| {
+            tip.x >= rect.left
+                && tip.x <= rect.right
+                && ink_in_x_range(beam, metrics, (tip.x - 0.01, tip.x + 0.01)).is_some_and(
+                    |(top, bottom)| tip.y >= top - tolerance && tip.y <= bottom + tolerance,
+                )
+        })
+    })
+}
+
+/// The beam marks of either staff of a pair that genuinely run between them
+/// — the obstacles a direction row placed in their gap may be dodged clear
+/// of. Every other beam, stem or notehead in the gap is left alone: a row
+/// touching it is the existing, general squeeze compromise `row_above` and
+/// `row_below` already document.
+fn cross_staff_beam_obstacles<'a>(
+    metrics: &Metrics,
+    upper: &'a GapMarks,
+    lower: &'a GapMarks,
+) -> Vec<&'a Mark> {
+    upper
+        .beams
+        .iter()
+        .filter(|beam| is_cross_staff_beam(metrics, beam, &lower.stems))
+        .chain(
+            lower
+                .beams
+                .iter()
+                .filter(|beam| is_cross_staff_beam(metrics, beam, &upper.stems)),
+        )
+        .collect()
+}
+
+/// The on-page position a direction's own box is measured from, for the kinds
+/// [`dodge_directions`] may move: `middle` for a dynamic, centred on it;
+/// `x` for a line of words, which starts there. Everything else — a hairpin
+/// or a pedal line's `x`, a chord name's cursor — names a beat rather than a
+/// box, and moving it would misname what it marks.
+fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
+    match &anchor.kind {
+        DirectionKind::Dynamic(_) => Some(anchor.middle),
+        DirectionKind::Words { .. } => Some(anchor.x),
+        _ => None,
+    }
+}
+
+/// The marks one direction would draw at `reference`, for the same kinds
+/// [`direction_reference`] answers — built the same way [`place_directions`]
+/// itself draws them, so the box tested against obstacle ink never disagrees
+/// with what ends up on the page.
+fn direction_marks(
+    metrics: &Metrics,
+    anchor: &DirectionAnchor,
+    reference: f32,
+    baseline: f32,
+) -> Option<Vec<Mark>> {
+    match &anchor.kind {
+        DirectionKind::Dynamic(text) => {
+            let mut marks = Vec::new();
+            let mut cursor = reference
+                - text
+                    .chars()
+                    .filter_map(dynamic_glyph)
+                    .map(|glyph| metrics.width(glyph))
+                    .sum::<f32>()
+                    * 0.5;
+            for glyph in text.chars().filter_map(dynamic_glyph) {
+                marks.push(Mark::from(GlyphMark {
+                    role: MarkRole::Direction,
+                    glyph,
+                    position: Point::new(cursor, baseline),
+                    scale: 1.0,
+                    rotation: 0,
+                }));
+                cursor += metrics.width(glyph);
+            }
+            Some(marks)
+        }
+        DirectionKind::Words { text, italic, bold } => Some(vec![Mark::from(TextMark {
+            role: MarkRole::Direction,
+            content: text.clone(),
+            position: Point::new(reference, baseline),
+            size: WORDS_SIZE,
+            align: TextAlign::Start,
+            style: FontStyle {
+                italic: *italic,
+                bold: *bold,
+            },
+        })]),
+        _ => None,
+    }
+}
+
+/// The box one direction's marks fill at `reference`.
+fn direction_bounds(
+    metrics: &Metrics,
+    anchor: &DirectionAnchor,
+    reference: f32,
+    baseline: f32,
+) -> Rect {
+    direction_marks(metrics, anchor, reference, baseline)
+        .into_iter()
+        .flatten()
+        .map(|mark| hit::bounds(&mark, metrics))
+        .fold(
+            Rect::new(f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |acc, r| {
+                Rect::new(
+                    acc.left.min(r.left),
+                    acc.top.min(r.top),
+                    acc.right.max(r.right),
+                    acc.bottom.max(r.bottom),
+                )
+            },
+        )
+}
+
+/// The y ink one mark occupies within `x_range`, or `None` where it has none
+/// there.
+///
+/// A beam is a sloped quadrilateral (see `emit_beams`): the box `hit::bounds`
+/// answers for it whole climbs or falls across the beam's full width, which
+/// overstates what it covers at one direction's narrower x range and would
+/// flag a dynamic that in fact sits clear of the beam at its own x. Reading
+/// the beam's own two long edges at `x_range`'s bounds avoids that false
+/// alarm; every other mark (a stem, a notehead) is thin or upright enough
+/// that its plain box already answers this precisely.
+fn ink_in_x_range(mark: &Mark, metrics: &Metrics, x_range: (f32, f32)) -> Option<(f32, f32)> {
+    let (x0, x1) = x_range;
+    if x1 <= x0 {
+        return None;
+    }
+    if let MarkKind::Path(shape) = &mark.kind {
+        let points: Vec<Point> = shape.path.commands.iter().flat_map(path_points).collect();
+        if points.len() == 4 {
+            let edge_y_at = |a: Point, b: Point, x: f32| -> Option<f32> {
+                let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                if x < lo || x > hi || (b.x - a.x).abs() < f32::EPSILON {
+                    return None;
+                }
+                Some(a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x)))
+            };
+            let lo = points[0].x.min(points[1].x).max(x0);
+            let hi = points[0].x.max(points[1].x).min(x1);
+            if lo > hi {
+                return None;
+            }
+            let mut min_y = f32::MAX;
+            let mut max_y = f32::MIN;
+            for x in [lo, hi] {
+                for (a, b) in [(points[0], points[1]), (points[3], points[2])] {
+                    if let Some(y) = edge_y_at(a, b, x) {
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            return (min_y <= max_y).then_some((min_y, max_y));
+        }
+    }
+    let rect = hit::bounds(mark, metrics);
+    (rect.right > x0 && rect.left < x1).then_some((rect.top, rect.bottom))
+}
+
+/// The leftmost edge, among `obstacles`, that actually overlaps `own` — both
+/// in x and in y — or `None` where nothing does.
+fn colliding_left_edge(metrics: &Metrics, own: &Rect, obstacles: &[&Mark]) -> Option<f32> {
+    obstacles
+        .iter()
+        .filter_map(|mark| {
+            let rect = hit::bounds(mark, metrics);
+            if rect.right <= own.left || rect.left >= own.right {
+                return None;
+            }
+            let (top, bottom) = ink_in_x_range(
+                mark,
+                metrics,
+                (own.left.max(rect.left), own.right.min(rect.right)),
+            )?;
+            (bottom > own.top && top < own.bottom).then_some(rect.left)
+        })
+        .fold(None, |closest: Option<f32>, left| {
+            Some(closest.map_or(left, |c| c.min(left)))
+        })
+}
+
+/// How far clear a dodged direction's box must stand of the ink it moved for.
+const DODGE_CLEARANCE: f32 = 0.3;
+
+/// How many times [`dodge_gap_ink`] retries a shift before giving up on
+/// clearing every obstacle: enough for the handful of beam/stem marks one
+/// direction's box can plausibly meet.
+const DODGE_ATTEMPTS: u8 = 8;
+
+/// Shifts one direction's reference left until its box clears `obstacles`,
+/// without passing `floor`. Answers the (possibly unchanged) reference and
+/// the right edge of the box it ends up with, whether or not that took a
+/// shift — the caller uses the latter as the next direction's own floor.
+///
+/// Left only: that is where the source itself puts a dynamic caught this
+/// way, back towards the bar's own start rather than off its note. Where the
+/// floor is reached and the box still collides, the direction is left at the
+/// floor: there is no vertical fallback yet (a follow-up task), so the row's
+/// existing squeeze/centre behaviour is what is left to answer for it.
+fn dodge_gap_ink(
+    metrics: &Metrics,
+    anchor: &DirectionAnchor,
+    reference: f32,
+    baseline: f32,
+    obstacles: &[&Mark],
+    floor: f32,
+) -> (f32, f32) {
+    let mut reference = reference;
+    let mut own = direction_bounds(metrics, anchor, reference, baseline);
+    for _ in 0..DODGE_ATTEMPTS {
+        let Some(blocker) = colliding_left_edge(metrics, &own, obstacles) else {
+            break;
+        };
+        let needed = own.right - (blocker - DODGE_CLEARANCE);
+        if needed <= 0.0 {
+            break;
+        }
+        let candidate = (reference - needed).max(floor);
+        if candidate >= reference {
+            break;
+        }
+        reference = candidate;
+        own = direction_bounds(metrics, anchor, reference, baseline);
+    }
+    (reference, own.right)
+}
+
+/// Dodges, for one staff's row, whichever directions' boxes land on beam,
+/// stem or notehead ink running through the gap they were centred in.
+///
+/// Processed left to right per side (below/above), so an already-dodged
+/// direction is what the next one on the same side may not be pushed into.
+/// Answers a shifted reference per anchor, `None` where nothing moved —
+/// which is every anchor on a row with no such overlap, keeping every
+/// existing render exactly as it was.
+fn dodge_directions(
+    metrics: &Metrics,
+    staff_anchors: &[DirectionAnchor],
+    under: f32,
+    over: f32,
+    obstacles_below: &[&Mark],
+    obstacles_above: &[&Mark],
+) -> Vec<Option<f32>> {
+    let mut shifted = vec![None; staff_anchors.len()];
+    let mut order: Vec<usize> = (0..staff_anchors.len())
+        .filter(|&i| direction_reference(&staff_anchors[i]).is_some())
+        .collect();
+    order.sort_by(|&a, &b| {
+        direction_reference(&staff_anchors[a])
+            .unwrap()
+            .total_cmp(&direction_reference(&staff_anchors[b]).unwrap())
+    });
+    let mut last_right = [f32::MIN, f32::MIN];
+    for i in order {
+        let anchor = &staff_anchors[i];
+        let side = usize::from(anchor.below);
+        let baseline = if anchor.below { under } else { over };
+        let obstacles = if anchor.below {
+            obstacles_below
+        } else {
+            obstacles_above
+        };
+        let reference = direction_reference(anchor).unwrap();
+        let floor = anchor.floor.max(last_right[side] + DODGE_CLEARANCE);
+        let (moved, right) = dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
+        last_right[side] = right;
+        if (moved - reference).abs() > f32::EPSILON {
+            shifted[i] = Some(moved);
+        }
+    }
+    shifted
 }
 
 /// How far clear of the row the pedal marks sit, away from the staff.
@@ -9198,6 +9547,7 @@ fn collect_directions(
             x,
             middle,
             below,
+            floor: columns.content_start,
         });
     }
 }
@@ -10919,6 +11269,7 @@ mod tests {
             x: 0.0,
             middle: 0.0,
             below,
+            floor: f32::MIN,
         }
     }
 
@@ -10933,6 +11284,7 @@ mod tests {
             x: 0.0,
             middle: 0.0,
             below,
+            floor: f32::MIN,
         }
     }
 
@@ -10943,6 +11295,7 @@ mod tests {
             x: 0.0,
             middle: 0.0,
             below,
+            floor: f32::MIN,
         }
     }
 
