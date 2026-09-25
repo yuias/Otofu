@@ -19,8 +19,8 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, HideEmptyStaves, Layout, LeftOpenEnding,
-    LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemStyle, engrave,
-    to_drawlist,
+    LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemBreaks, SystemStyle,
+    engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -29,8 +29,8 @@ use otofu_model::{
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection,
-    Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -2620,6 +2620,111 @@ fn a_last_system_above_the_fill_fraction_stretches() {
         (last.right - expected).abs() < 0.01,
         "a mostly full last system stopped at {}, short of the line's {expected}",
         last.right
+    );
+}
+
+/// `SystemBreaks::AsSource` starts a system wherever the source marked one,
+/// splitting the score's four bars into two systems of two rather than the
+/// one system it would fill on its own.
+#[test]
+fn as_source_breaks_start_a_system_where_the_source_marked_one() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(4);
+    score.parts[0].staves[0].measures[2].source_break = Some(SourceBreak::System);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems = &layout.pages[0].systems;
+    assert_eq!(systems.len(), 2, "the mark should split the score in two");
+    assert_eq!(systems[0].staves[0].measures.len(), 2);
+    assert_eq!(systems[1].staves[0].measures.len(), 2);
+    let expected = page_right_edge(&opts);
+    for (index, system) in systems.iter().enumerate() {
+        assert!(
+            (system.right - expected).abs() < 0.01,
+            "system {index} stopped at {}, short of the line's {expected}",
+            system.right
+        );
+    }
+}
+
+/// A source system too wide for the line — bar 15 of 24 is where the source
+/// marked its next system, but only 9 or 10 of these narrow bars fit a line —
+/// still breaks early inside it, and no system this yields runs past the
+/// line.
+#[test]
+fn a_source_system_too_wide_for_the_line_still_breaks_inside_it() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(24);
+    score.parts[0].staves[0].measures[14].source_break = Some(SourceBreak::System);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    opts.system.justify_last = false;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems = &layout.pages[0].systems;
+    assert!(
+        systems.len() > 2,
+        "the 15-bar source system should not fit one line, found {} systems",
+        systems.len()
+    );
+    assert!(
+        systems
+            .iter()
+            .any(|system| system.staves[0].measures[0].number == 15),
+        "a system should still open on the source's own break"
+    );
+    let expected = page_right_edge(&opts);
+    for (index, system) in systems.iter().enumerate() {
+        assert!(
+            system.right <= expected + 0.01,
+            "system {index} ran to {}, past the line's {expected}",
+            system.right
+        );
+    }
+}
+
+/// `SystemBreaks::Own` is the default: a source mark changes nothing.
+#[test]
+fn own_breaks_ignore_a_source_mark() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(4);
+    score.parts[0].staves[0].measures[2].source_break = Some(SourceBreak::System);
+    let opts = options();
+    assert_eq!(opts.system.breaks, SystemBreaks::Own);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        layout.pages[0].systems.len(),
+        1,
+        "the mark should have no effect under the default"
+    );
+}
+
+/// A break the source marked only on a staff a system leaves out under
+/// `HideEmptyStaves::AsSource` still applies: forced breaks are read from the
+/// whole score before any staff is hidden.
+#[test]
+fn a_break_on_a_staff_hidden_in_its_system_still_breaks() {
+    let font = font_or_skip!();
+    let mut score = hide_empty_score(Some(24));
+    // Part 2 (index 1) rests throughout and is marked hidden everywhere, so
+    // every system leaves its staff out — the mark still has to reach the
+    // measure it names.
+    score.parts[1].staves[0].measures[4].source_break = Some(SourceBreak::System);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let opens_on_bar_5 = layout.pages.iter().any(|page| {
+        page.systems.iter().any(|system| {
+            system
+                .staves
+                .first()
+                .and_then(|staff| staff.measures.first())
+                .is_some_and(|measure| measure.number == 5)
+        })
+    });
+    assert!(
+        opens_on_bar_5,
+        "a system should open on bar 5 despite the mark sitting on a hidden staff"
     );
 }
 

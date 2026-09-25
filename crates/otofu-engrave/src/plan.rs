@@ -148,6 +148,17 @@ pub enum HideEmptyStaves {
     Always,
 }
 
+/// Where systems break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SystemBreaks {
+    /// Otofu fills each system with as many measures as fit.
+    #[default]
+    Own,
+    /// A system starts wherever the source file started one. A source
+    /// system too wide for the line is still split where it overflows.
+    AsSource,
+}
+
 /// How the staves and systems of a page are stacked.
 ///
 /// The gaps are measured staff line to staff line, and only read correctly as
@@ -198,6 +209,8 @@ pub struct SystemStyle {
     pub least_gap_scale: f32,
     /// Which staves a system may leave out.
     pub hide_empty: HideEmptyStaves,
+    /// Where systems break.
+    pub breaks: SystemBreaks,
 }
 
 /// How a justified system's width is shared among its measures.
@@ -238,6 +251,7 @@ impl Default for SystemStyle {
             // Honours what an imported source already chose to hide; Otofu's
             // own line breaks never hide a staff by themselves unless asked.
             hide_empty: HideEmptyStaves::AsSource,
+            breaks: SystemBreaks::Own,
         }
     }
 }
@@ -1219,7 +1233,8 @@ fn engrave_at(
     // which `offsets` alone cannot show; the pass below that measures it and
     // widens the indent to match restores that invariant.
     let mut indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
-    let mut breaks = break_systems(&plans, options, width, &indents);
+    let forced = forced_breaks(score, options.system.breaks);
+    let mut breaks = break_systems(&plans, options, width, &indents, &forced);
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
@@ -1395,7 +1410,7 @@ fn engrave_at(
     if brace_widened {
         let widened_offsets = apply_needs(offsets.clone(), &indent_needs);
         indents = plan_indents(score, &staves, &widened_offsets, &metrics, options, several);
-        breaks = break_systems(&plans, options, width, &indents);
+        breaks = break_systems(&plans, options, width, &indents, &forced);
         (systems, spans, shown_staves, lyric_needs_by_system) = settle_all(&indents, &breaks);
     }
 
@@ -4793,12 +4808,46 @@ fn plan_indents(
     }
 }
 
-/// Greedily fills systems with measures.
+/// Which measures of the score `SystemBreaks::AsSource` must start a system
+/// on, indexed by measure index (`true` at every index a measure carries
+/// `Measure::source_break`).
+///
+/// Read from every part and staff of the whole score, unfiltered by
+/// `--parts`: a break the source marked on a part this render leaves out
+/// still applies to the parts that are shown, matching "independent of the
+/// staves being engraved" — the staves a system leaves out are decided later,
+/// by `visible_staves`, after `break_systems` has already run once for the
+/// whole score.
+fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
+    let count = score.measure_count();
+    let mut forced = vec![false; count];
+    if mode != SystemBreaks::AsSource {
+        return forced;
+    }
+    for part in &score.parts {
+        for staff in &part.staves {
+            for (index, measure) in staff.measures.iter().enumerate() {
+                if measure.source_break.is_some()
+                    && let Some(forced_here) = forced.get_mut(index)
+                {
+                    *forced_here = true;
+                }
+            }
+        }
+    }
+    forced
+}
+
+/// Greedily fills systems with measures, breaking early wherever `forced`
+/// marks a measure index: a multi-measure rest plan breaks before itself when
+/// its first index (`MeasurePlan::index`) is forced, and a forced index
+/// inside its span is ignored, since the rest already stands for it.
 fn break_systems(
     plans: &[MeasurePlan],
     options: &EngraveOptions,
     width: f32,
     indents: &Indents,
+    forced: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
     let mut systems = Vec::new();
     let mut start = 0;
@@ -4807,8 +4856,11 @@ fn break_systems(
     for (index, plan) in plans.iter().enumerate() {
         let at_system_start = index == start;
         let measure_width = natural_width(plan, &options.spacing, at_system_start);
+        let forces_break = forced.get(plan.index).copied().unwrap_or(false);
         // A system always takes at least one measure, however wide it is.
-        if !at_system_start && used + measure_width > width - indents.of(systems.len()) {
+        if !at_system_start
+            && (forces_break || used + measure_width > width - indents.of(systems.len()))
+        {
             systems.push(start..index);
             start = index;
             used = natural_width(plan, &options.spacing, true);

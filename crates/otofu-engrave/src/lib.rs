@@ -69,7 +69,7 @@ pub use plan::{
     BeamStyle, BrokenWordHyphen, EndingStyle, EngraveOptions, FloorSource, HeadingStyle,
     HideEmptyStaves, LeftOpenEnding, LyricStyle, Margins, MeasureNumberStyle, MeasureNumbers,
     MeasureReport, MeasureWidthMode, Overflow, PageStyle, PartNameStyle, PartNames, Parts,
-    RestStyle, SpacingReport, StaffStyle, StepReport, SystemReport, SystemStyle, SystemsPerPage,
-    engrave, spacing_report,
+    RestStyle, SpacingReport, StaffStyle, StepReport, SystemBreaks, SystemReport, SystemStyle,
+    SystemsPerPage, engrave, spacing_report,
 };
 pub use spacing::{Clearance, Spacing, SpacingRule};
