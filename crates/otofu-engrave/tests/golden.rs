@@ -5618,8 +5618,8 @@ fn trill_lines_engrave_as_expected() {
 }
 
 /// A trill line running from bar 1 to bar 3: a `tr` G4 filling bar 1, a bare
-/// B4 filling bar 2 (under the line but naming neither of its ends), and a
-/// a quarter rest, quarter C5 (the stop) and quarter D5, and a closing
+/// B4 filling bar 2 (under the line but naming neither of its ends), and bar
+/// 3 holding a quarter rest, quarter C5 (the stop), quarter D5 and a closing
 /// quarter rest — the leading rest clears space between the system's own
 /// left edge and the C5 the line actually stops on, so a stub starting from
 /// music left reads as distinct from one anchored on the C5 itself.
@@ -5727,7 +5727,6 @@ fn trill_line_crosses_systems() {
         );
     }
 
-    let c5 = chord_at(&score, 0, 2, 0, 1);
     let d5 = chord_at(&score, 0, 2, 0, 2);
 
     // System 1 opens the line: no stop of its own here, so it runs to the
@@ -5740,35 +5739,119 @@ fn trill_line_crosses_systems() {
     );
 
     // System 2 holds neither end: the pass-through segment runs the full
-    // music width, from its own left edge to within one wiggle of its right.
+    // music width, from its own left edge (just past its own clef, the
+    // usual music-left mark) to within one wiggle of its right.
     let second_system_wiggles = wiggles_of(systems[1], &metrics, spanner);
     let second_first = *second_system_wiggles.first().unwrap();
     let second_last = *second_system_wiggles.last().unwrap();
+    let second_clef_right = clef_marks(&systems[1].staves[0])
+        .first()
+        .map(|clef| bounds(clef, &metrics).right)
+        .expect("system 2 should open with a clef");
     assert!(
-        bounds(second_first, &metrics).left < systems[1].left + 5.0,
-        "system 2's line should start close to its own left edge, with no note of its own to anchor on"
+        bounds(second_first, &metrics).left >= second_clef_right
+            && bounds(second_first, &metrics).left < second_clef_right + 1.5,
+        "system 2's line should start right after its own clef, with no note of its own to anchor on"
     );
     assert!(
         systems[1].right - bounds(second_last, &metrics).right < WIGGLE_ADVANCE,
         "system 2's wiggles should reach within one wiggle of the system's right edge"
     );
+    for pair in second_system_wiggles.windows(2) {
+        let gap = bounds(pair[1], &metrics).left - bounds(pair[0], &metrics).left;
+        assert!(
+            (gap - WIGGLE_ADVANCE).abs() < 0.01,
+            "system 2's wiggles should be one evenly spaced run, proving the pass-through \
+             segment was drawn exactly once rather than as overlapping or duplicated pieces"
+        );
+    }
 
-    // System 3 closes the line: no start of its own here, so it opens at
-    // music left, well before the C5 it actually stops on, and ends before
-    // the D5 that follows the stop chord.
+    // System 3 closes the line: no start of its own here, so it opens right
+    // after its own clef, well before the C5 it actually stops on, and ends
+    // before the D5 that follows the stop chord.
     let third_system_wiggles = wiggles_of(systems[2], &metrics, spanner);
     let third_first = *third_system_wiggles.first().unwrap();
     let third_last = *third_system_wiggles.last().unwrap();
     let staff = &systems[2].staves[0];
-    let c5_left = notehead_position(staff, c5.notes[0].id).x;
+    let third_clef_right = clef_marks(staff)
+        .first()
+        .map(|clef| bounds(clef, &metrics).right)
+        .expect("system 3 should open with a clef");
     let d5_left = notehead_position(staff, d5.notes[0].id).x;
     assert!(
-        bounds(third_first, &metrics).left < c5_left - 1.0,
-        "system 3's line should start well before the C5 it stops on, at music left"
+        bounds(third_first, &metrics).left >= third_clef_right
+            && bounds(third_first, &metrics).left < third_clef_right + 1.5,
+        "system 3's line should start right after its own clef, well before the C5 it stops on"
     );
     assert!(
         bounds(third_last, &metrics).right < d5_left,
         "system 3's line should stop before the D5 that follows the stop chord"
+    );
+}
+
+/// [`trill_line_across_systems_score`], but the `tr` is placed below (not
+/// left at the default above) and the spanner's `from`/`to` order follows
+/// `reverse`: forward names bar 1's G4 first as the octave line's own
+/// `reversible_octave_line_score` does; reversed names bar 3's C5 first.
+///
+/// Below matters here, not the default every line without a placed `tr`
+/// would draw anyway: a reversed line whose side still read the raw
+/// `spanner.from` (here the un-ornamented C5, which falls back to above)
+/// would draw on the wrong side of the staff, and this fixture is built so
+/// that mistake shows up as a difference the comparison test below can see.
+fn trill_line_across_systems_score_below(reverse: bool) -> Score {
+    let mut score = trill_line_across_systems_score();
+    let Event::Chord(g4) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("bar 1 opens with the tr'd G4");
+    };
+    g4.ornament = Some(Ornament {
+        placement: Some(Placement::Below),
+        ..Ornament::new(OrnamentKind::Trill)
+    });
+    score.parts[0].spanners.clear();
+    let (from, to) = if reverse {
+        ((0, 2, 0, 1), (0, 0, 0, 0))
+    } else {
+        ((0, 0, 0, 0), (0, 2, 0, 1))
+    };
+    span(&mut score, SpannerKind::TrillLine, from, to);
+    score
+}
+
+/// The source may name a trill line's later end first, as
+/// `a_reversed_octave_line_draws_like_the_forward_one` tests for the octave
+/// line; the wiggles drawn across a system break should not notice, even
+/// though both the raw `starts` flag `collect_trill_anchors` reads from the
+/// spanner and the raw `from` `trill_side` reads are only correct for a
+/// forward line and have to be corrected for this one.
+#[test]
+fn a_reversed_trill_line_draws_like_the_forward_one() {
+    let font = font_or_skip!();
+    let marks_of = |reverse| {
+        let score = trill_line_across_systems_score_below(reverse);
+        let layout = engrave(
+            &score,
+            &font,
+            &NominalText,
+            &one_measure_per_system_options(),
+        );
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.role() == MarkRole::TrillLine)
+            .map(|mark| mark.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    let forward = marks_of(false);
+    let reversed = marks_of(true);
+    assert_eq!(
+        forward, reversed,
+        "the spanner's from/to order should not change where the line is drawn"
+    );
+    assert!(
+        !forward.is_empty(),
+        "the line should still draw something to compare"
     );
 }
 

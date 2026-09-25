@@ -1662,6 +1662,8 @@ struct TrillSpan {
     /// See [`OctaveSpan::start`]/[`OctaveSpan::end`].
     start: usize,
     end: usize,
+    /// See [`OctaveSpan::reversed`].
+    reversed: bool,
 }
 
 /// Every valid trill line's measure range and drawn side.
@@ -1703,17 +1705,20 @@ fn trill_spans(
             ) else {
                 continue;
             };
-            let (start, end) = if start <= end {
-                (start, end)
-            } else {
-                (end, start)
-            };
+            let forward = start <= end;
+            let (start, end) = if forward { (start, end) } else { (end, start) };
+            // The side follows whichever chord sounds first, not
+            // `spanner.from`: a reversed line's `tr` still sets the side from
+            // the earlier chord, same as the anchor rule below treats it as
+            // the line's start.
+            let earlier = if forward { from } else { to };
             spans.push(TrillSpan {
                 staff_index,
                 spanner: spanner.id,
-                above: trill_side(score, spanner, from),
+                above: trill_side(score, spanner, earlier),
                 start: start.0,
                 end: end.0,
+                reversed: !forward,
             });
         }
     }
@@ -1724,14 +1729,16 @@ fn trill_spans(
 /// chords of one part and one staff.
 ///
 /// The spanner's own `placement` wins when the source set one. Otherwise the
-/// line follows a `Trill` on its start chord — above unless that ornament was
-/// placed below — and sits above when there is no `tr` at all.
-fn trill_side(score: &Score, spanner: &Spanner, from: EventAt) -> bool {
+/// line follows a `Trill` on the chord that sounds first — above unless that
+/// ornament was placed below — and sits above when there is no `tr` at all.
+/// `earlier` is that chord, not necessarily `spanner.from`: a reversed line
+/// still takes its side from the chord it opens on.
+fn trill_side(score: &Score, spanner: &Spanner, earlier: EventAt) -> bool {
     if let Some(placement) = spanner.placement {
         return placement != Placement::Below;
     }
     let below = matches!(
-        score.event(from),
+        score.event(earlier),
         Some(Event::Chord(chord))
             if chord.ornament.is_some_and(|ornament| {
                 ornament.kind == OrnamentKind::Trill
@@ -4390,12 +4397,18 @@ struct Ends {
     /// every [`SpannerKind::TrillLine`] [`trill_spans`] accepted. A line
     /// with no entry here is one it rejected — crossing staves or parts, or
     /// naming an event [`event_position`] cannot place — and is not
-    /// anchored: [`collect_trill_anchors`] filters `touching` results by
-    /// membership in this map, as `octave_reversed` filters
-    /// `touching_octave`'s. Built from `trill_spans` rather than re-deriving
-    /// each line's side here, so a line's validity (decided by
-    /// `trill_spans`) and its side cannot disagree.
+    /// anchored: [`Ends::touching_trill`] filters on membership in this map,
+    /// as `octave_reversed` filters `touching_octave`'s. Built from
+    /// `trill_spans` rather than re-deriving each line's side here, so a
+    /// line's validity (decided by `trill_spans`) and its side cannot
+    /// disagree.
     trill_above: HashMap<Id, bool>,
+    /// Spanner id to whether a trill line was named in reverse, for the
+    /// same lines `trill_above` covers. See `octave_reversed`:
+    /// [`Ends::touching_trill`] flips the raw `starts` flag for a reversed
+    /// line so it still opens at the chord that sounds first, not the one
+    /// the source named `from`.
+    trill_reversed: HashMap<Id, bool>,
 }
 
 /// One curve touching one thing: which curve, what it draws, the side the
@@ -4420,10 +4433,15 @@ impl Ends {
             .iter()
             .map(|span| (span.spanner, span.above))
             .collect();
+        let trill_reversed = trill_spans
+            .iter()
+            .map(|span| (span.spanner, span.reversed))
+            .collect();
         Self {
             at,
             octave_reversed,
             trill_above,
+            trill_reversed,
         }
     }
 
@@ -4466,6 +4484,31 @@ impl Ends {
                 };
                 let reversed = *self.octave_reversed.get(spanner)?;
                 Some((*spanner, *octaves, *starts != reversed))
+            })
+    }
+
+    /// Every valid trill line touching `id`: its spanner id, which side it
+    /// draws on, and whether `id` is its ordered start.
+    ///
+    /// Mirrors [`Ends::touching_octave`]: a line `trill_spans` rejected has
+    /// no entry in `trill_above`/`trill_reversed` and is filtered out here
+    /// rather than anchored, and the raw `starts` flag is flipped for a
+    /// line named in reverse (`spanner.from` the later of the two chords),
+    /// so it still opens at the chord that sounds first rather than the one
+    /// the source named `from`.
+    fn touching_trill(&self, id: Id) -> impl Iterator<Item = (Id, bool, bool)> + '_ {
+        self.at
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |(spanner, of, _, starts)| {
+                if *of != SpannerKind::TrillLine {
+                    return None;
+                }
+                let above = *self.trill_above.get(spanner)?;
+                let reversed = *self.trill_reversed.get(spanner)?;
+                Some((*spanner, above, *starts != reversed))
             })
     }
 }
@@ -5514,12 +5557,7 @@ fn collect_trill_anchors(
     ornament_ink: OrnamentInk,
     placement: &ChordPlacement,
 ) {
-    for (spanner, _, starts) in curves.ends.touching(chord.id, SpannerKind::TrillLine) {
-        let Some(&above) = curves.ends.trill_above.get(&spanner) else {
-            // A line whose ends do not resolve to one part and one staff is
-            // not anchored at all, as an invalid octave line is not.
-            continue;
-        };
+    for (spanner, above, starts) in curves.ends.touching_trill(chord.id) {
         // Where a line with no `tr` on this side of it — or either end of a
         // stop — sits: the wiggle's own row, exactly where a `tr` would have
         // gone had one been written.
@@ -7468,7 +7506,6 @@ fn push_octave_line(
 /// is set by its ends, not raised over a chord in between, so a system with
 /// no end of its own has nothing else to set it by, same as an anchored end
 /// with no `tr`.
-#[allow(clippy::too_many_arguments)]
 fn emit_trill_lines(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
