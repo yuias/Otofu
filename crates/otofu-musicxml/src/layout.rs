@@ -55,9 +55,10 @@ pub struct Imported {
 
 /// Reads the page size, margins and staff space from a document's
 /// `<defaults>`. Only `<defaults>` is read; a `<print>` element in a measure
-/// can restate `<page-layout>` for a later page, but following per-page
-/// overrides would mean following the source's own page breaks, which the
-/// importer does not do, so those overrides are ignored.
+/// can restate `<page-layout>` for a later page, but that restated size is
+/// ignored even though the break itself is read elsewhere (see
+/// `Measure::source_break`): honouring a later page's size without the
+/// break that puts it in force would misapply it to the wrong page.
 pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout::default();

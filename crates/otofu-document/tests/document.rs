@@ -4,7 +4,7 @@ use otofu_document::{
     Document, DocumentError, Done, Problem, Trouble, VERSION, lint, pointer, repair,
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
-use otofu_model::{Event, Located, PartGroup, Score, SpannerKind};
+use otofu_model::{Event, Located, PartGroup, Score, SourceBreak, SpannerKind};
 
 /// A real score, read from the importer's own fixture rather than built by
 /// hand, so that what is saved is the shape the rest of the program produces.
@@ -517,6 +517,38 @@ fn a_file_written_before_hidden_staves_existed_still_loads() {
 
     let read = Document::from_json(&json).expect("a file silent about hidden staves");
     assert!(!read.score.parts[0].staves[0].measures[0].hidden_in_source);
+}
+
+#[test]
+fn a_file_written_before_source_breaks_existed_still_loads() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(imported())).expect("what was just written");
+    let measure = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0")
+        .expect("the first measure")
+        .as_object_mut()
+        .expect("a measure is an object");
+    assert!(
+        measure.remove("source_break").is_some(),
+        "the measure should carry source_break"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about source breaks");
+    assert_eq!(read.score.parts[0].staves[0].measures[0].source_break, None);
+}
+
+#[test]
+fn a_source_break_mark_survives_being_written_and_read() {
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].source_break = Some(SourceBreak::System);
+
+    let read = Document::from_json(&saved(score.clone())).expect("the document should be read");
+    assert_eq!(
+        read.score.parts[0].staves[0].measures[0].source_break,
+        Some(SourceBreak::System)
+    );
+    assert_eq!(read.score, score);
 }
 
 #[test]

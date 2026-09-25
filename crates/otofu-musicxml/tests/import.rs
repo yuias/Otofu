@@ -8,8 +8,8 @@ use otofu_model::{
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Note, NotePlacement,
     NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
-    Score, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
-    TimeSymbol, Transpose, Tremolo,
+    Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, TimeSymbol, Transpose, Tremolo,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -3013,4 +3013,93 @@ fn an_unknown_chord_kind_reads_as_other() {
         .expect("the seventh-flat-five chord name");
     assert_eq!(unknown.kind, ChordKind::Other);
     assert_eq!(unknown.text, None);
+}
+
+#[test]
+fn a_new_system_mark_in_one_part_only_sets_it_on_that_parts_measure() {
+    let xml = "<score-partwise>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <print new-system=\"yes\"/>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part>\
+        <part id=\"P2\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part>\
+        </score-partwise>";
+    let score = parse(xml);
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[1].source_break,
+        Some(SourceBreak::System)
+    );
+    assert_eq!(score.parts[1].staves[0].measures[1].source_break, None);
+}
+
+#[test]
+fn a_new_system_mark_reaches_every_staff_of_a_two_staff_part() {
+    let xml = "<score-partwise><part id=\"P1\">\
+        <measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <backup><duration>1</duration></backup>\
+        <note><staff>2</staff><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <print new-system=\"yes\"/>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        <backup><duration>1</duration></backup>\
+        <note><staff>2</staff><pitch><step>D</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[1].source_break,
+        Some(SourceBreak::System)
+    );
+    assert_eq!(
+        score.parts[0].staves[1].measures[1].source_break,
+        Some(SourceBreak::System)
+    );
+}
+
+#[test]
+fn a_new_page_mark_gives_a_page_break_rather_than_a_system_one() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <print new-page=\"yes\"/>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    assert_eq!(
+        score.parts[0].staves[0].measures[1].source_break,
+        Some(SourceBreak::Page)
+    );
+}
+
+#[test]
+fn no_print_or_an_explicit_no_leaves_the_break_unset() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <print new-system=\"yes\"/>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <print new-system=\"no\"/>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"3\">\
+        <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    // The first measure never carries a break, however the source marks it.
+    assert_eq!(score.parts[0].staves[0].measures[0].source_break, None);
+    assert_eq!(score.parts[0].staves[0].measures[1].source_break, None);
+    assert_eq!(score.parts[0].staves[0].measures[2].source_break, None);
 }

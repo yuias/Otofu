@@ -8,9 +8,9 @@ use otofu_model::{
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure,
     MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SpannerKind, Staff,
-    StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletRatio,
-    Voice,
+    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
+    Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
+    TupletRatio, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -601,8 +601,21 @@ impl<'a> PartReader<'a> {
             crossed,
             ..BarState::default()
         };
+        // A page break outranks a system break where a `<print>` states
+        // both, and several `<print>` elements in one bar (rare, but legal)
+        // only strengthen what is already found: a page break already seen
+        // this bar is never downgraded back to a system break.
+        let mut source_break = None;
         for child in &element.children {
             match child.name.as_str() {
+                "print" => {
+                    if child.attribute("new-page") == Some("yes") {
+                        source_break = Some(SourceBreak::Page);
+                    } else if child.attribute("new-system") == Some("yes") && source_break.is_none()
+                    {
+                        source_break = Some(SourceBreak::System);
+                    }
+                }
                 "attributes" => self.read_attributes(child, &mut measures, bar.cursor.at)?,
                 "direction" => {
                     let staff = staff_index(child.child_text("staff"));
@@ -761,7 +774,12 @@ impl<'a> PartReader<'a> {
             }
         }
 
-        self.push_measure(number, measures);
+        // The score's first measure never carries a break: a system starts
+        // on it regardless of what the source wrote there.
+        if measure == 0 {
+            source_break = None;
+        }
+        self.push_measure(number, measures, source_break);
         Ok(())
     }
 
@@ -1707,7 +1725,12 @@ impl<'a> PartReader<'a> {
             })
     }
 
-    fn push_measure(&mut self, number: u32, mut measures: Vec<StaffMeasure>) {
+    fn push_measure(
+        &mut self,
+        number: u32,
+        mut measures: Vec<StaffMeasure>,
+        source_break: Option<SourceBreak>,
+    ) {
         let count = self.staff_count.max(measures.len()).max(1);
         self.staff_count = count;
         self.grow_staves(count);
@@ -1720,7 +1743,7 @@ impl<'a> PartReader<'a> {
         for (staff, (staff_state, measure)) in self.staves.iter_mut().zip(measures).enumerate() {
             staff_state
                 .measures
-                .push(measure.into_measure(number, hidden[staff]));
+                .push(measure.into_measure(number, hidden[staff], source_break));
         }
         self.numbers.push(number);
     }
@@ -1771,7 +1794,12 @@ impl StaffMeasure {
         &mut self.voices[index]
     }
 
-    fn into_measure(mut self, number: u32, hidden_in_source: bool) -> Measure {
+    fn into_measure(
+        mut self,
+        number: u32,
+        hidden_in_source: bool,
+        source_break: Option<SourceBreak>,
+    ) -> Measure {
         // A measure's voices are held in ascending order of number, so that a
         // voice removed and put back by an undo lands where it was. The source
         // presents them in whatever order it writes them in.
@@ -1788,6 +1816,7 @@ impl StaffMeasure {
             ending_start: self.ending_start,
             ending_stop: self.ending_stop,
             hidden_in_source,
+            source_break,
         }
     }
 }

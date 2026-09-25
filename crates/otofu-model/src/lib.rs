@@ -24,6 +24,6 @@ pub use score::{
     DegreeKind, Direction, DirectionKind, EndingStop, Event, Fermata, FermataShape, Grace,
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, Lyric, Measure,
     MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement,
-    Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, Voice,
+    Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection,
+    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, Voice,
 };

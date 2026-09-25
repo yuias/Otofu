@@ -1479,6 +1479,13 @@ pub struct MeasureAttributes {
     pub time: Option<TimeSignature>,
 }
 
+/// Where the source file started a new system or page before a measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceBreak {
+    System,
+    Page,
+}
+
 /// One measure of one staff.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Measure {
@@ -1526,6 +1533,12 @@ pub struct Measure {
     /// (see `otofu_engrave::HideEmptyStaves`).
     #[serde(default)]
     pub hidden_in_source: bool,
+    /// Where the source file broke a system or page before this measure, on
+    /// every staff of its part (see `otofu_engrave::SystemBreaks`). `None` on
+    /// the score's first measure regardless of what the source wrote there,
+    /// since a system always starts on it anyway.
+    #[serde(default)]
+    pub source_break: Option<SourceBreak>,
 }
 
 impl Measure {
@@ -1940,7 +1953,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.ending_stop == b.ending_stop
     && a.multiple_rest == b.multiple_rest
     && a.repeat_times == b.repeat_times
-    && a.hidden_in_source == b.hidden_in_source);
+    && a.hidden_in_source == b.hidden_in_source
+    && a.source_break == b.source_break);
 
 eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
 
