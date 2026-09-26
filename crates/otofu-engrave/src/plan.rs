@@ -211,6 +211,11 @@ pub struct SystemStyle {
     pub hide_empty: HideEmptyStaves,
     /// Where systems break.
     pub breaks: SystemBreaks,
+    /// The smallest factor a system's spacing curve may be scaled by to fit
+    /// more measures on a line, below its natural (factor 1) widths. Ink
+    /// never moves closer than it would at factor 1 — only the curve
+    /// compresses, never a floor. 1.0 never compresses.
+    pub least_stretch: f32,
 }
 
 /// How a justified system's width is shared among its measures.
@@ -252,6 +257,7 @@ impl Default for SystemStyle {
             // own line breaks never hide a staff by themselves unless asked.
             hide_empty: HideEmptyStaves::AsSource,
             breaks: SystemBreaks::Own,
+            least_stretch: 1.0,
         }
     }
 }
@@ -4692,6 +4698,12 @@ pub struct SystemReport {
     pub available: f32,
     /// How far the system is set in from the left margin.
     pub indent: f32,
+    /// The stretch factor the system's measures were drawn at: equal for
+    /// every measure under `MeasureWidthMode::Proportional`, that of the
+    /// first measure under `Equal`, where they can differ. Below 1.0 when
+    /// [`SystemStyle::least_stretch`] let the system compress to fit its
+    /// line rather than overflow into another.
+    pub stretch: f32,
     pub measures_detail: Vec<MeasureReport>,
 }
 
@@ -4785,6 +4797,7 @@ pub fn spacing_report(
                 measures: first_measure..last_measure,
                 available,
                 indent,
+                stretch: stretches.first().copied().unwrap_or(1.0),
                 measures_detail,
             });
             plan_index = range.end;
@@ -4871,6 +4884,12 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
 /// marks a measure index: a multi-measure rest plan breaks before itself when
 /// its first index (`MeasurePlan::index`) is forced, and a forced index
 /// inside its span is ignored, since the rest already stands for it.
+///
+/// The fit test measures at [`SystemStyle::least_stretch`] rather than at
+/// natural width, so a system that only fits once compressed is still packed
+/// that tightly; `system_stretches` then solves for the exact factor that
+/// draws it. At the default `least_stretch` of 1.0 this is `natural_width`
+/// again, so packing is unchanged.
 fn break_systems(
     plans: &[MeasurePlan],
     options: &EngraveOptions,
@@ -4878,23 +4897,24 @@ fn break_systems(
     indents: &Indents,
     forced: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
+    let least = options.system.least_stretch;
     let mut systems = Vec::new();
     let mut start = 0;
     let mut used = 0.0f32;
 
     for (index, plan) in plans.iter().enumerate() {
         let at_system_start = index == start;
-        let measure_width = natural_width(plan, &options.spacing, at_system_start);
+        let width_here = measure_width(plan, &options.spacing, least, at_system_start);
         let forces_break = forced.get(plan.index).copied().unwrap_or(false);
         // A system always takes at least one measure, however wide it is.
         if !at_system_start
-            && (forces_break || used + measure_width > width - indents.of(systems.len()))
+            && (forces_break || used + width_here > width - indents.of(systems.len()))
         {
             systems.push(start..index);
             start = index;
-            used = natural_width(plan, &options.spacing, true);
+            used = measure_width(plan, &options.spacing, least, true);
         } else {
-            used += measure_width;
+            used += width_here;
         }
     }
     if start < plans.len() {
@@ -4903,15 +4923,10 @@ fn break_systems(
     systems
 }
 
-/// Finds the stretch that makes `total`, a monotonic but not linear function
-/// of it — columns stop stretching once their minimum is exceeded — reach
-/// `width`, by search rather than in closed form.
-fn solve_stretch_for(width: f32, total: impl Fn(f32) -> f32) -> f32 {
-    if total(1.0) >= width {
-        return 1.0;
-    }
-    let mut low = 1.0f32;
-    let mut high = 64.0f32;
+/// Bisects `total`, a monotonic but not linear function of its argument —
+/// columns stop stretching once their minimum is exceeded — for the stretch
+/// in `[low, high]` at which it reaches `width`.
+fn bisect_stretch(mut low: f32, mut high: f32, width: f32, total: impl Fn(f32) -> f32) -> f32 {
     for _ in 0..40 {
         let middle = 0.5 * (low + high);
         if total(middle) < width {
@@ -4923,9 +4938,32 @@ fn solve_stretch_for(width: f32, total: impl Fn(f32) -> f32) -> f32 {
     0.5 * (low + high)
 }
 
+/// Finds the stretch that makes `total` reach `width`, by search rather than
+/// in closed form.
+///
+/// A system that already fits or needs stretching to fill the line is
+/// unaffected by `least`: that case searches `[1, 64]`, short-circuited to
+/// 1.0 where nothing more is needed. Only a system too wide even at factor 1
+/// reaches for `least`: down to it if even that does not fit, otherwise the
+/// exact factor in `[least, 1]` that does. A floor of 1.0 always answers 1.0
+/// there too, whatever `total` and `width` are, so it never compresses.
+fn solve_stretch_for(width: f32, least: f32, total: impl Fn(f32) -> f32) -> f32 {
+    if total(1.0) <= width {
+        return if total(1.0) >= width {
+            1.0
+        } else {
+            bisect_stretch(1.0, 64.0, width, total)
+        };
+    }
+    if total(least) >= width {
+        return least;
+    }
+    bisect_stretch(least, 1.0, width, total)
+}
+
 /// Finds the stretch factor that makes a system fill `width`.
 fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) -> f32 {
-    solve_stretch_for(width, |stretch| {
+    solve_stretch_for(width, options.system.least_stretch, |stretch| {
         plans
             .iter()
             .enumerate()
@@ -4939,10 +4977,11 @@ fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) ->
 fn solve_stretch_one(
     plan: &MeasurePlan,
     spacing: &Spacing,
+    least: f32,
     width: f32,
     at_system_start: bool,
 ) -> f32 {
-    solve_stretch_for(width, |stretch| {
+    solve_stretch_for(width, least, |stretch| {
         measure_width(plan, spacing, stretch, at_system_start)
     })
 }
@@ -4985,18 +5024,30 @@ fn equal_targets(naturals: &[f32], width: f32) -> Vec<f32> {
 
 /// The per-measure stretches that share a justified system's width equally
 /// among its measures.
-fn equal_stretches(plans: &[MeasurePlan], spacing: &Spacing, width: f32) -> Vec<f32> {
+///
+/// `equal_targets` shares out a non-negative width; a system too wide for
+/// `width` even at natural size has nothing to share (every measure would
+/// keep its natural width, `equal_targets`' own answer for that case, which
+/// compresses nothing). Such a system instead falls back to one proportional
+/// factor for every measure, like `MeasureWidthMode::Proportional`, so
+/// [`SystemStyle::least_stretch`] still has somewhere to compress it to.
+fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) -> Vec<f32> {
+    let spacing = &options.spacing;
+    if system_natural_width(plans, spacing) > width {
+        return vec![solve_stretch(plans, options, width); plans.len()];
+    }
     let naturals: Vec<f32> = plans
         .iter()
         .enumerate()
         .map(|(index, plan)| natural_width(plan, spacing, index == 0))
         .collect();
     let targets = equal_targets(&naturals, width);
+    let least = options.system.least_stretch;
     plans
         .iter()
         .zip(&targets)
         .enumerate()
-        .map(|(index, (plan, &target))| solve_stretch_one(plan, spacing, target, index == 0))
+        .map(|(index, (plan, &target))| solve_stretch_one(plan, spacing, least, target, index == 0))
         .collect()
 }
 
@@ -5029,7 +5080,7 @@ fn system_stretches(
             MeasureWidthMode::Proportional => {
                 vec![solve_stretch(plans, options, width); plans.len()]
             }
-            MeasureWidthMode::Equal => equal_stretches(plans, &options.spacing, width),
+            MeasureWidthMode::Equal => equal_stretches(plans, options, width),
         }
     }
 }
@@ -11901,6 +11952,217 @@ mod tests {
     fn every_natural_width_over_the_line_leaves_each_at_its_own() {
         let targets = equal_targets(&[60.0, 60.0], 100.0);
         assert_eq!(targets, vec![60.0, 60.0]);
+    }
+
+    /// A single-track column with `columns` quarter notes, one measure past
+    /// `index`. The extents are small next to the spacing curve's ideal
+    /// widths, so the measure's natural width is set almost entirely by the
+    /// curve — the case compression is meant to act on — with just enough
+    /// ink to give `place_columns` a floor to compare against.
+    fn quarter_notes_plan(index: usize, columns: usize) -> MeasurePlan {
+        let extent = || Extent {
+            track: Track::Pooled,
+            lead: 0.2,
+            body: 0.2,
+            gap: 0.3,
+            lead_source: None,
+            body_source: None,
+        };
+        MeasurePlan {
+            id: Id::default(),
+            index,
+            span: 1,
+            number: index as u32 + 1,
+            columns: (0..columns)
+                .map(|i| Column {
+                    onset: Beats::new(i as i64, 4),
+                    extents: vec![extent()],
+                    sounding: None,
+                })
+                .collect(),
+            prefix_inline: 0.0,
+            prefix_at_system_start: 0.0,
+            suffix: 0.0,
+        }
+    }
+
+    #[test]
+    fn solve_stretch_for_with_least_one_never_compresses() {
+        // A system already too wide at factor 1, with no floor to reach for:
+        // it clamps to 1 rather than overflow further.
+        let total = |stretch: f32| 12.0 * stretch;
+        assert_eq!(solve_stretch_for(10.0, 1.0, total), 1.0);
+    }
+
+    #[test]
+    fn solve_stretch_for_still_stretches_up_when_short() {
+        // Short of the line at factor 1: `least` plays no part in stretching
+        // a system up to fill it.
+        let total = |stretch: f32| 10.0 * stretch;
+        let stretch = solve_stretch_for(15.0, 0.5, total);
+        assert!((stretch - 1.5).abs() < 1e-3, "got {stretch}");
+    }
+
+    #[test]
+    fn solve_stretch_for_compresses_to_the_factor_that_fits() {
+        let total = |stretch: f32| 12.0 * stretch;
+        let stretch = solve_stretch_for(10.0, 0.5, total);
+        assert!((stretch - 10.0 / 12.0).abs() < 1e-3, "got {stretch}");
+    }
+
+    #[test]
+    fn solve_stretch_for_settles_at_least_when_even_that_overflows() {
+        let total = |stretch: f32| 12.0 * stretch;
+        assert_eq!(solve_stretch_for(10.0, 0.9, total), 0.9);
+    }
+
+    #[test]
+    fn a_system_that_only_fits_once_compressed_stays_whole() {
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 0.8,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let natural = system_natural_width(&plans, &options.spacing);
+        // 10% over the line at natural width; compressible to fit within the
+        // 0.8 floor.
+        let width = natural / 1.1;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let forced = vec![false; plans.len()];
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems.len(),
+            1,
+            "a system 10% over the line should still fit once compressed"
+        );
+        let stretch = solve_stretch(&plans, &options, width);
+        assert!(
+            stretch > 0.8 && stretch < 1.0,
+            "expected a compressed factor between the floor and 1, got {stretch}"
+        );
+        let drawn: f32 = plans
+            .iter()
+            .enumerate()
+            .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
+            .sum();
+        assert!(
+            (drawn - width).abs() < 1e-2,
+            "the solved factor should fill the line exactly: drawn {drawn}, width {width}"
+        );
+    }
+
+    #[test]
+    fn a_system_needing_tighter_than_the_floor_still_breaks() {
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 0.8,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let natural = system_natural_width(&plans, &options.spacing);
+        // Needs roughly a 0.77 factor to fit, tighter than the 0.8 floor.
+        let width = natural / 1.3;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let forced = vec![false; plans.len()];
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems.len(),
+            2,
+            "a system needing tighter than the floor should still break"
+        );
+    }
+
+    #[test]
+    fn compression_never_pulls_a_floor_bound_column_closer() {
+        let spacing = Spacing::default();
+        let plan = MeasurePlan {
+            id: Id::default(),
+            index: 0,
+            span: 1,
+            number: 1,
+            columns: vec![
+                Column {
+                    onset: Beats::new(0, 1),
+                    extents: vec![Extent {
+                        track: Track::Pooled,
+                        lead: 0.0,
+                        body: 1.0,
+                        gap: 1.0,
+                        lead_source: None,
+                        body_source: None,
+                    }],
+                    sounding: None,
+                },
+                Column {
+                    // A wide lead (an accidental stack, say) that dwarfs the
+                    // curve's ideal width for a quarter note, so the ink
+                    // floor sets this column's position, not the curve.
+                    onset: Beats::new(1, 4),
+                    extents: vec![Extent {
+                        track: Track::Pooled,
+                        lead: 20.0,
+                        body: 1.0,
+                        gap: 1.0,
+                        lead_source: None,
+                        body_source: None,
+                    }],
+                    sounding: None,
+                },
+            ],
+            prefix_inline: 0.0,
+            prefix_at_system_start: 0.0,
+            suffix: 0.0,
+        };
+        let (natural, _) = column_positions(&plan, &spacing, 1.0);
+        let (compressed, _) = column_positions(&plan, &spacing, 0.5);
+        assert_eq!(
+            natural[1], compressed[1],
+            "an ink floor should hold at any stretch, not just at 1"
+        );
+    }
+
+    #[test]
+    fn equal_mode_compresses_an_over_wide_system_without_panicking() {
+        let options = EngraveOptions {
+            system: SystemStyle {
+                measure_widths: MeasureWidthMode::Equal,
+                least_stretch: 0.5,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let natural = system_natural_width(&plans, &options.spacing);
+        let width = natural / 1.2;
+        // Not the first or last system, so it is always justified.
+        let stretches = system_stretches(&plans, &options, width, false, false);
+        assert_eq!(stretches.len(), plans.len());
+        for &stretch in &stretches {
+            assert!(stretch.is_finite() && stretch > 0.0, "got {stretch}");
+        }
+        let drawn: f32 = plans
+            .iter()
+            .zip(&stretches)
+            .enumerate()
+            .map(|(index, (plan, &stretch))| {
+                measure_width(plan, &options.spacing, stretch, index == 0)
+            })
+            .sum();
+        assert!(
+            (drawn - width).abs() < 1e-2,
+            "an over-wide Equal system should still fill the line: drawn {drawn}, width {width}"
+        );
     }
 
     /// A measure with a rolled chord at onset 0 in voice 1 (with an

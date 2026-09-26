@@ -2623,6 +2623,51 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     );
 }
 
+/// The 20-bar score of `a_last_system_holding_one_short_bar_does_not_stretch`
+/// takes three systems (9, 10, 1) at factor 1; compressing lets the last
+/// bar's system merge into the one before it instead of standing alone.
+#[test]
+fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
+    let font = font_or_skip!();
+    let mut opts = options();
+    opts.system.justify_last = false;
+    let score = narrow_measure_score(20);
+
+    let default_layout = engrave(&score, &font, &NominalText, &opts);
+    let default_spans: Vec<usize> = default_layout.pages[0]
+        .systems
+        .iter()
+        .map(|system| system.staves[0].measures.len())
+        .collect();
+    assert_eq!(
+        default_spans,
+        vec![9, 10, 1],
+        "premise: three systems at factor 1"
+    );
+
+    opts.system.least_stretch = 0.9;
+    let compressed_layout = engrave(&score, &font, &NominalText, &opts);
+    let compressed_spans: Vec<usize> = compressed_layout.pages[0]
+        .systems
+        .iter()
+        .map(|system| system.staves[0].measures.len())
+        .collect();
+    assert_eq!(
+        compressed_spans,
+        vec![10, 10],
+        "least_stretch should let the score fit two systems instead of three"
+    );
+
+    let expected = page_right_edge(&opts);
+    for system in &compressed_layout.pages[0].systems {
+        assert!(
+            system.right <= expected + 0.01,
+            "no system should run past the line even once compressed, got {}",
+            system.right
+        );
+    }
+}
+
 /// `SystemBreaks::AsSource` starts a system wherever the source marked one,
 /// splitting the score's four bars into two systems of two rather than the
 /// one system it would fill on its own.

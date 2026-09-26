@@ -200,6 +200,11 @@ struct LayoutArgs {
     /// whole score smaller instead. Greater than 0 and at most 1.
     #[arg(long, value_parser = parse_least_gap_scale)]
     least_gap_scale: Option<f32>,
+    /// How far a system's spacing curve may compress below its natural
+    /// width to fit more measures on a line, before it gives up and breaks.
+    /// Greater than 0 and at most 1; 1 (the default) never compresses.
+    #[arg(long, value_parser = parse_least_stretch)]
+    least_stretch: Option<f32>,
     /// Which of a system's staves are left out because they have nothing to
     /// play in it: `never` shows every staff, `source` (the default) honours
     /// what the input file marked hidden, `always` also hides an empty staff
@@ -321,6 +326,23 @@ fn parse_least_gap_scale(text: &str) -> std::result::Result<f32, String> {
     } else {
         Err(format!(
             "{value} is out of range: --least-gap-scale must be greater than 0 and at most 1"
+        ))
+    }
+}
+
+/// A `--least-stretch` argument. The compression search runs the system's
+/// spacing curve down to this factor before giving up on fitting a line; a
+/// floor of 0 or below would let it collapse to nothing, and one above 1 is
+/// no floor at all, so a typo is refused rather than silently clamped.
+fn parse_least_stretch(text: &str) -> std::result::Result<f32, String> {
+    let value: f32 = text
+        .parse()
+        .map_err(|_| format!("{text} is not a number"))?;
+    if value > 0.0 && value <= 1.0 {
+        Ok(value)
+    } else {
+        Err(format!(
+            "{value} is out of range: --least-stretch must be greater than 0 and at most 1"
         ))
     }
 }
@@ -561,6 +583,7 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         least_gap_scale: args
             .least_gap_scale
             .unwrap_or(defaults.system.least_gap_scale),
+        least_stretch: args.least_stretch.unwrap_or(defaults.system.least_stretch),
         hide_empty: args
             .hide_empty_staves
             .map(HideEmptyStaves::from)
@@ -719,11 +742,12 @@ fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Res
         std::collections::BTreeMap::new();
     for system in &report.systems {
         println!(
-            "system   bars {}-{} available {:.2} indent {:.2}",
+            "system   bars {}-{} available {:.2} indent {:.2} factor {:.4}",
             system.measures.start + 1,
             system.measures.end,
             system.available,
-            system.indent
+            system.indent,
+            system.stretch
         );
         for measure in &system.measures_detail {
             let ideal: f32 = measure.steps.iter().map(|step| step.ideal).sum();
