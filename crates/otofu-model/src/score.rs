@@ -895,6 +895,10 @@ pub struct Note {
     /// printed.
     #[serde(default)]
     pub accidental: Option<Accidental>,
+    /// Whether the head is printed. A chord all of whose notes are unprinted
+    /// is not drawn at all but keeps its time; see [`Chord::is_hidden`].
+    #[serde(default = "shown")]
+    pub visible: bool,
 }
 
 impl Note {
@@ -913,6 +917,7 @@ impl Note {
             placement,
             head: NoteheadShape::Normal,
             accidental: None,
+            visible: true,
         }
     }
 }
@@ -1175,6 +1180,11 @@ pub struct Chord {
     /// Ornaments crushed in before this chord, in the order they are played.
     #[serde(default)]
     pub graces: Vec<Grace>,
+    /// Whether a hidden chord still keeps a column of its own, so the notes
+    /// around it are spaced as though it were there. Ignored while any note
+    /// of the chord is printed.
+    #[serde(default = "shown")]
+    pub spaced_when_hidden: bool,
 }
 
 /// Where a syllable falls in the word it belongs to.
@@ -1222,7 +1232,13 @@ impl Chord {
             ornament: None,
             lyrics: Vec::new(),
             graces: Vec::new(),
+            spaced_when_hidden: true,
         }
+    }
+
+    /// True when no note of the chord is printed.
+    pub fn is_hidden(&self) -> bool {
+        !self.notes.is_empty() && self.notes.iter().all(|note| !note.visible)
     }
 }
 
@@ -1243,8 +1259,9 @@ pub enum BeamAction {
     BackwardHook,
 }
 
-/// What a printed/visible flag ([`Rest::visible`], [`Degree::printed`]) is
-/// when a file does not say: shown unless something asks for it not to be.
+/// What a printed/visible flag ([`Rest::visible`], [`Note::visible`],
+/// [`Chord::spaced_when_hidden`], [`Degree::printed`]) is when a file does not
+/// say: shown unless something asks for it not to be.
 fn shown() -> bool {
     true
 }
@@ -1914,7 +1931,8 @@ macro_rules! eq_ignoring_id {
 
 eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.head == b.head
-    && a.accidental == b.accidental);
+    && a.accidental == b.accidental
+    && a.visible == b.visible);
 
 eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.notes == b.notes
@@ -1930,7 +1948,8 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.tremolo == b.tremolo
     && a.ornament == b.ornament
     && a.lyrics == b.lyrics
-    && a.graces == b.graces);
+    && a.graces == b.graces
+    && a.spaced_when_hidden == b.spaced_when_hidden);
 
 eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
     && a.value == b.value

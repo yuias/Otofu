@@ -346,12 +346,71 @@ fn a_file_missing_a_field_that_can_stand_in_for_itself_still_loads() {
     // has since added one. A field added later is an absence, an emptiness, an
     // off, or a shape nobody asked for — never something that names or
     // measures, because those were there from the start.
-    for field in ["head", "accidental"] {
-        assert!(
-            Document::from_json(&without(field)).is_ok(),
-            "a file without {field} was refused"
-        );
+    for field in ["head", "accidental", "visible"] {
+        let document =
+            Document::from_json(&without(field)).unwrap_or_else(|_| panic!("{field} was refused"));
+        if field == "visible" {
+            let Event::Chord(chord) =
+                &document.score.parts[0].staves[0].measures[0].voices[0].events[0]
+            else {
+                unreachable!("a chord opens the fixture")
+            };
+            assert!(
+                chord.notes[0].visible,
+                "a note that recorded no choice is shown"
+            );
+        }
     }
+}
+
+/// The document with `spaced_when_hidden` taken out of the first chord, as a
+/// file written before that field existed would have it.
+fn without_spaced_when_hidden() -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(imported())).expect("what was just written");
+    let chord = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord")
+        .expect("the first chord");
+    let object = chord.as_object_mut().expect("a chord is an object");
+    assert!(
+        object.remove("spaced_when_hidden").is_some(),
+        "the chord should carry spaced_when_hidden"
+    );
+    serde_json::to_string(&value).expect("still a document")
+}
+
+#[test]
+fn a_chord_missing_spaced_when_hidden_still_loads_as_spaced() {
+    let document = Document::from_json(&without_spaced_when_hidden())
+        .expect("a file without spaced_when_hidden was refused");
+    let Event::Chord(chord) = &document.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert!(
+        chord.spaced_when_hidden,
+        "a chord that recorded no choice keeps its column when hidden"
+    );
+}
+
+#[test]
+fn a_hidden_note_round_trips() {
+    let mut before = imported();
+    let Event::Chord(chord) = &mut before.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.notes[0].visible = false;
+    chord.spaced_when_hidden = false;
+    assert!(chord.is_hidden(), "its only note is now unprinted");
+
+    let read = Document::from_json(&saved(before.clone())).expect("the document should be read");
+    assert_eq!(read.score, before);
+    let Event::Chord(read_chord) = &read.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert!(!read_chord.notes[0].visible);
+    assert!(!read_chord.spaced_when_hidden);
 }
 
 #[test]

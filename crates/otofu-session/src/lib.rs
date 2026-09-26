@@ -1134,6 +1134,7 @@ impl Session {
                         ornament: None,
                         lyrics: Vec::new(),
                         graces: Vec::new(),
+                        spaced_when_hidden: true,
                     };
                     inserts.push(Command::InsertEvent {
                         voice,

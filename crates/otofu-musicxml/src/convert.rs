@@ -1365,6 +1365,7 @@ impl<'a> PartReader<'a> {
             tremolo: read_tremolo(element),
             ornament: read_ornament(element),
             lyrics,
+            spaced_when_hidden: true,
         }));
         let event = target.events.len() - 1;
         bar.starts.entry((staff, voice)).or_default().push((
@@ -2013,6 +2014,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         placement: NotePlacement::Unpitched { display },
         head: read_head(element),
         accidental: read_accidental(element),
+        visible: true,
     })
 }
 
@@ -2035,6 +2037,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
         accidental: read_accidental(element),
+        visible: true,
     })
 }
 
