@@ -4890,6 +4890,15 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
 /// that tightly; `system_stretches` then solves for the exact factor that
 /// draws it. At the default `least_stretch` of 1.0 this is `natural_width`
 /// again, so packing is unchanged.
+/// Clamped the way [`SystemStyle::least_gap_scale`] is clamped where it is
+/// read: a saved `least_stretch` of 0 or below would let a system collapse
+/// to nothing, and one above 1 would raise the floor past the natural width
+/// it is meant to sit under, both of which a typo could still carry in from
+/// a saved document.
+fn least_stretch(options: &EngraveOptions) -> f32 {
+    options.system.least_stretch.clamp(0.05, 1.0)
+}
+
 fn break_systems(
     plans: &[MeasurePlan],
     options: &EngraveOptions,
@@ -4897,7 +4906,7 @@ fn break_systems(
     indents: &Indents,
     forced: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
-    let least = options.system.least_stretch;
+    let least = least_stretch(options);
     let mut systems = Vec::new();
     let mut start = 0;
     let mut used = 0.0f32;
@@ -4963,7 +4972,7 @@ fn solve_stretch_for(width: f32, least: f32, total: impl Fn(f32) -> f32) -> f32 
 
 /// Finds the stretch factor that makes a system fill `width`.
 fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) -> f32 {
-    solve_stretch_for(width, options.system.least_stretch, |stretch| {
+    solve_stretch_for(width, least_stretch(options), |stretch| {
         plans
             .iter()
             .enumerate()
@@ -5042,7 +5051,7 @@ fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) 
         .map(|(index, plan)| natural_width(plan, spacing, index == 0))
         .collect();
     let targets = equal_targets(&naturals, width);
-    let least = options.system.least_stretch;
+    let least = least_stretch(options);
     plans
         .iter()
         .zip(&targets)
@@ -12162,6 +12171,64 @@ mod tests {
         assert!(
             (drawn - width).abs() < 1e-2,
             "an over-wide Equal system should still fill the line: drawn {drawn}, width {width}"
+        );
+    }
+
+    #[test]
+    fn least_stretch_above_one_clamps_to_one() {
+        // A saved document could carry a `least_stretch` above 1; that must
+        // not raise the floor past the natural width it is meant to sit
+        // under and stretch an over-wide system even further.
+        let normal = EngraveOptions::default();
+        let over = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 2.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let natural = system_natural_width(&plans, &normal.spacing);
+        let width = natural / 1.3;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let forced = vec![false; plans.len()];
+        assert_eq!(
+            break_systems(&plans, &over, width, &indents, &forced),
+            break_systems(&plans, &normal, width, &indents, &forced),
+            "a least_stretch above 1 should break exactly as 1.0 does"
+        );
+        assert_eq!(
+            solve_stretch(&plans, &over, width),
+            solve_stretch(&plans, &normal, width),
+        );
+    }
+
+    #[test]
+    fn least_stretch_at_or_below_zero_clamps_to_the_floor() {
+        // Clamped the same way `least_gap_scale` is: 0 or below would let
+        // `solve_stretch_for` settle at 0 rather than the 0.05 floor, once a
+        // line is narrow enough that even the floor-only width overflows it.
+        let zero = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 0.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let plans = vec![quarter_notes_plan(0, 4), quarter_notes_plan(1, 4)];
+        let floor_only: f32 = plans
+            .iter()
+            .enumerate()
+            .map(|(index, plan)| measure_width(plan, &zero.spacing, 0.0, index == 0))
+            .sum();
+        let width = floor_only * 0.5;
+        let stretch = solve_stretch(&plans, &zero, width);
+        assert_eq!(
+            stretch, 0.05,
+            "an unclamped 0.0 would settle at 0 instead of the 0.05 floor"
         );
     }
 
