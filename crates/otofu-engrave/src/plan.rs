@@ -3524,6 +3524,19 @@ fn plan_measure(
                                     part: key.part,
                                     staff: key.staff,
                                 });
+                                // `separation` alone is the room kept between
+                                // different words; a syllable that runs on
+                                // into the next (a hyphen follows it) needs
+                                // that plus the hyphen's own width, or the two
+                                // syllables pack too tight for `emit_lyrics`
+                                // to draw one.
+                                let runs_on =
+                                    matches!(lyric.syllabic, Syllabic::Begin | Syllabic::Middle);
+                                let hyphen_room = if runs_on {
+                                    hyphen_width(metrics, options)
+                                } else {
+                                    0.0
+                                };
                                 merge_extent(
                                     &mut columns,
                                     onset,
@@ -3533,7 +3546,7 @@ fn plan_measure(
                                         verse: lyric.number,
                                     },
                                     overhang,
-                                    head + overhang,
+                                    head + overhang + hyphen_room,
                                     options.lyrics.separation,
                                     source,
                                     source,
@@ -3786,9 +3799,17 @@ fn merge_extent(
     }
 }
 
-/// How wide one syllable sets, hyphen included where the word runs on.
+/// How wide one syllable's own text sets. A syllable that runs on into the
+/// next draws a hyphen beyond this ([`hyphen_width`]), not included here.
 fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model::Lyric) -> f32 {
     metrics.text.width(&lyric.text, false, false) * options.lyrics.size
+}
+
+/// Width of the hyphen drawn between two syllables of the same word — the
+/// same measure `emit_lyrics` checks before drawing one, so a track's floor
+/// and the glyph it makes room for can never disagree.
+fn hyphen_width(metrics: &Metrics, options: &EngraveOptions) -> f32 {
+    metrics.text.width("-", false, false) * options.lyrics.size
 }
 
 /// Gap kept between a rolled chord's line, or a `Together` bracket, and the
@@ -6102,7 +6123,7 @@ fn emit_lyrics(
                     Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
                     None => (anchor.x + width * 0.5, right),
                 };
-                if to - from > metrics.text.width("-", false, false) * style.size {
+                if to - from > hyphen_width(metrics, options) {
                     marks.push(TextMark {
                         role: MarkRole::Lyric,
                         content: "-".into(),
@@ -15221,6 +15242,90 @@ mod tests {
                 pair[1]
             );
         }
+    }
+
+    /// Two syllables of the same word, one sixteenth apart: tight enough that
+    /// the ordinary word-to-word `separation` alone would pack them flush,
+    /// leaving `emit_lyrics` no room to draw the hyphen between them.
+    #[test]
+    fn a_hyphenated_syllable_keeps_room_for_its_hyphen() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+        let metrics = Metrics::new(&font, &text);
+
+        let sixteenth = Duration::new(NoteValue::Sixteenth);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut first = Chord::single(Pitch::new(Step::C, 0, 5), sixteenth);
+        first.lyrics.push(Lyric {
+            number: 1,
+            text: "Wun".into(),
+            syllabic: Syllabic::Begin,
+            extend: false,
+        });
+        voice.events.push(Event::Chord(first));
+        let mut second = Chord::single(Pitch::new(Step::D, 0, 5), sixteenth);
+        second.lyrics.push(Lyric {
+            number: 1,
+            text: "der".into(),
+            syllabic: Syllabic::End,
+            extend: false,
+        });
+        voice.events.push(Event::Chord(second));
+        voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
+        measure.voices.push(voice);
+
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+
+        let layout = engrave(&score, &font, &text, &options);
+        let staff = layout.pages[0].systems[0]
+            .staves
+            .iter()
+            .find(|s| s.part == 0 && s.staff == 0)
+            .expect("the sung staff should be in the first system");
+
+        let mut syllables: Vec<Rect> = staff
+            .marks
+            .iter()
+            .filter(|mark| {
+                mark.role() == MarkRole::Lyric
+                    && matches!(&mark.kind, MarkKind::Text(t) if t.content != "-")
+            })
+            .map(|mark| hit::bounds(mark, &metrics))
+            .collect();
+        syllables.sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+        assert_eq!(syllables.len(), 2, "both syllables should be drawn");
+        let room = syllables[1].left - syllables[0].right;
+        assert!(
+            room >= hyphen_width(&metrics, &options) - 1e-3,
+            "the two syllables should keep at least the hyphen's own width apart: \
+             {:?} vs {:?} (room {room})",
+            syllables[0],
+            syllables[1]
+        );
+
+        let hyphens = staff
+            .marks
+            .iter()
+            .filter(|mark| {
+                mark.role() == MarkRole::Lyric
+                    && matches!(&mark.kind, MarkKind::Text(t) if t.content == "-")
+            })
+            .count();
+        assert_eq!(
+            hyphens, 1,
+            "a hyphen should be drawn between the two syllables"
+        );
     }
 
     #[test]
