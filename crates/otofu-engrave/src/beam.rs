@@ -53,12 +53,22 @@ fn has_written_beams(event: &Event) -> bool {
     matches!(event, Event::Chord(chord) if !chord.beams.is_empty())
 }
 
+/// A hidden chord is drawn with no stem of its own, so it can never carry a
+/// beam: both groupings treat it as a break, whatever the source wrote on it.
+fn is_hidden_chord(event: &Event) -> bool {
+    matches!(event, Event::Chord(chord) if chord.is_hidden())
+}
+
 /// Follows the begin/continue/end markers the source supplied.
 fn written_groups(voice: &Voice) -> Vec<Group> {
     let mut groups = Vec::new();
     let mut current: Vec<usize> = Vec::new();
 
     for (index, event) in voice.events.iter().enumerate() {
+        if is_hidden_chord(event) {
+            finish(&mut groups, &mut current);
+            continue;
+        }
         let action = match event {
             Event::Chord(chord) => chord.beams.first().copied(),
             Event::Rest(_) => None,
@@ -93,8 +103,9 @@ fn metrical_groups(voice: &Voice, time: &TimeSignature) -> Vec<Group> {
 
     for (index, event) in voice.events.iter().enumerate() {
         let length = event.whole_notes(time);
-        // A rest, or anything long enough to stand on its own, breaks the run.
-        if levels(event) == 0 {
+        // A rest, or anything long enough to stand on its own, breaks the
+        // run; a hidden chord does too, since it is drawn with no stem.
+        if levels(event) == 0 || is_hidden_chord(event) {
             finish(&mut groups, &mut current);
             current_beat = None;
             onset += length;
@@ -723,6 +734,54 @@ mod tests {
         let groups = groups(&voice(events), &TimeSignature::new(4, 4));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].events, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_hidden_chord_breaks_the_metrical_group() {
+        let mut events = vec![chord(NoteValue::Sixteenth); 4];
+        let Event::Chord(hidden) = &mut events[1] else {
+            unreachable!()
+        };
+        hidden.notes[0].visible = false;
+        let groups = groups(&voice(events), &TimeSignature::new(4, 4));
+        assert_eq!(
+            groups.len(),
+            1,
+            "the two chords after the hidden one still beam together"
+        );
+        assert_eq!(groups[0].events, vec![2, 3]);
+    }
+
+    #[test]
+    fn a_hidden_chord_breaks_a_written_beam_even_when_marked_continue() {
+        // The source still wrote `Continue` across it — a hidden chord never
+        // joins a beam whatever the markers say, since it is drawn with no
+        // stem to hang one from.
+        let mut events = vec![chord(NoteValue::Eighth); 4];
+        for (index, action) in [
+            BeamAction::Begin,
+            BeamAction::Continue,
+            BeamAction::Continue,
+            BeamAction::End,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Event::Chord(chord) = &mut events[index] {
+                chord.beams = vec![action];
+            }
+        }
+        let Event::Chord(hidden) = &mut events[2] else {
+            unreachable!()
+        };
+        hidden.notes[0].visible = false;
+        let groups = groups(&voice(events), &TimeSignature::new(4, 4));
+        assert_eq!(
+            groups.len(),
+            1,
+            "only the run before the hidden chord is long enough to beam"
+        );
+        assert_eq!(groups[0].events, vec![0, 1]);
     }
 
     #[test]

@@ -9177,3 +9177,150 @@ fn an_unspaced_hidden_chord_spaces_like_an_invisible_rest() {
         "a hidden chord that keeps no column must space exactly like an invisible rest there"
     );
 }
+
+/// A single hidden chord, high enough to need ledger lines, with a dot, an
+/// accidental and an articulation — everything `emit_chord` draws through
+/// `marks` rather than `curves` — sitting in an otherwise plain bar.
+fn hidden_chord_with_ink_score() -> Score {
+    let mut chord = Chord::single(
+        Pitch::new(Step::C, 0, 6),
+        Duration::dotted(NoteValue::Quarter, 1),
+    );
+    chord.notes[0].visible = false;
+    chord.notes[0].accidental = Some(Accidental::Sharp);
+    chord.articulations.push(Articulation::Staccato);
+    let mut score = three_event_score(Event::Chord(chord));
+    score.assign_ids();
+    score
+}
+
+/// A hidden chord draws none of the ink `emit_chord` would otherwise put on
+/// the page: no notehead, dot, accidental, articulation or ledger line — it
+/// is excluded entirely from the layout's marks.
+#[test]
+fn a_hidden_chord_draws_no_marks_of_its_own() {
+    let font = font_or_skip!();
+    let score = hidden_chord_with_ink_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let chord = chord_at(&score, 0, 0, 0, 1);
+    let ids: Vec<Id> = layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .filter_map(|mark| mark.source)
+        .map(|source| source.id)
+        .collect();
+    assert!(
+        !ids.contains(&chord.id) && !ids.contains(&chord.notes[0].id),
+        "no mark should carry the hidden chord's or its note's id"
+    );
+}
+
+/// A trill line stopping on a hidden chord is still drawn, and ends exactly
+/// where it would have had the chord been printed: the position is read from
+/// the layout the same way whether or not the chord itself draws anything.
+#[test]
+fn a_trill_line_still_stops_on_a_hidden_chord_at_its_own_position() {
+    let font = font_or_skip!();
+    let visible_score = trill_lines_score();
+    let mut hidden_score = trill_lines_score();
+    let Event::Chord(d5) = &mut hidden_score.parts[0].staves[0].measures[1].voices[0].events[1]
+    else {
+        unreachable!("bar 2's second event is the D5 the line stops on");
+    };
+    d5.notes[0].visible = false;
+
+    let bar2_spanner = visible_score.parts[0].spanners[1].id;
+    assert_eq!(
+        bar2_spanner, hidden_score.parts[0].spanners[1].id,
+        "premise: both scores are built the same way and assign the same ids"
+    );
+
+    let visible_layout = engrave(&visible_score, &font, &NominalText, &options());
+    let hidden_layout = engrave(&hidden_score, &font, &NominalText, &options());
+
+    let kinds_of = |layout: &Layout| -> Vec<MarkKind> {
+        trill_marks(layout, bar2_spanner)
+            .into_iter()
+            .map(|mark| mark.kind.clone())
+            .collect()
+    };
+    let visible_marks = kinds_of(&visible_layout);
+    let hidden_marks = kinds_of(&hidden_layout);
+    assert!(
+        !visible_marks.is_empty(),
+        "premise: the line draws something"
+    );
+    assert_eq!(
+        visible_marks, hidden_marks,
+        "the trill line must stop at the same position whether or not the chord it stops on is drawn"
+    );
+
+    let d5 = chord_at(&hidden_score, 0, 1, 0, 1);
+    let has_own_marks = hidden_layout
+        .pages
+        .iter()
+        .flat_map(Layout::page_marks)
+        .any(|mark| mark.source == Some(Source::new(d5.notes[0].id)));
+    assert!(
+        !has_own_marks,
+        "the hidden chord itself must still draw no marks"
+    );
+}
+
+/// Four eighth chords beamed together by explicit `Begin`/`Continue`/
+/// `Continue`/`End` markers, so grouping does not depend on the metre; the
+/// third is hidden.
+fn beamed_run_with_a_hidden_member_score(hide_third: bool) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for (index, step) in [Step::C, Step::D, Step::E, Step::F].into_iter().enumerate() {
+        let mut chord = Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Eighth));
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            1 | 2 => BeamAction::Continue,
+            _ => BeamAction::End,
+        }];
+        if hide_third && index == 2 {
+            chord.notes[0].visible = false;
+        }
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// A beamed run with one hidden member draws only the beam segment that does
+/// not reach it: the run before the hidden chord still beams (two notes are
+/// enough), and the note after it, alone, keeps its flag instead.
+#[test]
+fn a_beamed_run_with_a_hidden_member_draws_no_segment_reaching_it() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = beamed_run_with_a_hidden_member_score(true);
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let beams: Vec<&Mark> = staff.measures[0]
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Beam)
+        .collect();
+    assert_eq!(
+        beams.len(),
+        1,
+        "only the run before the hidden chord is long enough to beam"
+    );
+    let beam_right = bounds(beams[0], &metrics).right;
+    let hidden_x = staff.measures[0].columns[2].x;
+    assert!(
+        beam_right < hidden_x,
+        "the beam (right edge {beam_right}) must not reach the hidden chord's column ({hidden_x})"
+    );
+}

@@ -6789,8 +6789,19 @@ fn emit_measure(
                                 slot,
                             });
                         }
+                        // A hidden chord draws nothing: its marks are built
+                        // and thrown away rather than pushed into the layout,
+                        // while `curves` stays the real collector, so ties,
+                        // slurs and trill/octave lines anchored on it are
+                        // still drawn to its position, as the source asked.
+                        let mut scratch = Vec::new();
+                        let mut marks = if chord.is_hidden() {
+                            Marks::new(&mut scratch)
+                        } else {
+                            Marks::of(&mut layout.marks, Source::new(chord.id))
+                        };
                         emit_chord(
-                            &mut Marks::of(&mut layout.marks, Source::new(chord.id)),
+                            &mut marks,
                             metrics,
                             chord,
                             readings[voice_index][index],

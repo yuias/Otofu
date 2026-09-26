@@ -35,6 +35,16 @@ fn ratio(event: &Event) -> Option<TupletRatio> {
     event.duration().tuplet()
 }
 
+/// Whether every event of a run is a hidden chord or an invisible rest, so
+/// nothing in it is ever drawn. Such a tuplet gets no bracket and no number:
+/// there is nothing left on the page for either to point at.
+fn all_hidden(voice: &Voice, events: &[usize]) -> bool {
+    events.iter().all(|&index| match &voice.events[index] {
+        Event::Chord(chord) => chord.is_hidden(),
+        Event::Rest(rest) => !rest.visible,
+    })
+}
+
 /// Collects the tuplets of one voice.
 ///
 /// Nesting is not supported: an inner tuplet's marks would close the outer one
@@ -56,7 +66,8 @@ pub fn groups(voice: &Voice) -> Vec<Group> {
         events.push(index);
         if stops(event) {
             let (events, ratio) = open.take().expect("a group was open");
-            if events.len() >= 2 && !is_tremolo_pair(voice, &events) {
+            if events.len() >= 2 && !is_tremolo_pair(voice, &events) && !all_hidden(voice, &events)
+            {
                 groups.push(Group { events, ratio });
             }
         }
@@ -65,6 +76,7 @@ pub fn groups(voice: &Voice) -> Vec<Group> {
     if let Some((events, ratio)) = open
         && events.len() >= 2
         && !is_tremolo_pair(voice, &events)
+        && !all_hidden(voice, &events)
     {
         groups.push(Group { events, ratio });
     }
@@ -161,6 +173,27 @@ mod tests {
         let voice = Voice {
             number: 1,
             events: vec![plain(), plain()],
+        };
+        assert!(groups(&voice).is_empty());
+    }
+
+    #[test]
+    fn a_tuplet_of_only_hidden_chords_draws_no_bracket() {
+        // Nothing in the run is ever drawn, so neither is the bracket or the
+        // number over it — there is nothing left on the page to point at.
+        let mut first = triplet_note(true, false);
+        let Event::Chord(chord) = &mut first else {
+            unreachable!()
+        };
+        chord.notes[0].visible = false;
+        let mut second = triplet_note(false, true);
+        let Event::Chord(chord) = &mut second else {
+            unreachable!()
+        };
+        chord.notes[0].visible = false;
+        let voice = Voice {
+            number: 1,
+            events: vec![first, second],
         };
         assert!(groups(&voice).is_empty());
     }
