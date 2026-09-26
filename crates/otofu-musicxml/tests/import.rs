@@ -218,6 +218,30 @@ fn merges_chord_notes_into_one_event() {
 }
 
 #[test]
+fn print_object_and_print_spacing_read_onto_a_note() {
+    let score = parse(include_str!("fixtures/hidden_notes.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 3);
+
+    // No `print-spacing`: MusicXML's own default is to keep the column.
+    let unhidden_spacing = chord(&events[0]);
+    assert!(unhidden_spacing.is_hidden());
+    assert!(unhidden_spacing.spaced_when_hidden);
+
+    // `print-spacing="no"` alongside `print-object="no"`: no column either.
+    let unspaced = chord(&events[1]);
+    assert!(unspaced.is_hidden());
+    assert!(!unspaced.spaced_when_hidden);
+
+    // One hidden note joins a chord whose base note is printed: the chord as
+    // a whole is still drawn.
+    let mixed = chord(&events[2]);
+    assert!(!mixed.is_hidden());
+    assert!(mixed.notes[0].visible);
+    assert!(!mixed.notes[1].visible);
+}
+
+#[test]
 fn splits_a_two_staff_part_into_voices() {
     let score = parse(include_str!("fixtures/piano_two_staves.musicxml"));
     let part = &score.parts[0];

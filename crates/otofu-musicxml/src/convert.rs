@@ -1365,7 +1365,10 @@ impl<'a> PartReader<'a> {
             tremolo: read_tremolo(element),
             ornament: read_ornament(element),
             lyrics,
-            spaced_when_hidden: true,
+            // `print-spacing` is written per `<note>`, but the model keeps
+            // one flag per chord, so the note that opens the chord decides
+            // it, same as `stem` and the other chord-wide fields above.
+            spaced_when_hidden: element.attribute("print-spacing") != Some("no"),
         }));
         let event = target.events.len() - 1;
         bar.starts.entry((staff, voice)).or_default().push((
@@ -1994,7 +1997,10 @@ fn read_clef(element: &Element) -> Option<Clef> {
     })
 }
 
-/// A note, however it says where it goes.
+/// A note, however it says where it goes. `visible` is read here rather than
+/// by its callers, so it comes out right whether `element` is an event's
+/// first note, a `<chord/>` member, or a grace: every one of them is its own
+/// `<note>` and carries its own `print-object`.
 fn read_note(element: &Element) -> Option<Note> {
     read_pitched_note(element).or_else(|| read_unpitched_note(element))
 }
@@ -2014,7 +2020,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         placement: NotePlacement::Unpitched { display },
         head: read_head(element),
         accidental: read_accidental(element),
-        visible: true,
+        visible: element.attribute("print-object") != Some("no"),
     })
 }
 
@@ -2037,7 +2043,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
         accidental: read_accidental(element),
-        visible: true,
+        visible: element.attribute("print-object") != Some("no"),
     })
 }
 
