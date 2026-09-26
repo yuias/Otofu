@@ -5,7 +5,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
-use otofu_engrave::{EngraveOptions, HideEmptyStaves, Layout};
+use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
@@ -1277,13 +1277,19 @@ fn text_is_measured_by_the_font_the_session_was_opened_with() {
     let mut library = FontLibrary::new();
     library.insert_text(text);
 
+    // Pinned to pooled clearance: per-staff clearance clears the lyric line
+    // on its own, which absorbs the gap this fixture measures between a
+    // real face's text width and the nominal guess.
+    let mut options = EngraveOptions::default();
+    options.spacing.clearance = Clearance::AllStaves;
+
     let guessed = Session::open(
-        Document::new(sung(), EngraveOptions::default()),
+        Document::new(sung(), options.clone()),
         font,
         Box::new(NominalText),
     );
     let measured = Session::open(
-        Document::new(sung(), EngraveOptions::default()),
+        Document::new(sung(), options),
         font_or_skip!(),
         Box::new(library),
     );

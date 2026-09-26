@@ -202,7 +202,8 @@ struct LayoutArgs {
     least_gap_scale: Option<f32>,
     /// How far a system's spacing curve may compress below its natural
     /// width to fit more measures on a line, before it gives up and breaks.
-    /// Greater than 0 and at most 1; 1 (the default) never compresses.
+    /// Greater than 0 and at most 1; 1 never compresses at all. Defaults to
+    /// 0.65.
     #[arg(long, value_parser = parse_least_stretch)]
     least_stretch: Option<f32>,
     /// Which of a system's staves are left out because they have nothing to
@@ -216,8 +217,8 @@ struct LayoutArgs {
     /// which way round the page comes out, not about always swapping it.
     #[arg(long)]
     landscape: bool,
-    /// Ignore the page size, margins and staff size the input file declares,
-    /// and use Otofu's own defaults for whatever no flag sets.
+    /// Ignore the page size, margins, staff size and system breaks the input
+    /// file declares, and use Otofu's own defaults for whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
     /// How the space between two neighbouring onsets is decided:
@@ -227,16 +228,17 @@ struct LayoutArgs {
     /// still takes the space it would take alone.
     #[arg(long, value_enum)]
     spacing_rule: Option<SpacingRuleArg>,
-    /// What ink one column has to clear: `all-staves` (the default) pools
-    /// every staff's and lyric line's ink into one floor per column;
-    /// `per-staff` clears each staff, and each lyric line, only against its
-    /// own earlier ink.
+    /// What ink one column has to clear: `per-staff` (the default) clears
+    /// each staff, and each lyric line, only against its own earlier ink;
+    /// `all-staves` pools every staff's and lyric line's ink into one floor
+    /// per column.
     #[arg(long, value_enum)]
     clearance: Option<ClearanceArg>,
-    /// Where systems break: `own` (the default) fills each system with as
-    /// many measures as fit; `as-source` starts a system wherever the input
-    /// file did, splitting a source system further if it does not fit the
-    /// line.
+    /// Where systems break: `own` fills each system with as many measures as
+    /// fit; `as-source` starts a system wherever the input file did,
+    /// splitting a source system further if it does not fit the line. The
+    /// default is `as-source` when the input file carries breaks of its own
+    /// (unless `--no-source-layout` is given), otherwise `own`.
     #[arg(long, value_enum)]
     system_breaks: Option<SystemBreaksArg>,
 }
@@ -534,9 +536,9 @@ fn render(args: RenderArgs) -> Result<()> {
 }
 
 /// The settings the layout flags ask for, which a render and a save both
-/// need, folded on top of `source` — the page, margins and staff size the
-/// input file itself declared, or [`SourceLayout::default()`] where there is
-/// none (MIDI, or `otofu new`).
+/// need, folded on top of `source` — the page, margins, staff size and
+/// system breaks the input file itself declared, or [`SourceLayout::default()`]
+/// where there is none (MIDI, or `otofu new`).
 ///
 /// Precedence, field by field: an explicit flag first, then `source`, then
 /// Otofu's own default.
@@ -1008,24 +1010,48 @@ mod tests {
     }
 
     #[test]
-    fn clearance_defaults_to_all_staves() {
+    fn clearance_defaults_to_per_staff() {
         let options = layout_options(&LayoutArgs::default(), &letter_source());
-        assert_eq!(options.spacing.clearance, Clearance::AllStaves);
+        assert_eq!(options.spacing.clearance, Clearance::PerStaff);
     }
 
     #[test]
     fn clearance_flag_beats_the_default() {
         let args = LayoutArgs {
-            clearance: Some(ClearanceArg::PerStaff),
+            clearance: Some(ClearanceArg::AllStaves),
             ..Default::default()
         };
         let options = layout_options(&args, &letter_source());
-        assert_eq!(options.spacing.clearance, Clearance::PerStaff);
+        assert_eq!(options.spacing.clearance, Clearance::AllStaves);
     }
 
     #[test]
-    fn system_breaks_defaults_to_own() {
+    fn system_breaks_defaults_to_own_without_source_breaks() {
         let options = layout_options(&LayoutArgs::default(), &letter_source());
+        assert_eq!(options.system.breaks, SystemBreaks::Own);
+    }
+
+    #[test]
+    fn system_breaks_defaults_to_as_source_with_source_breaks() {
+        let source = SourceLayout {
+            system_breaks: true,
+            ..letter_source()
+        };
+        let options = layout_options(&LayoutArgs::default(), &source);
+        assert_eq!(options.system.breaks, SystemBreaks::AsSource);
+    }
+
+    #[test]
+    fn no_source_layout_flag_keeps_own_breaks_even_with_source_breaks() {
+        let source = SourceLayout {
+            system_breaks: true,
+            ..letter_source()
+        };
+        let args = LayoutArgs {
+            no_source_layout: true,
+            ..Default::default()
+        };
+        let options = layout_options(&args, &source);
         assert_eq!(options.system.breaks, SystemBreaks::Own);
     }
 

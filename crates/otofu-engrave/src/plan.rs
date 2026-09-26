@@ -257,7 +257,19 @@ impl Default for SystemStyle {
             // own line breaks never hide a staff by themselves unless asked.
             hide_empty: HideEmptyStaves::AsSource,
             breaks: SystemBreaks::Own,
-            least_stretch: 1.0,
+            // Measured against imported scores that carry their own system
+            // breaks: the share of source systems Otofu keeps whole plateaus
+            // across a wide range of floors, including this one, so nothing
+            // is gained by going lower; a higher floor in that plateau also
+            // leaves a system Otofu breaks by itself (`SystemBreaks::Own`,
+            // packed greedily to the floor) less cramped.
+            // Measured against imported scores that carry their own system
+            // breaks: the share of source systems Otofu keeps whole plateaus
+            // across a wide range of floors, including this one, so nothing
+            // is gained by going lower; a higher floor in that plateau also
+            // leaves a system Otofu breaks by itself (`SystemBreaks::Own`,
+            // packed greedily to the floor) less cramped.
+            least_stretch: 0.65,
         }
     }
 }
@@ -4888,8 +4900,8 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
 /// The fit test measures at [`SystemStyle::least_stretch`] rather than at
 /// natural width, so a system that only fits once compressed is still packed
 /// that tightly; `system_stretches` then solves for the exact factor that
-/// draws it. At the default `least_stretch` of 1.0 this is `natural_width`
-/// again, so packing is unchanged.
+/// draws it. At a `least_stretch` of 1.0 this is `natural_width` again, so
+/// packing is unchanged from before compression existed.
 /// Clamped the way [`SystemStyle::least_gap_scale`] is clamped where it is
 /// read: a saved `least_stretch` of 0 or below would let a system collapse
 /// to nothing, and one above 1 would raise the floor past the natural width
@@ -12179,7 +12191,13 @@ mod tests {
         // A saved document could carry a `least_stretch` above 1; that must
         // not raise the floor past the natural width it is meant to sit
         // under and stretch an over-wide system even further.
-        let normal = EngraveOptions::default();
+        let normal = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
         let over = EngraveOptions {
             system: SystemStyle {
                 least_stretch: 2.0,
@@ -14046,6 +14064,10 @@ mod tests {
         });
         let mut options = EngraveOptions::default();
         options.staff.space_mm = 2.0;
+        // Pinned to factor 1: the fixture needs the probe pass to keep its
+        // two measures on separate systems, which is about the fit pass's
+        // narrower staff space, not about horizontal compression.
+        options.system.least_stretch = 1.0;
 
         let mut parts = Vec::new();
         for index in 0..6 {
@@ -14499,6 +14521,10 @@ mod tests {
             bottom: 20.0,
             left: 0.0,
         };
+        // A page this narrow no longer guarantees factor 1 on its own now
+        // that a too-wide system may compress below its natural width; this
+        // helper's name is its whole point, so pin the floor at 1.0.
+        options.system.least_stretch = 1.0;
         options
     }
 
@@ -14725,6 +14751,7 @@ mod tests {
         score.assign_ids();
 
         let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::AllStaves;
         let all_staves =
             spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
 
@@ -14806,6 +14833,7 @@ mod tests {
         score.assign_ids();
 
         let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::AllStaves;
         let all_staves =
             spacing_report(&score, &font, &text, &options).systems[0].measures_detail[0].content;
 

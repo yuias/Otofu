@@ -30,11 +30,11 @@ pub enum Clearance {
     /// Every staff's and lyric line's ink is pooled into one floor per
     /// column, so a wide chord or syllable on one staff pushes every other
     /// staff's columns apart too, whether or not they share any ink there.
-    #[default]
     AllStaves,
     /// Each staff, and each lyric line, is cleared against only its own
     /// earlier ink, so interleaved onsets on different staves no longer
     /// compete for room neither of them actually needs.
+    #[default]
     PerStaff,
 }
 
@@ -72,7 +72,7 @@ impl Default for Spacing {
             // moves with them.
             minimum: 1.2,
             rule: SpacingRule::InterOnset,
-            clearance: Clearance::AllStaves,
+            clearance: Clearance::PerStaff,
         }
     }
 }

@@ -1038,6 +1038,11 @@ fn natural_width_of(score: &Score, font: &SmuflFont) -> f32 {
         bottom: 20.0,
         left: 2.0,
     };
+    // The narrow page alone no longer guarantees factor 1: below
+    // `SystemStyle::least_stretch` a lone too-wide measure would rather
+    // compress than sit at its true natural width, which is the one thing
+    // this helper is asked for.
+    opts.system.least_stretch = 1.0;
     let layout = engrave(score, font, &NominalText, &opts);
     let measure = &layout.pages[0].systems[0].staves[0].measures[0];
     measure.right - measure.left
@@ -2575,6 +2580,9 @@ fn a_last_system_holding_one_short_bar_does_not_stretch() {
     let font = font_or_skip!();
     let mut opts = options();
     opts.system.justify_last = false;
+    // Pinned to factor 1: the premise below is calibrated against
+    // uncompressed measure widths.
+    opts.system.least_stretch = 1.0;
     // Calibrated against this crate's own measure widths (see
     // `measure_numbers.txt`): the first system holds 9 of these bars and
     // every later one 10, so 20 bars leave a single bar on a third system.
@@ -2603,6 +2611,9 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     let font = font_or_skip!();
     let mut opts = options();
     opts.system.justify_last = false;
+    // Pinned to factor 1: the premise below is calibrated against
+    // uncompressed measure widths.
+    opts.system.least_stretch = 1.0;
     // 9 bars on the first system, 10 on the second, leaving 7 of 10 — 70%,
     // above the 60% default — on the third.
     let score = narrow_measure_score(26);
@@ -2631,6 +2642,9 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
     let font = font_or_skip!();
     let mut opts = options();
     opts.system.justify_last = false;
+    // The "factor 1" premise below needs pinning explicitly now that the
+    // default itself compresses.
+    opts.system.least_stretch = 1.0;
     let score = narrow_measure_score(20);
 
     let default_layout = engrave(&score, &font, &NominalText, &opts);
@@ -2879,14 +2893,20 @@ fn a_verse_block_clears_notes_reaching_up_from_the_staff_below() {
 #[test]
 fn a_broken_word_is_hyphenated_at_both_ends_where_the_settings_ask() {
     let font = font_or_skip!();
-    let defaults = options();
-    let both = EngraveOptions {
+    // Pinned to factor 1: the fixture needs the word split across exactly
+    // the system break that natural-width breaking gives it.
+    let natural_stretch = |mut opts: EngraveOptions| -> EngraveOptions {
+        opts.system.least_stretch = 1.0;
+        opts
+    };
+    let defaults = natural_stretch(options());
+    let both = natural_stretch(EngraveOptions {
         lyrics: LyricStyle {
             broken_word: BrokenWordHyphen::BothEnds,
             ..defaults.lyrics
         },
         ..options()
-    };
+    });
     let words = |options: &EngraveOptions, system: usize| -> Vec<String> {
         engrave(&broken_song_score(), &font, &NominalText, options)
             .pages
@@ -2920,7 +2940,11 @@ fn a_broken_word_is_hyphenated_at_both_ends_where_the_settings_ask() {
 #[test]
 fn lyric_spanners_carry_over_a_system_break() {
     let font = font_or_skip!();
-    let layout = engrave(&broken_song_score(), &font, &NominalText, &options());
+    // Pinned to factor 1: the fixture's case depends on exactly where the
+    // natural-width break falls.
+    let mut opts = options();
+    opts.system.least_stretch = 1.0;
+    let layout = engrave(&broken_song_score(), &font, &NominalText, &opts);
     let systems: Vec<&_> = layout
         .pages
         .iter()
@@ -3144,7 +3168,11 @@ fn a_dynamic_is_centred_on_the_note_it_marks() {
 #[test]
 fn a_reopened_ending_clears_the_clef() {
     let font = font_or_skip!();
-    let layout = engrave(&repeat_score(), &font, &NominalText, &options());
+    // Pinned to factor 1: the fixture needs the ending to be carried onto a
+    // new system, which depends on exactly where the greedy break falls.
+    let mut opts = options();
+    opts.system.least_stretch = 1.0;
+    let layout = engrave(&repeat_score(), &font, &NominalText, &opts);
     // A bracket that opens on its own system hooks downwards where it starts.
     // One carried over from the system before does not, which is how the two
     // are told apart here.
@@ -3728,6 +3756,10 @@ fn deep_score() -> Score {
 fn narrow_options() -> EngraveOptions {
     let mut options = options();
     options.page.margins.bottom = 203.0;
+    // Pinned to factor 1: this fixture is about vertical shrink losing a
+    // system, not about horizontal compression changing how many systems
+    // the score needs in the first place.
+    options.system.least_stretch = 1.0;
     options
 }
 
@@ -4102,6 +4134,11 @@ fn a_page_closes_up_to_take_a_shorter_system() {
     let font = font_or_skip!();
     let mut opts = options();
     opts.system.hide_empty = HideEmptyStaves::Always;
+    // Pinned to factor 1: the calibration below is against natural-width
+    // breaking, and this fixture is about vertical gap closing, not about
+    // horizontal compression changing how the score breaks in the first
+    // place.
+    opts.system.least_stretch = 1.0;
     let score = pairs_short_systems_score();
 
     // A4 at 1.75 mm gives a printable body of about 257 / 1.75 = 146.9 sp.
@@ -5563,7 +5600,12 @@ fn octave_lines_engrave_as_expected() {
     score.assign_ids();
     check("octave_lines", &score, &font);
 
-    let layout = engrave(&score, &font, &NominalText, &options());
+    // Pinned to factor 1: the fixture needs the third line's system split
+    // (opening / wholly inside / resuming) that natural-width breaking gives
+    // it.
+    let mut opts = options();
+    opts.system.least_stretch = 1.0;
+    let layout = engrave(&score, &font, &NominalText, &opts);
     let spanners = &score.parts[0].spanners;
     let (eighth_va, eight_vb, carried) = (spanners[0].id, spanners[1].id, spanners[2].id);
 
@@ -8847,7 +8889,10 @@ fn hide_empty_staves_always_hides_an_empty_part_after_the_first_system() {
 #[test]
 fn hide_empty_staves_as_source_honours_the_marked_range() {
     let font = font_or_skip!();
-    let opts = options();
+    let mut opts = options();
+    // Pinned to factor 1: the fixture's system split (see
+    // `hide_empty_score`) is calibrated against natural-width breaking.
+    opts.system.least_stretch = 1.0;
     assert_eq!(
         opts.system.hide_empty,
         HideEmptyStaves::AsSource,
