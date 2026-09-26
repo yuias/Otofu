@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{
-    Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
+    Column, Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
 };
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
@@ -9066,4 +9066,114 @@ fn an_octave_line_stays_on_its_own_staff_once_a_staff_above_it_hides() {
              staff instead of failing loudly"
         );
     }
+}
+
+/// A voice of three quarter-note chords in a 4/4 measure: a visible chord,
+/// then `middle`, then another visible chord. Nothing else in the bar
+/// competes for room, so any change in spacing around `middle` is its own.
+fn three_event_score(middle: Event) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::C, 4, NoteValue::Quarter));
+    voice.events.push(middle);
+    voice.events.push(note(Step::E, 4, NoteValue::Quarter));
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// The sole staff's sole measure's columns, so two layouts can be compared
+/// column for column.
+fn columns_of(layout: &Layout) -> Vec<Column> {
+    layout.pages[0].systems[0].staves[0].measures[0]
+        .columns
+        .clone()
+}
+
+/// A single-note chord on the middle line, hidden or not, with an optional
+/// accidental to probe whether a hidden chord's own ink leaks into the
+/// spacing around it.
+fn probe_chord(visible: bool, spaced_when_hidden: bool, accidental: Option<Accidental>) -> Chord {
+    let mut chord = Chord::single(Pitch::new(Step::B, 0, 3), Duration::new(NoteValue::Quarter));
+    chord.notes[0].visible = visible;
+    chord.notes[0].accidental = accidental;
+    chord.spaced_when_hidden = spaced_when_hidden;
+    chord
+}
+
+/// A hidden chord that keeps a column (`spaced_when_hidden`) still gets one,
+/// as many as an otherwise identical bar where it is drawn — but the column
+/// asks for none of its own ink, so a wide accidental on it does not push its
+/// neighbours apart.
+#[test]
+fn a_hidden_spaced_chord_keeps_its_column_but_adds_no_ink_floor() {
+    let font = font_or_skip!();
+
+    let plain_hidden = engrave(
+        &three_event_score(Event::Chord(probe_chord(false, true, None))),
+        &font,
+        &NominalText,
+        &options(),
+    );
+    let sharp_hidden = engrave(
+        &three_event_score(Event::Chord(probe_chord(
+            false,
+            true,
+            Some(Accidental::Sharp),
+        ))),
+        &font,
+        &NominalText,
+        &options(),
+    );
+    let plain_visible = engrave(
+        &three_event_score(Event::Chord(probe_chord(true, true, None))),
+        &font,
+        &NominalText,
+        &options(),
+    );
+
+    assert_eq!(
+        columns_of(&plain_hidden).len(),
+        columns_of(&plain_visible).len(),
+        "a hidden chord that keeps a column must not drop it from the bar"
+    );
+    assert_eq!(
+        columns_of(&plain_hidden),
+        columns_of(&sharp_hidden),
+        "a hidden chord's accidental must leave its column at the curve's own width, not widen it"
+    );
+}
+
+/// A hidden chord that keeps no column (`!spaced_when_hidden`) spaces
+/// exactly like an invisible rest in its place: the two are indistinguishable
+/// to everything but the marks they would draw.
+#[test]
+fn an_unspaced_hidden_chord_spaces_like_an_invisible_rest() {
+    let font = font_or_skip!();
+
+    let hidden = engrave(
+        &three_event_score(Event::Chord(probe_chord(false, false, None))),
+        &font,
+        &NominalText,
+        &options(),
+    );
+    let rest = engrave(
+        &three_event_score(Event::Rest(Rest::spacer(Duration::new(NoteValue::Quarter)))),
+        &font,
+        &NominalText,
+        &options(),
+    );
+
+    assert_eq!(
+        columns_of(&hidden),
+        columns_of(&rest),
+        "a hidden chord that keeps no column must space exactly like an invisible rest there"
+    );
 }

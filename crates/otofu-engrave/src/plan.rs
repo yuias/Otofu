@@ -3333,10 +3333,10 @@ fn plan_measure(
     options: &EngraveOptions,
 ) -> MeasurePlan {
     let mut columns: Vec<Column> = Vec::new();
-    // `(start, length)` of every chord and visible rest, across every staff
-    // and voice, for `Column::sounding` (`SpacingRule::ShortestSounding`).
-    // An invisible rest is never drawn, so it does not set what a reader
-    // sees as the shortest note sounding at a gap.
+    // `(start, length)` of every visible chord and visible rest, across every
+    // staff and voice, for `Column::sounding` (`SpacingRule::ShortestSounding`).
+    // An invisible rest, or a hidden chord, is never drawn, so neither sets
+    // what a reader sees as the shortest note sounding at a gap.
     let mut spans: Vec<(Beats, Beats)> = Vec::new();
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
@@ -3372,18 +3372,25 @@ fn plan_measure(
             for (event_index, event) in voice.events.iter().enumerate() {
                 // A rest that is not printed needs no column: nothing is drawn
                 // there, and giving it one would push the notes on either side
-                // apart to make room for nothing. One that carries a clef
-                // change still needs a column for the change itself, even
-                // though `event_extent` gives it no ink of its own.
-                if let Event::Rest(rest) = event
-                    && !rest.visible
-                    && event.clef_change().is_none()
-                {
+                // apart to make room for nothing. A hidden chord whose source
+                // asked for no column (`!spaced_when_hidden`) follows the same
+                // path. One that carries a clef change still needs a column
+                // for the change itself, even though `event_extent` gives it
+                // no ink of its own.
+                let unseen = match event {
+                    Event::Rest(rest) => !rest.visible,
+                    Event::Chord(chord) => chord.is_hidden() && !chord.spaced_when_hidden,
+                };
+                if unseen && event.clef_change().is_none() {
                     onset += event.whole_notes(time);
                     continue;
                 }
+                // A hidden chord sounds (it keeps its time and, per
+                // `spaced_when_hidden`, may keep a column) but is not drawn, so
+                // it is not what a reader sees as the shortest note sounding at
+                // a gap.
                 let sounds = match event {
-                    Event::Chord(_) => true,
+                    Event::Chord(chord) => !chord.is_hidden(),
                     Event::Rest(rest) => rest.visible,
                 };
                 if sounds {
@@ -3899,6 +3906,10 @@ fn onset_ink_lead(
             for (event_index, event) in voice.events.iter().enumerate() {
                 if voice_onset == onset {
                     return match event {
+                        // A hidden chord draws no graces, arpeggio or
+                        // accidental of its own, so it asks a clef change no
+                        // room here either.
+                        Event::Chord(chord) if chord.is_hidden() => 0.0,
                         Event::Chord(chord) => {
                             chord_ink_lead(
                                 metrics,
@@ -3949,15 +3960,24 @@ fn event_extent(
     match event {
         Event::Chord(chord) => {
             let head = metrics.width(chord_head(metrics, chord));
-            let mut lead = chord_ink_lead(metrics, chord, accidental_lead);
-            let mut body = head + dots_width(metrics, chord.duration.dots());
-            if has_seconds(chord) {
-                // Mirrors `chord_ink_lead`'s allowance on the other side: room
-                // for a displaced notehead is kept on both sides, since the
-                // stem direction that decides which one is used is not known
-                // here.
-                body += head - metrics.stem;
-            }
+            // A hidden chord draws no notehead, dots, accidentals, displaced
+            // second or grace, so it asks for no ink room; it may still keep
+            // a column (`spaced_when_hidden`), and a lyric under it still
+            // folds in below, at the same head-centred box `emit_chord`
+            // draws the syllable against whether or not the chord itself is.
+            let (mut lead, mut body) = if chord.is_hidden() {
+                (0.0, 0.0)
+            } else {
+                let mut body = head + dots_width(metrics, chord.duration.dots());
+                if has_seconds(chord) {
+                    // Mirrors `chord_ink_lead`'s allowance on the other side:
+                    // room for a displaced notehead is kept on both sides,
+                    // since the stem direction that decides which one is used
+                    // is not known here.
+                    body += head - metrics.stem;
+                }
+                (chord_ink_lead(metrics, chord, accidental_lead), body)
+            };
             let (mut lead_is_lyric, mut body_is_lyric) = (false, false);
             if fold_lyrics {
                 // A syllable is centred on its notehead and is usually wider
@@ -4136,8 +4156,12 @@ fn sounding(
     let mut chords = Vec::new();
     let mut onset = Beats::from_integer(0);
     for (event, item) in voice.events.iter().enumerate() {
+        // A hidden chord draws no notehead, so it cannot collide with one:
+        // excluding it here keeps a visible note in another voice from being
+        // displaced sideways for a collision nothing shows.
         if let Event::Chord(chord) = item
             && !chord.notes.is_empty()
+            && !chord.is_hidden()
         {
             chords.push(Sounding {
                 event,
@@ -4407,7 +4431,12 @@ fn accidental_stacks(
     for (voice_index, voice) in measure.voices.iter().enumerate() {
         let mut onset = Beats::from_integer(0);
         for (event_index, event) in voice.events.iter().enumerate() {
-            if let Event::Chord(chord) = event {
+            // A hidden chord's accidentals are left out of the stack: they
+            // are never drawn, so they push no lead against the visible
+            // chords sounding with them.
+            if let Event::Chord(chord) = event
+                && !chord.is_hidden()
+            {
                 for (note_index, note) in chord.notes.iter().enumerate() {
                     if note.accidental.is_some() {
                         sounding.push((
