@@ -4892,10 +4892,24 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
     forced
 }
 
-/// Greedily fills systems with measures, breaking early wherever `forced`
-/// marks a measure index: a multi-measure rest plan breaks before itself when
-/// its first index (`MeasurePlan::index`) is forced, and a forced index
-/// inside its span is ignored, since the rest already stands for it.
+/// Fills systems with measures, breaking early wherever `forced` marks a
+/// measure index: a multi-measure rest plan breaks before itself when its
+/// first index (`MeasurePlan::index`) is forced, and a forced index inside
+/// its span is ignored, since the rest already stands for it.
+///
+/// With no forced index at all — [`SystemBreaks::Own`], or a source that
+/// never broke its own systems — this packs greedily, one system at a time,
+/// same as before source breaks could be kept at all.
+///
+/// With at least one forced index — [`SystemBreaks::AsSource`] — a forced
+/// index still always starts a system, but the measures between two such
+/// indices (or one and an end) are no longer packed greedily within that
+/// span: greedily filling every system but the last, as the single loop
+/// above does, leaves the last one however wide is left over, so a source
+/// span that overflows a line by one measure draws that measure alone,
+/// stretched across the whole width. `balanced_segment` instead finds the
+/// fewest lines the span fits across, then picks the split points that keep
+/// those lines even, rather than the leftover.
 ///
 /// The fit test measures at [`SystemStyle::least_stretch`] rather than at
 /// natural width, so a system that only fits once compressed is still packed
@@ -4919,29 +4933,236 @@ fn break_systems(
     forced: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
     let least = least_stretch(options);
+    let spacing = &options.spacing;
+
+    if !forced.iter().any(|&at| at) {
+        return greedy_fill(plans, spacing, least, width, indents, 0, plans.len(), 0);
+    }
+
     let mut systems = Vec::new();
-    let mut start = 0;
+    let mut segment_start = 0;
+    for index in 1..=plans.len() {
+        let starts_segment =
+            index == plans.len() || forced.get(plans[index].index).copied().unwrap_or(false);
+        if starts_segment {
+            balanced_segment(
+                plans,
+                spacing,
+                least,
+                width,
+                indents,
+                segment_start,
+                index,
+                &mut systems,
+            );
+            segment_start = index;
+        }
+    }
+    systems
+}
+
+/// Packs `plans[start..end]` into systems one at a time, breaking as soon as
+/// the next measure would overflow the line — the body of the old
+/// unconditional loop `break_systems` used before `SystemBreaks::AsSource`
+/// needed anything else, kept verbatim (as a range within a larger `plans`)
+/// so [`SystemBreaks::Own`] never changes.
+#[allow(clippy::too_many_arguments)]
+fn greedy_fill(
+    plans: &[MeasurePlan],
+    spacing: &Spacing,
+    least: f32,
+    width: f32,
+    indents: &Indents,
+    start: usize,
+    end: usize,
+    base_system: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut systems = Vec::new();
+    let mut line_start = start;
     let mut used = 0.0f32;
 
-    for (index, plan) in plans.iter().enumerate() {
-        let at_system_start = index == start;
-        let width_here = measure_width(plan, &options.spacing, least, at_system_start);
-        let forces_break = forced.get(plan.index).copied().unwrap_or(false);
+    for (index, plan) in plans.iter().enumerate().take(end).skip(start) {
+        let at_system_start = index == line_start;
+        let width_here = measure_width(plan, spacing, least, at_system_start);
         // A system always takes at least one measure, however wide it is.
-        if !at_system_start
-            && (forces_break || used + width_here > width - indents.of(systems.len()))
-        {
-            systems.push(start..index);
-            start = index;
-            used = measure_width(plan, &options.spacing, least, true);
+        if !at_system_start && used + width_here > width - indents.of(base_system + systems.len()) {
+            systems.push(line_start..index);
+            line_start = index;
+            used = measure_width(plan, spacing, least, true);
         } else {
             used += width_here;
         }
     }
-    if start < plans.len() {
-        systems.push(start..plans.len());
+    if line_start < end {
+        systems.push(line_start..end);
     }
     systems
+}
+
+/// Fills one forced-break segment (`plans[start..end]`, a source span that
+/// must start a system on `start` and never breaks inside it on its own).
+///
+/// A segment that already fits one line at [`SystemStyle::least_stretch`] is
+/// pushed whole, as it always was. One that does not is split into the
+/// fewest lines it can fit across — found the same way `greedy_fill` finds
+/// any line's measures, by packing as many as fit — and then re-split at
+/// whichever points among those keeping that same line count balance the
+/// lines' natural widths, rather than the greedy default of leaving whatever
+/// is left over to the last line.
+#[allow(clippy::too_many_arguments)]
+fn balanced_segment(
+    plans: &[MeasurePlan],
+    spacing: &Spacing,
+    least: f32,
+    width: f32,
+    indents: &Indents,
+    start: usize,
+    end: usize,
+    systems: &mut Vec<std::ops::Range<usize>>,
+) {
+    if start >= end {
+        return;
+    }
+    let base_system = systems.len();
+    let least_whole: f32 = (start..end)
+        .map(|index| measure_width(&plans[index], spacing, least, index == start))
+        .sum();
+    if least_whole <= width - indents.of(base_system) {
+        systems.push(start..end);
+        return;
+    }
+
+    let least_start: Vec<f32> = (start..end)
+        .map(|index| measure_width(&plans[index], spacing, least, true))
+        .collect();
+    let least_inline: Vec<f32> = (start..end)
+        .map(|index| measure_width(&plans[index], spacing, least, false))
+        .collect();
+    let natural_start: Vec<f32> = (start..end)
+        .map(|index| measure_width(&plans[index], spacing, 1.0, true))
+        .collect();
+    let natural_inline: Vec<f32> = (start..end)
+        .map(|index| measure_width(&plans[index], spacing, 1.0, false))
+        .collect();
+
+    // The fewest lines the segment fits across at all — the same count
+    // `greedy_fill` would have used, found here by ignoring the natural-width
+    // cap below (an infinite one never binds).
+    let k_min = split_lines(
+        &least_start,
+        &least_inline,
+        &natural_start,
+        &natural_inline,
+        width,
+        indents,
+        base_system,
+        f32::INFINITY,
+    )
+    .len()
+        - 1;
+
+    // Bisects for the smallest natural-width cap a line can still hold to
+    // and pack the segment into `k_min` lines — as `bisect_stretch` bisects
+    // for a stretch factor, keeping in `high` the last value known to still
+    // work. Below that cap some line always needs one more measure than the
+    // cap allows, forcing an extra line; at or above it, `split_lines` packs
+    // every line as full as the cap lets it, so the split settles at the
+    // heavier-first-line side of any tie, e.g. 3+2 over 2+3 for five even
+    // measures split in two.
+    let total_natural: f32 = natural_start[0] + natural_inline[1..].iter().sum::<f32>();
+    let mut low = 0.0f32;
+    let mut high = total_natural.max(1.0);
+    for _ in 0..40 {
+        let middle = 0.5 * (low + high);
+        let lines = split_lines(
+            &least_start,
+            &least_inline,
+            &natural_start,
+            &natural_inline,
+            width,
+            indents,
+            base_system,
+            middle,
+        )
+        .len()
+            - 1;
+        if lines <= k_min {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+
+    let bounds = split_lines(
+        &least_start,
+        &least_inline,
+        &natural_start,
+        &natural_inline,
+        width,
+        indents,
+        base_system,
+        high,
+    );
+    systems.extend(
+        bounds
+            .windows(2)
+            .map(|pair| start + pair[0]..start + pair[1]),
+    );
+}
+
+/// Walks `least_start`/`least_inline` (each measure's width at
+/// [`SystemStyle::least_stretch`], as the first measure of a line or not)
+/// and `natural_start`/`natural_inline` (the same at natural width) from the
+/// first measure, breaking a line whenever the next measure would either
+/// overflow `width` at `least_stretch` or push the line's natural width past
+/// `natural_cap` — never breaking before a line's own first measure, so an
+/// oversized lone measure still stands as its own line. Returns the
+/// resulting line boundaries as indices into those slices, from 0 to their
+/// length inclusive.
+#[allow(clippy::too_many_arguments)]
+fn split_lines(
+    least_start: &[f32],
+    least_inline: &[f32],
+    natural_start: &[f32],
+    natural_inline: &[f32],
+    width: f32,
+    indents: &Indents,
+    base_system: usize,
+    natural_cap: f32,
+) -> Vec<usize> {
+    let n = least_start.len();
+    let mut bounds = vec![0usize];
+    let mut line_start = 0usize;
+    let mut least_used = 0.0f32;
+    let mut natural_used = 0.0f32;
+    for index in 0..n {
+        let at_start = index == line_start;
+        let least_here = if at_start {
+            least_start[index]
+        } else {
+            least_inline[index]
+        };
+        let natural_here = if at_start {
+            natural_start[index]
+        } else {
+            natural_inline[index]
+        };
+        let line_number = bounds.len() - 1;
+        let available = width - indents.of(base_system + line_number);
+        if !at_start
+            && (least_used + least_here > available || natural_used + natural_here > natural_cap)
+        {
+            bounds.push(index);
+            line_start = index;
+            least_used = least_start[index];
+            natural_used = natural_start[index];
+        } else {
+            least_used += least_here;
+            natural_used += natural_here;
+        }
+    }
+    bounds.push(n);
+    bounds
 }
 
 /// Bisects `total`, a monotonic but not linear function of its argument —
@@ -12247,6 +12468,139 @@ mod tests {
         assert_eq!(
             stretch, 0.05,
             "an unclamped 0.0 would settle at 0 instead of the 0.05 floor"
+        );
+    }
+
+    /// `count` equal-width measures at `columns` each, one measure natural
+    /// width apart from `index`, for `break_systems`/`balanced_segment` tests
+    /// that reason about widths as whole multiples of one measure.
+    fn equal_measures(count: usize, columns: usize) -> Vec<MeasurePlan> {
+        (0..count)
+            .map(|index| quarter_notes_plan(index, columns))
+            .collect()
+    }
+
+    #[test]
+    fn as_source_splits_a_four_bar_overflow_two_and_two_not_three_and_one() {
+        // A forced segment of 4 bars that fits neither on one line nor,
+        // packed greedily, on two even ones: greedy would leave bars 1-3
+        // together and bar 4 alone, stretched across the whole next line.
+        // A trailing bar the source marks a break before, closing the
+        // 4-bar segment under test without a break inside it.
+        let plans = equal_measures(5, 4);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let bar = natural_width(&plans[0], &options.spacing, true);
+        let width = bar * 3.5;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut forced = vec![false; plans.len()];
+        forced[4] = true;
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems,
+            vec![0..2, 2..4, 4..5],
+            "a 4-bar overflow should split evenly, not leave a lone last bar"
+        );
+    }
+
+    #[test]
+    fn own_mode_keeps_the_same_four_bar_overflow_greedy() {
+        // The same 4-bar overflow as above, but with no source break at
+        // all: `SystemBreaks::Own` (and a source with no breaks) must still
+        // pack greedily, leaving bar 4 alone, exactly as before balancing
+        // existed.
+        let plans = equal_measures(4, 4);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let bar = natural_width(&plans[0], &options.spacing, true);
+        let width = bar * 3.5;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let forced = vec![false; plans.len()];
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems,
+            vec![0..3, 3..4],
+            "own-mode breaking must stay greedy and unchanged"
+        );
+    }
+
+    #[test]
+    fn as_source_splits_a_five_bar_overflow_three_and_two_not_four_and_one() {
+        // A forced segment of 5 bars fits two lines only as 2+3 or 3+2;
+        // greedy fills the first line as full as it can (4+1), so the
+        // balance must pick the split that keeps that same line count even,
+        // and break ties toward the heavier first line (3+2, not 2+3).
+        let plans = equal_measures(6, 4);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let bar = natural_width(&plans[0], &options.spacing, true);
+        let width = bar * 4.5;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut forced = vec![false; plans.len()];
+        forced[5] = true;
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems,
+            vec![0..3, 3..5, 5..6],
+            "a 5-bar overflow should split 3+2, not leave a lone last bar"
+        );
+    }
+
+    #[test]
+    fn a_forced_segment_past_the_first_system_balances_at_the_rest_indent() {
+        // A trivial one-bar segment first (its own system, at the score's
+        // first-system indent), then the same 4-bar overflow as above as the
+        // *second* forced segment: its balance must read the width available
+        // to a system that is not first, `indents.rest`, from how many
+        // systems came before it — not fall back to `indents.first` as if it
+        // were still system 0.
+        let plans = equal_measures(6, 4);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let bar = natural_width(&plans[0], &options.spacing, true);
+        let width = bar * 3.5;
+        let indents = Indents {
+            first: bar * 2.0,
+            rest: 0.0,
+        };
+        let mut forced = vec![false; plans.len()];
+        forced[1] = true;
+        forced[5] = true;
+        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        assert_eq!(
+            systems,
+            vec![0..1, 1..3, 3..5, 5..6],
+            "the second forced segment should balance as 2+2 at the rest indent, \
+             not skew as if the first-system indent still applied"
         );
     }
 
