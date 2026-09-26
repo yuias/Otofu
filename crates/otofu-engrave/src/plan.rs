@@ -12249,6 +12249,69 @@ mod tests {
         }
     }
 
+    /// A single-column measure with no ink of its own, so `column_positions`
+    /// never touches the spacing curve and the width is exactly `width`,
+    /// whatever stretch factor `measure_width` is asked for it at — the
+    /// simplest way to give `balanced_segment` a bar that stays too wide for
+    /// a line however far it compresses.
+    fn fixed_width_plan(index: usize, width: f32) -> MeasurePlan {
+        let prefix = width - MEASURE_END_PADDING;
+        MeasurePlan {
+            id: Id::default(),
+            index,
+            span: 1,
+            number: index as u32 + 1,
+            columns: vec![Column {
+                onset: Beats::from_integer(0),
+                extents: Vec::new(),
+                sounding: None,
+            }],
+            prefix_inline: prefix,
+            prefix_at_system_start: prefix,
+            suffix: 0.0,
+        }
+    }
+
+    #[test]
+    fn balanced_segment_puts_a_lone_oversized_measure_on_its_own_line() {
+        // The wide bar (126) does not fit the 112-wide line even compressed
+        // to `least`, since a single-column plan has no ink to compress; the
+        // segment should still split rather than loop or panic, leaving the
+        // wide bar alone on the first line.
+        let plans = vec![
+            fixed_width_plan(0, 126.0),
+            fixed_width_plan(1, 14.0),
+            fixed_width_plan(2, 14.0),
+        ];
+        let spacing = Spacing::default();
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut systems = Vec::new();
+        balanced_segment(&plans, &spacing, 0.65, 112.0, &indents, 0, 3, &mut systems);
+        assert_eq!(systems, vec![0..1, 1..3]);
+    }
+
+    #[test]
+    fn balanced_segment_puts_a_mid_segment_oversized_measure_on_its_own_line() {
+        // Same shape, but the oversized bar sits in the middle of the forced
+        // segment rather than opening it.
+        let plans = vec![
+            fixed_width_plan(0, 14.0),
+            fixed_width_plan(1, 126.0),
+            fixed_width_plan(2, 14.0),
+        ];
+        let spacing = Spacing::default();
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut systems = Vec::new();
+        balanced_segment(&plans, &spacing, 0.65, 112.0, &indents, 0, 3, &mut systems);
+        assert_eq!(systems, vec![0..1, 1..2, 2..3]);
+    }
+
     #[test]
     fn solve_stretch_for_with_least_one_never_compresses() {
         // A system already too wide at factor 1, with no floor to reach for:
