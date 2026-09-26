@@ -1,5 +1,6 @@
 //! Reads the page size, margins and staff space a MusicXML file's
-//! `<defaults>` declares.
+//! `<defaults>` declares, and whether its measures carry system or page
+//! breaks of their own.
 //!
 //! Everything else `<defaults>` can carry — system and staff distances,
 //! fonts, line widths — is out of scope; see the crate documentation.
@@ -9,8 +10,9 @@ use otofu_model::Score;
 use crate::tree::Element;
 
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
-/// millimetres. Every field is `None` where the file does not say, or says
-/// something unusable.
+/// millimetres, together with whether its measures carry system or page
+/// breaks of their own. Every page/margin/staff field is `None` where the
+/// file does not say, or says something unusable.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -19,6 +21,8 @@ pub struct SourceLayout {
     pub margins: Option<SourceMargins>,
     /// One staff space: `<millimeters>` / `<tenths>` x 10.
     pub staff_space_mm: Option<f32>,
+    /// Whether any measure of the file starts a new system or page.
+    pub system_breaks: bool,
 }
 
 /// A page's printed size, in millimetres.
@@ -49,7 +53,8 @@ pub struct Imported {
     /// The imported musical content.
     pub score: Score,
     /// The page size, margins and staff space the file's `<defaults>`
-    /// declared, where it declared them.
+    /// declared, where it declared them, and whether any measure carries a
+    /// system or page break of its own.
     pub layout: SourceLayout,
 }
 
@@ -85,11 +90,25 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         .child("page-layout")
         .and_then(|layout| read_margins(layout, mm_per_tenth, page));
 
+    // Read from the measures, not from `<defaults>`, so it is set by the
+    // caller once the score itself has been built; left `false` here.
     SourceLayout {
         page,
         margins,
         staff_space_mm,
+        system_breaks: false,
     }
+}
+
+/// True where any measure of the score, on any part or staff, starts a new
+/// system or page in the source.
+pub(crate) fn has_system_breaks(score: &Score) -> bool {
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .any(|measure| measure.source_break.is_some())
 }
 
 /// `<millimeters>` / `<tenths>`, `None` unless both parse to a finite,

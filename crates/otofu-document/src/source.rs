@@ -123,6 +123,7 @@ mod tests {
                 left: 12.7,
             }),
             staff_space_mm: Some(1.5875),
+            system_breaks: false,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);

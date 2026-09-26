@@ -569,6 +569,10 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
     if let Some(staff_size) = args.staff_size {
         options.staff.space_mm = staff_size;
     }
+    // Read before the struct literal below replaces `options.system`
+    // wholesale, so a value the source fold above set is not lost when
+    // `options.system` is rebuilt from `defaults.system`.
+    let folded_breaks = options.system.breaks;
     options.system = SystemStyle {
         per_page: match args.systems_per_page {
             Some(limit) => SystemsPerPage::AtMost(limit),
@@ -591,7 +595,7 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         breaks: args
             .system_breaks
             .map(SystemBreaks::from)
-            .unwrap_or(defaults.system.breaks),
+            .unwrap_or(folded_breaks),
         ..defaults.system
     };
     options.spacing.rule = args
@@ -914,6 +918,7 @@ mod tests {
                 left: 12.7,
             }),
             staff_space_mm: Some(1.5875),
+            system_breaks: false,
         }
     }
 
@@ -1032,5 +1037,19 @@ mod tests {
         };
         let options = layout_options(&args, &letter_source());
         assert_eq!(options.system.breaks, SystemBreaks::AsSource);
+    }
+
+    #[test]
+    fn system_breaks_flag_beats_a_source_with_breaks_of_its_own() {
+        let source = SourceLayout {
+            system_breaks: true,
+            ..letter_source()
+        };
+        let args = LayoutArgs {
+            system_breaks: Some(SystemBreaksArg::Own),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &source);
+        assert_eq!(options.system.breaks, SystemBreaks::Own);
     }
 }

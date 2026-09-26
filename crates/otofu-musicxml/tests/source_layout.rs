@@ -155,6 +155,35 @@ fn staff_space_out_of_range_dropped() {
 }
 
 #[test]
+fn a_new_system_mark_sets_system_breaks() {
+    let xml = "<score-partwise>\
+        <part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <print new-system=\"yes\"/>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let layout = layout_of(xml);
+    assert!(layout.system_breaks);
+}
+
+#[test]
+fn no_new_system_mark_leaves_system_breaks_false() {
+    let xml = "<score-partwise>\
+        <part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure><measure number=\"2\">\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let layout = layout_of(xml);
+    assert!(!layout.system_breaks);
+}
+
+#[test]
 fn with_layout_score_matches() {
     let defaults = format!(
         "<defaults>{}{}</defaults>",

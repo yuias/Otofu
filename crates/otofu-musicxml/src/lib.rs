@@ -90,7 +90,8 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
 }
 
 /// Reads a MusicXML document held in memory, together with the page size,
-/// margins and staff space its `<defaults>` declares.
+/// margins and staff space its `<defaults>` declares, and whether any
+/// measure carries a system or page break of its own.
 ///
 /// # Errors
 ///
@@ -103,7 +104,8 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let root = tree::parse_document(xml)?;
     let (mut score, ends) = convert::score_from_root(&root)?;
-    let source_layout = layout::read_source_layout(&root);
+    let mut source_layout = layout::read_source_layout(&root);
+    source_layout.system_breaks = layout::has_system_breaks(&score);
     // Before the curves are joined, not after: an end names what it connects
     // by id, and nothing carries one until the score adopts it. Nothing
     // outside the model should ever see an unassigned id, and `gather` assigns
