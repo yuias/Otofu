@@ -123,6 +123,15 @@ The curve is anchored on the sixteenth: a sixteenth gets one and a half staff
 spaces, an eighth three, a quarter four and a half. How many measures a system
 holds falls out of that rather than being fixed.
 
+Each staff, and each verse of lyrics, keeps clear only of its own ink, so a
+busy accompaniment does not push a vocal line apart or the other way round. A
+system may close below its natural spacing, down to 0.65 of it, to take one more
+measure; ink never moves closer than it would at natural spacing. A MusicXML
+file that breaks its own systems keeps those breaks, and a source system too
+wide for the line is split into even lines. `--clearance all-staves`,
+`--least-stretch 1` and `--system-breaks own` bring back the older behaviour,
+and `--no-source-layout` drops the source's breaks together with its page size.
+
 Beside the systems stand the names: a part's outside whatever group symbols
 already reach past its staves, and a family's outside the part names it holds.
 Families at one nesting level share a column, so the sections of a score line up
