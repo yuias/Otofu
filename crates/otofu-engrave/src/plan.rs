@@ -1467,6 +1467,7 @@ fn engrave_pass(
         .iter()
         .map(|system| system_extent(system, &metrics))
         .collect();
+    let mut clear = ink_clearances(&extents);
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
     let first_page_height = bottom - top - heading_height - footer_height;
     let page_height = bottom - top;
@@ -1477,6 +1478,7 @@ fn engrave_pass(
         assign_pages(
             &extents,
             &spans,
+            &clear,
             first_page_height,
             page_height,
             options,
@@ -1511,7 +1513,7 @@ fn engrave_pass(
             page_height,
             ink_budget,
         };
-        let mut packed = pack_pages(&extents, &spans, &span_at, &room, options);
+        let mut packed = pack_pages(&extents, &spans, &clear, &span_at, &room, options);
         for (range, factor) in &mut packed {
             if *factor >= 1.0 {
                 continue;
@@ -1538,6 +1540,7 @@ fn engrave_pass(
                     systems[index] = settled.system;
                     needs_by_system[index] = settled.floor;
                 }
+                clear = ink_clearances(&extents);
                 // `pack_pages` predicted this page from the factor-1 extents.
                 // That misses ink that hangs from a staff other than the
                 // last, so the page is measured as drawn; if it overflows, one
@@ -1548,6 +1551,7 @@ fn engrave_pass(
                         range.clone(),
                         &extents,
                         &spans,
+                        &clear,
                         available,
                         ink_budget,
                         packed_system_gap(options, drawn_at),
@@ -1579,6 +1583,7 @@ fn engrave_pass(
         let gap = system_spacing(
             &extents[page_systems.clone()],
             &spans[page_systems.clone()],
+            &clear[page_systems.clone()],
             available,
             options,
             page_index + 1 == pages.len(),
@@ -1588,16 +1593,16 @@ fn engrave_pass(
         // The margin fixes where the first staff line goes, not where the
         // topmost ink lands: aligning ink to the margin would make the staff
         // shift from page to page depending on what happened to stick up.
-        let mut cursor = page_top;
-        let mut previous: Option<(f32, f32)> = None;
+        let mut previous: Option<(usize, f32, f32)> = None;
         for index in page_systems.clone() {
-            let (min_y, max_y) = extents[index];
-            if let Some((staff_bottom, ink_bottom)) = previous {
-                cursor = system_top(staff_bottom, ink_bottom, min_y, gap);
-            }
+            let cursor = if previous.is_none() {
+                page_top
+            } else {
+                next_top(previous, index, &|pair| clear[pair], gap)
+            };
             systems[index].translate(cursor);
             page.systems.push(std::mem::take(&mut systems[index]));
-            previous = Some((cursor + spans[index], cursor + max_y));
+            previous = Some((index, cursor, spans[index]));
         }
     }
 
@@ -1614,11 +1619,13 @@ fn engrave_pass(
 /// its first system.
 /// `ink_budget` is how far a system's ink may reach past the bottom of the
 /// text block. Infinite lets a stray high note or a tuplet bracket hang into
-/// the margin rather than cost a whole system; zero refuses.
+/// the margin rather than cost a whole system; zero refuses. `clear` is
+/// [`ink_clearances`] of `extents`.
 #[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
     spans: &[f32],
+    clear: &[f32],
     first_page_height: f32,
     page_height: f32,
     options: &EngraveOptions,
@@ -1632,7 +1639,7 @@ fn assign_pages(
         } else {
             page_height
         };
-        let end = page_end(extents, spans, start, available, ink_budget, options);
+        let end = page_end(extents, spans, clear, start, available, ink_budget, options);
         pages.push(start..end);
         start = end;
     }
@@ -1649,6 +1656,7 @@ fn assign_pages(
 fn page_end(
     extents: &[(f32, f32)],
     spans: &[f32],
+    clear: &[f32],
     start: usize,
     available: f32,
     ink_budget: f32,
@@ -1656,24 +1664,18 @@ fn page_end(
 ) -> usize {
     // A page is filled by its staves, not by its ink: a stray high note or
     // a tuplet bracket may reach past the margin without costing a system.
-    let mut previous: Option<(f32, f32)> = None;
+    let mut previous: Option<(usize, f32, f32)> = None;
     let mut end = start;
     while end < extents.len() {
-        let (min_y, max_y) = extents[end];
-        let top = match previous {
-            None => 0.0,
-            Some((staff_bottom, ink_bottom)) => {
-                system_top(staff_bottom, ink_bottom, min_y, options.system.gap)
-            }
-        };
+        let top = next_top(previous, end, &|pair| clear[pair], options.system.gap);
         if end > start
             && (top + spans[end] > available
-                || top + max_y > available + ink_budget
+                || top + extents[end].1 > available + ink_budget
                 || at_system_limit(end - start, options))
         {
             break;
         }
-        previous = Some((top + spans[end], top + max_y));
+        previous = Some((end, top, spans[end]));
         end += 1;
     }
     end
@@ -1705,6 +1707,8 @@ struct SystemMetrics<'a> {
     extents: &'a [(f32, f32)],
     /// Each system's staff span (first staff line to last), at factor 1.
     spans: &'a [f32],
+    /// [`ink_clearances`] of `extents`, at factor 1.
+    clear: &'a [f32],
     /// `span_at(i, f)` is system `i`'s exact staff span with its gaps scaled
     /// by `f`.
     span_at: &'a dyn Fn(usize, f32) -> f32,
@@ -1712,7 +1716,7 @@ struct SystemMetrics<'a> {
 
 /// Whether `range`'s systems, stacked with their inter-staff gaps scaled by
 /// `factor` and `packed_system_gap(options, factor)` between systems
-/// (`system_top`, exactly as `assign_pages` stacks them), fit within
+/// (`next_top`, exactly as `assign_pages` stacks them), fit within
 /// `available`: every staff bottom at or below `available - PACK_SLACK`,
 /// every ink bottom at or below `available + ink_budget`. Monotone in
 /// `factor` (a smaller factor only raises later systems), which is what makes
@@ -1728,29 +1732,29 @@ fn page_fits(
     options: &EngraveOptions,
 ) -> bool {
     let gap = packed_system_gap(options, factor);
-    let mut previous: Option<(f32, f32)> = None;
+    let mut previous: Option<(usize, f32, f32)> = None;
+    // How far the system above has drawn up from its factor-1 span.
+    let mut lost = 0.0;
     for index in range {
-        let (min_y, max_y_full) = systems.extents[index];
         let span_full = systems.spans[index];
         let span = (systems.span_at)(index, factor);
         // The lowest ink hangs from the last staff in the normal case, so it
-        // moves up by exactly what the span lost; see the comment on
-        // `pack_pages` for where this is only an approximation.
-        let max_y = max_y_full - (span_full - span);
-        let top = match previous {
-            None => 0.0,
-            Some((staff_bottom, ink_bottom)) => system_top(staff_bottom, ink_bottom, min_y, gap),
-        };
+        // moves up by exactly what the span lost, and so does its clearance
+        // from the system below; see the comment on `pack_pages` for where
+        // this is only an approximation.
+        let top = next_top(previous, index, &|pair| systems.clear[pair] - lost, gap);
+        lost = span_full - span;
+        let max_y = systems.extents[index].1 - lost;
         if top + span > available - PACK_SLACK || top + max_y > available + ink_budget {
             return false;
         }
-        previous = Some((top + span, top + max_y));
+        previous = Some((index, top, span));
     }
     true
 }
 
 /// Whether `range`'s systems, as actually drawn (their `extents` and `spans`,
-/// with no factor shift), stacked by `system_top` with `gap` between them, put
+/// with no factor shift), stacked by `next_top` with `gap` between them, put
 /// a staff line below `available` or ink below `available + ink_budget`:
 /// `page_end`'s own two tests, without `PACK_SLACK`. The first system is never
 /// refused, as in `page_end`, since a page always takes one.
@@ -1758,23 +1762,21 @@ fn stack_overflows(
     range: std::ops::Range<usize>,
     extents: &[(f32, f32)],
     spans: &[f32],
+    clear: &[f32],
     available: f32,
     ink_budget: f32,
     gap: f32,
 ) -> bool {
     let first = range.start;
-    let mut previous: Option<(f32, f32)> = None;
+    let mut previous: Option<(usize, f32, f32)> = None;
     for index in range {
-        let (min_y, max_y) = extents[index];
-        let top = match previous {
-            None => 0.0,
-            Some((staff_bottom, ink_bottom)) => system_top(staff_bottom, ink_bottom, min_y, gap),
-        };
-        if index > first && (top + spans[index] > available || top + max_y > available + ink_budget)
+        let top = next_top(previous, index, &|pair| clear[pair], gap);
+        if index > first
+            && (top + spans[index] > available || top + extents[index].1 > available + ink_budget)
         {
             return true;
         }
-        previous = Some((top + spans[index], top + max_y));
+        previous = Some((index, top, spans[index]));
     }
     false
 }
@@ -1806,6 +1808,7 @@ fn stack_overflows(
 fn pack_pages(
     extents: &[(f32, f32)],
     spans: &[f32],
+    clear: &[f32],
     span_at: &dyn Fn(usize, f32) -> f32,
     room: &PageRoom,
     options: &EngraveOptions,
@@ -1814,6 +1817,7 @@ fn pack_pages(
     let unpacked = assign_pages(
         extents,
         spans,
+        clear,
         room.first_page_height,
         room.page_height,
         options,
@@ -1830,12 +1834,21 @@ fn pack_pages(
     let systems = SystemMetrics {
         extents,
         spans,
+        clear,
         span_at,
     };
     // The furthest end a page starting at `start` reaches with every gap at
     // its floor: the factor-1 fill, extended while the next system still fits.
     let reach = |start: usize, available: f32| -> usize {
-        let mut end = page_end(extents, spans, start, available, room.ink_budget, options);
+        let mut end = page_end(
+            extents,
+            spans,
+            clear,
+            start,
+            available,
+            room.ink_budget,
+            options,
+        );
         while end < count
             && !at_system_limit(end - start, options)
             && page_fits(
@@ -1872,7 +1885,15 @@ fn pack_pages(
         } else {
             room.page_height
         };
-        let mut end = page_end(extents, spans, start, available, room.ink_budget, options);
+        let mut end = page_end(
+            extents,
+            spans,
+            clear,
+            start,
+            available,
+            room.ink_budget,
+            options,
+        );
         // The systems after this page still fit in the pages left: stay open.
         if rest[end] < budget {
             pages.push((start..end, 1.0));
@@ -1931,6 +1952,7 @@ fn at_system_limit(taken: usize, options: &EngraveOptions) -> bool {
 fn system_spacing(
     extents: &[(f32, f32)],
     spans: &[f32],
+    clear: &[f32],
     available: f32,
     options: &EngraveOptions,
     is_last_page: bool,
@@ -1943,17 +1965,12 @@ fn system_spacing(
     // the minimum gap. It is measured to the last system's ink, not to its last
     // staff line, so that spreading the systems cannot push a low note off the
     // page the packing had just made room for.
-    let mut previous: Option<(f32, f32)> = None;
+    let mut previous: Option<(usize, f32, f32)> = None;
     let mut last_bottom = spans[0];
-    for (index, (min_y, max_y)) in extents.iter().enumerate() {
+    for (index, (_, max_y)) in extents.iter().enumerate() {
         let span = spans[index];
-        let top = match previous {
-            None => 0.0,
-            Some((staff_bottom, ink_bottom)) => {
-                system_top(staff_bottom, ink_bottom, *min_y, min_gap)
-            }
-        };
-        previous = Some((top + span, top + max_y));
+        let top = next_top(previous, index, &|pair| clear[pair], min_gap);
+        previous = Some((index, top, span));
         last_bottom = top + span.max(*max_y);
     }
     let spare = available - last_bottom;
@@ -1962,15 +1979,50 @@ fn system_spacing(
     gap.clamp(min_gap, options.system.max_gap.max(min_gap))
 }
 
-/// Where a system's first staff line goes, given what stands above it.
+/// The least top-to-top distance at which each system's ink keeps
+/// [`INK_CLEARANCE`] from the next system's: entry `i` is for the pair `i`,
+/// `i + 1`. The last system has no partner, so its entry is never read.
+///
+/// Kept as one value per pair, apart from the extents, so that every page
+/// caller stacks through [`next_top`] over the same input.
+fn ink_clearances(extents: &[(f32, f32)]) -> Vec<f32> {
+    (0..extents.len())
+        .map(|index| {
+            extents.get(index + 1).map_or(f32::NEG_INFINITY, |next| {
+                extents[index].1 + INK_CLEARANCE - next.0
+            })
+        })
+        .collect()
+}
+
+/// Where the system after one at `previous_top`, with staff span
+/// `previous_span`, goes: `gap` below its last staff line, or lower where
+/// `clear` (their ink's least top-to-top distance) asks for more.
 ///
 /// The nominal gap is measured staff line to staff line, which is what keeps
 /// systems evenly spaced whatever they contain; ink only comes into it when
 /// something would otherwise collide.
-fn system_top(previous_staff_bottom: f32, previous_ink_bottom: f32, min_y: f32, gap: f32) -> f32 {
-    let nominal = previous_staff_bottom + gap;
-    let clear = previous_ink_bottom + INK_CLEARANCE - min_y;
-    nominal.max(clear)
+fn system_top(previous_top: f32, previous_span: f32, clear: f32, gap: f32) -> f32 {
+    (previous_top + previous_span + gap).max(previous_top + clear)
+}
+
+/// The top of system `index` on a page that holds `previous` (the system
+/// above it: its index, top and staff span) or nothing yet (`0.0`). The one
+/// place a page stacks one system under another, so that the page fit, the
+/// packing, the spreading and the placement cannot disagree.
+fn next_top(
+    previous: Option<(usize, f32, f32)>,
+    index: usize,
+    clear: &dyn Fn(usize) -> f32,
+    gap: f32,
+) -> f32 {
+    match previous {
+        None => 0.0,
+        Some((above, top, span)) => {
+            debug_assert_eq!(above + 1, index, "systems stack in order");
+            system_top(top, span, clear(above), gap)
+        }
+    }
 }
 
 /// The topmost and bottommost ink a system puts on the page, relative to the
@@ -13895,12 +13947,20 @@ mod tests {
             let expected = assign_pages(
                 extents,
                 spans,
+                &ink_clearances(extents),
                 room.first_page_height,
                 room.page_height,
                 options,
                 room.ink_budget,
             );
-            let packed = pack_pages(extents, spans, span_at, room, options);
+            let packed = pack_pages(
+                extents,
+                spans,
+                &ink_clearances(extents),
+                span_at,
+                room,
+                options,
+            );
             let packed_ranges: Vec<_> = packed.iter().map(|(range, _)| range.clone()).collect();
             assert_eq!(
                 packed_ranges, expected,
@@ -13976,7 +14036,14 @@ mod tests {
         };
         // At factor 1 the pair overruns a 100 sp page (span 60 + top 65 =
         // 125); at the floor it clears it, so packing closes the gap.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed.len(), 1, "{packed:?}");
         let (range, factor) = &packed[0];
         assert_eq!(*range, 0..2);
@@ -13984,6 +14051,7 @@ mod tests {
         let systems = SystemMetrics {
             extents: &extents,
             spans: &spans,
+            clear: &ink_clearances(&extents),
             span_at: &span_at,
         };
         assert!(page_fits(
@@ -14018,7 +14086,14 @@ mod tests {
         };
         // The same pair as above on a page too short for even the floored
         // pair (93 sp against 80): each system keeps its own page.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed, vec![(0..1, 1.0), (1..2, 1.0)]);
     }
 
@@ -14038,7 +14113,14 @@ mod tests {
         // Only the first system fits at factor 1 (top + span already 65 for
         // a second); at the floor all three fit (64 sp of staff, against a
         // 64.45 sp limit), so packing extends past taking just one more.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed.len(), 1, "{packed:?}");
         let (range, factor) = &packed[0];
         assert_eq!(*range, 0..3);
@@ -14060,7 +14142,14 @@ mod tests {
         // Room enough to pack every system onto one page, but the per-page
         // system limit stops the greedy fill before packing ever gets to
         // try, exactly as it stops `assign_pages`.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed, vec![(0..1, 1.0), (1..2, 1.0), (2..3, 1.0)]);
     }
 
@@ -14078,7 +14167,14 @@ mod tests {
         };
         // The first system alone is four times the page height; it still
         // gets a page of its own rather than being refused.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed[0], (0..1, 1.0));
     }
 
@@ -14104,13 +14200,21 @@ mod tests {
         let expected = assign_pages(
             &extents,
             &spans,
+            &ink_clearances(&extents),
             room.first_page_height,
             room.page_height,
             &options,
             room.ink_budget,
         );
         assert_eq!(expected, vec![0..3, 3..5]);
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         let open: Vec<_> = expected.into_iter().map(|range| (range, 1.0)).collect();
         assert_eq!(packed, open);
     }
@@ -14128,7 +14232,14 @@ mod tests {
             page_height: 80.0,
             ink_budget: 0.0,
         };
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         let ranges: Vec<_> = packed.iter().map(|(range, _)| range.clone()).collect();
         assert_eq!(ranges, vec![0..3, 3..6, 6..10], "{packed:?}");
         assert_eq!(packed[0].1, 1.0);
@@ -14138,6 +14249,7 @@ mod tests {
         let systems = SystemMetrics {
             extents: &extents,
             spans: &spans,
+            clear: &ink_clearances(&extents),
             span_at: &span_at,
         };
         assert!(page_fits(
@@ -14171,7 +14283,14 @@ mod tests {
         // The pair at the staff floors is 15 + 13 + 15 = 43 sp, 2 sp too
         // tall; it fits only once the 13 sp between the systems closes to the
         // system floor too (37.7 sp).
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
         assert_eq!(packed.len(), 1, "{packed:?}");
         let (range, factor) = &packed[0];
         assert_eq!(*range, 0..2);
@@ -14185,32 +14304,41 @@ mod tests {
         // Premise: with the system gap unable to close, two pages.
         let mut fixed_gap = options.clone();
         fixed_gap.system.least_gaps.system = 13.0;
-        let apart = pack_pages(&extents, &spans, &span_at, &room, &fixed_gap);
+        let apart = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &fixed_gap,
+        );
         assert_eq!(apart, vec![(0..1, 1.0), (1..2, 1.0)]);
     }
 
     #[test]
     fn system_spacing_spreads_from_the_pages_own_gap() {
         let (spans, extents) = closable_systems(2);
+        let clear = ink_clearances(&extents);
         let options = pack_test_options(13.0, SystemsPerPage::Fit);
         // A page closed to a gap of 8 holds two systems of 20 sp whose ink
         // ends 2 sp below the last staff line: 20 + 8 + 20 + 2 = 50 sp.
-        let tight = system_spacing(&extents, &spans, 50.0, &options, false, 8.0);
+        let tight = system_spacing(&extents, &spans, &clear, 50.0, &options, false, 8.0);
         assert!((tight - 8.0).abs() < 1e-4, "gap = {tight}");
         // Spare height is shared from that gap, not from `system.gap`.
-        let spread = system_spacing(&extents, &spans, 53.0, &options, false, 8.0);
+        let spread = system_spacing(&extents, &spans, &clear, 53.0, &options, false, 8.0);
         assert!((spread - 11.0).abs() < 1e-4, "gap = {spread}");
         // The last page is never spread.
-        let last = system_spacing(&extents, &spans, 90.0, &options, true, 8.0);
+        let last = system_spacing(&extents, &spans, &clear, 90.0, &options, true, 8.0);
         assert_eq!(last, 8.0);
     }
 
     #[test]
     fn stack_overflows_reports_a_staff_line_past_the_page() {
         let (spans, extents) = closable_systems(2);
+        let clear = ink_clearances(&extents);
         // Two systems of 20 sp stacked at a gap of 5 end at 20 + 5 + 20 = 45.
         let at = |available: f32, ink_budget: f32| {
-            stack_overflows(0..2, &extents, &spans, available, ink_budget, 5.0)
+            stack_overflows(0..2, &extents, &spans, &clear, available, ink_budget, 5.0)
         };
         assert!(at(44.9, f32::INFINITY), "a staff line is 0.1 sp too low");
         assert!(!at(45.0, f32::INFINITY), "a staff line at the edge fits");
@@ -14218,7 +14346,29 @@ mod tests {
         assert!(at(45.0, 1.9), "ink is 0.1 sp past the budget");
         assert!(!at(45.0, 2.0));
         // A page always takes its first system, however tall.
-        assert!(!stack_overflows(0..1, &extents, &spans, 5.0, 0.0, 5.0));
+        assert!(!stack_overflows(
+            0..1,
+            &extents,
+            &spans,
+            &clear,
+            5.0,
+            0.0,
+            5.0
+        ));
+    }
+
+    #[test]
+    fn next_top_puts_a_system_gap_or_its_ink_clearance_below_the_last() {
+        let previous = Some((0, 10.0, 20.0));
+        // The system gap binds: 10 + 20 + 5 = 35, against 10 + 12 = 22.
+        assert_eq!(next_top(previous, 1, &|_| 12.0, 5.0), 35.0);
+        // The ink binds: 10 + 40 = 50, against 35.
+        assert_eq!(next_top(previous, 1, &|_| 40.0, 5.0), 50.0);
+        // The clearance is read for the system above, not the one placed.
+        let by_pair = |pair: usize| [40.0, 1.0][pair];
+        assert_eq!(next_top(previous, 1, &by_pair, 5.0), 50.0);
+        // Nothing above: the system starts the page.
+        assert_eq!(next_top(None, 0, &|_| 40.0, 5.0), 0.0);
     }
 
     /// A part of one staff per entry of `staff_measures`.
