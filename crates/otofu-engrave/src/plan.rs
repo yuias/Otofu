@@ -9802,7 +9802,8 @@ fn gap_marks_of(staff: &StaffLayout) -> GapMarks {
     marks
 }
 
-/// Whether some stem drawn on the *other* staff of a pair ends on `beam`.
+/// Whether some stem drawn on the *other* staff of a pair has its free end on
+/// `beam`.
 ///
 /// `move_shifted_marks` keeps a group's own beam on its home staff regardless
 /// of where the group's chords end up, since it is one mark standing for a
@@ -9818,21 +9819,22 @@ fn is_cross_staff_beam(metrics: &Metrics, beam: &Mark, other_staff_stems: &[Mark
         .any(|stem| stem_ends_on(metrics, beam, stem))
 }
 
-/// Whether one of `stem`'s tips lies on `beam`'s ink, to within a beam's
-/// thickness: the stem is then drawn to reach that beam.
+/// Whether the free end of `stem` (its `to`; every stem is drawn from its
+/// notehead root to its free end) lies on `beam`'s ink, to within a beam's
+/// thickness: the stem is then drawn to reach that beam. The root is not
+/// tested: where two staves sit close, a staff's own beam can pass the other
+/// staff's noteheads without either stem reaching across.
 fn stem_ends_on(metrics: &Metrics, beam: &Mark, stem: &Mark) -> bool {
     let MarkKind::Line(line) = &stem.kind else {
         return false;
     };
     let rect = hit::bounds(beam, metrics);
     let tolerance = metrics.beam;
-    [line.from, line.to].into_iter().any(|tip| {
-        tip.x >= rect.left
-            && tip.x <= rect.right
-            && ink_in_x_range(beam, metrics, (tip.x - 0.01, tip.x + 0.01)).is_some_and(
-                |(top, bottom)| tip.y >= top - tolerance && tip.y <= bottom + tolerance,
-            )
-    })
+    let tip = line.to;
+    tip.x >= rect.left
+        && tip.x <= rect.right
+        && ink_in_x_range(beam, metrics, (tip.x - 0.01, tip.x + 0.01))
+            .is_some_and(|(top, bottom)| tip.y >= top - tolerance && tip.y <= bottom + tolerance)
 }
 
 /// The beam marks of either staff of a pair that genuinely run between them
@@ -16979,6 +16981,129 @@ mod tests {
             "premise: the ledger lines reach past the nominal gap"
         );
         assert_ink_stands_clear(&layout, &metrics);
+        assert_needs_settled(&score, &options);
+    }
+
+    /// A grand staff whose bass beams its eighths stems up, high enough that
+    /// its beam passes the roots of the treble's own stems at a tight staff
+    /// gap. That beam is the bass staff's own, not one running between the
+    /// staves, so the `pp` under the treble has to keep its row clear of the
+    /// treble's notes rather than lose its boundary need to a false
+    /// cross-staff match.
+    #[test]
+    fn a_beam_passing_the_other_staffs_stem_roots_is_not_cross_staff() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 4.8;
+
+        let beamed = |clef: Clef, pitches: &[(Step, i8)], pp: bool| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(clef);
+            measure.attributes.time = Some(TimeSignature::new(3, 4));
+            measure.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            for index in 0..6 {
+                let mut chord = Chord::single(
+                    Pitch::new(pitches[0].0, 0, pitches[0].1),
+                    Duration::new(NoteValue::Eighth),
+                );
+                for &(step, octave) in &pitches[1..] {
+                    chord.notes.push(Note::new(Pitch::new(step, 0, octave)));
+                }
+                chord.beams = vec![match index {
+                    0 => BeamAction::Begin,
+                    5 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                }];
+                if pp && index == 0 {
+                    chord.directions = vec![direction(
+                        DirectionKind::Dynamic("pp".into()),
+                        Placement::Below,
+                    )];
+                }
+                voice.events.push(Event::Chord(chord));
+            }
+            measure.voices.push(voice);
+            if !pp {
+                // A second voice below, so the eighths keep their stems up as
+                // the voice asks rather than as their own positions would.
+                let mut low = Voice::new(2);
+                for _ in 0..3 {
+                    low.events.push(Event::Chord(Chord::single(
+                        Pitch::new(Step::C, 0, 2),
+                        Duration::new(NoteValue::Quarter),
+                    )));
+                }
+                measure.voices.push(low);
+            }
+            measure
+        };
+        let score = grand_staff_score(
+            beamed(
+                Clef::TREBLE,
+                &[(Step::C, 4), (Step::E, 4), (Step::G, 4)],
+                true,
+            ),
+            beamed(Clef::BASS, &[(Step::A, 3), (Step::C, 4)], false),
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staves = &layout.pages[0].systems[0].staves;
+        let treble = &staves[0];
+        let measure_marks = |staff: &StaffLayout, role: MarkRole| -> Vec<Mark> {
+            staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .filter(|mark| mark.role() == role)
+                .cloned()
+                .collect()
+        };
+        let bass_beams = measure_marks(&staves[1], MarkRole::Beam);
+        let treble_stems = measure_marks(treble, MarkRole::Stem);
+        // Read at the nominal gap, where the drawing before the fix left it:
+        // each staff's marks are set from its own top, so this holds however
+        // far the boundary was opened.
+        let shift = staves[0].top + STAFF_SPAN + 4.8 - staves[1].top;
+        assert!(
+            bass_beams.iter().any(|beam| {
+                let rect = hit::bounds(beam, &metrics);
+                treble_stems.iter().any(|stem| {
+                    let MarkKind::Line(line) = &stem.kind else {
+                        return false;
+                    };
+                    line.from.x >= rect.left
+                        && line.from.x <= rect.right
+                        && line.from.y >= rect.top + shift - metrics.beam
+                        && line.from.y <= rect.bottom + shift + metrics.beam
+                })
+            }),
+            "premise: at the nominal gap the bass beam meets a treble stem's root"
+        );
+        let marks = || {
+            treble
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .chain(treble.marks.iter())
+        };
+        let notes_bottom = marks()
+            .filter(|mark| !matches!(mark.role(), MarkRole::Direction | MarkRole::Barline))
+            .map(|mark| mark_extent(mark, &metrics).1)
+            .fold(f32::MIN, f32::max);
+        let row_top = marks()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| mark_extent(mark, &metrics).0)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            row_top >= notes_bottom + DIRECTION_GAP - 1e-3,
+            "the pp should hang clear below the treble's notes: row top {row_top}, \
+             notes bottom {notes_bottom}"
+        );
         assert_needs_settled(&score, &options);
     }
 
