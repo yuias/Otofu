@@ -1506,15 +1506,15 @@ fn engrave_at(
                 .pages
                 .push(std::mem::replace(&mut page, new_page(options, space_mm)));
         }
-        let page_top = if page_index == 0 {
-            top + heading_height
+        let (page_top, available) = if page_index == 0 {
+            (top + heading_height, first_page_height)
         } else {
-            top
+            (top, page_height)
         };
         let gap = system_spacing(
             &extents[page_systems.clone()],
             &spans[page_systems.clone()],
-            bottom - page_top,
+            available,
             options,
             page_index + 1 == pages.len(),
         );

@@ -678,6 +678,65 @@ fn many_measure_score() -> Score {
     }
 }
 
+/// A first page that is not the last is spread to fill its height, and the
+/// rights line at its foot is part of what it has to stay above: the page was
+/// planned without that room, so spreading into it pushes the last system
+/// onto the line.
+#[test]
+fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
+    let font = font_or_skip!();
+    let mut measures = Vec::new();
+    for number in 1..=60u32 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        let mut voice = Voice::new(1);
+        for _ in 0..8 {
+            voice.events.push(note(Step::B, 4, NoteValue::Eighth));
+        }
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    let score = Score {
+        info: ScoreInfo {
+            copyright: Some("© nobody".into()),
+            ..ScoreInfo::default()
+        },
+        parts: vec![part(measures)],
+        ..Score::default()
+    };
+    let options = options();
+    let layout = engrave(&score, &font, &NominalText, &options);
+    assert!(
+        layout.pages.len() > 1,
+        "premise: the score runs past one page"
+    );
+
+    let first = &layout.pages[0];
+    let rights = first
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.content.starts_with('©') => Some(text.position.y),
+            _ => None,
+        })
+        .expect("the first page carries the rights line");
+    let footer = options.heading.copyright_size * 2.0;
+    let last_line = first
+        .systems
+        .last()
+        .and_then(|system| system.staves.last())
+        .map(|staff| staff.top + 4.0)
+        .expect("the first page holds a system");
+    assert!(
+        last_line <= rights - footer + 1e-3,
+        "the last staff's bottom line ({last_line}) should stay above the room kept for the rights line ({})",
+        rights - footer
+    );
+}
+
 /// A score of `count` measures, each a bar of one whole note, so that every
 /// system's natural width is a predictable multiple of one bar's width.
 fn narrow_measure_score(count: u32) -> Score {
