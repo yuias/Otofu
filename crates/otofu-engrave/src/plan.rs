@@ -263,12 +263,6 @@ impl Default for SystemStyle {
             // is gained by going lower; a higher floor in that plateau also
             // leaves a system Otofu breaks by itself (`SystemBreaks::Own`,
             // packed greedily to the floor) less cramped.
-            // Measured against imported scores that carry their own system
-            // breaks: the share of source systems Otofu keeps whole plateaus
-            // across a wide range of floors, including this one, so nothing
-            // is gained by going lower; a higher floor in that plateau also
-            // leaves a system Otofu breaks by itself (`SystemBreaks::Own`,
-            // packed greedily to the floor) less cramped.
             least_stretch: 0.65,
         }
     }
