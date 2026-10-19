@@ -2497,6 +2497,67 @@ fn a_hairpin_closing_on_the_other_side_reserves_no_row_there() {
     check("crossed_hairpin", &crossed_hairpin_score(), &font);
 }
 
+/// A hairpin that opens and closes on one long note spans that note. An
+/// import does this where the source placed both ends inside the note, by
+/// offset: the wedge has nowhere else to hang, and a wedge of no length is
+/// not drawn at all.
+#[test]
+fn a_hairpin_opening_and_closing_on_one_note_spans_it() {
+    let font = font_or_skip!();
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut chord = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Whole));
+    chord.directions = vec![
+        Direction {
+            kind: DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Diminuendo,
+            },
+            placement: Some(Placement::Below),
+        },
+        Direction {
+            kind: DirectionKind::HairpinStop { number: 1 },
+            placement: None,
+        },
+    ];
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(chord));
+    measure.voices.push(voice);
+    let score = Score {
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let page = &layout.pages[0];
+    let wedge: Vec<(f32, f32)> = Layout::page_marks(page)
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Line(line) if line.role == MarkRole::Hairpin => {
+                Some((line.from.x.min(line.to.x), line.from.x.max(line.to.x)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wedge.len(), 2, "a wedge is two lines, got {wedge:?}");
+    let (left, right) = wedge[0];
+    let system = &page.systems[0];
+    let staff_right = system.staves[0]
+        .measures
+        .last()
+        .map_or(f32::MAX, |m| m.right);
+    assert!(
+        right - left > 10.0,
+        "the wedge should span most of the whole note's width, got {left}..{right}"
+    );
+    assert!(
+        right <= staff_right,
+        "the wedge should stop at the barline ({staff_right}), got {right}"
+    );
+}
+
 /// A pedal above a staff hooks downwards, towards the music it holds. Hooking
 /// it upwards points the bracket away from everything it is about.
 #[test]

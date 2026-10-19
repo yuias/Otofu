@@ -7157,6 +7157,11 @@ fn emit_measure(
                             &rest.directions,
                             positions[index],
                             positions[index] + metrics.width(rest_glyph(rest, fills)) * 0.5,
+                            event_end_x(
+                                &columns_layout,
+                                onset + event.whole_notes(&attributes.time),
+                                index + 1 == voice.events.len(),
+                            ),
                             onset,
                             &columns_layout,
                         );
@@ -7519,11 +7524,11 @@ fn emit_chord(
             // (which folds in the gap before the first dot).
             let right_edge = dot_column
                 + f32::from(chord.duration.dots()) * (metrics.width("augmentationDot") + DOT_GAP);
-            let next_x = if placement.last_in_measure {
-                placement.columns.barline_left
-            } else {
-                column_x_at(placement.columns, placement.next_onset)
-            };
+            let next_x = event_end_x(
+                placement.columns,
+                placement.next_onset,
+                placement.last_in_measure,
+            );
             (right_edge + next_x) * 0.5
         })
     });
@@ -7592,6 +7597,7 @@ fn emit_chord(
         &chord.directions,
         x,
         x + head * 0.5,
+        event_end_x(columns, placement.next_onset, placement.last_in_measure),
         onset,
         columns,
     );
@@ -7880,11 +7886,11 @@ fn collect_trill_anchors(
             // barline's own ink instead; `column_x_at` would otherwise place
             // it at the measure's written length, which a pickup or an
             // overfull voice does not actually reach.
-            let stop_x = if placement.last_in_measure {
-                placement.columns.barline_left
-            } else {
-                column_x_at(placement.columns, placement.next_onset)
-            } - TRILL_LINE_END_GAP;
+            let stop_x = event_end_x(
+                placement.columns,
+                placement.next_onset,
+                placement.last_in_measure,
+            ) - TRILL_LINE_END_GAP;
             (stop_x, bare_middle())
         };
         curves.spans.trills.push(TrillAnchor {
@@ -9073,6 +9079,10 @@ struct DirectionAnchor {
     /// mark that reads as belonging to a note belongs over the note, not over
     /// the column the note happens to start at.
     middle: f32,
+    /// Where the event stops sounding: the next event's column, or the
+    /// barline's ink after the last event of its voice. A hairpin that opens
+    /// and closes on one event runs this far.
+    end: f32,
     below: bool,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
@@ -10154,6 +10164,13 @@ fn emit_hairpins(
                     && matches!(candidate.kind, DirectionKind::HairpinStop { number: n } if n == number)
             });
         let end = match stop {
+            // Closed where it opened, which an import does where the source
+            // put both ends inside one long note: it spans that note rather
+            // than nothing.
+            Some((other, candidate)) if candidate.x <= anchor.x => {
+                used[other] = true;
+                candidate.end
+            }
             Some((other, candidate)) => {
                 used[other] = true;
                 edge(candidate, false)
@@ -10683,6 +10700,17 @@ fn column_x_at(layout: &ColumnLayout, t: Beats) -> f32 {
     x0 + (x1 - x0) * (beats_to_f32(t - onset0) / beats_to_f32(onset1 - onset0))
 }
 
+/// Where an event that starts at a column stops sounding: the next onset's
+/// x, or, for the last event of its voice, the barline's own ink, since the
+/// measure's written length is not where a pickup or an overfull voice ends.
+fn event_end_x(layout: &ColumnLayout, next_onset: Beats, last_in_measure: bool) -> f32 {
+    if last_in_measure {
+        layout.barline_left
+    } else {
+        column_x_at(layout, next_onset)
+    }
+}
+
 /// Where a chord name lands when its offset carries it away from the onset
 /// of the event it hangs on.
 ///
@@ -10709,12 +10737,14 @@ fn harmony_anchor_x(layout: &ColumnLayout, onset: Beats, offset: Beats, own_x: f
 /// Dynamics and the hairpins that belong with them hang below the staff, words
 /// above it, unless the source says otherwise — which is where a reader looks
 /// for each.
+#[allow(clippy::too_many_arguments)]
 fn collect_directions(
     curves: &mut SpanCollector,
     event: Id,
     directions: &[Direction],
     x: f32,
     middle: f32,
+    end: f32,
     onset: Beats,
     columns: &ColumnLayout,
 ) {
@@ -10755,6 +10785,7 @@ fn collect_directions(
             kind: direction.kind.clone(),
             x,
             middle,
+            end,
             below,
             floor: columns.content_start,
         });
@@ -12948,6 +12979,7 @@ mod tests {
             }),
             x: 0.0,
             middle: 0.0,
+            end: 0.0,
             below,
             floor: f32::MIN,
         }
@@ -12963,6 +12995,7 @@ mod tests {
             },
             x: 0.0,
             middle: 0.0,
+            end: 0.0,
             below,
             floor: f32::MIN,
         }
@@ -12974,6 +13007,7 @@ mod tests {
             kind: DirectionKind::Dynamic("mf".to_string()),
             x: 0.0,
             middle: 0.0,
+            end: 0.0,
             below,
             floor: f32::MIN,
         }
