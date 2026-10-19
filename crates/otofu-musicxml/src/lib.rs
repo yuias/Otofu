@@ -5,9 +5,9 @@
 //! voices, clefs, keys, metres, barlines and the beaming as written — and drops
 //! the layout a MusicXML file carries, such as positions, stem lengths and
 //! spacing, because the engraver recomputes all of those. The page size,
-//! margins and staff size a file's `<defaults>` declares are the one
-//! exception: the `*_with_layout` functions return them beside the score, as
-//! [`SourceLayout`], for a caller to fold into its own layout settings.
+//! margins, staff size and lyric size a file's `<defaults>` declares are the
+//! one exception: the `*_with_layout` functions return them beside the score,
+//! as [`SourceLayout`], for a caller to fold into its own layout settings.
 //!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {

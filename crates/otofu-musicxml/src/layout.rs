@@ -1,9 +1,9 @@
-//! Reads the page size, margins and staff space a MusicXML file's
-//! `<defaults>` declares, and whether its measures carry system or page
-//! breaks of their own.
+//! Reads the page size, margins, staff space and lyric size a MusicXML
+//! file's `<defaults>` declares, and whether its measures carry system or
+//! page breaks of their own.
 //!
-//! Everything else `<defaults>` can carry — system and staff distances,
-//! fonts, line widths — is out of scope; see the crate documentation.
+//! Everything else `<defaults>` can carry — system and staff distances, the
+//! other fonts, line widths — is out of scope; see the crate documentation.
 
 use otofu_model::Score;
 
@@ -21,6 +21,8 @@ pub struct SourceLayout {
     pub margins: Option<SourceMargins>,
     /// One staff space: `<millimeters>` / `<tenths>` x 10.
     pub staff_space_mm: Option<f32>,
+    /// The point size of the lyrics, from `<lyric-font>`.
+    pub lyric_size_pt: Option<f32>,
     /// Whether any measure of the file starts a new system or page.
     pub system_breaks: bool,
 }
@@ -68,11 +70,16 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout::default();
     };
+    // A point size needs no scale to be read.
+    let lyric_size_pt = read_lyric_size(defaults);
     // Nothing below can be converted to millimetres without a scale, so a
-    // missing or unusable one makes the whole record default rather than a
-    // half-populated mix of scaled and unscaled numbers.
+    // missing or unusable one leaves every millimetre field unset rather than
+    // a half-populated mix of scaled and unscaled numbers.
     let Some(mm_per_tenth) = read_scale(defaults) else {
-        return SourceLayout::default();
+        return SourceLayout {
+            lyric_size_pt,
+            ..SourceLayout::default()
+        };
     };
 
     let staff_space_mm = {
@@ -96,8 +103,23 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         page,
         margins,
         staff_space_mm,
+        lyric_size_pt,
         system_breaks: false,
     }
+}
+
+/// The first `<lyric-font>`'s `font-size` in points, `None` where there is
+/// none or it is not a number in a range a page could use. A file can name a
+/// font per verse; the first is the one Finale writes for them all. A CSS
+/// keyword size (`medium` and the like) names no size Otofu can scale, so it
+/// is read as none.
+fn read_lyric_size(defaults: &Element) -> Option<f32> {
+    let size: f32 = defaults
+        .children("lyric-font")
+        .find_map(|font| font.attribute("font-size"))?
+        .parse()
+        .ok()?;
+    (size.is_finite() && (4.0..=36.0).contains(&size)).then_some(size)
 }
 
 /// True where any measure of the score, on any part or staff, starts a new

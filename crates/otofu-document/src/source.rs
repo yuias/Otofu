@@ -22,6 +22,15 @@ const NAMED_SIZES: &[PageSize] = &[
     PageSize::TABLOID,
 ];
 
+/// One typographic point, in millimetres.
+const MM_PER_POINT: f32 = 25.4 / 72.0;
+
+/// A text face's cap height as a fraction of its point size. Otofu sizes
+/// lyrics by cap height and a source by point size; the face the source
+/// asked for is not one Otofu can measure, so this is a typical serif's
+/// (Times is 0.662), which is what the sources seen so far use.
+const CAP_HEIGHT_PER_EM: f32 = 0.66;
+
 /// How close a source page's dimensions must be to a named size, in each of
 /// width and height, to be treated as that size rather than its own.
 const SNAP_TOLERANCE_MM: f32 = 0.5;
@@ -41,8 +50,9 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
         .find(|size| close(size.width_mm, width_mm) && close(size.height_mm, height_mm))
 }
 
-/// Replaces the page size, margins, staff space and system breaks in
-/// `options` with the ones the source file declared, where it declared them.
+/// Replaces the page size, margins, staff space, lyric size and system breaks
+/// in `options` with the ones the source file declared, where it declared
+/// them.
 /// Fields the file did not state, or did not break a system on, are left as
 /// they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
@@ -60,6 +70,11 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     }
     if let Some(space_mm) = layout.staff_space_mm {
         options.staff.space_mm = space_mm;
+    }
+    // After the staff space, which the conversion depends on: the source's
+    // point size is kept at the same printed size whatever staff it sits on.
+    if let Some(points) = layout.lyric_size_pt {
+        options.lyrics.size = points * MM_PER_POINT * CAP_HEIGHT_PER_EM / options.staff.space_mm;
     }
     // A file that chose its own breaks is followed rather than re-flowed;
     // one that did not (`system_breaks == false`) leaves Otofu's own
@@ -130,6 +145,7 @@ mod tests {
                 left: 12.7,
             }),
             staff_space_mm: Some(1.5875),
+            lyric_size_pt: None,
             system_breaks: false,
         };
         apply_source_layout(&mut options, &layout);
@@ -167,5 +183,23 @@ mod tests {
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.system.breaks, otofu_engrave::SystemBreaks::Own);
+    }
+
+    #[test]
+    fn a_source_lyric_size_keeps_its_printed_size_on_the_source_staff() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            staff_space_mm: Some(1.5875),
+            lyric_size_pt: Some(10.0),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        // 10 pt is 3.528 mm; at a 0.66 cap height that is 2.328 mm of
+        // capital, which is 1.467 spaces of a 1.5875 mm staff.
+        assert!(
+            (options.lyrics.size - 1.467).abs() < 0.001,
+            "{}",
+            options.lyrics.size
+        );
     }
 }

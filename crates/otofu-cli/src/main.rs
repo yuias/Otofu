@@ -217,8 +217,9 @@ struct LayoutArgs {
     /// which way round the page comes out, not about always swapping it.
     #[arg(long)]
     landscape: bool,
-    /// Ignore the page size, margins, staff size and system breaks the input
-    /// file declares, and use Otofu's own defaults for whatever no flag sets.
+    /// Ignore the page size, margins, staff size, lyric size and system
+    /// breaks the input file declares, and use Otofu's own defaults for
+    /// whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
     /// What ink one column has to clear: `per-staff` (the default) clears
@@ -882,6 +883,7 @@ mod tests {
                 left: 12.7,
             }),
             staff_space_mm: Some(1.5875),
+            lyric_size_pt: None,
             system_breaks: false,
         }
     }

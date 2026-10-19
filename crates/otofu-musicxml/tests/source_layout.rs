@@ -199,3 +199,20 @@ fn with_layout_score_matches() {
     let plain = parse_score(&xml).expect("the fixture should be readable");
     assert_eq!(format!("{:?}", imported.score), format!("{plain:?}"));
 }
+
+#[test]
+fn the_lyric_size_is_read_in_points_without_a_scale() {
+    let layout = layout_of(&score_with_defaults(
+        r#"<defaults><lyric-font font-family="Times New Roman" font-size="10.25"/></defaults>"#,
+    ));
+    assert_eq!(layout.lyric_size_pt, Some(10.25));
+    assert_eq!(layout.staff_space_mm, None);
+}
+
+#[test]
+fn a_keyword_lyric_size_is_left_unset() {
+    let layout = layout_of(&score_with_defaults(
+        r#"<defaults><lyric-font font-size="medium"/></defaults>"#,
+    ));
+    assert_eq!(layout.lyric_size_pt, None);
+}
