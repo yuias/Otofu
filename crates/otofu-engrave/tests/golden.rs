@@ -9367,6 +9367,63 @@ fn a_hidden_chord_draws_no_marks_of_its_own() {
     );
 }
 
+/// A voice made only of hidden chords puts nothing on the page, so the voice
+/// beside it is engraved as the staff's only one: its high notes keep their
+/// stems down rather than being turned up as an upper voice's would be.
+#[test]
+fn a_voice_of_hidden_chords_leaves_the_visible_voice_its_own_stems() {
+    let font = font_or_skip!();
+    let score_with = |hidden_voice: bool| {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut upper = Voice::new(1);
+        for step in [Step::A, Step::B, Step::C, Step::D] {
+            let octave = if step == Step::A || step == Step::B {
+                5
+            } else {
+                6
+            };
+            upper.events.push(note(step, octave, NoteValue::Quarter));
+        }
+        measure.voices.push(upper);
+        if hidden_voice {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Whole));
+            chord.notes[0].visible = false;
+            let mut lower = Voice::new(2);
+            lower.events.push(Event::Chord(chord));
+            measure.voices.push(lower);
+        }
+        Score {
+            parts: vec![part(vec![measure])],
+            ..Score::default()
+        }
+    };
+    let stems = |score: &Score| -> Vec<(f32, f32, f32, f32)> {
+        let layout = engrave(score, &font, &NominalText, &options());
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Stem => {
+                    Some((line.from.x, line.from.y, line.to.x, line.to.y))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let alone = stems(&score_with(false));
+    assert!(
+        alone.iter().all(|(_, from, _, to)| to > from),
+        "premise: notes this high take stems down on their own, got {alone:?}"
+    );
+    assert_eq!(stems(&score_with(true)), alone);
+}
+
 /// A trill line stopping on a hidden chord is still drawn, and ends exactly
 /// where it would have had the chord been printed: the position is read from
 /// the layout the same way whether or not the chord itself draws anything.

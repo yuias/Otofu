@@ -3059,7 +3059,7 @@ fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_cou
                         if rest.directions.is_empty()
                             && rest.clef_change.is_none()
                             && rest.fermata.is_none()
-                            && rest_fills_measure(rest, voice, measure.voices.len())
+                            && rest_fills_measure(rest, voice, drawn_voices(measure))
                 )
             })
         })
@@ -3371,7 +3371,7 @@ fn plan_measure(
         // A duration with no written value asks the metre how long it is, so
         // the metre travels with the measure everywhere a length is read.
         let time = &attributes[staff_index][index].time;
-        let voice_count = measure.voices.len();
+        let voice_count = drawn_voices(measure);
         let displaced = voice_displacements(measure, time);
         let readings = event_readings(
             &ReadingContext {
@@ -4160,6 +4160,27 @@ fn fills_whole_measure(voice: &Voice) -> bool {
 }
 
 /// Whether a rest stands for its entire measure.
+/// How many voices of a measure draw anything; see [`voice_slot`]. A measure
+/// none of whose voices draws anything counts every voice, as before.
+fn drawn_voices(measure: &Measure) -> usize {
+    match measure
+        .voices
+        .iter()
+        .filter(|voice| voice_is_drawn(voice))
+        .count()
+    {
+        0 => measure.voices.len(),
+        drawn => drawn,
+    }
+}
+
+fn voice_is_drawn(voice: &Voice) -> bool {
+    voice.events.iter().any(|event| match event {
+        Event::Chord(chord) => !chord.is_hidden(),
+        Event::Rest(rest) => rest.visible,
+    })
+}
+
 fn rest_fills_measure(rest: &Rest, voice: &Voice, voice_count: usize) -> bool {
     rest.visible
         && (rest.duration == Duration::Measure || (voice_count == 1 && voice.events.len() == 1))
@@ -4247,8 +4268,7 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>
         .iter()
         .map(|voice| vec![false; voice.events.len()])
         .collect();
-    let count = measure.voices.len();
-    if count < 2 {
+    if drawn_voices(measure) < 2 {
         return flags;
     }
 
@@ -4256,7 +4276,10 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>
         .voices
         .iter()
         .enumerate()
-        .map(|(index, voice)| sounding(voice, index, count, time))
+        .map(|(index, voice)| {
+            let (slot, slots) = voice_slot(measure, index);
+            sounding(voice, slot, slots, time)
+        })
         .collect();
 
     for (upper, above) in chords.iter().enumerate() {
@@ -4403,7 +4426,7 @@ fn accidental_extent(
     voice_index: usize,
     event_index: usize,
 ) -> f32 {
-    let count = measure.voices.len();
+    let (slot, count) = voice_slot(measure, voice_index);
     if count < 2 {
         return 0.0;
     }
@@ -4420,7 +4443,7 @@ fn accidental_extent(
     {
         Some(up) => !up,
         None => matches!(
-            voice_stem(chord.stem, voice_index, count),
+            voice_stem(chord.stem, slot, count),
             StemDirection::Down | StemDirection::None
         ),
     };
@@ -6993,7 +7016,6 @@ fn emit_measure(
             staff_top,
         );
     } else if let Some(measure) = measure_of(score, key, score_index) {
-        let voice_count = measure.voices.len();
         let displaced = voice_displacements(measure, &attributes.time);
         // Built over the whole system's staves, so a chord shifted onto
         // another one of the same part reads that staff's clef and top.
@@ -7046,6 +7068,7 @@ fn emit_measure(
 
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let positions = &placements[voice_index];
+            let (rank, voice_count) = voice_slot(measure, voice_index);
 
             // Beams have to be resolved before any stem is drawn, because a
             // beamed stem ends at the beam rather than at its own length.
@@ -7055,7 +7078,7 @@ fn emit_measure(
                 positions,
                 readings: &readings[voice_index],
                 staff_top,
-                voice_index,
+                voice_index: rank,
                 voice_count,
                 slope: options.beams.slope,
             };
@@ -7126,7 +7149,7 @@ fn emit_measure(
                                 } else {
                                     0.0
                                 },
-                                stem: voice_stem(chord.stem, voice_index, voice_count),
+                                stem: voice_stem(chord.stem, rank, voice_count),
                                 voices: voice_count,
                                 beam_tip: tips.get(&index).copied(),
                                 tremolo_pair: drawn_tremolo_pair(voice, index).is_some(),
@@ -7174,7 +7197,7 @@ fn emit_measure(
                             content_start,
                             right,
                             fills,
-                            rest_shift(voice_index, voice_count),
+                            rest_shift(rank, voice_count),
                         );
                     }
                 }
@@ -7375,6 +7398,28 @@ fn emit_time_signature(
                 digit_x += metrics.width(glyph);
             }
         }
+    }
+}
+
+/// Where a voice stands among the voices of its measure that draw anything,
+/// as `(rank, count)`: what decides which way its stems point, which side its
+/// rests move to and whether it shares the staff at all.
+///
+/// A voice made only of hidden chords and unprinted rests puts nothing on
+/// the page, so a reader sees the voice beside it as the staff's only one,
+/// and that is how it is engraved. The hidden voice itself keeps its place
+/// among every voice of the measure, as before: nothing of it is drawn, and
+/// a tie or slur anchored on one of its chords still curves as it did.
+fn voice_slot(measure: &Measure, voice_index: usize) -> (usize, usize) {
+    match measure.voices.get(voice_index) {
+        Some(voice) if voice_is_drawn(voice) => (
+            measure.voices[..voice_index]
+                .iter()
+                .filter(|voice| voice_is_drawn(voice))
+                .count(),
+            drawn_voices(measure),
+        ),
+        _ => (voice_index, measure.voices.len()),
     }
 }
 
@@ -11573,16 +11618,15 @@ fn beamed_stems(
     time: &TimeSignature,
     readings: &[Vec<Reading>],
 ) -> Vec<Vec<Option<bool>>> {
-    let count = measure.voices.len();
     measure
         .voices
         .iter()
         .enumerate()
         .map(|(voice_index, voice)| {
+            let (slot, count) = voice_slot(measure, voice_index);
             let mut settled = vec![None; voice.events.len()];
             for group in beam::groups(voice, time) {
-                let Some(up) =
-                    group_stems(voice, &readings[voice_index], &group, voice_index, count)
+                let Some(up) = group_stems(voice, &readings[voice_index], &group, slot, count)
                 else {
                     continue;
                 };
