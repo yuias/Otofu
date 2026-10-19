@@ -67,8 +67,10 @@ impl Default for Margins {
 pub enum Overflow {
     /// Let it run into the margin rather than change the size of the music.
     Allow,
-    /// Shrink every staff until the music fits, but never past this fraction of
-    /// the nominal staff size. Where even that is not enough, a page takes one
+    /// Close gaps first, then shrink every staff until the music fits, but
+    /// never past this fraction of the nominal staff size. A page closes its
+    /// gaps, down to the floors of [`SystemStyle::least_gaps`], where that
+    /// saves the score a page. Where even that is not enough, a page takes one
     /// fewer system instead. The exception is a system taller than a whole
     /// page: a page cannot drop below one system, so it is fitted instead as
     /// described on [`SystemStyle::least_gaps`].
@@ -199,14 +201,12 @@ pub struct SystemStyle {
     pub justify_last_from: f32,
     /// How a justified system's width is shared among its measures.
     pub measure_widths: MeasureWidthMode,
-    /// How far each kind of gap may close up, in staff spaces, before a
-    /// system too tall for the page makes the whole score smaller instead.
-    /// In a score where that closing-up has run, this is also the floor a
-    /// single page's staves and the systems between them may close further to
-    /// when doing so saves the score a page; the pages that need not close
-    /// stay as they are. A gap set below its floor is never closed or
-    /// widened by it, and scores whose systems all fit the page are unaffected
-    /// either way.
+    /// How far each kind of gap may close up, in staff spaces. A page closes
+    /// its staves and the systems between them down to these floors where that
+    /// saves the score a page, and the pages that need not close stay as they
+    /// are. A system too tall for the page closes up to them before the whole
+    /// score is made smaller instead. A gap set below its floor is never
+    /// closed or widened by it. Under `Overflow::Allow` nothing closes.
     pub least_gaps: GapFloors,
     /// Which staves a system may leave out.
     pub hide_empty: HideEmptyStaves,
@@ -1017,13 +1017,12 @@ const SHRINK_STEP: f32 = 0.97;
 /// little smaller — and smaller everywhere, because two pages of one score set
 /// at two sizes read as two scores.
 ///
-/// A system taller than the page's printable height is closed up first (see
-/// [`SystemStyle::least_gaps`]), before this shrinking runs at all: the
-/// options it runs on are the caller's own whenever no system is that tall,
-/// so a score that already fits engraves exactly as it did before this fit
-/// existed. In a score where that closing-up ran, a page may close its own
-/// systems' gaps further still, to the same floors, when that lets it take
-/// another system.
+/// Under [`Overflow::Shrink`] a page also closes its staff, part, group and
+/// system gaps, to the floors of [`SystemStyle::least_gaps`], where that saves
+/// the score a page, before any staff is made smaller. A system taller than
+/// the page's printable height is closed up the same way first, before this
+/// shrinking runs at all: where no system is that tall and no page can be
+/// saved, the options are the caller's own.
 pub fn engrave(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -1038,7 +1037,6 @@ pub fn engrave(
             options,
             options.staff.space_mm,
             f32::INFINITY,
-            false,
         );
     };
 
@@ -1069,7 +1067,7 @@ pub fn engrave(
     // already was before floors existed: a system is always a contiguous run
     // of the full list, so the floor it can ask for is never more than the
     // full list's own.
-    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY, false);
+    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY);
     let probe = &pass.layout;
     let mut floors = vec![0.0f32; staves.len()];
     for (k, system) in probe
@@ -1136,7 +1134,7 @@ pub fn engrave(
     if over {
         let f = tightest(room, nominal);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, true, None);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, None);
 
         // As above: one refit against the shortfall a taller-than-guessed
         // title block leaves is enough, the ink and lyric floors above
@@ -1146,21 +1144,23 @@ pub fn engrave(
             let room = staff_room(score, options, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            layout = shrink_to_fit(score, font, text, &fitted, least_scale, true, None);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale, None);
         }
         return layout;
     }
 
     // The probe above was already drawn at these exact options, at `nominal`,
-    // with ink allowed into the margin and packing off — precisely what
-    // `shrink_to_fit` would otherwise draw again just to count its pages.
+    // with ink allowed into the margin and its pages packed like every other
+    // pass under `Shrink` — precisely what `shrink_to_fit` would otherwise
+    // draw again just to count its pages. Packing in the probe matters: a page
+    // count taken without it would sit above what the packed passes reach, and
+    // the shrink loop would stop on its first try.
     shrink_to_fit(
         score,
         font,
         text,
         options,
         least_scale,
-        false,
         Some(probe.pages.len()),
     )
 }
@@ -1182,7 +1182,6 @@ fn shrink_to_fit(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
     least_scale: f32,
-    pack: bool,
     wanted: Option<usize>,
 ) -> Layout {
     let nominal = options.staff.space_mm;
@@ -1191,14 +1190,14 @@ fn shrink_to_fit(
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
     let wanted = wanted.unwrap_or_else(|| {
-        engrave_at(score, font, text, options, nominal, f32::INFINITY, pack)
+        engrave_at(score, font, text, options, nominal, f32::INFINITY)
             .pages
             .len()
     });
 
     let mut space = nominal;
     loop {
-        let layout = engrave_at(score, font, text, options, space, 0.0, pack);
+        let layout = engrave_at(score, font, text, options, space, 0.0);
         if layout.pages.len() <= wanted || space <= least {
             return layout;
         }
@@ -1206,10 +1205,9 @@ fn shrink_to_fit(
     }
 }
 
-/// Lays out a score at one staff size. With `pack`, a page closes its gaps
-/// down to the floors of [`SystemStyle::least_gaps`] where that saves the
-/// score a page; without it `assign_pages` runs exactly as it did before
-/// packing existed.
+/// Lays out a score at one staff size. Under [`Overflow::Shrink`] a page
+/// closes its gaps down to the floors of [`SystemStyle::least_gaps`] where that
+/// saves the score a page; under [`Overflow::Allow`] `assign_pages` runs alone.
 fn engrave_at(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -1217,9 +1215,8 @@ fn engrave_at(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
-    pack: bool,
 ) -> Layout {
-    engrave_pass(score, font, text, options, space_mm, ink_budget, pack).layout
+    engrave_pass(score, font, text, options, space_mm, ink_budget).layout
 }
 
 /// One engraving pass and, for each of its systems in page order (the order
@@ -1242,7 +1239,6 @@ fn engrave_pass(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
-    pack: bool,
 ) -> Pass {
     let metrics = Metrics::new(font, text);
     let staves = staff_keys(score, &options.parts);
@@ -1475,6 +1471,8 @@ fn engrave_pass(
     let first_page_height = bottom - top - heading_height - footer_height;
     let page_height = bottom - top;
 
+    // `Allow` is the opt-out from every automatic fit, packing included.
+    let pack = matches!(options.page.overflow, Overflow::Shrink { .. });
     let pages: Vec<(std::ops::Range<usize>, f32)> = if !pack {
         assign_pages(
             &extents,
@@ -1513,10 +1511,19 @@ fn engrave_pass(
             page_height,
             ink_budget,
         };
-        let packed = pack_pages(&extents, &spans, &span_at, &room, options);
-        for (range, factor) in &packed {
-            if *factor < 1.0 {
-                let packed_options = with_gap_factor(options, *factor);
+        let mut packed = pack_pages(&extents, &spans, &span_at, &room, options);
+        for (range, factor) in &mut packed {
+            if *factor >= 1.0 {
+                continue;
+            }
+            let available = if range.start == 0 {
+                first_page_height
+            } else {
+                page_height
+            };
+            let mut drawn_at = *factor;
+            loop {
+                let packed_options = with_gap_factor(options, drawn_at);
                 for index in range.clone() {
                     // A boundary that cleared at factor 1 can collide again
                     // once the gap is closed up, so this is settled afresh
@@ -1531,7 +1538,26 @@ fn engrave_pass(
                     systems[index] = settled.system;
                     needs_by_system[index] = settled.floor;
                 }
+                // `pack_pages` predicted this page from the factor-1 extents.
+                // That misses ink that hangs from a staff other than the
+                // last, so the page is measured as drawn; if it overflows, one
+                // redraw at the floors (which the prediction cleared with room
+                // to spare) is the whole fallback.
+                if drawn_at == 0.0
+                    || !stack_overflows(
+                        range.clone(),
+                        &extents,
+                        &spans,
+                        available,
+                        ink_budget,
+                        packed_system_gap(options, drawn_at),
+                    )
+                {
+                    break;
+                }
+                drawn_at = 0.0;
             }
+            *factor = drawn_at;
         }
         packed
     };
@@ -1723,6 +1749,36 @@ fn page_fits(
     true
 }
 
+/// Whether `range`'s systems, as actually drawn (their `extents` and `spans`,
+/// with no factor shift), stacked by `system_top` with `gap` between them, put
+/// a staff line below `available` or ink below `available + ink_budget`:
+/// `page_end`'s own two tests, without `PACK_SLACK`. The first system is never
+/// refused, as in `page_end`, since a page always takes one.
+fn stack_overflows(
+    range: std::ops::Range<usize>,
+    extents: &[(f32, f32)],
+    spans: &[f32],
+    available: f32,
+    ink_budget: f32,
+    gap: f32,
+) -> bool {
+    let first = range.start;
+    let mut previous: Option<(f32, f32)> = None;
+    for index in range {
+        let (min_y, max_y) = extents[index];
+        let top = match previous {
+            None => 0.0,
+            Some((staff_bottom, ink_bottom)) => system_top(staff_bottom, ink_bottom, min_y, gap),
+        };
+        if index > first && (top + spans[index] > available || top + max_y > available + ink_budget)
+        {
+            return true;
+        }
+        previous = Some((top + spans[index], top + max_y));
+    }
+    false
+}
+
 /// Divides systems between pages like `assign_pages`, except that a page may
 /// close up its systems' inter-staff gaps and the gap between systems, by one
 /// factor in `[0, 1]`, to take more of them. Factor 0 is every gap at its
@@ -1740,16 +1796,13 @@ fn page_fits(
 /// takes them) when they would not. Usually that is just the last pages,
 /// which are not spread anyway.
 ///
-/// The re-emitted page this factor is later drawn at trusts `max_y`'s shift
-/// in `page_fits` to be exact, which holds when the lowest ink hangs from the
+/// The page this factor is later drawn at trusts `max_y`'s shift in
+/// `page_fits` to be exact, which holds when the lowest ink hangs from the
 /// last staff (the normal case: a low note, a slur, a dynamic under the
 /// bottom staff). Where a middle staff's ink reaches lower than the last
-/// staff's, the real ink sits lower than predicted here; no fallback loop
-/// reacts to that. It matters only when `ink_budget` is finite and small: at
-/// `f32::INFINITY` (the wanted-page-count pass in `shrink_to_fit`) ink never
-/// decides a page's systems, and at `0.0` (the placement pass) a page count
-/// that grew from the approximation is exactly what the existing shrink loop
-/// already reacts to.
+/// staff's, the real ink sits lower than predicted here; `engrave_pass`
+/// measures each redrawn page with [`stack_overflows`] and, if it overflows,
+/// draws it once more at the floors.
 fn pack_pages(
     extents: &[(f32, f32)],
     spans: &[f32],
@@ -14150,6 +14203,22 @@ mod tests {
         assert_eq!(last, 8.0);
     }
 
+    #[test]
+    fn stack_overflows_reports_a_staff_line_past_the_page() {
+        let (spans, extents) = closable_systems(2);
+        // Two systems of 20 sp stacked at a gap of 5 end at 20 + 5 + 20 = 45.
+        let at = |available: f32, ink_budget: f32| {
+            stack_overflows(0..2, &extents, &spans, available, ink_budget, 5.0)
+        };
+        assert!(at(44.9, f32::INFINITY), "a staff line is 0.1 sp too low");
+        assert!(!at(45.0, f32::INFINITY), "a staff line at the edge fits");
+        // Their ink hangs 2 sp below the last staff line.
+        assert!(at(45.0, 1.9), "ink is 0.1 sp past the budget");
+        assert!(!at(45.0, 2.0));
+        // A page always takes its first system, however tall.
+        assert!(!stack_overflows(0..1, &extents, &spans, 5.0, 0.0, 5.0));
+    }
+
     /// A part of one staff per entry of `staff_measures`.
     fn part_of(source_id: &str, staff_measures: Vec<Vec<Measure>>) -> Part {
         Part {
@@ -14655,7 +14724,6 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            true,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(
@@ -14788,7 +14856,6 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            true,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(system.staves.len(), 2, "premise: two single-staff parts");
@@ -15271,7 +15338,6 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            false,
         );
         let lyric_need = pass.floors[0][1];
         // Ten parts, no groups: every boundary is between two instruments of one
@@ -15497,7 +15563,6 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            false,
         );
         let probe_systems: usize = probe.pages.iter().map(|page| page.systems.len()).sum();
         assert_eq!(probe_systems, 2, "premise: the probe keeps two systems");
@@ -15575,7 +15640,7 @@ mod tests {
     /// the case `needs_by_system` has to carry forward even though
     /// `settle_needs` never found it short at factor 1. Calls
     /// `engrave_at` directly, at the score's own unscaled options, so that
-    /// packing comes only from its own `pack` argument — not entangled
+    /// packing comes only from the page closing up — not entangled
     /// with `fit`'s separate, and separately imprecise, upfront guess at a
     /// page-filling gap factor.
     #[test]
@@ -15604,7 +15669,6 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            true,
         );
         assert_eq!(layout.pages.len(), 1, "premise: both systems share a page");
         let systems = &layout.pages[0].systems;
@@ -16575,7 +16639,6 @@ mod tests {
             options,
             options.staff.space_mm,
             f32::INFINITY,
-            false,
         );
         let systems = pass.layout.pages.iter().flat_map(|page| &page.systems);
         for (index, (system, floor)) in systems.zip(&pass.floors).enumerate() {

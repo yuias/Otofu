@@ -18,9 +18,9 @@ use otofu_engrave::layout::{
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
 use otofu_engrave::{
-    BrokenWordHyphen, EndingStyle, EngraveOptions, HideEmptyStaves, Layout, LeftOpenEnding,
-    LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle, SystemBreaks, SystemStyle,
-    engrave, to_drawlist,
+    BrokenWordHyphen, EndingStyle, EngraveOptions, GapFloors, HideEmptyStaves, Layout,
+    LeftOpenEnding, LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle,
+    SystemBreaks, SystemStyle, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -739,7 +739,10 @@ fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
         parts: vec![part(measures)],
         ..Score::default()
     };
-    let options = options();
+    // Pinned open: packing brings the score onto one page, and the last page
+    // is not spread, so there would be no spread first page to check.
+    let mut options = options();
+    no_packing(&mut options);
     let layout = engrave(&score, &font, &NominalText, &options);
     assert!(
         layout.pages.len() > 1,
@@ -3940,7 +3943,10 @@ fn lowest_line(layout: &Layout) -> Vec<f32> {
 fn a_page_measured_by_its_ink_shrinks_rather_than_losing_a_system() {
     let font = font_or_skip!();
     let score = deep_score();
-    let options = narrow_options();
+    // Packing would let the page take its last system by closing gaps, with no
+    // shrink at all; this test is about the shrink, so nothing closes.
+    let mut options = narrow_options();
+    no_packing(&mut options);
 
     let mut loose = options.clone();
     loose.page.overflow = Overflow::Allow;
@@ -4280,8 +4286,9 @@ fn pairs_short_systems_score() -> Score {
 }
 
 /// A page whose next system does not fit at the score's own gaps closes its
-/// own systems' gaps further, down to the style's floors, to take it — but
-/// only in a score the tall fit already had to close up.
+/// own systems' gaps further, down to the style's floors, to take it. Here the
+/// score also has a system taller than the page, which the tall fit closes up
+/// first, so the page closes from the fit's already narrower gaps.
 #[test]
 fn a_page_closes_up_to_take_a_shorter_system() {
     let font = font_or_skip!();
@@ -4382,6 +4389,71 @@ fn a_page_closes_up_to_take_a_shorter_system() {
     loose.page.overflow = Overflow::Allow;
     let spilling = engrave(&score, &font, &NominalText, &loose);
     assert_eq!(spilling.pages.len(), 3, "premise: no fit means no packing");
+}
+
+/// Sets each gap's floor to the gap itself, so no page can close anything up:
+/// for a test whose subject is not packing.
+fn no_packing(options: &mut EngraveOptions) {
+    let system = &mut options.system;
+    system.least_gaps = GapFloors {
+        staff: system.staff_gap,
+        part: system.part_gap,
+        group: system.group_gap,
+        system: system.gap,
+    };
+}
+
+/// A score whose systems fit the page one by one still packs to save a page:
+/// the gaps close, down to their floors, and no staff is made smaller.
+#[test]
+fn a_page_closes_up_to_save_a_page_in_a_score_that_fits() {
+    let font = font_or_skip!();
+    let mut score = grand_staff_score();
+    score.parts[0].staves[0].measures[1].source_break = Some(SourceBreak::System);
+
+    // A grand staff is 4 + 9.5 + 4 = 17.5 sp tall at the default gaps and
+    // 4 + 4.5 + 4 = 12.5 sp at their floors. A page 40 sp tall takes one such
+    // system, not two with the 13 sp system gap (48 sp), but two at the floors
+    // (2 * 12.5 + 7.7 = 32.7 sp).
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let room = 40.0;
+    opts.page.size.height_mm =
+        opts.page.margins.top + opts.page.margins.bottom + room * opts.staff.space_mm;
+
+    let staff_span = (staffpos::STAFF_LINES - 1) as f32;
+    let mut loose = opts.clone();
+    no_packing(&mut loose);
+    let open = engrave(&score, &font, &NominalText, &loose);
+    assert_eq!(open.pages.len(), 2, "premise: nothing closes, two pages");
+    assert_eq!(open.pages[0].staff_space_mm, opts.staff.space_mm);
+
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(layout.pages.len(), 1, "closing up should save the page");
+    assert_eq!(layout.pages[0].staff_space_mm, opts.staff.space_mm);
+    let systems = &layout.pages[0].systems;
+    assert_eq!(systems.len(), 2);
+
+    let floors = &opts.system.least_gaps;
+    for (index, system) in systems.iter().enumerate() {
+        let staff_gap = system.staves[1].top - system.staves[0].top - staff_span;
+        assert!(
+            staff_gap >= floors.staff - 1e-3,
+            "system {index}'s staff gap {staff_gap} fell below its floor"
+        );
+    }
+    let system_gap = systems[1].staves[0].top - (systems[0].staves[1].top + staff_span);
+    assert!(
+        system_gap >= floors.system - 1e-3,
+        "the system gap {system_gap} fell below its floor"
+    );
+
+    let low = last_staff_bottom(&layout.pages[0]);
+    let bottom = text_block_bottom(&opts, layout.pages[0].staff_space_mm);
+    assert!(
+        low <= bottom + 0.01,
+        "the last staff line reaches {low}, past {bottom}"
+    );
 }
 
 #[test]
@@ -9010,6 +9082,9 @@ fn hide_empty_staves_always_hides_an_empty_part_after_the_first_system() {
     let font = font_or_skip!();
     let mut opts = options();
     opts.system.hide_empty = HideEmptyStaves::Always;
+    // Pinned open: this test is about which staves a system shows, and a
+    // closed-up page would put both systems on one page.
+    no_packing(&mut opts);
     let score = hide_empty_score(None);
     check_with("hide_empty_staves_always", &score, &font, &opts);
 

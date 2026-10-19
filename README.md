@@ -117,6 +117,13 @@ the style sets. The top margin is the exception: it fixes where the first staff
 line goes, not where the topmost ink lands, so that the staff sits at the same
 height on every page.
 
+A page may also close the gaps between its staves and between its systems to
+take one more system, down to floors the style sets in staff spaces, but only
+where that saves the score a page, and before any staff is made smaller. A gap
+the style already sets below its floor is left as it is. `--least-gaps
+STAFF,PART,GROUP,SYSTEM` sets the four floors (the default is 4.5,6.5,7.7,7.7),
+and `--no-shrink` turns this and the shrinking off.
+
 Horizontal spacing grows with the logarithm of a note's duration rather than in
 proportion to it, so that a whole note is not four times the width of a quarter.
 The curve is anchored on the sixteenth: a sixteenth gets one and a half staff
@@ -130,7 +137,8 @@ measure; ink never moves closer than it would at natural spacing. A MusicXML
 file that breaks its own systems keeps those breaks, and a source system too
 wide for the line is split into even lines. `--clearance all-staves`,
 `--least-stretch 1` and `--system-breaks own` bring back the older behaviour,
-and `--no-source-layout` drops the source's breaks together with its page size.
+and `--no-source-layout` drops the source's page size, margins, staff size,
+lyric size and breaks.
 
 Beside the systems stand the names: a part's outside whatever group symbols
 already reach past its staves, and a family's outside the part names it holds.
