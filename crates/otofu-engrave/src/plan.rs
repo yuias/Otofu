@@ -1090,7 +1090,7 @@ pub fn engrave(
             // with: at factor 1 a drawn gap is never below its nominal one,
             // so using it would pin every boundary as soon as the fit
             // closes any gap, however little that boundary needed. The
-            // settled floor already keeps a boundary `settle_lyric_needs`
+            // settled floor already keeps a boundary `settle_needs`
             // left wider than a fresh measurement says.
             let need = pass.floors[k].get(local).copied().unwrap_or(0.0);
             floors[global] = floors[global].max((need - STAFF_SPAN).max(0.0));
@@ -1302,7 +1302,7 @@ fn engrave_pass(
                 breaks: &[std::ops::Range<usize>],
                 opts: &EngraveOptions,
                 needs: &[f32]|
-     -> (SystemLayout, f32, Vec<StaffKey>) {
+     -> Drawn {
         let range = &breaks[index];
         let indent = indents.of(index);
         let first = plans[range.start].index;
@@ -1317,7 +1317,7 @@ fn engrave_pass(
             &places,
         );
         let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
-        let system = emit_system(
+        let (system, ink_needs) = emit_system(
             score,
             &shown.staves,
             &staves,
@@ -1344,12 +1344,17 @@ fn engrave_pass(
             .copied()
             .unwrap_or(0.0)
             + STAFF_SPAN;
-        (system, span, shown.staves.into_owned())
+        Drawn {
+            system,
+            span,
+            shown: shown.staves.into_owned(),
+            ink_needs,
+        }
     };
 
     // Every system drawn by one pass, alongside its span, its shown staves
-    // and the lyric floor `settle_lyric_needs` settled it against; see
-    // `settle_all` below.
+    // and the floor `settle_needs` settled it against; see `settle_all`
+    // below.
     type SettledSystems = (
         Vec<SystemLayout>,
         Vec<f32>,
@@ -1357,8 +1362,8 @@ fn engrave_pass(
         Vec<Vec<f32>>,
     );
 
-    // Draws every system and settles its lyric needs (see below), against
-    // whatever `indents`/`breaks` the caller currently has.
+    // Draws every system and settles its ink and lyric needs (see below),
+    // against whatever `indents`/`breaks` the caller currently has.
     let settle_all = |indents: &Indents, breaks: &[std::ops::Range<usize>]| -> SettledSystems {
         // The shown staves of each system, kept alongside the first pass'
         // spans: `pack_pages`' `span_at` needs them to re-derive a system's
@@ -1367,40 +1372,36 @@ fn engrave_pass(
         // A staff's lyrics are placed a fixed distance below its own ink, with
         // no knowledge of what the next staff draws above its top line — a
         // beam reaching up out of a busy accompaniment, say. Where that ink
-        // meets the lyrics, `settle_lyric_needs` reopens the boundary just
+        // meets the lyrics, `settle_needs` reopens the boundary just
         // enough to clear it, redrawing the system until nothing more is
         // needed; every other system is untouched. The needs found are kept
         // alongside the spans for `span_at` below, and reused as the starting
         // floor if a packed page closes this system's gaps back up.
         //
-        // `settle_lyric_needs` only widens a boundary it measured as short
-        // against whatever gap it was drawn with at factor 1; a boundary
-        // whose need is less than its factor-1 gap but more than a *smaller*
-        // factor's never shows up short there, and would be silently
-        // forgotten. So every boundary is re-measured once more against the
-        // fully settled system — `lyric_needs` is gap-independent once the
-        // ink itself does not move with the gap, which factor-1 settling
-        // already made true here — and the larger of the two is kept, so
+        // `settle_needs` only widens a boundary it measured as short against
+        // whatever gap it was drawn with at factor 1; a boundary whose need is
+        // less than its factor-1 gap but more than a *smaller* factor's never
+        // shows up short there, and would be silently forgotten. So the floor
+        // it returns also keeps the needs measured on the fully settled
+        // system — they are gap-independent once the ink itself does not move
+        // with the gap, which factor-1 settling already made true here — so
         // `span_at` and a packed re-emission always agree on the true floor,
         // not just the part of it factor 1 happened to need.
-        let mut lyric_needs_by_system: Vec<Vec<f32>> = Vec::with_capacity(breaks.len());
+        let mut needs_by_system: Vec<Vec<f32>> = Vec::with_capacity(breaks.len());
         let (systems, spans): (Vec<SystemLayout>, Vec<f32>) = (0..breaks.len())
             .map(|index| {
-                let (system, span, shown, needs) =
-                    settle_lyric_needs(&metrics, Vec::new(), |needs| {
-                        emit(index, indents, breaks, options, needs)
-                    });
-                shown_staves.push(shown);
-                let raw = lyric_needs(&system, &metrics);
-                let floor: Vec<f32> = needs.iter().zip(&raw).map(|(&n, &r)| n.max(r)).collect();
-                lyric_needs_by_system.push(floor);
-                (system, span)
+                let settled = settle_needs(&metrics, Vec::new(), |needs| {
+                    emit(index, indents, breaks, options, needs)
+                });
+                shown_staves.push(settled.shown);
+                needs_by_system.push(settled.floor);
+                (settled.system, settled.span)
             })
             .unzip();
-        (systems, spans, shown_staves, lyric_needs_by_system)
+        (systems, spans, shown_staves, needs_by_system)
     };
 
-    let (mut systems, mut spans, mut shown_staves, mut lyric_needs_by_system) =
+    let (mut systems, mut spans, mut shown_staves, mut needs_by_system) =
         settle_all(&indents, &breaks);
 
     // A same-instrument boundary — the span a brace over a part's own staves
@@ -1454,7 +1455,7 @@ fn engrave_pass(
         let widened_offsets = apply_needs(offsets.clone(), &indent_needs);
         indents = plan_indents(score, &staves, &widened_offsets, &metrics, options, several);
         breaks = break_systems(&plans, options, width, &indents, &forced);
-        (systems, spans, shown_staves, lyric_needs_by_system) = settle_all(&indents, &breaks);
+        (systems, spans, shown_staves, needs_by_system) = settle_all(&indents, &breaks);
     }
 
     let mut extents: Vec<(f32, f32)> = systems
@@ -1475,9 +1476,9 @@ fn engrave_pass(
             ink_budget,
         )
     } else {
-        // `lyric_needs_by_system` already holds the true, gap-independent
-        // floor for every sung boundary (see the comment where it is built
-        // above) — not just the ones factor 1 happened to draw short — so a
+        // `needs_by_system` already holds the true, gap-independent floor for
+        // every boundary with an ink or lyric need (see the comment where it
+        // is built above) — not just the ones factor 1 happened to draw short — so a
         // smaller factor's narrower nominal gap still cannot fall below it;
         // `apply_needs` takes the larger of the two, which is why `span_at`
         // agrees with what a packed re-emission actually draws.
@@ -1488,7 +1489,7 @@ fn engrave_pass(
                     &shown_staves[index],
                     &with_gap_factor(options, factor),
                 ),
-                &lyric_needs_by_system[index],
+                &needs_by_system[index],
             )
             .last()
             .copied()
@@ -1510,15 +1511,13 @@ fn engrave_pass(
                     // rather than trusting the factor-1 needs alone; they are
                     // still the starting floor, so this pass never draws a
                     // narrower boundary than factor 1 already found necessary.
-                    let (system, span, _shown, needs) = settle_lyric_needs(
-                        &metrics,
-                        lyric_needs_by_system[index].clone(),
-                        |needs| emit(index, &indents, &breaks, &packed_options, needs),
-                    );
-                    extents[index] = system_extent(&system, &metrics);
-                    spans[index] = span;
-                    systems[index] = system;
-                    lyric_needs_by_system[index] = needs;
+                    let settled = settle_needs(&metrics, needs_by_system[index].clone(), |needs| {
+                        emit(index, &indents, &breaks, &packed_options, needs)
+                    });
+                    extents[index] = system_extent(&settled.system, &metrics);
+                    spans[index] = settled.span;
+                    systems[index] = settled.system;
+                    needs_by_system[index] = settled.floor;
                 }
             }
         }
@@ -1563,7 +1562,7 @@ fn engrave_pass(
     layout.pages.push(page);
     Pass {
         layout,
-        floors: lyric_needs_by_system,
+        floors: needs_by_system,
     }
 }
 
@@ -2031,7 +2030,7 @@ fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
 /// must have, indexed like [`staff_offsets`]'s result, so that no sung
 /// staff's lyrics — and the row of dynamics, hairpins and pedal marks placed
 /// under them — meet the ink of the staff below it. `needs[0]`, if present,
-/// is unused. See [`settle_lyric_needs`]'s doc comment for how a caller is
+/// is unused. See [`settle_needs`]'s doc comment for how a caller is
 /// expected to use this, repeatedly, to reach a boundary that actually
 /// clears rather than one that merely looked clear on the drawing this
 /// measured.
@@ -2120,7 +2119,7 @@ fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics, limit: f32) -> f32 {
 /// matters, not the row: a boundary that already reads back the row's
 /// current, possibly still-squeezed position (rather than where it settles)
 /// would open up for a reason unrelated to lyrics, past what
-/// [`settle_lyric_needs`]'s multi-pass correction (built for [`row_below`])
+/// [`settle_needs`]'s multi-pass correction (built for [`row_below`])
 /// is there to fix.
 fn staff_ink_without_directions(
     staff: &StaffLayout,
@@ -2151,12 +2150,52 @@ fn staff_ink_without_directions(
     (highest, lowest)
 }
 
-/// Emits a system with [`lyric_needs`] settled: `draw` is called once at
-/// `floor` (the caller's own starting needs, `Vec::new()` where there are
+/// One drawing of a system, as [`settle_needs`] asks for it.
+struct Drawn {
+    system: SystemLayout,
+    /// First staff line to last, as drawn.
+    span: f32,
+    shown: Vec<StaffKey>,
+    /// The ink needs of this drawing, per boundary; they do not depend on the
+    /// gaps the system was drawn at.
+    ink_needs: Vec<f32>,
+}
+
+/// A system drawn with every boundary need settled.
+struct Settled {
+    system: SystemLayout,
+    span: f32,
+    shown: Vec<StaffKey>,
+    /// What the returned system was drawn with; passing it back to the draw
+    /// closure redraws exactly this system.
+    // Callers settle from `floor` instead; only the tests read this one.
+    #[cfg_attr(not(test), allow(dead_code))]
+    drawn_with: Vec<f32>,
+    /// Per boundary, the larger of `drawn_with`, the returned drawing's ink
+    /// needs and its [`lyric_needs`], whether or not each was short at this
+    /// drawing's gaps: the floor packing and the fit must honour at any gap
+    /// factor.
+    floor: Vec<f32>,
+}
+
+/// The element-wise larger of two per-boundary vectors; the shorter one counts
+/// as zero past its end.
+fn widest(a: &[f32], b: &[f32]) -> Vec<f32> {
+    (0..a.len().max(b.len()))
+        .map(|index| {
+            let left = a.get(index).copied().unwrap_or(0.0);
+            let right = b.get(index).copied().unwrap_or(0.0);
+            left.max(right)
+        })
+        .collect()
+}
+
+/// Emits a system with its boundary needs settled: `draw` is called once at
+/// `start` (the caller's own starting needs, `Vec::new()` where there are
 /// none), then, as long as measuring the drawing it produced turns up a
 /// boundary whose own gap, as actually drawn, still falls short of what was
 /// just measured for it, again — drawn at most three times in total (the
-/// first at `floor`, then up to two corrections), since a need already found
+/// first at `start`, then up to two corrections), since a need already found
 /// is never allowed to shrink back down (see `correct` below) and every
 /// boundary converges within a couple of passes once it does not. The last
 /// drawing is not re-measured again afterwards: if the loop runs out of
@@ -2166,7 +2205,15 @@ fn staff_ink_without_directions(
 /// stored need, means a boundary whose need turns out to be less than its
 /// own nominal gap — nothing to open up — never forces an unneeded extra
 /// drawing, which matters on an edit-and-redraw path that otherwise pays for
-/// this on every sung system, collision or not.
+/// this on every system, collision or not.
+///
+/// Two need states are kept apart. `lyric` is the correction state described
+/// below, starting at `start`. `ink` follows the drawing's own `ink_needs`,
+/// which do not move with the gap, so a boundary found short is raised to
+/// exactly its need and never doubled. Each drawing uses the larger of the
+/// two per boundary. The halving guard and the doubling read `lyric` only: if
+/// an ink floor counted as an already opened boundary, a lyric shortfall there
+/// would be doubled past what it needs.
 ///
 /// A boundary whose gap was already opened by a previous pass (`floor`, or
 /// this function's own previous iteration) and still comes up short is not
@@ -2198,17 +2245,13 @@ fn staff_ink_without_directions(
 /// doubling assumes would otherwise have this function widen the boundary
 /// further each pass without ever converging to the least gap that clears.
 ///
-/// `floor` lets a packed page's re-emission at closed-up gaps start from what
+/// `start` lets a packed page's re-emission at closed-up gaps start from what
 /// the same system already needed at its own, wider gaps, in case closing
 /// them back up would otherwise recreate that collision before this pass
 /// gets a chance to measure it.
-fn settle_lyric_needs<F>(
-    metrics: &Metrics,
-    floor: Vec<f32>,
-    draw: F,
-) -> (SystemLayout, f32, Vec<StaffKey>, Vec<f32>)
+fn settle_needs<F>(metrics: &Metrics, start: Vec<f32>, draw: F) -> Settled
 where
-    F: Fn(&[f32]) -> (SystemLayout, f32, Vec<StaffKey>),
+    F: Fn(&[f32]) -> Drawn,
 {
     // A boundary this pass measured a fresh shortfall for, corrected as the
     // doc comment above describes where the boundary was already open
@@ -2221,30 +2264,40 @@ where
             found
         }
     };
-    let mut needs = floor;
-    let (mut system, mut span, mut shown) = draw(&needs);
-    needs.resize(system.staves.len(), 0.0);
+    let mut lyric = start;
+    let mut drawn_with = lyric.clone();
+    let mut drawn = draw(&drawn_with);
+    lyric.resize(drawn.system.staves.len(), 0.0);
+    drawn_with.resize(drawn.system.staves.len(), 0.0);
+    let mut ink = vec![0.0; lyric.len()];
     // The shortfall each boundary measured last pass (`0.0` where there was
     // none, or none yet), so this pass can tell whether it halved the way
     // `row_below`'s centring guarantees, rather than trusting every pass's
     // correction equally regardless of what it is correcting for.
-    let mut previous_shortfall = vec![0.0; needs.len()];
+    let mut previous_shortfall = vec![0.0; lyric.len()];
     for _ in 0..2 {
-        let found = lyric_needs(&system, metrics);
-        let mut corrected = needs.clone();
+        let found = lyric_needs(&drawn.system, metrics);
+        let mut corrected = lyric.clone();
         let mut short = false;
-        for (index, staff) in system.staves.iter().enumerate() {
+        for (index, staff) in drawn.system.staves.iter().enumerate() {
             let gap = if index == 0 {
                 0.0
             } else {
-                staff.top - system.staves[index - 1].top
+                staff.top - drawn.system.staves[index - 1].top
             };
+            if index > 0
+                && let Some(&need) = drawn.ink_needs.get(index)
+                && need - gap > 1e-4
+            {
+                ink[index] = need.max(ink[index]);
+                short = true;
+            }
             let shortfall = found[index] - gap;
             if shortfall <= 1e-4 {
                 previous_shortfall[index] = 0.0;
                 continue;
             }
-            let opened = needs[index];
+            let opened = lyric[index];
             let before = previous_shortfall[index];
             if opened > 0.0 && before > 0.0 && shortfall > before * 0.5 + 1e-4 {
                 // Did not halve: whatever is reaching into this boundary is
@@ -2262,10 +2315,21 @@ where
         if !short {
             break;
         }
-        needs = corrected;
-        (system, span, shown) = draw(&needs);
+        lyric = corrected;
+        drawn_with = widest(&lyric, &ink);
+        drawn = draw(&drawn_with);
     }
-    (system, span, shown, needs)
+    let floor = widest(
+        &widest(&drawn_with, &drawn.ink_needs),
+        &lyric_needs(&drawn.system, metrics),
+    );
+    Settled {
+        system: drawn.system,
+        span: drawn.span,
+        shown: drawn.shown,
+        drawn_with,
+        floor,
+    }
 }
 
 /// Scale factor for the inter-staff gaps that makes a staff span of
@@ -5427,7 +5491,7 @@ fn emit_system(
     is_last: bool,
     is_first: bool,
     several: bool,
-) -> SystemLayout {
+) -> (SystemLayout, Vec<f32>) {
     let stretches = system_stretches(plans, options, width, is_first, is_last);
 
     // Measure boundaries are shared by every staff, which is what keeps
@@ -5449,7 +5513,7 @@ fn emit_system(
             .map_or(0.0, |plan| plan.prefix_at_system_start);
 
     // `needs` floors a boundary's gap where a previous pass over this same
-    // system found a staff's lyrics reaching into the ink of the staff below;
+    // system found ink, or a staff's lyrics, reaching into the staff below;
     // see `lyric_needs`.
     let offsets = apply_needs(staff_offsets(score, staves, options), needs);
     // A chord shifted onto another staff needs that staff's top before its own
@@ -5728,7 +5792,7 @@ fn emit_system(
     // After the endings, since a count on a bar that also closes an ending has
     // to stand clear of the bracket that is already there.
     emit_repeat_counts(&mut system, metrics, score, staves, plans, &edges);
-    system
+    (system, vec![0.0; staves.len()])
 }
 
 /// Writes how many times a section is played over the barline that closes it.
@@ -14398,7 +14462,7 @@ mod tests {
 
     /// After `engrave`, no boundary of any system should still need more
     /// room than the gap it was drawn with — the same check
-    /// `settle_lyric_needs` iterates against, so this probes whether it
+    /// `settle_needs` iterates against, so this probes whether it
     /// actually converged rather than restating its own claim.
     fn assert_lyrics_settled(layout: &Layout, metrics: &Metrics) {
         for (page_index, page) in layout.pages.iter().enumerate() {
@@ -14904,8 +14968,8 @@ mod tests {
 
     /// A sung boundary whose need is less than the factor-1 nominal gap, but
     /// more than an ordinary boundary's gap once packing has closed it up:
-    /// the case `lyric_needs_by_system` has to carry forward even though
-    /// `settle_lyric_needs` never found it short at factor 1. Calls
+    /// the case `needs_by_system` has to carry forward even though
+    /// `settle_needs` never found it short at factor 1. Calls
     /// `engrave_at` directly, at the score's own unscaled options, so that
     /// packing comes only from its own `pack_floor` argument — not entangled
     /// with `fit`'s separate, and separately imprecise, upfront guess at a
@@ -14966,7 +15030,7 @@ mod tests {
         // system's height (because its boundary was never short at factor 1)
         // lets `pack_pages` fit both systems at a factor too small for it,
         // and the packed drawing — which widens the boundary correctly
-        // regardless, since `settle_lyric_needs` measures fresh every time —
+        // regardless, since `settle_needs` measures fresh every time —
         // then runs the page past its bottom margin.
         let low = systems
             .last()
@@ -15051,13 +15115,13 @@ mod tests {
     }
 
     /// A cross-staff curve reaching from the staff below into a sung staff's
-    /// own ink must not make [`settle_lyric_needs`] widen the boundary
+    /// own ink must not make [`settle_needs`] widen the boundary
     /// without bound: excluded from [`lyric_needs`]'s measurements by the
     /// same cross-staff heuristic that keeps a note's own reach from being
     /// mistaken for one (see `lyric_ink_below`'s and
     /// `staff_ink_without_directions`'s doc comments), and, were that filter
     /// ever to miss a case like it, caught by the halving check in
-    /// `settle_lyric_needs` instead of compounding a wrong correction pass
+    /// `settle_needs` instead of compounding a wrong correction pass
     /// after pass.
     #[test]
     fn a_cross_staff_slur_into_a_sung_staff_does_not_run_the_gap_away() {
@@ -15761,5 +15825,63 @@ mod tests {
             &ink_boxes(&layout, &metrics, 0, 0),
             "the staff the shifted chord is drawn on",
         );
+    }
+
+    /// A two-staff system whose second staff sits `max(8, needs[1])` below the
+    /// first: a stand-in for a drawing that opens only as far as it is told.
+    fn two_staff_drawing(needs: &[f32], ink_need: f32) -> Drawn {
+        let gap = needs.get(1).copied().unwrap_or(0.0).max(8.0);
+        let staff = |top: f32| StaffLayout {
+            top,
+            ..StaffLayout::default()
+        };
+        Drawn {
+            system: SystemLayout {
+                staves: vec![staff(0.0), staff(gap)],
+                ..SystemLayout::default()
+            },
+            span: gap + STAFF_SPAN,
+            shown: Vec::new(),
+            ink_needs: vec![0.0, ink_need],
+        }
+    }
+
+    #[test]
+    fn settle_needs_widens_a_short_boundary_in_one_redraw() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let draws = std::cell::Cell::new(0);
+        let settled = settle_needs(&metrics, Vec::new(), |needs| {
+            draws.set(draws.get() + 1);
+            two_staff_drawing(needs, 10.0)
+        });
+        assert_eq!(draws.get(), 2, "one drawing to find the need, one at it");
+        let gap = settled.system.staves[1].top - settled.system.staves[0].top;
+        assert_eq!(gap, 10.0);
+        assert_eq!(settled.floor[1], 10.0);
+    }
+
+    #[test]
+    fn settle_needs_records_a_need_that_already_clears() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let draws = std::cell::Cell::new(0);
+        let settled = settle_needs(&metrics, Vec::new(), |needs| {
+            draws.set(draws.get() + 1);
+            two_staff_drawing(needs, 5.0)
+        });
+        assert_eq!(draws.get(), 1, "the gap already clears the need");
+        let gap = settled.system.staves[1].top - settled.system.staves[0].top;
+        assert_eq!(gap, 8.0);
+        assert_eq!(settled.drawn_with[1], 0.0);
+        // Kept although it was not short here, so packing can honour it at a
+        // smaller gap.
+        assert_eq!(settled.floor[1], 5.0);
     }
 }
