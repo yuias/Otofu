@@ -9364,14 +9364,21 @@ fn place_directions(
             index,
         );
         // What `emit_hairpins` reads to keep a hairpin that shares its event
-        // and side with a dodged dynamic off the dynamic's own new box.
-        let dodged_dynamics: HashMap<(Id, bool), Rect> = staff_anchors
+        // and side with a dynamic off the dynamic's box, wherever a dodge
+        // left it.
+        let dynamic_boxes: HashMap<(Id, bool), (f32, Rect)> = staff_anchors
             .iter()
             .zip(&dodged)
-            .filter_map(|(anchor, moved)| {
-                let (_, _, dodged_box) = (*moved)?;
-                matches!(anchor.kind, DirectionKind::Dynamic(_))
-                    .then_some(((anchor.source.id, anchor.below), dodged_box))
+            .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
+            .map(|(anchor, moved)| {
+                let drawn = moved.map_or_else(
+                    || {
+                        let baseline = if anchor.below { under } else { raised_over };
+                        direction_bounds(metrics, anchor, anchor.middle, baseline)
+                    },
+                    |(_, _, dodged_box)| dodged_box,
+                );
+                ((anchor.source.id, anchor.below), (anchor.x, drawn))
             })
             .collect();
 
@@ -9444,7 +9451,7 @@ fn place_directions(
             &mut marks,
             metrics,
             staff_anchors,
-            &dodged_dynamics,
+            &dynamic_boxes,
             under,
             raised_over,
             left,
@@ -10122,7 +10129,7 @@ fn emit_hairpins(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
-    dodged_dynamics: &HashMap<(Id, bool), Rect>,
+    dynamic_boxes: &HashMap<(Id, bool), (f32, Rect)>,
     under: f32,
     over: f32,
     left: f32,
@@ -10132,19 +10139,21 @@ fn emit_hairpins(
         let (above, beneath) = metrics.vertical_extent("dynamicPiano");
         (if below { under } else { over }) + (above + beneath) * 0.5
     };
-    // A hairpin end that shares its event and side with a dynamic dodged off
-    // a cross-staff beam follows the dynamic to its new box rather than the
-    // event's own onset, so the two still read as one instruction.
+    // A hairpin end that shares its event and side with a dynamic runs from
+    // or up to the dynamic's box rather than the event's own onset, so the
+    // wedge neither crosses the letters nor parts from them where a dodge off
+    // a cross-staff beam moved them. The onset is compared too: an event's
+    // id alone can be unassigned and shared.
     let edge = |anchor: &DirectionAnchor, right_edge: bool| {
-        dodged_dynamics
+        dynamic_boxes
             .get(&(anchor.source.id, anchor.below))
-            .map_or(anchor.x, |dodged_box| {
-                if right_edge {
-                    dodged_box.right
-                } else {
-                    dodged_box.left
-                }
-            })
+            .filter(|(x, _)| *x == anchor.x)
+            .map_or(
+                anchor.x,
+                |(_, drawn)| {
+                    if right_edge { drawn.right } else { drawn.left }
+                },
+            )
     };
     let mut used = vec![false; anchors.len()];
 
@@ -10163,6 +10172,7 @@ fn emit_hairpins(
                 !used[*other]
                     && matches!(candidate.kind, DirectionKind::HairpinStop { number: n } if n == number)
             });
+        let start = edge(anchor, true);
         let end = match stop {
             // Closed where it opened, which an import does where the source
             // put both ends inside one long note: it spans that note rather
@@ -10175,13 +10185,13 @@ fn emit_hairpins(
                 used[other] = true;
                 edge(candidate, false)
             }
-            None => (anchor.x + HAIRPIN_STUB).min(right),
+            None => (start + HAIRPIN_STUB).min(right),
         };
         push_hairpin(
             &mut marks.on(anchor.source),
             metrics,
             shape,
-            edge(anchor, true),
+            start,
             end,
             centre(anchor.below),
         );

@@ -14,10 +14,10 @@ page 0 210.0x297.0mm staff_space=1.750mm
       glyph Direction dynamicSforzando x=86.959 y=6.121 scale=1.000
       glyph Direction dynamicForte x=87.875 y=6.121 scale=1.000
       glyph Direction dynamicZ x=89.331 y=6.121 scale=1.000
-      line Hairpin x1=22.087 y1=17.945 x2=65.258 y2=17.195 w=0.160
-      line Hairpin x1=22.087 y1=17.945 x2=65.258 y2=18.695 w=0.160
-      line Hairpin x1=91.443 y1=5.857 x2=88.643 y2=5.107 w=0.160
-      line Hairpin x1=91.443 y1=5.857 x2=88.643 y2=6.607 w=0.160
+      line Hairpin x1=24.141 y1=17.945 x2=65.258 y2=17.195 w=0.160
+      line Hairpin x1=24.141 y1=17.945 x2=65.258 y2=18.695 w=0.160
+      line Hairpin x1=93.707 y1=5.857 x2=90.907 y2=5.107 w=0.160
+      line Hairpin x1=93.707 y1=5.857 x2=90.907 y2=6.607 w=0.160
       line Pedal x1=21.487 y1=20.577 x2=21.487 y2=21.377 w=0.160
       line Pedal x1=88.043 y1=20.577 x2=88.043 y2=21.377 w=0.160
       line Pedal x1=21.487 y1=21.377 x2=65.508 y2=21.377 w=0.160
