@@ -5534,6 +5534,7 @@ fn emit_system(
     // A shifted chord's marks are gathered here as each staff is emitted, and
     // moved to their target staff once every staff exists to move them into.
     let mut shifted: Vec<Vec<Shifted>> = Vec::with_capacity(staves.len());
+    let mut cross_staff_tuplets: HashSet<Id> = HashSet::new();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
     // arrived), not before.
@@ -5636,6 +5637,7 @@ fn emit_system(
         slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
         shifted.push(std::mem::take(&mut spans.shifted));
+        cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
 
@@ -5759,7 +5761,13 @@ fn emit_system(
     // same reason: the staves hold no rows yet, only what the rows must clear.
     let cross_staff_curves = cross_staff_curve_ids(&ties, &slurs);
     emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right);
-    let ink_needs = boundary_ink_needs(&system, metrics, &directions, &cross_staff_curves);
+    let ink_needs = boundary_ink_needs(
+        &system,
+        metrics,
+        &directions,
+        &cross_staff_curves,
+        &cross_staff_tuplets,
+    );
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(
         &mut system,
@@ -7325,6 +7333,16 @@ fn emit_measure(
 
             for group in tuplet::groups(voice) {
                 let first = voice.events[group.events[0]].id();
+                // Only a shifted chord under a beam moves its tuplet: the
+                // beam's tips follow the chord to the other staff, while an
+                // unbeamed group's bracket is set against this staff.
+                if group.events.iter().any(|&event| {
+                    matches!(&voice.events[event], Event::Chord(chord)
+                        if shift_target(staves, staff_index, chord.staff_shift).is_some())
+                        && groups.iter().any(|beamed| beamed.events.contains(&event))
+                }) {
+                    spans.cross_staff_tuplets.push(first);
+                }
                 emit_tuplet(
                     &mut Marks::of(&mut layout.marks, Source::new(first)),
                     metrics,
@@ -9280,6 +9298,10 @@ struct Spans {
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
     shifted: Vec<Shifted>,
+    /// The first event of every tuplet with a beamed chord drawn on another
+    /// staff. Its number stays on this staff but is set against that beam, so
+    /// where it lies relative to this staff depends on the gap between them.
+    cross_staff_tuplets: Vec<Id>,
     octaves: Vec<OctaveAnchor>,
     trills: Vec<TrillAnchor>,
 }
@@ -9736,10 +9758,11 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 
 /// Per boundary of `system`, indexed like `staff_offsets` (`[0]` unused), the
 /// least top-to-top distance at which no row of directions in the gap has to
-/// be centred, cross-staff curves aside: those are left out of the need but
-/// `place_directions` still places a row against them, so a row beside one
-/// can stay centred. Called before `place_directions`, so the staves' marks
-/// hold no rows yet.
+/// be centred and neither staff's own ink comes within `INK_CLEARANCE` of the
+/// other staff's lines. Cross-staff curves are left out of both: a row beside
+/// one is still placed against it by `place_directions`, so it can stay
+/// centred. Called before `place_directions`, so the staves' marks hold no
+/// rows yet.
 ///
 /// What a staff draws is measured from its own top, and so is a row's height,
 /// so the answer does not depend on the gap the system was drawn at: one
@@ -9748,20 +9771,38 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// own fit test is weaker than the stacked one, so once the stacked need is met
 /// both are uncentred and `DIRECTION_GAP` apart, rather than overlapping.
 ///
-/// A gap holding a cross-staff beam is skipped: `place_directions` places a
-/// row there against ink that includes the beam, which moves with the gap, so
+/// A gap holding a cross-staff beam has no row term: `place_directions` places
+/// a row there against ink that includes the beam, which moves with the gap, so
 /// opening the gap would not uncentre the row; `dodge_directions` handles it.
+/// The intrusion term still applies there, with the beam and its stems left
+/// out, so the notes and brackets around the beam keep clear of the other staff.
 fn boundary_ink_needs(
     system: &SystemLayout,
     metrics: &Metrics,
     anchors: &[Vec<DirectionAnchor>],
     cross_staff_curves: &HashSet<Id>,
+    cross_staff_tuplets: &HashSet<Id>,
 ) -> Vec<f32> {
     let mut needs = vec![0.0; system.staves.len()];
-    // Beam and stem marks of a staff, cloned at most once however many
-    // boundaries read them.
-    let mut gap_marks: Vec<Option<GapMarks>> = system.staves.iter().map(|_| None).collect();
+    let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
     for boundary in 1..system.staves.len() {
+        let upper_staff = &system.staves[boundary - 1];
+        let lower_staff = &system.staves[boundary];
+        let obstacles =
+            cross_staff_beam_obstacles(metrics, &gap_marks[boundary - 1], &gap_marks[boundary]);
+        let ink = |staff: &StaffLayout| {
+            need_ink(
+                staff,
+                metrics,
+                cross_staff_curves,
+                cross_staff_tuplets,
+                &obstacles,
+            )
+        };
+        let low = ink(upper_staff).1 - upper_staff.top;
+        let high = ink(lower_staff).0 - lower_staff.top;
+        let intrusion = (low + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
+
         let row_height = |staff: usize, below: bool| {
             let staff_anchors = anchors.get(staff)?;
             staff_anchors
@@ -9772,42 +9813,31 @@ fn boundary_ink_needs(
                         + side_extent(metrics, staff_anchors, below, false)
                 })
         };
-        let below_upper = row_height(boundary - 1, true);
-        let above_lower = row_height(boundary, false);
-        if below_upper.is_none() && above_lower.is_none() {
-            continue;
-        }
-
-        gap_marks[boundary - 1].get_or_insert_with(|| gap_marks_of(&system.staves[boundary - 1]));
-        gap_marks[boundary].get_or_insert_with(|| gap_marks_of(&system.staves[boundary]));
-        let (Some(upper), Some(lower)) = (&gap_marks[boundary - 1], &gap_marks[boundary]) else {
-            continue;
-        };
-        let obstacles = cross_staff_beam_obstacles(metrics, upper, lower);
-        if !obstacles.is_empty() {
-            continue;
-        }
-
-        let upper_staff = &system.staves[boundary - 1];
-        let lower_staff = &system.staves[boundary];
-        let low =
-            need_ink(upper_staff, metrics, cross_staff_curves, &obstacles).1 - upper_staff.top;
-        let high =
-            need_ink(lower_staff, metrics, cross_staff_curves, &obstacles).0 - lower_staff.top;
-        needs[boundary] = match (below_upper, above_lower) {
-            (None, None) => 0.0,
-            (Some(height), None) | (None, Some(height)) => {
-                low - high + 2.0 * DIRECTION_GAP + height
+        let row = if obstacles.is_empty() {
+            match (row_height(boundary - 1, true), row_height(boundary, false)) {
+                (None, None) => 0.0,
+                (Some(height), None) | (None, Some(height)) => {
+                    low - high + 2.0 * DIRECTION_GAP + height
+                }
+                (Some(below), Some(above)) => low - high + 3.0 * DIRECTION_GAP + below + above,
             }
-            (Some(below), Some(above)) => low - high + 3.0 * DIRECTION_GAP + below + above,
+        } else {
+            0.0
         };
+        needs[boundary] = intrusion.max(row);
     }
     needs
 }
 
 /// [`staff_ink`] without the ink that spans a gap on purpose and moves with
-/// it: the cross-staff curves, and the beams of `beam_group` with the stems
-/// that end on them. Barlines are left out as there.
+/// it: the cross-staff curves, the beams of `beam_group` with the stems that
+/// end on them, and the numbers of `cross_staff_tuplets`. Barlines are left
+/// out as there.
+///
+/// A tuplet under a beam that reaches another staff keeps its number on this
+/// one, set against the beam, so it moves with the gap; counting it would ask
+/// for a gap that grows with every redraw. A bracket on a group with no such
+/// beam is set against this staff alone and counts.
 ///
 /// Everything else counts, tuplet brackets and ledgered notes included: they
 /// are drawn relative to their own staff, so how far they reach does not
@@ -9817,6 +9847,7 @@ fn need_ink(
     staff: &StaffLayout,
     metrics: &Metrics,
     cross_staff_curves: &HashSet<Id>,
+    cross_staff_tuplets: &HashSet<Id>,
     beam_group: &[&Mark],
 ) -> (f32, f32) {
     let (mut highest, mut lowest) = (staff.top, staff.top + STAFF_SPAN);
@@ -9827,6 +9858,9 @@ fn need_ink(
             MarkRole::Tie | MarkRole::Slur => mark
                 .source
                 .is_some_and(|source| cross_staff_curves.contains(&source.id)),
+            MarkRole::Tuplet => mark
+                .source
+                .is_some_and(|source| cross_staff_tuplets.contains(&source.id)),
             MarkRole::Beam => beam_group.iter().any(|beam| beam.source == mark.source),
             MarkRole::Stem => beam_group
                 .iter()
@@ -12324,8 +12358,8 @@ fn emit_copyright(
 mod tests {
     use super::*;
     use otofu_model::{
-        ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, Staff, Step, TREMOLO_PAIR_RATIO,
-        Tremolo, TupletRatio,
+        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, Staff, Step,
+        TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
     #[test]
@@ -16336,6 +16370,266 @@ mod tests {
             boundary_gap(&layout, 1),
             STAFF_SPAN + 8.0,
             "a curve that crosses the gap on purpose should not widen it"
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    /// Two single-staff parts, `upper` over a bass staff that holds a whole
+    /// rest. A bass clef reaches hardly above its staff, so what lifts the
+    /// boundary is the upper staff's own ink.
+    fn two_parts_over_a_rest(upper: Measure) -> Score {
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = upper.attributes.time.clone();
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        lower.voices.push(voice);
+        score_of(vec![
+            part_of("P1", vec![vec![upper]]),
+            part_of("P2", vec![vec![lower]]),
+        ])
+    }
+
+    /// Asserts the first system's boundary keeps each staff's ink
+    /// `INK_CLEARANCE` from the other staff's lines.
+    fn assert_ink_stands_clear(layout: &Layout, metrics: &Metrics) {
+        let staves = &layout.pages[0].systems[0].staves;
+        assert_eq!(staves.len(), 2, "premise: two staves");
+        let upper_bottom = bare_ink(&staves[0], metrics).1;
+        let lower_top = bare_ink(&staves[1], metrics).0;
+        assert!(
+            upper_bottom + INK_CLEARANCE <= staves[1].top + 1e-3,
+            "the upper staff's ink should stay {INK_CLEARANCE} above the lower \
+             staff's top line, ink bottom {upper_bottom} lower top {}",
+            staves[1].top
+        );
+        assert!(
+            lower_top >= staves[0].top + STAFF_SPAN + INK_CLEARANCE - 1e-3,
+            "the lower staff's ink should stay {INK_CLEARANCE} below the upper \
+             staff's bottom line, ink top {lower_top} upper bottom line {}",
+            staves[0].top + STAFF_SPAN
+        );
+    }
+
+    #[test]
+    fn a_tuplet_bracket_under_a_staff_keeps_clear_of_the_staff_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.part_gap = 1.0;
+        let ratio = TupletRatio::new(3, 2);
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(2, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..3 {
+            let mut chord = Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(NoteValue::Quarter).with_tuplet(ratio),
+            );
+            chord.stem = StemDirection::Down;
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            voice.events.push(Event::Chord(chord));
+        }
+        upper.voices.push(voice);
+        let score = two_parts_over_a_rest(upper);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let upper_staff = &layout.pages[0].systems[0].staves[0];
+        // The clef reaches below the staff too, so the bracket has to be the
+        // lowest ink for this to show anything about brackets.
+        let lowest = upper_staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(upper_staff.marks.iter())
+            .filter(|mark| mark.role() != MarkRole::Barline)
+            .max_by(|a, b| {
+                mark_extent(a, &metrics)
+                    .1
+                    .total_cmp(&mark_extent(b, &metrics).1)
+            })
+            .expect("the staff has marks");
+        assert_eq!(
+            lowest.role(),
+            MarkRole::Tuplet,
+            "premise: the bracket hangs lowest of the upper staff's ink"
+        );
+        assert_ink_stands_clear(&layout, &metrics);
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_low_ledgered_note_keeps_clear_of_the_staff_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.part_gap = 2.0;
+        let upper = measure_with_chord(
+            Clef::TREBLE,
+            TimeSignature::new(4, 4),
+            Pitch::new(Step::C, 0, 3),
+            NoteValue::Whole,
+            Vec::new(),
+        );
+        let score = two_parts_over_a_rest(upper);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        assert!(
+            boundary_gap(&layout, 1) > STAFF_SPAN + 2.0 + 1e-3,
+            "premise: the ledger lines reach past the nominal gap"
+        );
+        assert_ink_stands_clear(&layout, &metrics);
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_cross_staff_beam_gap_is_not_opened_for_its_own_beam() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // Roomy enough for the clefs, and tight enough that the stems of the
+        // lower staff, which stand on the beam above it, would not fit were
+        // they counted.
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 3.0;
+
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(2, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let pitches = [
+            (Step::C, 5),
+            (Step::D, 5),
+            (Step::C, 3),
+            (Step::D, 3),
+            (Step::E, 3),
+            (Step::F, 3),
+            (Step::E, 5),
+            (Step::F, 5),
+        ];
+        for (index, &(step, octave)) in pitches.iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Eighth),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                7 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            if (2..6).contains(&index) {
+                chord.staff_shift = 1;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        upper.voices.push(voice);
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(2, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        lower.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staves = &layout.pages[0].systems[0].staves;
+        let lower_ink = staff_ink(&staves[1], &metrics, staves[1].top).0 - staves[1].top;
+        assert!(
+            STAFF_SPAN + INK_CLEARANCE - lower_ink > STAFF_SPAN + 3.0 + 1e-3,
+            "premise: counted, the stems that stand on the beam would need more \
+             than the nominal gap"
+        );
+        assert_eq!(
+            boundary_gap(&layout, 1),
+            STAFF_SPAN + 3.0,
+            "a beam that crosses the gap on purpose should not widen it"
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_tuplet_number_on_a_cross_staff_beam_does_not_widen_the_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 3.0;
+        let ratio = TupletRatio::new(3, 2);
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(1, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, (step, octave)) in [(Step::C, 5), (Step::C, 3), (Step::E, 5)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Eighth).with_tuplet(ratio),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                2 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            chord.staff_shift = i8::from(index == 1);
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            voice.events.push(Event::Chord(chord));
+        }
+        upper.voices.push(voice);
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(1, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+        lower.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let upper_staff = &layout.pages[0].systems[0].staves[0];
+        // The number stands beside a beam that reaches down to the lower
+        // staff, so it follows the gap rather than the other way round.
+        let number_bottom = upper_staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .map(|mark| mark_extent(mark, &metrics).1 - upper_staff.top)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            number_bottom + INK_CLEARANCE > STAFF_SPAN + 3.0,
+            "premise: the number lies within clearance of the lower staff, \
+             got {number_bottom}"
+        );
+        assert_eq!(
+            boundary_gap(&layout, 1),
+            STAFF_SPAN + 3.0,
+            "a number that moves with the gap cannot ask for more of it"
         );
         assert_needs_settled(&score, &options);
     }
