@@ -220,9 +220,9 @@ struct LayoutArgs {
     /// which way round the page comes out, not about always swapping it.
     #[arg(long)]
     landscape: bool,
-    /// Ignore the page size, margins, staff size, lyric size and system
-    /// breaks the input file declares, and use Otofu's own defaults for
-    /// whatever no flag sets.
+    /// Ignore the page size, margins, staff size, lyric size, staff and
+    /// system distances and system breaks the input file declares, and use
+    /// Otofu's own defaults for whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
     /// What ink one column has to clear: `per-staff` (the default) clears
@@ -535,9 +535,9 @@ fn render(args: RenderArgs) -> Result<()> {
 }
 
 /// The settings the layout flags ask for, which a render and a save both
-/// need, folded on top of `source` — the page, margins, staff size and
-/// system breaks the input file itself declared, or [`SourceLayout::default()`]
-/// where there is none (MIDI, or `otofu new`).
+/// need, folded on top of `source` — the page, margins, staff size, staff and
+/// system distances and system breaks the input file itself declared, or
+/// [`SourceLayout::default()`] where there is none (MIDI, or `otofu new`).
 ///
 /// Precedence, field by field: an explicit flag first, then `source`, then
 /// Otofu's own default.
@@ -570,10 +570,7 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
     if let Some(staff_size) = args.staff_size {
         options.staff.space_mm = staff_size;
     }
-    // Read before the struct literal below replaces `options.system`
-    // wholesale, so a value the source fold above set is not lost when
-    // `options.system` is rebuilt from `defaults.system`.
-    let folded_breaks = options.system.breaks;
+    // Fields no flag sets keep what the source fold above put there.
     options.system = SystemStyle {
         per_page: match args.systems_per_page {
             Some(limit) => SystemsPerPage::AtMost(limit),
@@ -594,8 +591,8 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         breaks: args
             .system_breaks
             .map(SystemBreaks::from)
-            .unwrap_or(folded_breaks),
-        ..defaults.system
+            .unwrap_or(options.system.breaks),
+        ..options.system
     };
     options.spacing.clearance = args
         .clearance
@@ -886,7 +883,7 @@ fn page_path(output: &Path, index: usize, total: usize) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use otofu_musicxml::{SourceMargins, SourcePage};
+    use otofu_musicxml::{SourceDistances, SourceMargins, SourcePage};
 
     use super::*;
 
@@ -904,6 +901,11 @@ mod tests {
             }),
             staff_space_mm: Some(1.5875),
             lyric_size_pt: None,
+            distances: SourceDistances {
+                system: Some(10.0),
+                staff: Some(7.0),
+                part: Some(8.0),
+            },
             system_breaks: false,
         }
     }
@@ -917,6 +919,9 @@ mod tests {
         assert_eq!(options.page.margins.bottom, 12.7);
         assert_eq!(options.page.margins.left, 12.7);
         assert_eq!(options.staff.space_mm, 1.5875);
+        assert_eq!(options.system.gap, 10.0);
+        assert_eq!(options.system.staff_gap, 7.0);
+        assert_eq!(options.system.part_gap, 8.0);
     }
 
     #[test]

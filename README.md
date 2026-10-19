@@ -123,6 +123,7 @@ where that saves the score a page, and before any staff is made smaller. A gap
 the style already sets below its floor is left as it is. `--least-gaps
 STAFF,PART,GROUP,SYSTEM` sets the four floors (the default is 4.5,6.5,7.7,7.7),
 and `--no-shrink` turns this and the shrinking off.
+An imported score keeps the distances its file sets between staves and systems.
 
 Horizontal spacing grows with the logarithm of a note's duration rather than in
 proportion to it, so that a whole note is not four times the width of a quarter.
@@ -138,7 +139,7 @@ file that breaks its own systems keeps those breaks, and a source system too
 wide for the line is split into even lines. `--clearance all-staves`,
 `--least-stretch 1` and `--system-breaks own` bring back the older behaviour,
 and `--no-source-layout` drops the source's page size, margins, staff size,
-lyric size and breaks.
+lyric size, staff and system distances and breaks.
 
 Beside the systems stand the names: a part's outside whatever group symbols
 already reach past its staves, and a family's outside the part names it holds.

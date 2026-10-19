@@ -1,18 +1,22 @@
 //! Reads the page size, margins, staff space and lyric size a MusicXML
-//! file's `<defaults>` declares, and whether its measures carry system or
-//! page breaks of their own.
+//! file's `<defaults>` declares, the distances it sets its staves and systems
+//! apart by, and whether its measures carry system or page breaks of their
+//! own.
 //!
-//! Everything else `<defaults>` can carry — system and staff distances, the
-//! other fonts, line widths — is out of scope; see the crate documentation.
+//! Everything else `<defaults>` can carry — the other fonts, line widths — is
+//! out of scope; see the crate documentation.
+
+use std::collections::HashSet;
 
 use otofu_model::Score;
 
 use crate::tree::Element;
 
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
-/// millimetres, together with whether its measures carry system or page
-/// breaks of their own. Every page/margin/staff field is `None` where the
-/// file does not say, or says something unusable.
+/// millimetres, the distances between its staves and systems, in staff
+/// spaces, and whether its measures carry system or page breaks of their
+/// own. Every page/margin/staff/distance field is `None` where the file does
+/// not say, or says something unusable.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -23,6 +27,8 @@ pub struct SourceLayout {
     pub staff_space_mm: Option<f32>,
     /// The point size of the lyrics, from `<lyric-font>`.
     pub lyric_size_pt: Option<f32>,
+    /// The distances between staves and between systems.
+    pub distances: SourceDistances,
     /// Whether any measure of the file starts a new system or page.
     pub system_breaks: bool,
 }
@@ -49,6 +55,26 @@ pub struct SourceMargins {
     pub left: f32,
 }
 
+/// How far apart a file sets its staves and systems, in staff spaces, each
+/// measured from the bottom line above to the top line below.
+///
+/// A file can restate these per system in a `<print>`, and an exporter that
+/// lays the page out itself (Finale does) writes the distances it actually
+/// drew there, varying from system to system, while `<defaults>` keeps a
+/// house value the page may never use. Otofu's settings hold one number per
+/// kind of boundary, so each is the median of the `<print>` values where
+/// there are any, which is the distance most systems were drawn at, and the
+/// `<defaults>` value otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SourceDistances {
+    /// Between two systems.
+    pub system: Option<f32>,
+    /// Between two staves of one part, such as a piano's two hands.
+    pub staff: Option<f32>,
+    /// Between the last staff of one part and the first of the next.
+    pub part: Option<f32>,
+}
+
 /// A score and the layout its file declared.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -67,8 +93,13 @@ pub struct Imported {
 /// `Measure::source_break`): honouring a later page's size without the
 /// break that puts it in force would misapply it to the wrong page.
 pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
+    // Distances are in tenths of a staff space, so they need no scale.
+    let distances = read_distances(root);
     let Some(defaults) = root.child("defaults") else {
-        return SourceLayout::default();
+        return SourceLayout {
+            distances,
+            ..SourceLayout::default()
+        };
     };
     // A point size needs no scale to be read.
     let lyric_size_pt = read_lyric_size(defaults);
@@ -78,6 +109,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let Some(mm_per_tenth) = read_scale(defaults) else {
         return SourceLayout {
             lyric_size_pt,
+            distances,
             ..SourceLayout::default()
         };
     };
@@ -104,6 +136,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         margins,
         staff_space_mm,
         lyric_size_pt,
+        distances,
         system_breaks: false,
     }
 }
@@ -120,6 +153,90 @@ fn read_lyric_size(defaults: &Element) -> Option<f32> {
         .parse()
         .ok()?;
     (size.is_finite() && (4.0..=36.0).contains(&size)).then_some(size)
+}
+
+/// The distances a file sets its systems and staves apart by; see
+/// [`SourceDistances`].
+fn read_distances(root: &Element) -> SourceDistances {
+    let defaults = root.child("defaults");
+    let default_system = defaults
+        .and_then(|defaults| defaults.child("system-layout"))
+        .and_then(|layout| read_distance(layout, "system-distance"));
+    // A `<staff-layout>` in `<defaults>` with no `number` applies to every
+    // staff, so it stands for both kinds of staff boundary; one numbered
+    // above 1 only for the staves inside a part.
+    let default_staff = |inside_part: bool| {
+        defaults.and_then(|defaults| {
+            defaults
+                .children("staff-layout")
+                .filter(|layout| match layout.attribute("number") {
+                    None => true,
+                    Some(number) => (number != "1") == inside_part,
+                })
+                .find_map(|layout| read_distance(layout, "staff-distance"))
+        })
+    };
+
+    let mut system = Vec::new();
+    let mut staff = Vec::new();
+    let mut part = Vec::new();
+    // Every part may restate a system's `<print>`; the first part that gives
+    // a measure a system distance is the one counted.
+    let mut systems_seen = HashSet::new();
+    for (part_index, source_part) in root.children("part").enumerate() {
+        for (measure_index, measure) in source_part.children("measure").enumerate() {
+            let Some(print) = measure.child("print") else {
+                continue;
+            };
+            if let Some(distance) = print
+                .child("system-layout")
+                .and_then(|layout| read_distance(layout, "system-distance"))
+                && systems_seen.insert(measure_index)
+            {
+                system.push(distance);
+            }
+            for layout in print.children("staff-layout") {
+                let Some(distance) = read_distance(layout, "staff-distance") else {
+                    continue;
+                };
+                match layout.attribute("number").unwrap_or("1") {
+                    // The first part's first staff opens the system; there
+                    // is nothing above it to be distant from.
+                    "1" if part_index == 0 => {}
+                    "1" => part.push(distance),
+                    _ => staff.push(distance),
+                }
+            }
+        }
+    }
+    SourceDistances {
+        system: median(system).or(default_system),
+        staff: median(staff).or_else(|| default_staff(true)),
+        part: median(part).or_else(|| default_staff(false)),
+    }
+}
+
+/// A distance element's value in staff spaces, `None` unless it parses to a
+/// finite number in a range a page could use. The bound is a sanity check
+/// rather than a schema rule: a negative or enormous distance is more likely
+/// a mistake in the file than a layout to reproduce.
+fn read_distance(layout: &Element, name: &str) -> Option<f32> {
+    let tenths: f64 = layout.child_text(name)?.parse().ok()?;
+    let spaces = tenths / 10.0;
+    (spaces.is_finite() && (0.0..=100.0).contains(&spaces)).then_some(spaces as f32)
+}
+
+fn median(mut values: Vec<f32>) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f32::total_cmp);
+    let middle = values.len() / 2;
+    Some(if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    })
 }
 
 /// True where any measure of the score, on any part or staff, starts a new

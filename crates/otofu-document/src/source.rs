@@ -50,11 +50,10 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
         .find(|size| close(size.width_mm, width_mm) && close(size.height_mm, height_mm))
 }
 
-/// Replaces the page size, margins, staff space, lyric size and system breaks
-/// in `options` with the ones the source file declared, where it declared
-/// them.
-/// Fields the file did not state, or did not break a system on, are left as
-/// they are.
+/// Replaces the page size, margins, staff space, lyric size, staff and system
+/// distances and system breaks in `options` with the ones the source file
+/// declared, where it declared them. Fields the file did not state, or did not
+/// break a system on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -76,6 +75,28 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     if let Some(points) = layout.lyric_size_pt {
         options.lyrics.size = points * MM_PER_POINT * CAP_HEIGHT_PER_EM / options.staff.space_mm;
     }
+    // Taken as the source states them: boundary needs keep Otofu's own ink
+    // (dynamics, tuplet brackets, lyrics) clear at any gap, and a page that
+    // needs room closes gaps only down to `least_gaps`, which never widens a
+    // gap the source set below its floor.
+    let system = &mut options.system;
+    if let Some(distance) = layout.distances.system {
+        system.gap = distance;
+        // The page fill spreads systems from `gap` up to `max_gap`, which
+        // must not fall below it.
+        system.max_gap = system.max_gap.max(system.gap);
+    }
+    if let Some(distance) = layout.distances.staff {
+        system.staff_gap = distance;
+    }
+    if let Some(distance) = layout.distances.part {
+        system.part_gap = distance;
+    }
+    // A source that sets a wider distance between staves than between parts
+    // would otherwise invert the nesting; the engine reads
+    // staff <= part <= group as a hierarchy.
+    system.part_gap = system.part_gap.max(system.staff_gap);
+    system.group_gap = system.group_gap.max(system.part_gap);
     // A file that chose its own breaks is followed rather than re-flowed;
     // one that did not (`system_breaks == false`) leaves Otofu's own
     // `SystemStyle::breaks` default in force.
@@ -86,7 +107,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
 
 #[cfg(test)]
 mod tests {
-    use otofu_musicxml::{SourceMargins, SourcePage};
+    use otofu_musicxml::{SourceDistances, SourceMargins, SourcePage};
 
     use super::*;
 
@@ -146,6 +167,7 @@ mod tests {
             }),
             staff_space_mm: Some(1.5875),
             lyric_size_pt: None,
+            distances: Default::default(),
             system_breaks: false,
         };
         apply_source_layout(&mut options, &layout);
@@ -198,5 +220,89 @@ mod tests {
             "{}",
             options.lyrics.size
         );
+    }
+
+    #[test]
+    fn source_distances_replace_the_gaps() {
+        let mut options = EngraveOptions::default();
+        let before = options.clone();
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                system: Some(10.0),
+                staff: Some(7.0),
+                part: Some(8.0),
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.gap, 10.0);
+        assert_eq!(options.system.staff_gap, 7.0);
+        assert_eq!(options.system.part_gap, 8.0);
+        assert_eq!(options.system.group_gap, before.system.group_gap);
+        assert_eq!(options.system.max_gap, before.system.max_gap);
+    }
+
+    #[test]
+    fn a_tight_source_distance_is_used_as_is() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                system: Some(6.0),
+                staff: Some(4.5),
+                part: Some(6.5),
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.gap, 6.0);
+        assert_eq!(options.system.staff_gap, 4.5);
+        assert_eq!(options.system.part_gap, 6.5);
+    }
+
+    #[test]
+    fn a_source_staff_distance_wider_than_its_part_distance_is_capped() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                staff: Some(7.7),
+                part: Some(6.5),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.staff_gap, 7.7);
+        assert_eq!(options.system.part_gap, 7.7);
+    }
+
+    #[test]
+    fn a_source_part_distance_wider_than_the_group_distance_raises_it() {
+        let mut options = EngraveOptions::default();
+        let wide = options.system.group_gap + 3.0;
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                part: Some(wide),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.group_gap, wide);
+    }
+
+    #[test]
+    fn a_source_system_distance_past_the_spread_limit_raises_it() {
+        let mut options = EngraveOptions::default();
+        let wide = options.system.max_gap + 5.0;
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                system: Some(wide),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.gap, wide);
+        assert_eq!(options.system.max_gap, wide);
     }
 }

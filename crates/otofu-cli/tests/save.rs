@@ -28,7 +28,7 @@ fn a_saved_import_opens_again() {
 }
 
 /// A `<defaults>` as a Finale export of a Letter-size score writes it: a
-/// 6.35 mm staff and half-inch margins.
+/// 6.35 mm staff, half-inch margins and its system distance.
 const LETTER_DEFAULTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">
   <defaults>
@@ -43,6 +43,7 @@ const LETTER_DEFAULTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
         <bottom-margin>80</bottom-margin>
       </page-margins>
     </page-layout>
+    <system-layout><system-distance>110</system-distance></system-layout>
   </defaults>
   <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
   <part id="P1"><measure number="1">
@@ -51,9 +52,9 @@ const LETTER_DEFAULTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </measure></part>
 </score-partwise>"#;
 
-/// A saved document should carry the source file's page and staff size, since
-/// that is the whole point of importing them: they end up in the settings a
-/// saved score keeps, not just in one render.
+/// A saved document should carry the source file's page and staff size and its
+/// system distance, since that is the whole point of importing them: they end
+/// up in the settings a saved score keeps, not just in one render.
 #[test]
 fn a_saved_import_keeps_the_source_layout() {
     let input = std::env::temp_dir().join("otofu-save-source-layout.musicxml");
@@ -73,6 +74,7 @@ fn a_saved_import_keeps_the_source_layout() {
     let document = otofu_document::Document::from_json(&json).expect("the document must open");
     assert_eq!(document.options.page.size, PageSize::LETTER);
     assert!((document.options.staff.space_mm - 1.5875).abs() < 0.0001);
+    assert!((document.options.system.gap - 11.0).abs() < 0.0001);
 
     let _ = std::fs::remove_file(&input);
     let _ = std::fs::remove_file(&out);

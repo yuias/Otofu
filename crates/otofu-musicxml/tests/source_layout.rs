@@ -1,7 +1,8 @@
-//! Tests for the page size, margins and staff space the importer reads from
-//! `<defaults>`.
+//! Tests for the page size, margins, staff space and lyric size the importer
+//! reads from `<defaults>`, and the staff and system distances it reads from
+//! there and from each system's `<print>`.
 
-use otofu_musicxml::{SourceLayout, parse_score, parse_score_with_layout};
+use otofu_musicxml::{SourceDistances, SourceLayout, parse_score, parse_score_with_layout};
 
 /// A minimal score-partwise document with one part-list, one part and one
 /// note, with `<defaults>` set to `defaults` (or omitted, when empty).
@@ -215,4 +216,113 @@ fn a_keyword_lyric_size_is_left_unset() {
         r#"<defaults><lyric-font font-size="medium"/></defaults>"#,
     ));
     assert_eq!(layout.lyric_size_pt, None);
+}
+
+/// A two-part score, the second part a grand staff, with `<defaults>` set to
+/// `defaults` and each system's opening `<print>` (one per entry of
+/// `prints`, in both parts) holding the given inner XML. The first part's
+/// `<print>` gets `first`, the second part's `second`.
+fn two_parts_with_prints(defaults: &str, prints: &[(&str, &str)]) -> String {
+    let measures = |part: usize| {
+        prints
+            .iter()
+            .enumerate()
+            .map(|(index, print)| {
+                let inner = if part == 0 { print.0 } else { print.1 };
+                let attributes = if index == 0 {
+                    let staves = if part == 1 { "<staves>2</staves>" } else { "" };
+                    format!("<attributes><divisions>1</divisions>{staves}</attributes>")
+                } else {
+                    String::new()
+                };
+                format!(
+                    r#"<measure number="{}"><print new-system="yes">{inner}</print>{attributes}
+    <note><rest/><duration>4</duration></note></measure>"#,
+                    index + 1
+                )
+            })
+            .collect::<String>()
+    };
+    format!(
+        r#"<score-partwise version="4.0">
+  {defaults}
+  <part-list>
+    <score-part id="P1"><part-name>Voice</part-name></score-part>
+    <score-part id="P2"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">{}</part>
+  <part id="P2">{}</part>
+</score-partwise>"#,
+        measures(0),
+        measures(1)
+    )
+}
+
+fn system_distance(tenths: u32) -> String {
+    format!("<system-layout><system-distance>{tenths}</system-distance></system-layout>")
+}
+
+fn staff_distance(number: u32, tenths: u32) -> String {
+    format!(
+        r#"<staff-layout number="{number}"><staff-distance>{tenths}</staff-distance></staff-layout>"#
+    )
+}
+
+#[test]
+fn distances_are_the_median_of_the_systems_prints() {
+    let prints: Vec<(String, String)> = [(100, 48, 65), (90, 48, 65), (100, 70, 80)]
+        .into_iter()
+        .map(|(system, staff, part)| {
+            (
+                system_distance(system),
+                format!("{}{}", staff_distance(1, part), staff_distance(2, staff)),
+            )
+        })
+        .collect();
+    let prints: Vec<(&str, &str)> = prints
+        .iter()
+        .map(|(first, second)| (first.as_str(), second.as_str()))
+        .collect();
+    let layout = layout_of(&two_parts_with_prints("", &prints));
+    assert_eq!(
+        layout.distances,
+        SourceDistances {
+            system: Some(10.0),
+            staff: Some(4.8),
+            part: Some(6.5),
+        }
+    );
+}
+
+#[test]
+fn a_system_distance_any_part_states_is_counted_once() {
+    // Only the second part restates the system distance, as some exporters
+    // write it; the first part's print says nothing about it.
+    let second = system_distance(159);
+    let layout = layout_of(&two_parts_with_prints("", &[("", &second)]));
+    assert_eq!(layout.distances.system, Some(15.9));
+}
+
+#[test]
+fn defaults_stand_in_where_no_print_gives_a_distance() {
+    let defaults = "<defaults>        <system-layout><system-distance>127</system-distance></system-layout>        <staff-layout><staff-distance>80</staff-distance></staff-layout>        </defaults>";
+    let layout = layout_of(&two_parts_with_prints(defaults, &[("", "")]));
+    assert_eq!(
+        layout.distances,
+        SourceDistances {
+            system: Some(12.7),
+            staff: Some(8.0),
+            part: Some(8.0),
+        }
+    );
+    // Read without a `<scaling>`: distances are in tenths of a staff space
+    // already, so nothing else in the record is needed to use them.
+    assert_eq!(layout.staff_space_mm, None);
+}
+
+#[test]
+fn an_unusable_distance_is_left_unset() {
+    let defaults = "<defaults>        <system-layout><system-distance>-40</system-distance></system-layout>        <staff-layout><staff-distance>wide</staff-distance></staff-layout>        </defaults>";
+    let layout = layout_of(&two_parts_with_prints(defaults, &[("", "")]));
+    assert_eq!(layout.distances, SourceDistances::default());
 }

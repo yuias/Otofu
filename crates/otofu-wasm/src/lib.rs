@@ -436,9 +436,9 @@ pub fn blank_document(settings: &str) -> Result<String, JsError> {
 /// Not a constructor, for the same reason [`blank_document`] is not one: this
 /// answers the file and the caller opens it the way it opens a file off disk.
 /// Laid out with [`otofu_engrave::EngraveOptions::default`] folded with the
-/// page size, margins, staff size, lyric size and system breaks the file's
-/// `<defaults>` and measures declare, the same as `otofu save` uses when
-/// nothing on its command line says otherwise.
+/// page size, margins, staff size, lyric size, staff and system distances and
+/// system breaks the file's `<defaults>` and measures declare, the same as
+/// `otofu save` uses when nothing on its command line says otherwise.
 ///
 /// A compressed `.mxl` container and plain text in UTF-8 or UTF-16 are told
 /// apart by [`otofu_musicxml::parse_bytes_with_layout`].
