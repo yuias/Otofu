@@ -223,7 +223,15 @@ the pedal is retaken, or as the word and its cancelling sign when the source
 asks for those instead.
 
 Beams follow the source when it records them and are otherwise reconstructed
-from the time signature, since most files leave the beaming implicit.
+from the time signature, since most files leave the beaming implicit. A beam
+may cross between the two staves of a piano, and a clef may change in the
+middle of a measure, in front of the note it applies to.
+
+Above and below the notes: octave lines with their dashes and closing hook,
+fermatas over notes and rests, arpeggio signs, tremolo strokes on one chord or
+between two, trills with their wavy line, mordents and turns with any
+accidental they carry, and chord names in the row nearest the staff. A run of
+silent measures is gathered into one multi-measure rest.
 
 A title block stands above the first system — title, subtitle, composer,
 arranger and lyricist, with the rights line at the foot of the page — and the
@@ -237,7 +245,9 @@ font's own rules, so kerning pairs close up and ligatures are substituted. A
 marking keeps the italic or bold the source asked for. A glyph that stands for
 several letters still spells all of them when the text is copied out.
 
-Not yet: consolidating runs of rests, a clef change inside a measure, a beam
-across two staves, octave lines, fermatas, arpeggio signs, tremolos and chord
-names. Playback, notation recognition and live MIDI input remain out of
-scope.
+Not yet: fingering and cue-sized notes. Playback, notation recognition and
+live MIDI input remain out of scope.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
