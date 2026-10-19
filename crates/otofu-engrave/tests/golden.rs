@@ -678,6 +678,37 @@ fn many_measure_score() -> Score {
     }
 }
 
+/// A title too long for the text block is set smaller rather than running off
+/// both edges of the page.
+#[test]
+fn a_title_too_long_for_the_page_is_set_to_fit() {
+    let font = font_or_skip!();
+    let mut score = many_measure_score();
+    score.info.title = Some("An excerpt from a cantata whose title runs on ".repeat(4));
+    let options = options();
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let page = &layout.pages[0];
+    let title = page
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::Heading => Some(text.clone()),
+            _ => None,
+        })
+        .expect("the title is drawn");
+    let wide = NominalText.width(&title.content, false, false) * title.size;
+    let system = &page.systems[0];
+    let text_block = system.right - (options.page.margins.left / page.staff_space_mm);
+    assert!(
+        title.size < options.heading.title_size,
+        "premise: the title should have been set smaller"
+    );
+    assert!(
+        wide <= text_block + 1e-3,
+        "the title ({wide} wide) should fit the text block ({text_block})"
+    );
+}
+
 /// A first page that is not the last is spread to fill its height, and the
 /// rights line at its foot is part of what it has to stay above: the page was
 /// planned without that room, so spreading into it pushes the last system

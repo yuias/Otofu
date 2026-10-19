@@ -1008,7 +1008,7 @@ pub fn engrave(
     let staves = staff_keys(score, &options.parts);
     let offsets = staff_offsets(score, &staves, options);
     let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
-    let room = staff_room(score, options, nominal);
+    let room = staff_room(score, options, text, nominal);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
     // Clamped the way `shrink_to_fit` clamps `least_scale`: a saved
@@ -1035,7 +1035,7 @@ pub fn engrave(
             // between passes.
             let footer = first_page_footer(score, options);
             if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
-                let room = staff_room(score, options, f.space_mm) - overrun;
+                let room = staff_room(score, options, text, f.space_mm) - overrun;
                 let f = fit(staves.len(), gaps, least, room, f.space_mm, body_mm);
                 pack_floor = (least / f.gap_factor).min(1.0);
                 fitted = fitted_options(options, f.gap_factor, f.space_mm);
@@ -1128,7 +1128,7 @@ pub fn engrave(
         // since they do not move between passes either.
         let footer = first_page_footer(score, options);
         if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
-            let room = staff_room(score, options, f.space_mm) - overrun;
+            let room = staff_room(score, options, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
             pack_floor = (least / f.gap_factor).min(1.0);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
@@ -1256,7 +1256,7 @@ fn engrave_at(
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
-    let heading = emit_headings(score, &mut page, options, left, right, top);
+    let heading = emit_headings(score, &mut page, options, text, left, right, top);
     let footer_height = emit_copyright(score, &mut page, options, left, right, bottom);
 
     // Resolving a spanner end to (staff, measure) is shared across every
@@ -2401,13 +2401,22 @@ fn fit_with_floors(
 /// Both the title block and the rights line are non-negative, so the room
 /// this gives is always the tightest page's — the first, under the
 /// heading — without comparing it against a page with no heading at all.
-fn staff_room(score: &Score, options: &EngraveOptions, space_mm: f32) -> f32 {
+fn staff_room(
+    score: &Score,
+    options: &EngraveOptions,
+    text: &dyn TextMetrics,
+    space_mm: f32,
+) -> f32 {
     let body =
         (options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom)
             / space_mm;
+    // Only the width matters here, for a title too long to stand at full size.
+    let width =
+        (options.page.size.width_mm - options.page.margins.left - options.page.margins.right)
+            / space_mm;
 
     let mut scratch = new_page(options, space_mm);
-    let heading = emit_headings(score, &mut scratch, options, 0.0, 0.0, 0.0);
+    let heading = emit_headings(score, &mut scratch, options, text, 0.0, width, 0.0);
     let heading_height = heading.height_above(0.0, options);
 
     body - heading_height - first_page_footer(score, options)
@@ -11937,12 +11946,23 @@ fn emit_headings(
     score: &Score,
     page: &mut PageLayout,
     options: &EngraveOptions,
+    text: &dyn TextMetrics,
     left: f32,
     right: f32,
     top: f32,
 ) -> HeadingBlock {
     let style = options.heading;
     let info = &score.info;
+    // A centred line wider than the text block runs off both edges of the
+    // page, so a long title is set smaller instead, just small enough to fit.
+    let fitted = |content: &str, size: f32| {
+        let wide = text.width(content, false, false) * size;
+        if wide > right - left && wide > 0.0 {
+            size * (right - left) / wide
+        } else {
+            size
+        }
+    };
     let block = info.id;
     let mut heading =
         |credit: u16, content: &String, x: f32, y: f32, size: f32, align: TextAlign| {
@@ -11961,19 +11981,20 @@ fn emit_headings(
     let mut used = 0.0;
     let mut last_baseline = 0.0;
     if let Some(title) = &info.title {
+        let size = fitted(title, style.title_size);
         heading(
             ScoreInfo::TITLE,
             title,
             0.5 * (left + right),
-            top + style.title_size,
-            style.title_size,
+            top + size,
+            size,
             TextAlign::Center,
         );
-        last_baseline = style.title_size;
-        used += style.title_size * 1.8;
+        last_baseline = size;
+        used += size * 1.8;
     }
     if let Some(subtitle) = &info.subtitle {
-        let size = style.title_size * 0.5;
+        let size = fitted(subtitle, style.title_size * 0.5);
         heading(
             ScoreInfo::SUBTITLE,
             subtitle,
@@ -13979,8 +14000,13 @@ mod tests {
         let want_room = 21.0;
         let body_mm =
             options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
-        let fixed =
-            body_mm / options.staff.space_mm - staff_room(&score, &options, options.staff.space_mm);
+        let fixed = body_mm / options.staff.space_mm
+            - staff_room(
+                &score,
+                &options,
+                &otofu_font::NominalText,
+                options.staff.space_mm,
+            );
         let height_mm = (want_room + fixed) * options.staff.space_mm
             + options.page.margins.top
             + options.page.margins.bottom;
@@ -13992,7 +14018,12 @@ mod tests {
             .copied()
             .unwrap_or(0.0)
             + STAFF_SPAN;
-        let room = staff_room(&score, &options, options.staff.space_mm);
+        let room = staff_room(
+            &score,
+            &options,
+            &otofu_font::NominalText,
+            options.staff.space_mm,
+        );
         assert!(
             span <= room,
             "premise: the raw offsets alone should already fit, span={span} room={room}"
@@ -14641,7 +14672,13 @@ mod tests {
             let mid = 0.5 * (low + high);
             let mut probe_options = options.clone();
             probe_options.page.size = PageSize::new(300.0, mid);
-            if staff_room(&score, &probe_options, probe_options.staff.space_mm) < target_room {
+            if staff_room(
+                &score,
+                &probe_options,
+                &otofu_font::NominalText,
+                probe_options.staff.space_mm,
+            ) < target_room
+            {
                 low = mid;
             } else {
                 high = mid;
