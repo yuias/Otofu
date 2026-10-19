@@ -71,7 +71,7 @@ pub enum Overflow {
     /// the nominal staff size. Where even that is not enough, a page takes one
     /// fewer system instead. The exception is a system taller than a whole
     /// page: a page cannot drop below one system, so it is fitted instead as
-    /// described on [`SystemStyle::least_gap_scale`].
+    /// described on [`SystemStyle::least_gaps`].
     Shrink { least_scale: f32 },
 }
 
@@ -199,14 +199,18 @@ pub struct SystemStyle {
     pub justify_last_from: f32,
     /// How a justified system's width is shared among its measures.
     pub measure_widths: MeasureWidthMode,
-    /// How far the distances between staves may close up, as a fraction of
-    /// their set values, before a system too tall for the page makes the whole
-    /// score smaller instead. In a score where that closing-up has run, this
-    /// is also the floor a single page's systems may close further to, down
-    /// from the score's own gaps, when doing so lets the page take another
-    /// system. Scores whose systems all fit the page are unaffected either
-    /// way.
+    /// No longer read: [`least_gaps`](Self::least_gaps) replaced it. It stays
+    /// in the struct until the saved-document and command-line readers of it
+    /// are retired.
     pub least_gap_scale: f32,
+    /// How far each kind of gap may close up, in staff spaces, before a
+    /// system too tall for the page makes the whole score smaller instead.
+    /// In a score where that closing-up has run, this is also the floor a
+    /// single page's systems may close further to when doing so lets the page
+    /// take another system. A gap set below its floor is never closed or
+    /// widened by it, and scores whose systems all fit the page are unaffected
+    /// either way.
+    pub least_gaps: GapFloors,
     /// Which staves a system may leave out.
     pub hide_empty: HideEmptyStaves,
     /// Where systems break.
@@ -250,9 +254,8 @@ impl Default for SystemStyle {
             justify_last: false,
             justify_last_from: 0.6,
             measure_widths: MeasureWidthMode::Proportional,
-            // Floors of 5.7 / 7.2 / 9.0 sp, close to Finale's 9.3 sp between
-            // staves and still clear of a dynamic plus a ledger line or two.
             least_gap_scale: 0.6,
+            least_gaps: GapFloors::default(),
             // Honours what an imported source already chose to hide; Otofu's
             // own line breaks never hide a staff by themselves unless asked.
             hide_empty: HideEmptyStaves::AsSource,
@@ -266,6 +269,51 @@ impl Default for SystemStyle {
             least_stretch: 0.65,
         }
     }
+}
+
+/// The least each kind of gap may close to, in staff spaces, staff line to
+/// staff line, when a system too tall for the page or a page taking another
+/// system closes its gaps. A gap set smaller than its floor is never closed
+/// and never widened by it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GapFloors {
+    /// Between two staves of one instrument.
+    pub staff: f32,
+    /// Between two instruments of one family.
+    pub part: f32,
+    /// Between two families.
+    pub group: f32,
+    /// Between two systems.
+    pub system: f32,
+}
+
+impl Default for GapFloors {
+    fn default() -> Self {
+        // The tightest distances measured in scores engraved by a major
+        // notation program: 4.5 between a grand staff's halves, 6.5 between
+        // instruments, 7.7 between systems. No measurement separates families
+        // from instruments, so families take the system floor, which keeps
+        // staff < part <= group <= system at the floors as well.
+        Self {
+            staff: 4.5,
+            part: 6.5,
+            group: 7.7,
+            system: 7.7,
+        }
+    }
+}
+
+/// What a gap set to `nominal` may close to, given its saved floor: the floor,
+/// read as 0 if negative and as `fallback` (the default floor of that kind) if
+/// not finite, but never more than `nominal` itself.
+fn least_gap(floor: f32, fallback: f32, nominal: f32) -> f32 {
+    let floor = if floor.is_finite() {
+        floor.max(0.0)
+    } else {
+        fallback
+    };
+    floor.min(nominal)
 }
 
 /// Which measures print their number.
@@ -974,11 +1022,11 @@ const SHRINK_STEP: f32 = 0.97;
 /// at two sizes read as two scores.
 ///
 /// A system taller than the page's printable height is closed up first (see
-/// [`SystemStyle::least_gap_scale`]), before this shrinking runs at all: the
+/// [`SystemStyle::least_gaps`]), before this shrinking runs at all: the
 /// options it runs on are the caller's own whenever no system is that tall,
 /// so a score that already fits engraves exactly as it did before this fit
 /// existed. In a score where that closing-up ran, a page may close its own
-/// systems' gaps further still, to the same floor, when that lets it take
+/// systems' gaps further still, to the same floors, when that lets it take
 /// another system.
 pub fn engrave(
     score: &Score,
@@ -994,7 +1042,7 @@ pub fn engrave(
             options,
             options.staff.space_mm,
             f32::INFINITY,
-            1.0,
+            false,
         );
     };
 
@@ -1005,11 +1053,6 @@ pub fn engrave(
     let room = staff_room(score, options, text, nominal);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
-    // Clamped the way `shrink_to_fit` clamps `least_scale`: a saved
-    // `least_gap_scale` of 0 (or less) would otherwise make `pack_floor`
-    // below 0 or NaN.
-    let least = options.system.least_gap_scale.clamp(0.05, 1.0);
-
     // A row of directions, a staff's own ink or its lyrics can widen a
     // boundary past what `staff_offsets` alone predicts (see
     // `boundary_ink_needs` and `lyric_needs`), which `fit` is blind to on its
@@ -1030,7 +1073,7 @@ pub fn engrave(
     // already was before floors existed: a system is always a contiguous run
     // of the full list, so the floor it can ask for is never more than the
     // full list's own.
-    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY, 1.0);
+    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY, false);
     let probe = &pass.layout;
     let mut floors = vec![0.0f32; staves.len()];
     for (k, system) in probe
@@ -1068,16 +1111,24 @@ pub fn engrave(
             floors[global] = floors[global].max((need - STAFF_SPAN).max(0.0));
         }
     }
+    // A boundary's floor is the larger of what its ink and lyrics need and
+    // what its kind of gap may close to at all (`SystemStyle::least_gaps`), so
+    // the fit below only has one number per boundary to honour.
     let boundaries: Vec<(f32, f32)> = offsets
         .windows(2)
         .enumerate()
-        .map(|(index, pair)| (pair[1] - pair[0] - STAFF_SPAN, floors[index + 1]))
+        .map(|(index, pair)| {
+            let gap = pair[1] - pair[0] - STAFF_SPAN;
+            let kind = staff_boundary(&score.groups, staves[index], staves[index + 1]);
+            (
+                gap,
+                floors[index + 1].max(least_boundary_gap(options, kind, gap)),
+            )
+        })
         .collect();
 
-    // Reduces to `fit` exactly where no boundary has a floor — the same fit
-    // the score took before floors existed.
     let tightest = |room: f32, nominal: f32| -> Fit {
-        fit_with_floors(staves.len(), &boundaries, least, room, nominal, body_mm)
+        fit_with_floors(staves.len(), &boundaries, room, nominal, body_mm)
     };
     // Whether the score's true span, its ink and lyric floors included, needs
     // closing up at all — not just what the raw offsets alone would show.
@@ -1088,9 +1139,8 @@ pub fn engrave(
 
     if over {
         let f = tightest(room, nominal);
-        let mut pack_floor = (least / f.gap_factor).min(1.0);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, true, None);
 
         // As above: one refit against the shortfall a taller-than-guessed
         // title block leaves is enough, the ink and lyric floors above
@@ -1099,9 +1149,8 @@ pub fn engrave(
         if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
             let room = staff_room(score, options, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
-            pack_floor = (least / f.gap_factor).min(1.0);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            layout = shrink_to_fit(score, font, text, &fitted, least_scale, pack_floor, None);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale, true, None);
         }
         return layout;
     }
@@ -1115,7 +1164,7 @@ pub fn engrave(
         text,
         options,
         least_scale,
-        1.0,
+        false,
         Some(probe.pages.len()),
     )
 }
@@ -1137,7 +1186,7 @@ fn shrink_to_fit(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
     least_scale: f32,
-    pack_floor: f32,
+    pack: bool,
     wanted: Option<usize>,
 ) -> Layout {
     let nominal = options.staff.space_mm;
@@ -1146,22 +1195,14 @@ fn shrink_to_fit(
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
     let wanted = wanted.unwrap_or_else(|| {
-        engrave_at(
-            score,
-            font,
-            text,
-            options,
-            nominal,
-            f32::INFINITY,
-            pack_floor,
-        )
-        .pages
-        .len()
+        engrave_at(score, font, text, options, nominal, f32::INFINITY, pack)
+            .pages
+            .len()
     });
 
     let mut space = nominal;
     loop {
-        let layout = engrave_at(score, font, text, options, space, 0.0, pack_floor);
+        let layout = engrave_at(score, font, text, options, space, 0.0, pack);
         if layout.pages.len() <= wanted || space <= least {
             return layout;
         }
@@ -1169,10 +1210,10 @@ fn shrink_to_fit(
     }
 }
 
-/// Lays out a score at one staff size, closing a page's gaps down to
-/// `pack_floor` (relative to `options`' own gaps) where that lets it take
-/// another system; `pack_floor >= 1.0` turns packing off, and `assign_pages`
-/// runs exactly as it did before packing existed.
+/// Lays out a score at one staff size. With `pack`, a page closes its gaps
+/// down to the floors of [`SystemStyle::least_gaps`] where that lets it take
+/// another system; without it `assign_pages` runs exactly as it did before
+/// packing existed.
 fn engrave_at(
     score: &Score,
     font: &otofu_font::SmuflFont,
@@ -1180,9 +1221,9 @@ fn engrave_at(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
-    pack_floor: f32,
+    pack: bool,
 ) -> Layout {
-    engrave_pass(score, font, text, options, space_mm, ink_budget, pack_floor).layout
+    engrave_pass(score, font, text, options, space_mm, ink_budget, pack).layout
 }
 
 /// One engraving pass and, for each of its systems in page order (the order
@@ -1205,9 +1246,8 @@ fn engrave_pass(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
-    pack_floor: f32,
+    pack: bool,
 ) -> Pass {
-    debug_assert!(pack_floor > 0.0);
     let metrics = Metrics::new(font, text);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
@@ -1439,7 +1479,7 @@ fn engrave_pass(
     let first_page_height = bottom - top - heading_height - footer_height;
     let page_height = bottom - top;
 
-    let pages: Vec<std::ops::Range<usize>> = if pack_floor >= 1.0 {
+    let pages: Vec<std::ops::Range<usize>> = if !pack {
         assign_pages(
             &extents,
             &spans,
@@ -1474,7 +1514,7 @@ fn engrave_pass(
             page_height,
             ink_budget,
         };
-        let packed = pack_pages(&extents, &spans, &span_at, &room, options, pack_floor);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, options);
         for (range, factor) in &packed {
             if *factor < 1.0 {
                 let packed_options = with_gap_factor(options, *factor);
@@ -1666,7 +1706,9 @@ fn page_fits(
 
 /// Divides systems between pages like `assign_pages`, except that a page
 /// whose next system does not fit at factor 1 may close up its systems'
-/// inter-staff gaps, by one factor in `[floor, 1]`, to take it.
+/// inter-staff gaps, by one factor in `[0, 1]`, to take it. Factor 0 is every
+/// gap at its floor (`SystemStyle::least_gaps`, applied by `with_gap_factor`,
+/// which `span_at` is expected to go through), so no gap closes past it.
 ///
 /// The re-emitted page this factor is later drawn at trusts `max_y`'s shift
 /// in `page_fits` to be exact, which holds when the lowest ink hangs from the
@@ -1684,7 +1726,6 @@ fn pack_pages(
     span_at: &dyn Fn(usize, f32) -> f32,
     room: &PageRoom,
     options: &EngraveOptions,
-    floor: f32,
 ) -> Vec<(std::ops::Range<usize>, f32)> {
     let systems = SystemMetrics {
         extents,
@@ -1722,18 +1763,18 @@ fn pack_pages(
             end += 1;
         }
 
-        // Nothing left to pack, the system limit already stops the page, or
-        // packing is off: the page stands as the greedy fill found it.
-        if end == extents.len() || at_system_limit(end - start, options) || floor >= 1.0 {
+        // Nothing left to pack, or the system limit already stops the page:
+        // the page stands as the greedy fill found it.
+        if end == extents.len() || at_system_limit(end - start, options) {
             pages.push((start..end, 1.0));
             start = end;
             continue;
         }
 
-        // Whether the next system (and beyond) joins the page at the floor.
+        // Whether the next system (and beyond) joins the page at the floors.
         if !page_fits(
             start..end + 1,
-            floor,
+            0.0,
             &systems,
             available,
             room.ink_budget,
@@ -1748,7 +1789,7 @@ fn pack_pages(
             && !at_system_limit(packed_end - start, options)
             && page_fits(
                 start..packed_end + 1,
-                floor,
+                0.0,
                 &systems,
                 available,
                 room.ink_budget,
@@ -1758,12 +1799,12 @@ fn pack_pages(
             packed_end += 1;
         }
 
-        // The widest factor in `[floor, 1]` at which the chosen range still
-        // fits: `floor` passes (just established) and `1.0` fails (the
+        // The widest factor in `[0, 1]` at which the chosen range still
+        // fits: `0.0` passes (just established) and `1.0` fails (the
         // factor-1 fill above already stopped short of `packed_end`), so 20
         // bisection steps, keeping the passing end, land on it without ever
         // returning an untested value.
-        let mut lo = floor;
+        let mut lo = 0.0;
         let mut hi = 1.0;
         for _ in 0..20 {
             let mid = (lo + hi) * 0.5;
@@ -2319,22 +2360,39 @@ fn gap_factor(staves: usize, gaps: f32, room: f32, least: f32) -> f32 {
     ((room - fixed) / gaps).max(least).min(1.0)
 }
 
-/// `options` with the three inter-staff gaps multiplied by `factor` and
-/// nothing else changed.
+/// What a gap of `kind` set to `nominal` may close to: its floor in
+/// `SystemStyle::least_gaps`, but never more than `nominal` itself.
+fn least_boundary_gap(options: &EngraveOptions, kind: StaffBoundary, nominal: f32) -> f32 {
+    let floors = &options.system.least_gaps;
+    let defaults = GapFloors::default();
+    let (floor, fallback) = match kind {
+        StaffBoundary::SameInstrument => (floors.staff, defaults.staff),
+        StaffBoundary::SameGroup => (floors.part, defaults.part),
+        StaffBoundary::DifferentGroup => (floors.group, defaults.group),
+    };
+    least_gap(floor, fallback, nominal)
+}
+
+/// `options` with the three inter-staff gaps multiplied by `factor`, each
+/// closed no further than its floor in `SystemStyle::least_gaps`, and nothing
+/// else changed. A gap already set below its floor stays as set, so factor 0
+/// is every gap at its floor.
 fn with_gap_factor(options: &EngraveOptions, factor: f32) -> EngraveOptions {
+    let closed = |kind: StaffBoundary, nominal: f32| {
+        (nominal * factor).max(least_boundary_gap(options, kind, nominal))
+    };
     EngraveOptions {
         system: SystemStyle {
-            staff_gap: options.system.staff_gap * factor,
-            part_gap: options.system.part_gap * factor,
-            group_gap: options.system.group_gap * factor,
+            staff_gap: closed(StaffBoundary::SameInstrument, options.system.staff_gap),
+            part_gap: closed(StaffBoundary::SameGroup, options.system.part_gap),
+            group_gap: closed(StaffBoundary::DifferentGroup, options.system.group_gap),
             ..options.system
         },
         ..options.clone()
     }
 }
 
-/// The options with the three inter-staff gaps multiplied by `factor`
-/// and the staff size set to `space_mm`.
+/// [`with_gap_factor`] and the staff size set to `space_mm`.
 fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> EngraveOptions {
     EngraveOptions {
         staff: StaffStyle { space_mm },
@@ -2368,8 +2426,9 @@ struct Fit {
 /// real ink passes in place of the original nominal, since that room is only
 /// meaningful in that space's staff spaces.
 ///
-/// [`engrave`] fits through [`fit_with_floors`] only; this is the case of it
-/// with no floors, kept to pin that reduction in tests.
+/// [`engrave`] fits through [`fit_with_floors`] only, which carries every
+/// floor per boundary; this is the case of it with one scalar fraction of the
+/// gaps as the only floor, kept to pin that reduction in tests.
 #[cfg(test)]
 fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f32) -> Fit {
     let factor = gap_factor(staves, gaps, room, least);
@@ -2395,11 +2454,12 @@ fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f
 
 /// Like `fit`, except each boundary of the system carries its own least
 /// top-to-top gap (`boundaries[i] == (g_i, h_i)`: `g_i` the boundary's own
-/// share of `fit`'s `gaps`, `h_i` the floor the boundary's ink and lyric needs
-/// put under it — see [`boundary_ink_needs`] and [`lyric_needs`] — `0.0` where
-/// nothing is held open across it), which a
-/// single scale-and-check cannot honour: compressing every boundary by the
-/// same factor can close a floored one past what it is allowed to give up.
+/// share of `fit`'s `gaps`, `h_i` the least it may close to: the larger of the
+/// floor its ink and lyric needs put under it — see [`boundary_ink_needs`] and
+/// [`lyric_needs`] — and the floor of its kind in `SystemStyle::least_gaps`,
+/// never above `g_i`), which a single scale-and-check cannot honour:
+/// compressing every boundary by the same factor can close a floored one past
+/// what it is allowed to give up.
 ///
 /// Water-fills instead: boundaries whose floor the current factor would
 /// violate are pinned at their floor and taken out of what the factor still
@@ -2407,23 +2467,21 @@ fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f
 /// more boundaries, never fewer — so this converges in at most
 /// `boundaries.len()` passes. Once every boundary is either compressed by the
 /// one factor or pinned at its own floor, the span left over is scaled the
-/// same way `fit` scales its own floored span.
+/// way `fit` scales its own floored span.
 ///
-/// Every `h_i == 0.0` never pins anything, so this reduces to `fit` term for
-/// term (`boundaries.iter().map(|(g, _)| g).sum() == gaps` is the same sum
-/// `fit` closes) — the reduction this generalises, and the reason a score
-/// with no binding ink or lyric need fits exactly as `fit` alone would.
+/// The factor itself has no floor: a boundary with any floor to keep is pinned
+/// before it, so when even that is not enough every gap is at its floor (the
+/// only ones left open have none) and the factor returned is 0.
 fn fit_with_floors(
     staves: usize,
     boundaries: &[(f32, f32)],
-    least: f32,
     room: f32,
     nominal: f32,
     body_mm: f32,
 ) -> Fit {
     let fixed_span = STAFF_SPAN * staves as f32;
     let mut pinned = vec![false; boundaries.len()];
-    let (factor, floored, open) = loop {
+    let (factor, floored) = loop {
         let open: f32 = boundaries
             .iter()
             .zip(&pinned)
@@ -2436,7 +2494,7 @@ fn fit_with_floors(
             .filter(|&(_, &p)| p)
             .map(|(&(_, h), _)| h)
             .sum();
-        let factor = gap_factor(staves, open, room - floored, least);
+        let factor = gap_factor(staves, open, room - floored, 0.0);
         let mut pinned_more = false;
         for (index, &(g, h)) in boundaries.iter().enumerate() {
             if !pinned[index] && g * factor < h {
@@ -2445,19 +2503,23 @@ fn fit_with_floors(
             }
         }
         if !pinned_more {
-            break (factor, floored, open);
+            break (factor, floored);
         }
     };
-    if fixed_span + floored + open * factor <= room {
+    // Asked of the shortfall itself rather than of the closed span: with no
+    // floor under the factor, rounding in the latter could send a span that
+    // exactly fits down the scaling branch below, which would then draw the
+    // score larger than `nominal`.
+    if room - floored - fixed_span >= 0.0 {
         return Fit {
             gap_factor: factor,
             space_mm: nominal,
         };
     }
-    let span_min = fixed_span + floored + open * least;
+    let span_min = fixed_span + floored;
     let fixed = body_mm / nominal - room;
     Fit {
-        gap_factor: least,
+        gap_factor: 0.0,
         space_mm: fitting_space(body_mm, span_min, fixed),
     }
 }
@@ -5040,8 +5102,8 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
 /// that tightly; `system_stretches` then solves for the exact factor that
 /// draws it. At a `least_stretch` of 1.0 this is `natural_width` again, so
 /// packing is unchanged from before compression existed.
-/// Clamped the way [`SystemStyle::least_gap_scale`] is clamped where it is
-/// read: a saved `least_stretch` of 0 or below would let a system collapse
+/// Clamped the way `shrink_to_fit` clamps its `least_scale`: a saved
+/// `least_stretch` of 0 or below would let a system collapse
 /// to nothing, and one above 1 would raise the floor past the natural width
 /// it is meant to sit under, both of which a typo could still carry in from
 /// a saved document.
@@ -12887,7 +12949,7 @@ mod tests {
 
     #[test]
     fn least_stretch_at_or_below_zero_clamps_to_the_floor() {
-        // Clamped the same way `least_gap_scale` is: 0 or below would let
+        // Clamped the same way `shrink_to_fit` clamps `least_scale`: 0 or below would let
         // `solve_stretch_for` settle at 0 rather than the 0.05 floor, once a
         // line is narrow enough that even the floor-only width overflows it.
         let zero = EngraveOptions {
@@ -13588,21 +13650,74 @@ mod tests {
 
     #[test]
     fn gap_factor_does_not_panic_when_the_floor_is_above_one() {
-        // `least_gap_scale` is a saved setting a document could carry above
-        // 1.0; the factor still comes out at the ceiling rather than panicking.
+        // A floor above 1.0 is nonsense a caller could still hand in; the
+        // factor still comes out at the ceiling rather than panicking.
         assert_eq!(gap_factor(4, 30.0, 1.0, 1.5), 1.0);
     }
 
     #[test]
     fn fitted_options_scales_the_three_gaps_and_sets_the_staff_size() {
         let options = EngraveOptions::default();
-        let fitted = fitted_options(&options, 0.5, 1.0);
+        // Far enough above the floors that none of them binds.
+        let fitted = fitted_options(&options, 0.8, 1.0);
         assert_eq!(fitted.staff.space_mm, 1.0);
-        assert_eq!(fitted.system.staff_gap, options.system.staff_gap * 0.5);
-        assert_eq!(fitted.system.part_gap, options.system.part_gap * 0.5);
-        assert_eq!(fitted.system.group_gap, options.system.group_gap * 0.5);
+        assert_eq!(fitted.system.staff_gap, options.system.staff_gap * 0.8);
+        assert_eq!(fitted.system.part_gap, options.system.part_gap * 0.8);
+        assert_eq!(fitted.system.group_gap, options.system.group_gap * 0.8);
         // The system gap between systems is untouched by the fit.
         assert_eq!(fitted.system.gap, options.system.gap);
+    }
+
+    #[test]
+    fn a_gap_factor_never_closes_a_gap_below_its_floor() {
+        let options = EngraveOptions::default();
+        let closed = with_gap_factor(&options, 0.1);
+        assert_eq!(closed.system.staff_gap, 4.5);
+        assert_eq!(closed.system.part_gap, 6.5);
+        assert_eq!(closed.system.group_gap, 7.7);
+
+        let open = with_gap_factor(&options, 1.0);
+        assert_eq!(open.system.staff_gap, options.system.staff_gap);
+        assert_eq!(open.system.part_gap, options.system.part_gap);
+        assert_eq!(open.system.group_gap, options.system.group_gap);
+
+        // A floor only stops a gap from closing; it never widens one that was
+        // set below it.
+        let mut tight = options.clone();
+        tight.system.staff_gap = 4.0;
+        assert_eq!(with_gap_factor(&tight, 0.1).system.staff_gap, 4.0);
+    }
+
+    #[test]
+    fn a_saved_floor_that_is_negative_or_not_a_number_still_reads_sensibly() {
+        // Negative reads as 0, and anything not finite as the default floor of
+        // its kind; neither may exceed the gap itself.
+        assert_eq!(least_gap(-3.0, 4.5, 9.5), 0.0);
+        assert_eq!(least_gap(f32::NAN, 4.5, 9.5), 4.5);
+        assert_eq!(least_gap(f32::INFINITY, 4.5, 9.5), 4.5);
+        assert_eq!(least_gap(20.0, 4.5, 9.5), 9.5);
+        assert_eq!(least_gap(4.5, 4.5, 3.0), 3.0);
+    }
+
+    #[test]
+    fn fit_with_floors_closes_every_gap_to_its_floor_before_scaling_the_staff() {
+        // Three staves, two boundaries of 10 sp whose floors are 6 and 8. A
+        // room that holds the floors exactly needs no staff scaling.
+        let boundaries = [(10.0, 6.0), (10.0, 8.0)];
+        let fixed = STAFF_SPAN * 3.0;
+        let fits = fit_with_floors(3, &boundaries, fixed + 14.0, 1.75, 100.0);
+        assert_eq!(fits.space_mm, 1.75);
+        // One sp short of the floors: the staff scales and every gap sits at
+        // its floor.
+        let body_mm = 1.75 * (fixed + 14.0 - 1.0 + 20.0);
+        let scales = fit_with_floors(3, &boundaries, fixed + 14.0 - 1.0, 1.75, body_mm);
+        assert_eq!(scales.gap_factor, 0.0);
+        let expected = fitting_space(body_mm, fixed + 14.0, 20.0);
+        assert!(
+            (scales.space_mm - expected).abs() < 1e-4,
+            "space_mm = {}, expected {expected}",
+            scales.space_mm
+        );
     }
 
     #[test]
@@ -13665,7 +13780,11 @@ mod tests {
     }
 
     #[test]
-    fn pack_pages_matches_assign_pages_when_the_floor_is_one() {
+    fn pack_pages_matches_assign_pages_when_closing_up_gains_nothing() {
+        // Every fixture here has gaps that close to nothing, or ink or a
+        // system limit that stops the page whatever they do, so the floors
+        // cannot take another system and the pages stand as `assign_pages`
+        // lays them out.
         let assert_matches = |extents: &[(f32, f32)],
                               spans: &[f32],
                               span_at: &dyn Fn(usize, f32) -> f32,
@@ -13679,7 +13798,7 @@ mod tests {
                 options,
                 room.ink_budget,
             );
-            let packed = pack_pages(extents, spans, span_at, room, options, 1.0);
+            let packed = pack_pages(extents, spans, span_at, room, options);
             let packed_ranges: Vec<_> = packed.iter().map(|(range, _)| range.clone()).collect();
             assert_eq!(
                 packed_ranges, expected,
@@ -13743,17 +13862,19 @@ mod tests {
         let fixed = [20.0, 20.0];
         let gaps = [40.0, 40.0];
         let (spans, extents) = synthetic_spans(&fixed, &gaps);
-        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f;
+        // A gap closes no further than 0.6 of itself, as `with_gap_factor`
+        // would clamp it to its floor.
+        let floor = 0.6;
+        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f.max(floor);
         let options = pack_test_options(5.0, SystemsPerPage::Fit);
         let room = PageRoom {
             first_page_height: 100.0,
             page_height: 100.0,
             ink_budget: 0.0,
         };
-        let floor = 0.6;
         // At factor 1 the pair overruns a 100 sp page (span 60 + top 65 =
         // 125); at the floor it clears it, so packing closes the gap.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options, floor);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
         assert_eq!(packed.len(), 1, "{packed:?}");
         let (range, factor) = &packed[0];
         assert_eq!(*range, 0..2);
@@ -13786,7 +13907,7 @@ mod tests {
         let fixed = [20.0, 20.0];
         let gaps = [40.0, 40.0];
         let (spans, extents) = synthetic_spans(&fixed, &gaps);
-        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f;
+        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f.max(0.6);
         let options = pack_test_options(5.0, SystemsPerPage::Fit);
         let room = PageRoom {
             first_page_height: 80.0,
@@ -13795,7 +13916,7 @@ mod tests {
         };
         // The same pair as above on a page too short for even the floored
         // pair (93 sp against 80): each system keeps its own page.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options, 0.6);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
         assert_eq!(packed, vec![(0..1, 1.0), (1..2, 1.0)]);
     }
 
@@ -13804,18 +13925,18 @@ mod tests {
         let fixed = [10.0, 10.0, 10.0];
         let gaps = [20.0, 20.0, 20.0];
         let (spans, extents) = synthetic_spans(&fixed, &gaps);
-        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f;
+        let floor = 0.4;
+        let span_at = |i: usize, f: f32| fixed[i] + gaps[i] * f.max(floor);
         let options = pack_test_options(5.0, SystemsPerPage::Fit);
         let room = PageRoom {
             first_page_height: 64.5,
             page_height: 64.5,
             ink_budget: 10.0,
         };
-        let floor = 0.4;
         // Only the first system fits at factor 1 (top + span already 65 for
         // a second); at the floor all three fit (64 sp of staff, against a
         // 64.45 sp limit), so packing extends past taking just one more.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options, floor);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
         assert_eq!(packed.len(), 1, "{packed:?}");
         let (range, factor) = &packed[0];
         assert_eq!(*range, 0..3);
@@ -13837,7 +13958,7 @@ mod tests {
         // Room enough to pack every system onto one page, but the per-page
         // system limit stops the greedy fill before packing ever gets to
         // try, exactly as it stops `assign_pages`.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options, 0.5);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
         assert_eq!(packed, vec![(0..1, 1.0), (1..2, 1.0), (2..3, 1.0)]);
     }
 
@@ -13855,7 +13976,7 @@ mod tests {
         };
         // The first system alone is four times the page height; it still
         // gets a page of its own rather than being refused.
-        let packed = pack_pages(&extents, &spans, &span_at, &room, &options, 0.5);
+        let packed = pack_pages(&extents, &spans, &span_at, &room, &options);
         assert_eq!(packed[0], (0..1, 1.0));
     }
 
@@ -14364,7 +14485,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            options.system.least_gap_scale,
+            true,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(
@@ -14497,7 +14618,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            options.system.least_gap_scale,
+            true,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(system.staves.len(), 2, "premise: two single-staff parts");
@@ -14964,7 +15085,7 @@ mod tests {
         let text = otofu_font::NominalText;
 
         // Premises: the system is too tall as drawn, and fits once every gap
-        // is closed to `least` with the lyric boundary held at its need.
+        // is closed to its floor with the lyric boundary held at its need.
         let staves = staff_keys(&score, &options.parts);
         let offsets = staff_offsets(&score, &staves, &options);
         let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
@@ -14980,16 +15101,18 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            1.0,
+            false,
         );
         let lyric_need = pass.floors[0][1];
-        let least = options.system.least_gap_scale;
+        // Ten parts, no groups: every boundary is between two instruments of one
+        // family.
+        let least = options.system.least_gaps.part;
         let closed: f32 = STAFF_SPAN * staves.len() as f32
             + offsets
                 .windows(2)
                 .enumerate()
                 .map(|(index, pair)| {
-                    let closed_gap = (pair[1] - pair[0] - STAFF_SPAN) * least;
+                    let closed_gap = least.min(pair[1] - pair[0] - STAFF_SPAN);
                     if index == 0 {
                         closed_gap.max(lyric_need - STAFF_SPAN)
                     } else {
@@ -15014,6 +15137,94 @@ mod tests {
                 .any(|i| system.staves[i].top - system.staves[i - 1].top < nominal - 1e-3),
             "some boundary should have closed below its nominal {nominal}"
         );
+    }
+
+    /// A floor is in staff spaces, not a fraction of whatever the gaps were set
+    /// to: gaps set tighter than the default would otherwise be closed to a
+    /// distance at which the staves stop reading as separate instruments.
+    #[test]
+    fn a_tall_score_with_tight_gaps_scales_its_staff_rather_than_close_past_the_floor() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let mut options = EngraveOptions::default();
+        options.system.part_gap = 8.0;
+
+        let parts: Vec<Part> = (0..10)
+            .map(|index| {
+                let mut measure = Measure::new(1);
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.right_barline = Barline::Final;
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::C, 0, 5),
+                    Duration::new(NoteValue::Whole),
+                )));
+                measure.voices.push(voice);
+                part_of(&format!("P{index}"), vec![vec![measure]])
+            })
+            .collect();
+        let score = score_of(parts);
+
+        // A page leaving 90 staff spaces for the staves: under the 98.5 they
+        // need at the 6.5 floor (ten staves of 4 and nine gaps of 6.5), over
+        // the 83.2 that a fraction of 0.6 of the 8.0 gaps would have allowed.
+        // The page is sized from `staff_room`, found by solving for the
+        // height that leaves exactly this room.
+        let want_room = 90.0;
+        let body_mm =
+            options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
+        let fixed = body_mm / options.staff.space_mm
+            - staff_room(
+                &score,
+                &options,
+                &otofu_font::NominalText,
+                options.staff.space_mm,
+            );
+        let height_mm = (want_room + fixed) * options.staff.space_mm
+            + options.page.margins.top
+            + options.page.margins.bottom;
+        options.page.size = PageSize::new(120.0, height_mm);
+
+        let floor = options.system.least_gaps.part;
+        let room = staff_room(
+            &score,
+            &options,
+            &otofu_font::NominalText,
+            options.staff.space_mm,
+        );
+        let at_floor = 10.0 * STAFF_SPAN + 9.0 * floor;
+        let at_fraction = 10.0 * STAFF_SPAN + 9.0 * 8.0 * 0.6;
+        assert!(
+            at_fraction < room && room < at_floor,
+            "premise: room {room} should lie between {at_fraction} and {at_floor}"
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        assert_eq!(layout.pages.len(), 1, "premise: one page");
+        assert!(
+            layout.pages[0].staff_space_mm < options.staff.space_mm,
+            "the staff should scale down, got {} mm",
+            layout.pages[0].staff_space_mm
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        assert_eq!(staves.len(), 10, "premise: ten staves in one system");
+        for pair in staves.windows(2) {
+            let distance = pair[1].top - pair[0].top;
+            assert!(
+                distance >= STAFF_SPAN + floor - 1e-3,
+                "a boundary closed to {distance}, under the floor of {}",
+                STAFF_SPAN + floor
+            );
+        }
     }
 
     /// A score whose probe pass (drawn one measure per system, at the score's
@@ -15116,7 +15327,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            1.0,
+            false,
         );
         let probe_systems: usize = probe.pages.iter().map(|page| page.systems.len()).sum();
         assert_eq!(probe_systems, 2, "premise: the probe keeps two systems");
@@ -15194,7 +15405,7 @@ mod tests {
     /// the case `needs_by_system` has to carry forward even though
     /// `settle_needs` never found it short at factor 1. Calls
     /// `engrave_at` directly, at the score's own unscaled options, so that
-    /// packing comes only from its own `pack_floor` argument — not entangled
+    /// packing comes only from its own `pack` argument — not entangled
     /// with `fit`'s separate, and separately imprecise, upfront guess at a
     /// page-filling gap factor.
     #[test]
@@ -15223,7 +15434,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
-            options.system.least_gap_scale,
+            true,
         );
         assert_eq!(layout.pages.len(), 1, "premise: both systems share a page");
         let systems = &layout.pages[0].systems;
@@ -16194,7 +16405,7 @@ mod tests {
             options,
             options.staff.space_mm,
             f32::INFINITY,
-            1.0,
+            false,
         );
         let systems = pass.layout.pages.iter().flat_map(|page| &page.systems);
         for (index, (system, floor)) in systems.zip(&pass.floors).enumerate() {
