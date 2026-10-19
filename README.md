@@ -115,7 +115,9 @@ staff line. Where that costs a page a system, the whole score is re-drawn a
 little smaller until the page count is the one it started with, down to a floor
 the style sets. The top margin is the exception: it fixes where the first staff
 line goes, not where the topmost ink lands, so that the staff sits at the same
-height on every page.
+height on every page. Two systems keep clear only of ink that stands over the
+same part of the line, never closer than the system gap: a low note at the start
+of one system and a hairpin near the end of the next may share height.
 
 A page may also close the gaps between its staves and between its systems to
 take one more system, down to floors the style sets in staff spaces, but only

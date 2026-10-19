@@ -34,6 +34,7 @@ use crate::layout::{
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
+use crate::skyline::{SKYLINE_COLUMN, Skyline, skyline_clearance, system_skyline};
 use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
@@ -1467,7 +1468,15 @@ fn engrave_pass(
         .iter()
         .map(|system| system_extent(system, &metrics))
         .collect();
-    let mut clear = ink_clearances(&extents);
+    // Two systems clear each other only by ink that stands over the same
+    // part of the line, so the pair distances come from skylines; the extents
+    // still bound the heading and the ink that may reach into the margin.
+    let columns = (page_width / SKYLINE_COLUMN).ceil() as usize + 1;
+    let mut skylines: Vec<Skyline> = systems
+        .iter()
+        .map(|system| system_skyline(system, &metrics, columns))
+        .collect();
+    let mut clear = skyline_clearances(&skylines);
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
     let first_page_height = bottom - top - heading_height - footer_height;
     let page_height = bottom - top;
@@ -1536,11 +1545,12 @@ fn engrave_pass(
                         emit(index, &indents, &breaks, &packed_options, needs)
                     });
                     extents[index] = system_extent(&settled.system, &metrics);
+                    skylines[index] = system_skyline(&settled.system, &metrics, columns);
                     spans[index] = settled.span;
                     systems[index] = settled.system;
                     needs_by_system[index] = settled.floor;
                 }
-                clear = ink_clearances(&extents);
+                clear = skyline_clearances(&skylines);
                 // `pack_pages` predicted this page from the factor-1 extents.
                 // That misses ink that hangs from a staff other than the
                 // last, so the page is measured as drawn; if it overflows, one
@@ -1620,7 +1630,7 @@ fn engrave_pass(
 /// `ink_budget` is how far a system's ink may reach past the bottom of the
 /// text block. Infinite lets a stray high note or a tuplet bracket hang into
 /// the margin rather than cost a whole system; zero refuses. `clear` is
-/// [`ink_clearances`] of `extents`.
+/// [`skyline_clearances`] of the systems.
 #[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
@@ -1707,7 +1717,7 @@ struct SystemMetrics<'a> {
     extents: &'a [(f32, f32)],
     /// Each system's staff span (first staff line to last), at factor 1.
     spans: &'a [f32],
-    /// [`ink_clearances`] of `extents`, at factor 1.
+    /// [`skyline_clearances`] of the systems, at factor 1.
     clear: &'a [f32],
     /// `span_at(i, f)` is system `i`'s exact staff span with its gaps scaled
     /// by `f`.
@@ -1980,11 +1990,25 @@ fn system_spacing(
 }
 
 /// The least top-to-top distance at which each system's ink keeps
-/// [`INK_CLEARANCE`] from the next system's: entry `i` is for the pair `i`,
+/// [`INK_CLEARANCE`] from the next system's, ink in different columns of the
+/// page not counting against each other: entry `i` is for the pair `i`,
 /// `i + 1`. The last system has no partner, so its entry is never read.
 ///
 /// Kept as one value per pair, apart from the extents, so that every page
 /// caller stacks through [`next_top`] over the same input.
+fn skyline_clearances(skylines: &[Skyline]) -> Vec<f32> {
+    (0..skylines.len())
+        .map(|index| {
+            skylines.get(index + 1).map_or(f32::NEG_INFINITY, |next| {
+                skyline_clearance(&skylines[index], next, INK_CLEARANCE)
+            })
+        })
+        .collect()
+}
+
+/// The distances [`skyline_clearances`] would give if each system's ink were
+/// one block as tall as its extent: the most any column can ask for.
+#[cfg(test)]
 fn ink_clearances(extents: &[(f32, f32)]) -> Vec<f32> {
     (0..extents.len())
         .map(|index| {
@@ -12553,8 +12577,8 @@ fn emit_copyright(
 mod tests {
     use super::*;
     use otofu_model::{
-        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, Staff, Step,
-        TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
+        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, SourceBreak, Staff,
+        Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
     #[test]
@@ -14369,6 +14393,212 @@ mod tests {
         assert_eq!(next_top(previous, 1, &by_pair, 5.0), 50.0);
         // Nothing above: the system starts the page.
         assert_eq!(next_top(None, 0, &|_| 40.0, 5.0), 0.0);
+    }
+
+    /// One treble staff of four whole-note bars, two to a system. Bar `low`
+    /// holds E3, far below the staff, and bar `high` holds C6, far above it;
+    /// the other bars hold B4, which stays inside the staff (a rest would let
+    /// two bars merge into one multi-measure rest and swallow the break).
+    fn skyline_pair_score(low: usize, high: usize) -> Score {
+        let measures = (0..4)
+            .map(|index| {
+                let mut measure = Measure::new(index as u32 + 1);
+                if index == 0 {
+                    measure.attributes.clef = Some(Clef::TREBLE);
+                }
+                if index == 2 {
+                    measure.source_break = Some(SourceBreak::System);
+                }
+                if index == 3 {
+                    measure.right_barline = Barline::Final;
+                }
+                let pitch = match index {
+                    i if i == low => Pitch::new(Step::E, 0, 3),
+                    i if i == high => Pitch::new(Step::C, 0, 6),
+                    _ => Pitch::new(Step::B, 0, 4),
+                };
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(Chord::single(
+                    pitch,
+                    Duration::new(NoteValue::Whole),
+                )));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        score_of(vec![part_of("P1", vec![measures])])
+    }
+
+    /// Options that break systems where the source says to and stack them
+    /// `gap` apart, so that the nominal gap is the smallest distance the pair
+    /// can take and the ink decides whether it takes more.
+    fn skyline_pair_options(gap: f32) -> EngraveOptions {
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        options.system.gap = gap;
+        options
+    }
+
+    /// `system` moved back so that its first staff's top line is at 0, which
+    /// is where the extents and skylines are measured from.
+    fn at_origin(system: &SystemLayout) -> SystemLayout {
+        let mut moved = system.clone();
+        moved.translate(-system.staves[0].top);
+        moved
+    }
+
+    /// Runs `check` with the music font, or skips without one.
+    fn with_test_font(check: impl FnOnce(&otofu_font::SmuflFont)) {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        check(&font);
+    }
+
+    /// The boxes of a system's noteheads and ledger lines that stand outside
+    /// its staff: the ink the two notes of `skyline_pair_score` put there.
+    fn outlying_note_ink(system: &SystemLayout, metrics: &Metrics) -> Vec<Rect> {
+        system
+            .marks()
+            .filter(|mark| matches!(mark.role(), MarkRole::Notehead | MarkRole::LedgerLine))
+            .map(|mark| hit::bounds(mark, metrics))
+            .filter(|rect| {
+                rect.bottom < system.staves[0].top || rect.top > system.staves[0].top + STAFF_SPAN
+            })
+            .collect()
+    }
+
+    #[test]
+    fn systems_interleave_where_their_ink_shares_no_column() {
+        with_test_font(|font| {
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let options = skyline_pair_options(6.0);
+            let layout = engrave(
+                &skyline_pair_score(0, 2),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 1, "premise: both systems share a page");
+            let systems = &layout.pages[0].systems;
+            assert_eq!(systems.len(), 2, "premise: the source breaks after bar 2");
+
+            // The low note of the first system and the high note of the
+            // second stand in different columns, a clearance apart or more.
+            let low = outlying_note_ink(&systems[0], &metrics);
+            let high = outlying_note_ink(&systems[1], &metrics);
+            assert!(!low.is_empty() && !high.is_empty());
+            for (a, b) in low.iter().flat_map(|a| high.iter().map(move |b| (a, b))) {
+                assert!(
+                    a.left > b.right + INK_CLEARANCE || b.left > a.right + INK_CLEARANCE,
+                    "premise: notes at x {}..{} and {}..{} share a column",
+                    a.left,
+                    a.right,
+                    b.left,
+                    b.right
+                );
+            }
+
+            // Whole extents would keep the staves further apart than the
+            // nominal gap; that is what the skylines no longer ask for.
+            let upper = system_extent(&at_origin(&systems[0]), &metrics);
+            let lower = system_extent(&at_origin(&systems[1]), &metrics);
+            let by_extent = upper.1 + INK_CLEARANCE - lower.0;
+            let by_gap = STAFF_SPAN + options.system.gap;
+            assert!(
+                by_extent > by_gap + 1.0,
+                "premise: extents ask for {by_extent} sp, the gap for {by_gap} sp"
+            );
+
+            let gap = systems[1].staves[0].top - (systems[0].staves[0].top + STAFF_SPAN);
+            assert!(
+                (gap - options.system.gap).abs() < 1e-3,
+                "the systems should sit a system gap apart, got {gap}"
+            );
+        });
+    }
+
+    #[test]
+    fn ink_sharing_a_column_still_keeps_its_clearance() {
+        with_test_font(|font| {
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let options = skyline_pair_options(6.0);
+            let layout = engrave(
+                &skyline_pair_score(0, 3),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            let systems = &layout.pages[0].systems;
+            assert_eq!(systems.len(), 2, "premise: the source breaks after bar 2");
+
+            let low = outlying_note_ink(&systems[0], &metrics);
+            let high = outlying_note_ink(&systems[1], &metrics);
+            let lowest = low.iter().map(|rect| rect.bottom).fold(f32::MIN, f32::max);
+            let highest = high.iter().map(|rect| rect.top).fold(f32::MAX, f32::min);
+            assert!(
+                low.iter()
+                    .any(|a| high.iter().any(|b| a.left < b.right && b.left < a.right)),
+                "premise: the two notes stand over the same part of the line"
+            );
+
+            let gap = systems[1].staves[0].top - (systems[0].staves[0].top + STAFF_SPAN);
+            assert!(
+                gap > options.system.gap + 1.0,
+                "ink in one column should push the systems apart, got {gap}"
+            );
+            assert!(
+                lowest + INK_CLEARANCE <= highest + 1e-3,
+                "ink above reaches {lowest}, ink below starts at {highest}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_skyline_never_asks_more_than_the_extents() {
+        with_test_font(|font| {
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            for (low, high) in [(0, 2), (0, 3), (1, 2), (3, 0)] {
+                let options = skyline_pair_options(6.0);
+                let layout = engrave(
+                    &skyline_pair_score(low, high),
+                    font,
+                    &otofu_font::NominalText,
+                    &options,
+                );
+                let page_width = options.page.size.width_mm / layout.pages[0].staff_space_mm;
+                let columns = (page_width / SKYLINE_COLUMN).ceil() as usize + 1;
+                for page in &layout.pages {
+                    let drawn: Vec<SystemLayout> = page.systems.iter().map(at_origin).collect();
+                    let extents: Vec<(f32, f32)> = drawn
+                        .iter()
+                        .map(|system| system_extent(system, &metrics))
+                        .collect();
+                    let skylines: Vec<Skyline> = drawn
+                        .iter()
+                        .map(|system| system_skyline(system, &metrics, columns))
+                        .collect();
+                    let by_extent = ink_clearances(&extents);
+                    let by_skyline = skyline_clearances(&skylines);
+                    for pair in 0..drawn.len().saturating_sub(1) {
+                        assert!(
+                            by_skyline[pair] <= by_extent[pair] + 1e-4,
+                            "notes in bars ({low}, {high}), pair {pair}: skyline asks {}, \
+                             extents {}",
+                            by_skyline[pair],
+                            by_extent[pair]
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /// A part of one staff per entry of `staff_measures`.

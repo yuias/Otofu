@@ -6,8 +6,6 @@
 //! whole vertical extent of each system, as a single pair of numbers, makes
 //! them stack anyway. A skyline keeps one pair of numbers per column of the
 //! page instead.
-// The module has no reader until system stacking reads it.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use otofu_drawlist::{PathCommand, Point};
 
