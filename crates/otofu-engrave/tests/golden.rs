@@ -4303,9 +4303,10 @@ fn a_page_closes_up_to_take_a_shorter_system() {
     // factor of about 0.75). A 6-staff system is then about
     // 4*6 + 5*8.99 = 68.9 sp at that gap: two of them plus the 13 sp system
     // gap is about 150.8 sp, past the room, so they do not share a page
-    // without packing. Measured: packing them closes the gap a little
-    // further, to about 8.42 sp, well short of the 6.5 sp floor — this pair
-    // needs only a small further squeeze, not the floor.
+    // without packing. Measured: packing them closes the gap between two
+    // staves a little further, to about 8.49 sp, and the 13 sp system gap
+    // to about 12.29 sp — both well short of their floors (6.5 and 7.7 sp):
+    // this pair needs only a small further squeeze, not the floors.
     check_with("tall_score_pairs_short_systems", &score, &font, &opts);
 
     let layout = engrave(&score, &font, &NominalText, &opts);
