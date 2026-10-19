@@ -1058,11 +1058,15 @@ pub fn engrave(
     // already was before floors existed: a system is always a contiguous run
     // of the full list, so the floor it can ask for is never more than the
     // full list's own.
-    let metrics = Metrics::new(font, text);
-    let probe = engrave_at(score, font, text, options, nominal, f32::INFINITY, 1.0);
+    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY, 1.0);
+    let probe = &pass.layout;
     let mut floors = vec![0.0f32; staves.len()];
-    for system in probe.pages.iter().flat_map(|page| &page.systems) {
-        let raw = lyric_needs(system, &metrics);
+    for (k, system) in probe
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .enumerate()
+    {
         for local in 1..system.staves.len() {
             let key = StaffKey {
                 part: system.staves[local].part,
@@ -1082,14 +1086,13 @@ pub fn engrave(
             if global == 0 || staves[global - 1] != previous {
                 continue;
             }
-            // `raw`, freshly measured, and the top-to-top gap the probe
-            // actually settled on can differ: `settle_lyric_needs` can revert
-            // a correction that stopped halving rather than track the
-            // freshest measurement (see its own doc comment), so a boundary
-            // it left open wider than `raw` now says is still owed that
-            // width.
-            let drawn = system.staves[local].top - system.staves[local - 1].top;
-            let need = raw.get(local).copied().unwrap_or(0.0).max(drawn);
+            // The floor the system settled against, not the gap it was drawn
+            // with: at factor 1 a drawn gap is never below its nominal one,
+            // so using it would pin every boundary as soon as the fit
+            // closes any gap, however little that boundary needed. The
+            // settled floor already keeps a boundary `settle_lyric_needs`
+            // left wider than a fresh measurement says.
+            let need = pass.floors[k].get(local).copied().unwrap_or(0.0);
             floors[global] = floors[global].max((need - STAFF_SPAN).max(0.0));
         }
     }
@@ -1207,11 +1210,39 @@ fn engrave_at(
     ink_budget: f32,
     pack_floor: f32,
 ) -> Layout {
+    engrave_pass(score, font, text, options, space_mm, ink_budget, pack_floor).layout
+}
+
+/// One engraving pass and, for each of its systems in page order (the order
+/// `pages.iter().flat_map(|p| &p.systems)` visits them), the floor every
+/// boundary of that system was settled against, after any packed re-emission,
+/// indexed like that system's `staves`.
+struct Pass {
+    layout: Layout,
+    floors: Vec<Vec<f32>>,
+}
+
+/// [`engrave_at`], keeping the per-boundary floors each system settled
+/// against. They are independent of the gaps the system was drawn at, which
+/// is what lets [`engrave`] hand them to the fit as the least a boundary may
+/// close to.
+fn engrave_pass(
+    score: &Score,
+    font: &otofu_font::SmuflFont,
+    text: &dyn TextMetrics,
+    options: &EngraveOptions,
+    space_mm: f32,
+    ink_budget: f32,
+    pack_floor: f32,
+) -> Pass {
     debug_assert!(pack_floor > 0.0);
     let metrics = Metrics::new(font, text);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
-        return Layout::default();
+        return Pass {
+            layout: Layout::default(),
+            floors: Vec::new(),
+        };
     }
 
     let attributes = resolve_attributes(score, &staves);
@@ -1530,7 +1561,10 @@ fn engrave_at(
     }
 
     layout.pages.push(page);
-    layout
+    Pass {
+        layout,
+        floors: lyric_needs_by_system,
+    }
 }
 
 /// Divides the systems between pages.
@@ -14589,6 +14623,109 @@ mod tests {
         assert!(
             tall_overrun(&options, &layout, footer).is_none(),
             "the sung system's last staff should not fall past the bottom margin"
+        );
+    }
+
+    /// Closing gaps is what the fit tries before it makes the staff smaller,
+    /// so a boundary that needs nothing beyond its own nominal gap must not
+    /// stop that: only the lyric boundary is held at its need. A floor read
+    /// back from the gap the probe drew (never below nominal at factor 1)
+    /// would pin every boundary and send the fit straight to a smaller staff.
+    #[test]
+    fn a_tall_sung_score_closes_its_gaps_before_shrinking_its_staff() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let mut options = EngraveOptions::default();
+        options.staff.space_mm = 2.0;
+
+        let mut parts = Vec::new();
+        for index in 0..10 {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            // A ledgered note under the sung staff, so its lyric has to
+            // clear something.
+            let pitch = if index == 1 {
+                Pitch::new(Step::C, 0, 7)
+            } else {
+                Pitch::new(Step::C, 0, 4)
+            };
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+            if index == 0 {
+                chord.lyrics.push(Lyric {
+                    number: 1,
+                    text: "La".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            parts.push(part_of(&format!("P{index}"), vec![vec![measure]]));
+        }
+        let score = score_of(parts);
+        let text = otofu_font::NominalText;
+
+        // Premises: the system is too tall as drawn, and fits once every gap
+        // is closed to `least` with the lyric boundary held at its need.
+        let staves = staff_keys(&score, &options.parts);
+        let offsets = staff_offsets(&score, &staves, &options);
+        let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
+        let room = staff_room(&score, &options, &text, options.staff.space_mm);
+        assert!(
+            span > room,
+            "premise: span {span} should exceed room {room}"
+        );
+        let pass = engrave_pass(
+            &score,
+            &font,
+            &text,
+            &options,
+            options.staff.space_mm,
+            f32::INFINITY,
+            1.0,
+        );
+        let lyric_need = pass.floors[0][1];
+        let least = options.system.least_gap_scale;
+        let closed: f32 = STAFF_SPAN * staves.len() as f32
+            + offsets
+                .windows(2)
+                .enumerate()
+                .map(|(index, pair)| {
+                    let closed_gap = (pair[1] - pair[0] - STAFF_SPAN) * least;
+                    if index == 0 {
+                        closed_gap.max(lyric_need - STAFF_SPAN)
+                    } else {
+                        closed_gap
+                    }
+                })
+                .sum::<f32>();
+        assert!(
+            closed <= room,
+            "premise: span {closed} with gaps closed should fit room {room}"
+        );
+
+        let layout = engrave(&score, &font, &text, &options);
+        assert_eq!(
+            layout.pages[0].staff_space_mm, 2.0,
+            "the staff should keep its size when closing gaps is enough"
+        );
+        let system = &layout.pages[0].systems[0];
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        assert!(
+            (1..system.staves.len())
+                .any(|i| system.staves[i].top - system.staves[i - 1].top < nominal - 1e-3),
+            "some boundary should have closed below its nominal {nominal}"
         );
     }
 
