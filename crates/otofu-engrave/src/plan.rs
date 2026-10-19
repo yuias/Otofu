@@ -199,10 +199,6 @@ pub struct SystemStyle {
     pub justify_last_from: f32,
     /// How a justified system's width is shared among its measures.
     pub measure_widths: MeasureWidthMode,
-    /// No longer read: [`least_gaps`](Self::least_gaps) replaced it. It stays
-    /// in the struct until the saved-document and command-line readers of it
-    /// are retired.
-    pub least_gap_scale: f32,
     /// How far each kind of gap may close up, in staff spaces, before a
     /// system too tall for the page makes the whole score smaller instead.
     /// In a score where that closing-up has run, this is also the floor a
@@ -254,7 +250,6 @@ impl Default for SystemStyle {
             justify_last: false,
             justify_last_from: 0.6,
             measure_widths: MeasureWidthMode::Proportional,
-            least_gap_scale: 0.6,
             least_gaps: GapFloors::default(),
             // Honours what an imported source already chose to hide; Otofu's
             // own line breaks never hide a staff by themselves unless asked.

@@ -529,12 +529,32 @@ fn a_file_written_before_systems_could_close_up_still_opens() {
         .as_object_mut()
         .expect("an object");
     assert!(
-        system.remove("least_gap_scale").is_some(),
+        system.remove("least_gaps").is_some(),
         "the field should have been there to remove"
     );
     let json = serde_json::to_string(&value).expect("still a document");
 
-    let read = Document::from_json(&json).expect("a file silent about the gap floor");
+    let read = Document::from_json(&json).expect("a file silent about the gap floors");
+    assert_eq!(read.options.system, EngraveOptions::default().system);
+}
+
+#[test]
+fn a_file_carrying_the_retired_gap_scale_still_opens() {
+    // The gap floor used to be one fraction of the set gaps. A file saved then
+    // still names it; it has to be ignored rather than refused or reapplied.
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let system = value
+        .pointer_mut("/options/system")
+        .expect("a document carries its system settings")
+        .as_object_mut()
+        .expect("an object");
+    system.insert("least_gap_scale".to_owned(), serde_json::json!(0.5));
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file naming a retired setting");
     assert_eq!(read.options.system, EngraveOptions::default().system);
 }
 

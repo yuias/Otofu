@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{Document, DocumentError, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    Clearance, EngraveOptions, HideEmptyStaves, MeasureWidthMode, SystemBreaks, SystemStyle,
-    SystemsPerPage, engrave, to_drawlist,
+    Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
+    SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
@@ -195,11 +195,14 @@ struct LayoutArgs {
     /// than stretching each in proportion to how much music it holds.
     #[arg(long)]
     equal_measures: bool,
-    /// How far the distances between staves may close up, as a fraction of
-    /// their set values, before a system too tall for the page makes the
-    /// whole score smaller instead. Greater than 0 and at most 1.
-    #[arg(long, value_parser = parse_least_gap_scale)]
-    least_gap_scale: Option<f32>,
+    /// How far each kind of gap may close up, in staff spaces, staff line to
+    /// staff line: `STAFF,PART,GROUP,SYSTEM`, four numbers of 0 or more. A
+    /// system too tall for the page, or a page that closes up to take another
+    /// system, narrows its gaps no further than these before making the
+    /// score smaller instead. A gap set below its floor is left as it is.
+    /// Defaults to 4.5,6.5,7.7,7.7.
+    #[arg(long, value_name = "STAFF,PART,GROUP,SYSTEM", value_parser = parse_least_gaps)]
+    least_gaps: Option<GapFloors>,
     /// How far a system's spacing curve may compress below its natural
     /// width to fit more measures on a line, before it gives up and breaks.
     /// Greater than 0 and at most 1; 1 never compresses at all. Defaults to
@@ -292,20 +295,39 @@ impl From<HideEmptyStavesArg> for HideEmptyStaves {
     }
 }
 
-/// A `--least-gap-scale` argument. The fit clamps its factor to
-/// `[least_gap_scale, 1]`, so a floor of 0 lets staves touch and a floor
-/// above 1 is no floor at all; neither is a setting anyone means, so a typo
-/// is refused rather than silently clamped.
-fn parse_least_gap_scale(text: &str) -> std::result::Result<f32, String> {
-    let value: f32 = text
-        .parse()
-        .map_err(|_| format!("{text} is not a number"))?;
-    if value > 0.0 && value <= 1.0 {
-        Ok(value)
-    } else {
-        Err(format!(
-            "{value} is out of range: --least-gap-scale must be greater than 0 and at most 1"
-        ))
+/// A `--least-gaps` argument: four comma-separated floors in staff spaces, for
+/// the gaps between staves, parts, groups and systems. A floor above its gap
+/// closes nothing, so it needs no upper bound; a negative or non-finite one
+/// is a typo (`inf` and `NaN` parse as numbers), so it is refused rather than
+/// silently clamped.
+fn parse_least_gaps(text: &str) -> std::result::Result<GapFloors, String> {
+    let values = text
+        .split(',')
+        .map(|part| {
+            let part = part.trim();
+            let value: f32 = part
+                .parse()
+                .map_err(|_| format!("{part:?} is not a number"))?;
+            if value.is_finite() && value >= 0.0 {
+                Ok(value)
+            } else {
+                Err(format!(
+                    "{value} is out of range: each floor must be a finite number of 0 or more"
+                ))
+            }
+        })
+        .collect::<std::result::Result<Vec<f32>, String>>()?;
+    match values[..] {
+        [staff, part, group, system] => Ok(GapFloors {
+            staff,
+            part,
+            group,
+            system,
+        }),
+        _ => Err(format!(
+            "--least-gaps takes four values, STAFF,PART,GROUP,SYSTEM, but {} were given",
+            values.len()
+        )),
     }
 }
 
@@ -563,9 +585,7 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
         } else {
             MeasureWidthMode::Proportional
         },
-        least_gap_scale: args
-            .least_gap_scale
-            .unwrap_or(defaults.system.least_gap_scale),
+        least_gaps: args.least_gaps.unwrap_or(defaults.system.least_gaps),
         least_stretch: args.least_stretch.unwrap_or(defaults.system.least_stretch),
         hide_empty: args
             .hide_empty_staves
@@ -1025,5 +1045,44 @@ mod tests {
         };
         let options = layout_options(&args, &source);
         assert_eq!(options.system.breaks, SystemBreaks::Own);
+    }
+
+    #[test]
+    fn least_gaps_parses_four_values() {
+        assert_eq!(
+            parse_least_gaps("4,6,7,8"),
+            Ok(GapFloors {
+                staff: 4.0,
+                part: 6.0,
+                group: 7.0,
+                system: 8.0,
+            })
+        );
+    }
+
+    #[test]
+    fn least_gaps_refuses_three_values_or_a_negative_one() {
+        assert!(parse_least_gaps("4,6,7").is_err());
+        assert!(parse_least_gaps("4,6,7,8,9").is_err());
+        assert!(parse_least_gaps("-1,6,7,8").is_err());
+        assert!(parse_least_gaps("a,b,c,d").is_err());
+        assert!(parse_least_gaps("4,6,inf,8").is_err());
+        assert!(parse_least_gaps("4,6,NaN,8").is_err());
+    }
+
+    #[test]
+    fn least_gaps_flag_beats_the_default() {
+        let floors = GapFloors {
+            staff: 3.0,
+            part: 4.0,
+            group: 5.0,
+            system: 6.0,
+        };
+        let args = LayoutArgs {
+            least_gaps: Some(floors),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &letter_source());
+        assert_eq!(options.system.least_gaps, floors);
     }
 }

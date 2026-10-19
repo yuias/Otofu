@@ -4024,7 +4024,7 @@ fn tall_system_closes_gaps() {
     // 257 / 2.0 = 128.5 sp, and the full heading (title, subtitle, composer)
     // takes about 16.8 of it with no ink above the first staff assumed,
     // leaving a room of about 111.7 sp: too little for the natural span, but
-    // well clear of the floored span of 4 * 10 + 9 * 12 * 0.6 = 104.8 sp, so
+    // well clear of the floored span of 4 * 10 + 9 * 6.5 = 98.5 sp, so
     // closing the gaps is enough on its own, even after the correction pass
     // accounts for the tempo mark's real ink.
     let mut opts = options();
@@ -4053,7 +4053,7 @@ fn tall_system_closes_gaps() {
     let gap = staves[1].top - staves[0].top - staff_span;
     let part_gap = opts.system.part_gap;
     assert!(
-        gap > part_gap * opts.system.least_gap_scale && gap < part_gap,
+        gap > opts.system.least_gaps.part && gap < part_gap,
         "gap {gap} is not a partial compression of part_gap {part_gap}"
     );
 
@@ -4160,10 +4160,11 @@ fn tall_system_scales_staff() {
     // the four families) + 3 group_gap (between them) =
     // 9.5 + 19*12 + 3*15 = 282.5 sp of gaps, for a natural span of
     // 4*24 + 282.5 = 378.5 sp. At the default 1.75 mm the printable body is
-    // 257 / 1.75 = 146.9 sp, and even the floored span at least_gap_scale
-    // 0.6 (4*24 + 282.5*0.6 = 265.5 sp) is far past what the heading leaves
-    // (about 130 sp): closing the gaps cannot be enough on its own, so the
-    // whole staff scales down.
+    // 257 / 1.75 = 146.9 sp, and even the floored span (1 staff floor of 4.5,
+    // 19 part floors of 6.5 and 3 group floors of 7.7 = 151.1 sp of gaps, so
+    // 4*24 + 151.1 = 247.1 sp) is far past what the heading leaves (about
+    // 130 sp): closing the gaps cannot be enough on its own, so the whole
+    // staff scales down.
     let opts = options();
     check_with("tall_system_scales_staff", &score, &font, &opts);
 
@@ -4279,7 +4280,7 @@ fn pairs_short_systems_score() -> Score {
 }
 
 /// A page whose next system does not fit at the score's own gaps closes its
-/// own systems' gaps further, down to `least_gap_scale`, to take it — but
+/// own systems' gaps further, down to the style's floors, to take it — but
 /// only in a score the tall fit already had to close up.
 #[test]
 fn a_page_closes_up_to_take_a_shorter_system() {
@@ -4296,15 +4297,15 @@ fn a_page_closes_up_to_take_a_shorter_system() {
     // A4 at 1.75 mm gives a printable body of about 257 / 1.75 = 146.9 sp.
     // The full 12-staff system has a natural span of 4*12 + 11*12 = 180 sp,
     // over that room, so the tall fit runs; the floored span
-    // 4*12 + 11*12*0.6 = 127.2 sp is well clear of it, so closing the gaps is
+    // 4*12 + 11*6.5 = 119.5 sp is well clear of it, so closing the gaps is
     // enough on its own and the staff is not shrunk (measured: the score's
     // `part_gap` of 12 sp closes to about 8.99 sp between two staves, a
     // factor of about 0.75). A 6-staff system is then about
     // 4*6 + 5*8.99 = 68.9 sp at that gap: two of them plus the 13 sp system
     // gap is about 150.8 sp, past the room, so they do not share a page
     // without packing. Measured: packing them closes the gap a little
-    // further, to about 8.42 sp, well short of the 12*0.6 = 7.2 sp floor —
-    // this pair needs only a small further squeeze, not the floor.
+    // further, to about 8.42 sp, well short of the 6.5 sp floor — this pair
+    // needs only a small further squeeze, not the floor.
     check_with("tall_score_pairs_short_systems", &score, &font, &opts);
 
     let layout = engrave(&score, &font, &NominalText, &opts);
@@ -4351,13 +4352,12 @@ fn a_page_closes_up_to_take_a_shorter_system() {
     let gap_of = |system: &SystemLayout| system.staves[1].top - system.staves[0].top - staff_span;
     let page1_gap = gap_of(&layout.pages[0].systems[0]);
     let page2_gap = gap_of(&layout.pages[1].systems[0]);
-    let part_gap = opts.system.part_gap;
     assert!(
         page2_gap < page1_gap,
         "page 2's gap {page2_gap} should be closer than page 1's {page1_gap}"
     );
     assert!(
-        page2_gap >= part_gap * opts.system.least_gap_scale - 1e-3,
+        page2_gap >= opts.system.least_gaps.part - 1e-3,
         "page 2's gap {page2_gap} fell below the floor"
     );
 

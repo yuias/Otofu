@@ -157,10 +157,7 @@ mod tests {
         // Nothing else in the options moved.
         assert_eq!(options.page.size, before.page.size);
         assert_eq!(options.page.overflow, before.page.overflow);
-        assert_eq!(
-            options.system.least_gap_scale,
-            before.system.least_gap_scale
-        );
+        assert_eq!(options.system.least_gaps, before.system.least_gaps);
     }
 
     #[test]
