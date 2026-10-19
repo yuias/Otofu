@@ -524,7 +524,8 @@ fn direction_score() -> Score {
     measure.voices.push(voice);
 
     // A left hand reaching well above its own staff, into the band the row
-    // under the right hand wants.
+    // under the right hand wants: the gap between the hands opens until the
+    // row fits above these notes instead of being centred onto them.
     let mut lower = Measure::new(1);
     lower.attributes.clef = Some(Clef::BASS);
     lower.attributes.key = Some(Key::C_MAJOR);
