@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use otofu_document::{Document, DocumentError, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
-    Clearance, EngraveOptions, HideEmptyStaves, MeasureWidthMode, SpacingRule, SystemBreaks,
-    SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    Clearance, EngraveOptions, HideEmptyStaves, MeasureWidthMode, SystemBreaks, SystemStyle,
+    SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
@@ -221,13 +221,6 @@ struct LayoutArgs {
     /// file declares, and use Otofu's own defaults for whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
-    /// How the space between two neighbouring onsets is decided:
-    /// `inter-onset` (the default) by the distance between them alone,
-    /// `shortest-sounding` by the shortest note or rest sounding across the
-    /// gap, pro-rated, so a note cut into pieces by another voice's onsets
-    /// still takes the space it would take alone.
-    #[arg(long, value_enum)]
-    spacing_rule: Option<SpacingRuleArg>,
     /// What ink one column has to clear: `per-staff` (the default) clears
     /// each staff, and each lyric line, only against its own earlier ink;
     /// `all-staves` pools every staff's and lyric line's ink into one floor
@@ -241,23 +234,6 @@ struct LayoutArgs {
     /// (unless `--no-source-layout` is given), otherwise `own`.
     #[arg(long, value_enum)]
     system_breaks: Option<SystemBreaksArg>,
-}
-
-/// The model's own [`SpacingRule`], as a type clap can derive a value parser
-/// for. Nothing but the mirror; the orphan rule is why it exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum SpacingRuleArg {
-    InterOnset,
-    ShortestSounding,
-}
-
-impl From<SpacingRuleArg> for SpacingRule {
-    fn from(arg: SpacingRuleArg) -> Self {
-        match arg {
-            SpacingRuleArg::InterOnset => Self::InterOnset,
-            SpacingRuleArg::ShortestSounding => Self::ShortestSounding,
-        }
-    }
 }
 
 /// The model's own [`Clearance`], as a type clap can derive a value parser
@@ -600,10 +576,6 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
             .unwrap_or(folded_breaks),
         ..defaults.system
     };
-    options.spacing.rule = args
-        .spacing_rule
-        .map(SpacingRule::from)
-        .unwrap_or(defaults.spacing.rule);
     options.spacing.clearance = args
         .clearance
         .map(Clearance::from)
@@ -764,24 +736,14 @@ fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Res
                 .max_by(|a, b| a.floor_excess.total_cmp(&b.floor_excess))
                 .filter(|step| step.floor_excess > 0.0)
                 .and_then(|step| step.floor_source);
-            // How many of the measure's steps `SpacingRule::ShortestSounding`
-            // pro-rated against a shorter note sounding across them; 0 under
-            // `InterOnset`, where a step is never priced against anything but
-            // its own duration.
-            let prorated = measure
-                .steps
-                .iter()
-                .filter(|step| step.sounding.is_some())
-                .count();
             println!(
-                "measure  {:<5} prefix {:.2} suffix {:.2} content {:.2} ideal {:.2} floor {:.2} prorated {} top {}",
+                "measure  {:<5} prefix {:.2} suffix {:.2} content {:.2} ideal {:.2} floor {:.2} top {}",
                 measure.number,
                 measure.prefix,
                 measure.suffix,
                 measure.content,
                 ideal,
                 floor_excess,
-                prorated,
                 floor_source_label(top)
             );
             for step in &measure.steps {
@@ -991,22 +953,6 @@ mod tests {
         };
         let options = layout_options(&args, &letter_source());
         assert_eq!(options.system.hide_empty, HideEmptyStaves::Always);
-    }
-
-    #[test]
-    fn spacing_rule_defaults_to_inter_onset() {
-        let options = layout_options(&LayoutArgs::default(), &letter_source());
-        assert_eq!(options.spacing.rule, SpacingRule::InterOnset);
-    }
-
-    #[test]
-    fn spacing_rule_flag_beats_the_default() {
-        let args = LayoutArgs {
-            spacing_rule: Some(SpacingRuleArg::ShortestSounding),
-            ..Default::default()
-        };
-        let options = layout_options(&args, &letter_source());
-        assert_eq!(options.spacing.rule, SpacingRule::ShortestSounding);
     }
 
     #[test]
