@@ -53,6 +53,7 @@ pub mod metrics;
 pub mod paint;
 pub mod place;
 pub mod plan;
+mod skyline;
 pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
