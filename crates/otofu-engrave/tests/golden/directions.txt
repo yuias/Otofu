@@ -9,21 +9,21 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
       text Direction "Andante" x=21.487 y=6.121 size=1.700 align=Start italic
-      glyph Direction dynamicPiano x=20.617 y=19.357 scale=1.000
-      glyph Direction dynamicPiano x=22.077 y=19.357 scale=1.000
+      glyph Direction dynamicPiano x=20.617 y=18.785 scale=1.000
+      glyph Direction dynamicPiano x=22.077 y=18.785 scale=1.000
       glyph Direction dynamicSforzando x=86.959 y=6.121 scale=1.000
       glyph Direction dynamicForte x=87.875 y=6.121 scale=1.000
       glyph Direction dynamicZ x=89.331 y=6.121 scale=1.000
-      line Hairpin x1=24.141 y1=19.093 x2=65.258 y2=18.343 w=0.160
-      line Hairpin x1=24.141 y1=19.093 x2=65.258 y2=19.843 w=0.160
+      line Hairpin x1=24.141 y1=18.521 x2=65.258 y2=17.771 w=0.160
+      line Hairpin x1=24.141 y1=18.521 x2=65.258 y2=19.271 w=0.160
       line Hairpin x1=93.707 y1=5.857 x2=90.907 y2=5.107 w=0.160
       line Hairpin x1=93.707 y1=5.857 x2=90.907 y2=6.607 w=0.160
-      line Pedal x1=21.487 y1=21.725 x2=21.487 y2=22.525 w=0.160
-      line Pedal x1=88.043 y1=21.725 x2=88.043 y2=22.525 w=0.160
-      line Pedal x1=21.487 y1=22.525 x2=65.508 y2=22.525 w=0.160
-      line Pedal x1=65.508 y1=22.525 x2=65.858 y2=21.825 w=0.160
-      line Pedal x1=65.858 y1=21.825 x2=66.208 y2=22.525 w=0.160
-      line Pedal x1=66.208 y1=22.525 x2=88.043 y2=22.525 w=0.160
+      line Pedal x1=21.487 y1=21.153 x2=21.487 y2=21.953 w=0.160
+      line Pedal x1=88.043 y1=21.153 x2=88.043 y2=21.953 w=0.160
+      line Pedal x1=21.487 y1=21.953 x2=65.508 y2=21.953 w=0.160
+      line Pedal x1=65.508 y1=21.953 x2=65.858 y2=21.253 w=0.160
+      line Pedal x1=65.858 y1=21.253 x2=66.208 y2=21.953 w=0.160
+      line Pedal x1=66.208 y1=21.953 x2=88.043 y2=21.953 w=0.160
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000

@@ -70,10 +70,10 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
       line StaffLine x1=18.571 y1=30.429 x2=111.429 y2=30.429 w=0.130
       line StaffLine x1=18.571 y1=31.429 x2=111.429 y2=31.429 w=0.130
-      glyph Direction dynamicMezzo x=60.653 y=35.357 scale=1.000
-      glyph Direction dynamicPiano x=62.401 y=35.357 scale=1.000
-      glyph Direction dynamicMezzo x=103.799 y=35.357 scale=1.000
-      glyph Direction dynamicPiano x=105.547 y=35.357 scale=1.000
+      glyph Direction dynamicMezzo x=60.653 y=33.790 scale=1.000
+      glyph Direction dynamicPiano x=62.401 y=33.790 scale=1.000
+      glyph Direction dynamicMezzo x=103.799 y=33.790 scale=1.000
+      glyph Direction dynamicPiano x=105.547 y=33.790 scale=1.000
       measure 1 left=18.571 right=32.327
         glyph Clef gClef x=19.171 y=30.429 scale=1.000
         glyph TimeSignature timeSig4 x=22.855 y=28.429 scale=1.000
