@@ -166,7 +166,6 @@ pub(crate) enum TextDepth {
     /// To the descenders, as `hit::bounds` and so `mark_extent` measure it:
     /// needs between the staves of one system, which must agree with row
     /// placement.
-    #[cfg_attr(not(test), allow(dead_code))]
     Descent,
 }
 
@@ -197,7 +196,6 @@ pub(crate) fn marks_skyline<'a>(
 }
 
 /// Columns a skyline over a system reaching to page x `right` needs.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn columns_to(right: f32) -> usize {
     (right.max(0.0) / SKYLINE_COLUMN).ceil() as usize + 2
 }

@@ -34,7 +34,10 @@ use crate::layout::{
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
-use crate::skyline::{SKYLINE_COLUMN, Skyline, for_each_chord, skyline_clearance, system_skyline};
+use crate::skyline::{
+    SKYLINE_COLUMN, Skyline, TextDepth, columns_to, for_each_chord, marks_skyline,
+    skyline_clearance, system_skyline,
+};
 use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
@@ -2217,8 +2220,18 @@ fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
 /// either staff draws into it: a busy accompaniment's beam can reach up out
 /// of the lower staff as easily as a verse can reach down out of the upper
 /// one. Only a staff that carries lyrics is checked, so a system with no sung
-/// staff is untouched; see [`lyric_ink_below`] for what of that staff's own
-/// ink counts.
+/// staff is untouched.
+///
+/// Both sides are read column by column ([`skyline_clearance`]): a verse has
+/// to clear only the ink beneath it, not the highest note anywhere on the
+/// staff below, and the staff's five lines run under every column, so a verse
+/// still clears the top line wherever it hangs. The sung staff contributes
+/// what hangs below everything else on it, its lyrics and whatever direction
+/// row or octave line shares their clearance, down to the descenders: its
+/// notes' own stems and beams were already fine before the staff had lyrics,
+/// and a curve leaving it for the staff below is drawn on the staff it leaves
+/// (see [`emit_curves`]), reaching towards the gap on purpose, not as a
+/// collision.
 ///
 /// The staff below counts every mark but a row of directions, hairpins, pedal
 /// marks or chord names (its own above-placed row is centred by
@@ -2229,9 +2242,14 @@ fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
 /// left in is assumed to be drawn relative to its own staff, so that its reach
 /// does not depend on the gap the system was drawn at; a tie or slur between
 /// two chords of one voice, one of them shifted to another staff, is not
-/// named in `cross` and breaks that assumption.
+/// named in `cross` and breaks that assumption. Nothing is left out for how
+/// far it reaches: a last verse can hang past the staff below's top line while
+/// the gap is still nominal, and dropping it there would make the need grow as
+/// the gap opens, which [`settle_needs`]' halving guard reads as a row it
+/// cannot settle and leaves short.
 fn lyric_needs(system: &SystemLayout, metrics: &Metrics, cross: &CrossStaff) -> Vec<f32> {
     let mut needs = vec![0.0; system.staves.len()];
+    let columns = columns_to(system.right);
     for index in 0..system.staves.len().saturating_sub(1) {
         let above = &system.staves[index];
         if !above
@@ -2245,61 +2263,58 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics, cross: &CrossStaff) -> 
         let upper_marks = gap_marks_of(above);
         let lower_marks = gap_marks_of(below);
         let beam_group = cross_staff_beam_obstacles(metrics, &upper_marks, &lower_marks);
-        let lowest_rel = lyric_ink_below(above, metrics) - above.top;
-        let mut highest = below.top;
-        let marks = below.measures.iter().flat_map(|measure| &measure.marks);
-        for mark in marks.chain(below.marks.iter()) {
-            if matches!(
+        let hanging = above
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(above.marks.iter())
+            .filter(|mark| {
+                matches!(
+                    mark.role(),
+                    MarkRole::Lyric
+                        | MarkRole::Direction
+                        | MarkRole::Hairpin
+                        | MarkRole::Pedal
+                        | MarkRole::OctaveLine
+                )
+            });
+        let verses = marks_skyline(hanging, metrics, columns, TextDepth::Descent);
+        let beneath = staff_skyline(below, metrics, columns, system.left, system.right, |mark| {
+            !matches!(
                 mark.role(),
                 MarkRole::Direction | MarkRole::Hairpin | MarkRole::Pedal | MarkRole::ChordSymbol
-            ) || spans_the_gap(mark, metrics, cross, &beam_group)
-            {
-                continue;
-            }
-            highest = highest.min(mark_extent(mark, metrics).0);
+            ) && !spans_the_gap(mark, metrics, cross, &beam_group)
+        });
+        // Both skylines are in page coordinates as drawn, so the clearance is
+        // how far the lower staff has to move down; add the gap it was drawn at.
+        let clearance = skyline_clearance(&verses, &beneath, INK_CLEARANCE);
+        if clearance.is_finite() {
+            needs[index + 1] = clearance + (below.top - above.top);
         }
-        needs[index + 1] = INK_CLEARANCE + lowest_rel - (highest - below.top);
     }
     needs
 }
 
-/// How far a sung staff's own lyrics, the row of dynamics, hairpins and
-/// pedal marks placed under it, and an octave line reach down, measured from
-/// `staff.top`.
-///
-/// `staff_ink`'s everything is too much for this: a note's own stems and
-/// beams were already fine before the staff had lyrics, and a curve leaving
-/// this staff for the one below is drawn on the staff it leaves (see
-/// [`emit_curves`]), reaching towards the gap on purpose, not as a collision
-/// — counting it here would open a boundary the two staves' own ink never
-/// asked for. Only what hangs below everything else on a sung staff, the
-/// lyrics and whatever direction row or octave line shares their clearance,
-/// can newly reach into the gap once the staff is sung.
-///
-/// Nothing is left out for how far it reaches: a last verse can hang past the
-/// staff below's top line while the gap is still nominal, and dropping it
-/// there would make the need grow as the gap opens, which [`settle_needs`]'
-/// halving guard reads as a row it cannot settle and leaves short. The same
-/// holds on the staff below, where ink that spans the gap is left out by
-/// identity ([`spans_the_gap`]) and never by how far it reaches.
-fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics) -> f32 {
-    let mut lowest = staff.top + STAFF_SPAN;
+/// `staff`'s ink as a skyline over `columns` columns: the marks `counts`
+/// keeps, text down to its descenders, and the staff's own five lines over
+/// `[left, right]`, so no column reads clearer than the lines.
+fn staff_skyline(
+    staff: &StaffLayout,
+    metrics: &Metrics,
+    columns: usize,
+    left: f32,
+    right: f32,
+    counts: impl Fn(&Mark) -> bool,
+) -> Skyline {
+    let mut skyline = Skyline::new(columns);
+    skyline.cover(left, right, staff.top, staff.top + STAFF_SPAN);
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
     for mark in measures.chain(staff.marks.iter()) {
-        if !matches!(
-            mark.role(),
-            MarkRole::Lyric
-                | MarkRole::Direction
-                | MarkRole::Hairpin
-                | MarkRole::Pedal
-                | MarkRole::OctaveLine
-        ) {
-            continue;
+        if counts(mark) {
+            skyline.add_mark(mark, metrics, TextDepth::Descent);
         }
-        let (_, below) = mark_extent(mark, metrics);
-        lowest = lowest.max(below);
     }
-    lowest
+    skyline
 }
 
 /// One drawing of a system, as [`settle_needs`] asks for it.
@@ -2370,36 +2385,45 @@ fn widest(a: &[f32], b: &[f32]) -> Vec<f32> {
 /// an ink floor counted as an already opened boundary, a lyric shortfall there
 /// would be doubled past what it needs.
 ///
-/// A boundary whose gap was already opened by a previous pass (`floor`, or
-/// this function's own previous iteration) and still comes up short is not
-/// treated as still needing exactly its newly measured shortfall: `row_below`
-/// centres a row that does not fit between the lyrics and the staff below,
-/// so widening the boundary by that shortfall only moves the row half as far
-/// — the centring splits whatever room was added evenly between the row and
-/// the staff below — leaving half of it as a new, smaller shortfall next
-/// time. Correcting for that (asking for twice the new shortfall past the
-/// gap already given) reaches the point where the row stops being centred
-/// and holds still in one further pass instead of many ever-smaller ones. A
+/// Verses and octave lines are drawn against their own staff, and the staff
+/// below is read without the ink that spans the gap on purpose, so what
+/// [`lyric_needs`] measures for them is the same at every gap: the first
+/// shortfall is found with nothing opened (`opened == 0.0`), `correct` returns
+/// it unchanged, and the next drawing clears it; on a re-emission from
+/// `start` the need is no larger than what `start` already opened, so there
+/// is no shortfall at all. The correction below is for
+/// what can still move with the gap: a row of directions placed under a sung
+/// staff, which `row_below` centres when it does not fit between the lyrics
+/// and the staff below. That happens where (i) the gap holds a cross-staff
+/// beam, which `boundary_ink_needs` leaves without a row term while
+/// `place_directions` places the row against it, or (ii) a cross-staff curve
+/// or tuplet number lies in the row's columns, which placement counts and the
+/// need does not.
+///
+/// There a boundary whose gap was already opened by a previous pass (`floor`,
+/// or this function's own previous iteration) and still comes up short is not
+/// treated as still needing exactly its newly measured shortfall: the
+/// centring splits whatever room was added evenly between the row and the
+/// staff below, so widening the boundary by that shortfall only moves the row
+/// half as far, leaving half of it as a new, smaller shortfall next time.
+/// Correcting for that (asking for twice the new shortfall past the gap
+/// already given) reaches the point where the row stops being centred and
+/// holds still in one further pass instead of many ever-smaller ones. A
 /// boundary opened for the first time, or one whose row was never centred to
 /// begin with (no row, or one that already fit — both hold the row at a
 /// fixed distance from the staff's own ink, unmoved by how far the boundary
 /// opens), is not corrected this way: there, the newly measured shortfall
 /// already is the answer, and doubling it would overshoot.
 ///
-/// The doubling assumes the residual comes from exactly this centring — a
-/// row of directions on the staff *below*, whose own squeeze this function
-/// does not otherwise correct for (see [`lyric_needs`]'s doc comment), is
-/// excluded from what it measures for that reason, as is ink that spans the
-/// gap on purpose (see [`lyric_needs`]'s and [`spans_the_gap`]'s doc
-/// comments). Nothing stops some other,
-/// unforeseen source of ink from moving with the gap in a way that does not
-/// halve, though: this is checked for and guarded against explicitly (a
-/// shortfall that has not at least halved since the pass before reverts that
-/// boundary to what it already had, rather than doubling into a second guess
-/// on top of a wrong first one), because unlike a shortfall that merely takes
-/// a few extra passes to reach zero, one that does not shrink at the rate
-/// doubling assumes would otherwise have this function widen the boundary
-/// further each pass without ever converging to the least gap that clears.
+/// Nothing stops some other, unforeseen source of ink from moving with the
+/// gap in a way that does not halve, though: this is checked for and guarded
+/// against explicitly (a shortfall that has not at least halved since the
+/// pass before reverts that boundary to what it already had, rather than
+/// doubling into a second guess on top of a wrong first one), because unlike a
+/// shortfall that merely takes a few extra passes to reach zero, one that does
+/// not shrink at the rate doubling assumes would otherwise have this function
+/// widen the boundary further each pass without ever converging to the least
+/// gap that clears.
 ///
 /// `start` lets a packed page's re-emission at closed-up gaps start from what
 /// the same system already needed at its own, wider gaps, in case closing
@@ -17053,6 +17077,153 @@ mod tests {
             gap >= need - 1e-4,
             "drawn {gap}, its own verses need {need}"
         );
+    }
+
+    /// Two bars of 4/4 whole notes at `pitches`, each with as many verses of
+    /// "la" under it as `verses` says.
+    fn two_bars_of_whole_notes(pitches: [Pitch; 2], verses: [u8; 2]) -> Vec<Measure> {
+        let mut measures = Vec::new();
+        for (index, (pitch, verses)) in pitches.into_iter().zip(verses).enumerate() {
+            let mut measure = Measure::new(index as u32 + 1);
+            if index == 0 {
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+            }
+            if index == 1 {
+                measure.right_barline = Barline::Final;
+            }
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+            for number in 1..=verses {
+                chord.lyrics.push(Lyric {
+                    number,
+                    text: "la".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            measures.push(measure);
+        }
+        measures
+    }
+
+    /// An upper part singing two verses in bar 2 only over a lower part whose
+    /// notes are `lower`.
+    fn verse_in_bar_two_over(lower: [Pitch; 2]) -> Score {
+        let g4 = Pitch::new(Step::G, 0, 4);
+        score_of(vec![
+            part_of("P1", vec![two_bars_of_whole_notes([g4, g4], [0, 2])]),
+            part_of("P2", vec![two_bars_of_whole_notes(lower, [0, 0])]),
+        ])
+    }
+
+    /// The marks of `staff` that a verse above has to clear: everything but
+    /// rows and barlines.
+    fn marks_beneath_a_verse(staff: &StaffLayout) -> impl Iterator<Item = &Mark> {
+        staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .filter(|mark| {
+                !matches!(
+                    mark.role(),
+                    MarkRole::Barline
+                        | MarkRole::Direction
+                        | MarkRole::Hairpin
+                        | MarkRole::Pedal
+                        | MarkRole::ChordSymbol
+                )
+            })
+    }
+
+    #[test]
+    fn a_verse_needs_room_only_over_the_ink_beneath_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        let score = verse_in_bar_two_over([Pitch::new(Step::C, 0, 7), Pitch::new(Step::G, 0, 4)]);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+        let verse_bottom = upper
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(upper.marks.iter())
+            .filter(|mark| mark.role() == MarkRole::Lyric)
+            .map(|mark| mark_extent(mark, &metrics).1)
+            .fold(f32::MIN, f32::max);
+        let whole_staff_need =
+            verse_bottom - upper.top + INK_CLEARANCE - (bare_ink(lower, &metrics).0 - lower.top);
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        assert!(
+            whole_staff_need > nominal + 1e-3,
+            "premise: the high note alone would open the boundary, \
+             whole-staff need {whole_staff_need}, nominal {nominal}"
+        );
+
+        let opened = lower.top - upper.top;
+        assert!(
+            (opened - nominal).abs() < 1e-3,
+            "the verse sits over a quiet bar, so the boundary should stay at \
+             {nominal}, got {opened}"
+        );
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
+    }
+
+    #[test]
+    fn a_verse_over_high_ink_beneath_it_still_opens_the_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        let score = verse_in_bar_two_over([Pitch::new(Step::G, 0, 4), Pitch::new(Step::C, 0, 7)]);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let (upper, lower) = (&system.staves[0], &system.staves[1]);
+
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        let opened = lower.top - upper.top;
+        assert!(
+            opened > nominal + 1e-3,
+            "the boundary should open beyond its nominal {nominal}, got {opened}"
+        );
+
+        // Sideways, ink counts as far as twice the skyline's side padding away.
+        let reach = 1.0;
+        let lyric = upper
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(upper.marks.iter())
+            .find(|mark| mark.role() == MarkRole::Lyric)
+            .expect("the upper staff sings");
+        let lyric_box = hit::bounds(lyric, &metrics);
+        let ink_top = marks_beneath_a_verse(lower)
+            .map(|mark| (hit::bounds(mark, &metrics), mark_extent(mark, &metrics).0))
+            .filter(|(rect, _)| {
+                rect.right >= lyric_box.left - reach && rect.left <= lyric_box.right + reach
+            })
+            .map(|(_, top)| top)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            lyric_box.bottom + INK_CLEARANCE <= ink_top + 1e-3,
+            "the verse should clear the ink below it by {INK_CLEARANCE}, \
+             lyric_bottom={}, ink_top={ink_top}",
+            lyric_box.bottom
+        );
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
     }
 
     /// One bar at `time` holding a single chord with `directions` on it.
