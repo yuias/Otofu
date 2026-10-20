@@ -51,9 +51,10 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 }
 
 /// Replaces the page size, margins, staff space, lyric size, staff and system
-/// distances, first-system indent and system breaks in `options` with the ones
-/// the source file declared, where it declared them. Fields the file did not
-/// state, or did not break a system on, are left as they are.
+/// distances, first-system indent, verse positions and system breaks in
+/// `options` with the ones the source file declared, where it declared them.
+/// Fields the file did not state, or did not break a system on, are left as
+/// they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -97,6 +98,15 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     // names need more room than the margin gives.
     if let Some(indent) = layout.first_system_indent {
         options.part_names.first_indent = indent;
+    }
+    // Fixes the verses where the source drew them; the engraver still lowers a
+    // verse where the sung staff's own ink under it needs Otofu's clearance.
+    // A single verse leaves the step between verses as it was.
+    if let Some(depth) = layout.lyric_baseline {
+        options.lyrics.first_baseline = Some(depth);
+        if let Some(step) = layout.lyric_verse_gap {
+            options.lyrics.verse_gap = step;
+        }
     }
     // A source that sets a wider distance between staves than between parts
     // would otherwise invert the nesting; the engine reads
@@ -211,6 +221,33 @@ mod tests {
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.part_names.first_indent, 12.0);
+    }
+
+    #[test]
+    fn source_verse_baselines_replace_the_ink_rule() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            lyric_baseline: Some(8.2),
+            lyric_verse_gap: Some(2.25),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.lyrics.first_baseline, Some(8.2));
+        assert_eq!(options.lyrics.verse_gap, 2.25);
+    }
+
+    #[test]
+    fn a_single_verse_source_keeps_the_verse_gap() {
+        let mut options = EngraveOptions::default();
+        let before = options.lyrics.verse_gap;
+        let layout = SourceLayout {
+            lyric_baseline: Some(9.7),
+            lyric_verse_gap: None,
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.lyrics.first_baseline, Some(9.7));
+        assert_eq!(options.lyrics.verse_gap, before);
     }
 
     #[test]
