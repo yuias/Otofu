@@ -9727,11 +9727,6 @@ fn place_directions(
             index.checked_sub(1).map(|before| ink[before].1),
         );
 
-        // Chord names sit on `over` itself, the row nearest the staff; every
-        // other above-placed direction is pushed further out to clear them.
-        let lift = harmony_lift(staff_anchors);
-        let raised_over = over - lift;
-
         // `gap_obstacles[g]` is the gap below staff `g` (equally, above staff
         // `g + 1`), so the row below staff `index` reads its own entry and
         // the row above it reads the one before.
@@ -9740,119 +9735,218 @@ fn place_directions(
             .checked_sub(1)
             .and_then(|gap| gap_obstacles.get(gap))
             .map_or(&[][..], Vec::as_slice);
-        let dodged = dodge_directions(
+        let mut placed = Vec::new();
+        emit_rows(
+            &mut placed,
             metrics,
             staff_anchors,
             under,
-            raised_over,
+            over,
             obstacles_below,
             obstacles_above,
             &system.staves,
             offsets,
             top,
             index,
+            left,
+            right,
         );
-        // What `emit_hairpins` reads to keep a hairpin that shares its event
-        // and side with a dynamic off the dynamic's box, wherever a dodge
-        // left it.
-        let dynamic_boxes: HashMap<(Id, bool), (f32, Rect)> = staff_anchors
-            .iter()
-            .zip(&dodged)
-            .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
-            .map(|(anchor, moved)| {
-                let drawn = moved.map_or_else(
-                    || {
-                        let baseline = if anchor.below { under } else { raised_over };
-                        direction_bounds(metrics, anchor, anchor.middle, baseline)
-                    },
-                    |(_, _, dodged_box)| dodged_box,
-                );
-                ((anchor.source.id, anchor.below), (anchor.x, drawn))
-            })
-            .collect();
+        // Appended before the next staff is placed, so the order of marks and
+        // what a later staff's dodges read stay as if pushed one by one.
+        system.staves[index].marks.extend(placed);
+    }
+}
 
-        let mut marks = Marks::new(&mut system.staves[index].marks);
-        for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
-            let baseline = dodged[anchor_index]
-                .map(|(_, baseline, _)| baseline)
-                .unwrap_or(match (anchor.below, &anchor.kind) {
-                    (true, _) => under,
-                    (false, DirectionKind::Harmony(_)) => over,
-                    (false, _) => raised_over,
-                });
-            match &anchor.kind {
-                DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
-                    let reference = dodged[anchor_index]
-                        .map(|(reference, _, _)| reference)
-                        .unwrap_or_else(|| {
-                            direction_reference(anchor)
-                                .expect("Dynamic and Words both answer a reference")
-                        });
-                    for mark in direction_marks(metrics, anchor, reference, baseline)
-                        .into_iter()
-                        .flatten()
-                    {
-                        marks.on(anchor.source).push(mark);
-                    }
+/// Draws staff `index`'s rows at baselines `under` (below) and `over` (above,
+/// before the chord-name lift) into `placed`, as [`place_directions`] does.
+///
+/// Placement and [`row_footprint`] both draw through this, so a footprint is
+/// the very ink a row leaves.
+#[allow(clippy::too_many_arguments)]
+fn emit_rows(
+    placed: &mut Vec<Mark>,
+    metrics: &Metrics,
+    staff_anchors: &[DirectionAnchor],
+    under: f32,
+    over: f32,
+    obstacles_below: &[&Mark],
+    obstacles_above: &[&Mark],
+    staves: &[StaffLayout],
+    offsets: &[f32],
+    top: f32,
+    index: usize,
+    left: f32,
+    right: f32,
+) {
+    // Chord names sit on `over` itself, the row nearest the staff; every
+    // other above-placed direction is pushed further out to clear them.
+    let lift = harmony_lift(staff_anchors);
+    let raised_over = over - lift;
+
+    let dodged = dodge_directions(
+        metrics,
+        staff_anchors,
+        under,
+        raised_over,
+        obstacles_below,
+        obstacles_above,
+        staves,
+        offsets,
+        top,
+        index,
+    );
+    // What `emit_hairpins` reads to keep a hairpin that shares its event
+    // and side with a dynamic off the dynamic's box, wherever a dodge
+    // left it.
+    let dynamic_boxes: HashMap<(Id, bool), (f32, Rect)> = staff_anchors
+        .iter()
+        .zip(&dodged)
+        .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
+        .map(|(anchor, moved)| {
+            let drawn = moved.map_or_else(
+                || {
+                    let baseline = if anchor.below { under } else { raised_over };
+                    direction_bounds(metrics, anchor, anchor.middle, baseline)
+                },
+                |(_, _, dodged_box)| dodged_box,
+            );
+            ((anchor.source.id, anchor.below), (anchor.x, drawn))
+        })
+        .collect();
+
+    let mut marks = Marks::new(placed);
+    for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
+        let baseline = dodged[anchor_index]
+            .map(|(_, baseline, _)| baseline)
+            .unwrap_or(match (anchor.below, &anchor.kind) {
+                (true, _) => under,
+                (false, DirectionKind::Harmony(_)) => over,
+                (false, _) => raised_over,
+            });
+        match &anchor.kind {
+            DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
+                let reference = dodged[anchor_index]
+                    .map(|(reference, _, _)| reference)
+                    .unwrap_or_else(|| {
+                        direction_reference(anchor)
+                            .expect("Dynamic and Words both answer a reference")
+                    });
+                for mark in direction_marks(metrics, anchor, reference, baseline)
+                    .into_iter()
+                    .flatten()
+                {
+                    marks.on(anchor.source).push(mark);
                 }
-                // Both are drawn once, from the pairings below.
-                DirectionKind::HairpinStart { .. }
-                | DirectionKind::HairpinStop { .. }
-                | DirectionKind::PedalDown { .. }
-                | DirectionKind::PedalUp
-                | DirectionKind::PedalChange => {}
-                DirectionKind::Harmony(harmony) => {
-                    let mut cursor = anchor.x;
-                    for run in crate::harmony::spell(harmony) {
-                        match run {
-                            crate::harmony::SymbolRun::Text(content) => {
-                                let advance =
-                                    metrics.text.width(&content, false, false) * HARMONY_SIZE;
-                                marks.on(anchor.source).push(TextMark {
-                                    role: MarkRole::ChordSymbol,
-                                    content,
-                                    position: Point::new(cursor, baseline),
-                                    size: HARMONY_SIZE,
-                                    align: TextAlign::Start,
-                                    style: FontStyle {
-                                        italic: false,
-                                        bold: false,
-                                    },
-                                });
-                                cursor += advance;
-                            }
-                            crate::harmony::SymbolRun::Glyph(glyph) => {
-                                marks.on(anchor.source).push(GlyphMark {
-                                    role: MarkRole::ChordSymbol,
-                                    glyph,
-                                    position: Point::new(cursor, baseline),
-                                    scale: 1.0,
-                                    rotation: 0,
-                                });
-                                cursor += metrics.width(glyph);
-                            }
+            }
+            // Both are drawn once, from the pairings below.
+            DirectionKind::HairpinStart { .. }
+            | DirectionKind::HairpinStop { .. }
+            | DirectionKind::PedalDown { .. }
+            | DirectionKind::PedalUp
+            | DirectionKind::PedalChange => {}
+            DirectionKind::Harmony(harmony) => {
+                let mut cursor = anchor.x;
+                for run in crate::harmony::spell(harmony) {
+                    match run {
+                        crate::harmony::SymbolRun::Text(content) => {
+                            let advance = metrics.text.width(&content, false, false) * HARMONY_SIZE;
+                            marks.on(anchor.source).push(TextMark {
+                                role: MarkRole::ChordSymbol,
+                                content,
+                                position: Point::new(cursor, baseline),
+                                size: HARMONY_SIZE,
+                                align: TextAlign::Start,
+                                style: FontStyle {
+                                    italic: false,
+                                    bold: false,
+                                },
+                            });
+                            cursor += advance;
+                        }
+                        crate::harmony::SymbolRun::Glyph(glyph) => {
+                            marks.on(anchor.source).push(GlyphMark {
+                                role: MarkRole::ChordSymbol,
+                                glyph,
+                                position: Point::new(cursor, baseline),
+                                scale: 1.0,
+                                rotation: 0,
+                            });
+                            cursor += metrics.width(glyph);
                         }
                     }
                 }
             }
         }
-        emit_hairpins(
-            &mut marks,
-            metrics,
-            staff_anchors,
-            &dynamic_boxes,
-            under,
-            raised_over,
-            left,
-            right,
-        );
-        for below in [true, false] {
-            let row = if below { under } else { raised_over };
-            let offset = pedal_offset(metrics, staff_anchors, below);
-            let baseline = if below { row + offset } else { row - offset };
-            emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
-        }
     }
+    emit_hairpins(
+        &mut marks,
+        metrics,
+        staff_anchors,
+        &dynamic_boxes,
+        under,
+        raised_over,
+        left,
+        right,
+    );
+    for below in [true, false] {
+        let row = if below { under } else { raised_over };
+        let offset = pedal_offset(metrics, staff_anchors, below);
+        let baseline = if below { row + offset } else { row - offset };
+        emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
+    }
+}
+
+/// The columns the row on one side of staff `index` covers once placed: a
+/// skyline whose columns with ink are the footprint (its heights mean
+/// nothing). `None` where the staff has nothing on that side.
+///
+/// `anchors` are the staff's own. They are drawn by [`emit_rows`] from that
+/// side's anchors only, at baseline 0 and with no cross-staff beam to dodge,
+/// so a footprint is read only where the gap on that side holds none. There
+/// [`dodge_gap_ink`] has no obstacle to collide with and answers every
+/// direction's own reference and box unmoved, whatever its floor, so x does
+/// not depend on the baseline and the dry run lands on the columns the row
+/// takes when placed.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn row_footprint(
+    metrics: &Metrics,
+    system: &SystemLayout,
+    anchors: &[DirectionAnchor],
+    index: usize,
+    below: bool,
+    offsets: &[f32],
+    top: f32,
+    columns: usize,
+) -> Option<Skyline> {
+    let side: Vec<DirectionAnchor> = anchors
+        .iter()
+        .filter(|anchor| anchor.below == below)
+        .cloned()
+        .collect();
+    if side.is_empty() {
+        return None;
+    }
+    let mut placed = Vec::new();
+    emit_rows(
+        &mut placed,
+        metrics,
+        &side,
+        0.0,
+        0.0,
+        &[],
+        &[],
+        &system.staves,
+        offsets,
+        top,
+        index,
+        system.left,
+        system.right,
+    );
+    if placed.is_empty() {
+        return None;
+    }
+    Some(marks_skyline(&placed, metrics, columns, TextDepth::Descent))
 }
 
 /// One staff's own beam and stem marks — what [`cross_staff_beam_obstacles`]
@@ -13607,6 +13701,122 @@ mod tests {
             below,
             floor: f32::MIN,
         }
+    }
+
+    /// A footprint is a dry run of the very drawing placement does, so the
+    /// columns it names must be the columns the placed row has ink in.
+    #[test]
+    fn a_rows_footprint_covers_the_columns_it_is_drawn_in() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let anchor = |kind: DirectionKind, x: f32, below: bool| DirectionAnchor {
+            source: Source::new(Id::UNASSIGNED),
+            kind,
+            x,
+            middle: x,
+            end: x,
+            below,
+            floor: f32::MIN,
+        };
+        let staff_anchors = vec![
+            anchor(DirectionKind::Dynamic("p".to_string()), 10.0, true),
+            anchor(
+                DirectionKind::HairpinStart {
+                    number: 1,
+                    shape: Hairpin::Crescendo,
+                },
+                20.0,
+                true,
+            ),
+            anchor(DirectionKind::HairpinStop { number: 1 }, 40.0, true),
+            // No release, so the line runs to the right edge.
+            anchor(DirectionKind::PedalDown { line: true }, 50.0, true),
+            anchor(
+                DirectionKind::Words {
+                    text: "dolce".to_string(),
+                    italic: false,
+                    bold: false,
+                },
+                30.0,
+                false,
+            ),
+        ];
+        let anchors = vec![staff_anchors.clone(), Vec::new()];
+        let (offsets, top) = ([0.0, 20.0], 0.0);
+        let mut system = SystemLayout {
+            left: 0.0,
+            right: 100.0,
+            staves: [0.0, 20.0]
+                .map(|top| StaffLayout {
+                    top,
+                    ..StaffLayout::default()
+                })
+                .to_vec(),
+            marks: Vec::new(),
+        };
+        let columns = columns_to(system.right);
+
+        let footprint = |system: &SystemLayout, index: usize, below: bool| {
+            row_footprint(
+                &metrics,
+                system,
+                &anchors[index],
+                index,
+                below,
+                &offsets,
+                top,
+                columns,
+            )
+        };
+        let under = footprint(&system, 0, true).expect("the staff has directions below");
+        let over = footprint(&system, 0, false).expect("the staff has directions above");
+        assert!(
+            footprint(&system, 1, true).is_none() && footprint(&system, 1, false).is_none(),
+            "a staff with no directions has no footprint"
+        );
+
+        place_directions(&mut system, &metrics, &anchors, &offsets, top);
+        let staff = &system.staves[0];
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        for mark in &staff.marks {
+            let rect = hit::bounds(mark, &metrics);
+            if rect.top > staff.top + STAFF_SPAN {
+                below.push(mark);
+            } else if rect.bottom < staff.top {
+                above.push(mark);
+            } else {
+                panic!("a row mark touches the staff it stands clear of: {rect:?}");
+            }
+        }
+
+        for (name, footprint, placed) in [("below", &under, below), ("above", &over, above)] {
+            assert!(!placed.is_empty(), "nothing was placed {name}");
+            let drawn = marks_skyline(placed, &metrics, columns, TextDepth::Descent);
+            let inked = |skyline: &Skyline| -> Vec<bool> {
+                skyline.top.iter().map(|top| top.is_finite()).collect()
+            };
+            assert_eq!(
+                inked(footprint),
+                inked(&drawn),
+                "the {name} footprint differs from the columns the row is drawn in"
+            );
+        }
+        // The pedal line runs on to the right edge, so the footprint must too.
+        let last = under.top.len() - 1 - 2;
+        assert!(
+            under.top[last].is_finite(),
+            "the unreleased pedal line should reach the right edge"
+        );
     }
 
     /// A beam-shaped obstacle spanning `[left, right]` at `baseline`, thick
