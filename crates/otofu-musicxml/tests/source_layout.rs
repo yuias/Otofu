@@ -326,3 +326,56 @@ fn an_unusable_distance_is_left_unset() {
     let layout = layout_of(&two_parts_with_prints(defaults, &[("", "")]));
     assert_eq!(layout.distances, SourceDistances::default());
 }
+
+fn system_margins(left_tenths: u32) -> String {
+    format!(
+        "<system-layout><system-margins><left-margin>{left_tenths}</left-margin>         <right-margin>0</right-margin></system-margins></system-layout>"
+    )
+}
+
+#[test]
+fn the_first_system_margin_is_read_from_the_first_measure() {
+    let defaults = format!("<defaults>{}</defaults>", system_margins(0));
+    let second = system_margins(120);
+    let layout = layout_of(&two_parts_with_prints(&defaults, &[("", &second)]));
+    assert_eq!(layout.first_system_indent, Some(12.0));
+}
+
+#[test]
+fn the_first_system_margin_falls_back_to_the_defaults() {
+    let defaults = format!("<defaults>{}</defaults>", system_margins(30));
+    let layout = layout_of(&two_parts_with_prints(&defaults, &[("", "")]));
+    assert_eq!(layout.first_system_indent, Some(3.0));
+}
+
+#[test]
+fn a_later_measures_margin_is_not_the_first_systems() {
+    let defaults = format!("<defaults>{}</defaults>", system_margins(30));
+    let later = system_margins(150);
+    let layout = layout_of(&two_parts_with_prints(
+        &defaults,
+        &[("", ""), (&later, &later)],
+    ));
+    assert_eq!(layout.first_system_indent, Some(3.0));
+}
+
+#[test]
+fn no_system_margins_leave_the_first_indent_unset() {
+    let layout = layout_of(&two_parts_with_prints("", &[("", "")]));
+    assert_eq!(layout.first_system_indent, None);
+    let layout = layout_of(&score_with_defaults(&format!(
+        "<defaults>{}</defaults>",
+        scaling("6.35", "40")
+    )));
+    assert_eq!(layout.first_system_indent, None);
+}
+
+#[test]
+fn the_first_system_margin_needs_no_scale() {
+    let layout = layout_of(&score_with_defaults(&format!(
+        "<defaults>{}</defaults>",
+        system_margins(0)
+    )));
+    assert_eq!(layout.first_system_indent, Some(0.0));
+    assert_eq!(layout.staff_space_mm, None);
+}

@@ -15,8 +15,8 @@ use crate::tree::Element;
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
 /// millimetres, the distances between its staves and systems, in staff
 /// spaces, and whether its measures carry system or page breaks of their
-/// own. Every page/margin/staff/distance field is `None` where the file does
-/// not say, or says something unusable.
+/// own. Every page/margin/staff/distance/indent field is `None` where the
+/// file does not say, or says something unusable.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -31,6 +31,13 @@ pub struct SourceLayout {
     pub distances: SourceDistances,
     /// Whether any measure of the file starts a new system or page.
     pub system_breaks: bool,
+    /// How far the score's first system is set in from the left page margin,
+    /// in staff spaces: the first measure's `<print><system-layout>
+    /// <system-margins><left-margin>` (from the first part, in part order,
+    /// whose first measure states one), else `<defaults><system-layout>
+    /// <system-margins><left-margin>`. In tenths of a staff space, so it needs
+    /// no scale.
+    pub first_system_indent: Option<f32>,
 }
 
 /// A page's printed size, in millimetres.
@@ -87,17 +94,22 @@ pub struct Imported {
 }
 
 /// Reads the page size, margins and staff space from a document's
-/// `<defaults>`. Only `<defaults>` is read; a `<print>` element in a measure
-/// can restate `<page-layout>` for a later page, but that restated size is
-/// ignored even though the break itself is read elsewhere (see
-/// `Measure::source_break`): honouring a later page's size without the
-/// break that puts it in force would misapply it to the wrong page.
+/// `<defaults>`, plus the distances and the first system's left margin, which
+/// need no scale. A `<print>` element in a measure can restate `<page-layout>`
+/// for a later page, but that restated size is ignored even though the break
+/// itself is read elsewhere (see `Measure::source_break`): honouring a later
+/// page's size without the break that puts it in force would misapply it to
+/// the wrong page. Only the first measure's `<print>` is read for the first
+/// system's margin.
 pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
-    // Distances are in tenths of a staff space, so they need no scale.
+    // Distances and the first system's margin are in tenths of a staff space,
+    // so they need no scale.
     let distances = read_distances(root);
+    let first_system_indent = read_first_system_indent(root);
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout {
             distances,
+            first_system_indent,
             ..SourceLayout::default()
         };
     };
@@ -110,6 +122,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         return SourceLayout {
             lyric_size_pt,
             distances,
+            first_system_indent,
             ..SourceLayout::default()
         };
     };
@@ -138,6 +151,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         lyric_size_pt,
         distances,
         system_breaks: false,
+        first_system_indent,
     }
 }
 
@@ -214,6 +228,24 @@ fn read_distances(root: &Element) -> SourceDistances {
         staff: median(staff).or_else(|| default_staff(true)),
         part: median(part).or_else(|| default_staff(false)),
     }
+}
+
+/// The left margin the source gives its first system, in staff spaces: the
+/// first measure's `<print>` of the first part that states one, else the
+/// `<defaults>`. Only measure index 0 counts, whatever its number, so a later
+/// system's restated margin is not mistaken for the score's opening one.
+fn read_first_system_indent(root: &Element) -> Option<f32> {
+    let margin = |layout: &Element| {
+        layout
+            .child("system-layout")
+            .and_then(|layout| layout.child("system-margins"))
+            .and_then(|margins| read_distance(margins, "left-margin"))
+    };
+    root.children("part")
+        .filter_map(|part| part.children("measure").next())
+        .filter_map(|measure| measure.child("print"))
+        .find_map(margin)
+        .or_else(|| root.child("defaults").and_then(margin))
 }
 
 /// A distance element's value in staff spaces, `None` unless it parses to a

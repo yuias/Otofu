@@ -907,6 +907,7 @@ mod tests {
                 part: Some(8.0),
             },
             system_breaks: false,
+            first_system_indent: None,
         }
     }
 
