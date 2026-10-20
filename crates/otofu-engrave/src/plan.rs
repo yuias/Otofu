@@ -5959,19 +5959,42 @@ fn emit_system(
     // Only now does a staff's ink include what a shift moved onto or off of
     // it, so the lyrics' baseline is measured after the move rather than
     // before, once for each staff.
-    for (staff, pending) in system.staves.iter_mut().zip(lyrics_by_staff) {
+    //
+    // A fixed verse has to clear the curves under its syllables, which are
+    // drawn after the lyrics: with the stacked rule the verses simply sit below
+    // whatever is already there. So where verses are fixed the curves are drawn
+    // here and measured, and attached where they always were.
+    let early_curves = options
+        .lyrics
+        .first_baseline
+        .map(|_| curve_marks(&system, metrics, staves, &ties, &slurs, left, right));
+    for (index, (staff, pending)) in system.staves.iter_mut().zip(lyrics_by_staff).enumerate() {
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
         }
-        let rows = match options.lyrics.first_baseline {
-            None => VerseRows::Stacked {
-                first: staff_ink(staff, metrics, staff.top).1 + options.lyrics.gap,
-            },
+        match options.lyrics.first_baseline {
+            None => {
+                let first = staff_ink(staff, metrics, staff.top).1 + options.lyrics.gap;
+                emit_lyrics(
+                    &mut Marks::new(&mut staff.marks),
+                    metrics,
+                    options,
+                    &pending.anchors,
+                    &pending.carried,
+                    VerseRows::Stacked { first },
+                    music_left,
+                    right,
+                );
+            }
             Some(depth) => {
                 // Measured on the staff as it will be drawn, like the stacked
                 // case, so a shifted chord's ink counts where it landed.
-                let shift = fixed_verse_shift(
+                let curves = early_curves
+                    .as_ref()
+                    .map_or(&[][..], |curves| &curves[index]);
+                emit_fixed_lyrics(
                     staff,
+                    curves,
                     metrics,
                     options,
                     &pending.anchors,
@@ -5981,21 +6004,8 @@ fn emit_system(
                     music_left,
                     right,
                 );
-                VerseRows::Numbered {
-                    first: staff.top + depth + shift,
-                }
             }
-        };
-        emit_lyrics(
-            &mut Marks::new(&mut staff.marks),
-            metrics,
-            options,
-            &pending.anchors,
-            &pending.carried,
-            rows,
-            music_left,
-            right,
-        );
+        }
     }
 
     // After the lyrics, since `staff_ink` picks up their marks by then and an
@@ -6050,7 +6060,10 @@ fn emit_system(
         curves: cross_staff_curve_ids(&ties, &slurs),
         tuplets: cross_staff_tuplets,
     };
-    emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right);
+    match early_curves {
+        Some(curves) => attach_curves(&mut system, curves),
+        None => emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right),
+    }
     // The needs and the fit tests of the rows read the same footprints, so
     // that a row opens its gap for the ink beneath it and no more, and still
     // fits when the gap is that wide.
@@ -6511,17 +6524,27 @@ fn verses_present(anchors: &[LyricAnchor], carried: &[(u8, Carried, Source)]) ->
     seen
 }
 
-/// How far below its fixed place a staff's verse block goes on one system,
-/// where `LyricStyle::first_baseline` fixes the verses `depth` staff spaces
-/// below the staff's top line.
+/// Writes the words sung under one staff with the verses fixed `depth` staff
+/// spaces below the staff's top line (`LyricStyle::first_baseline`), lowered
+/// together on this system by however far the staff's own ink under a verse
+/// needs.
 ///
 /// A verse is lowered only for the ink of its own staff inside that verse's
 /// columns (syllables, hyphens and extenders), so it keeps `LyricStyle::gap`
 /// from it; ink elsewhere on the line does not move it. All verses move
-/// together, which keeps the spacing between them.
+/// together, which keeps the spacing between them. `curves` are the staff's
+/// ties and slurs, which are drawn after the lyrics but stand under the notes
+/// all the same.
+///
+/// The verses are drawn once, at their fixed places, and moved down by the
+/// shift afterwards: this runs for every drawing of every system, and drawing
+/// them twice (once to measure) doubles the text measuring. For the same reason
+/// only marks lying within `gap` of the first verse's place go into the
+/// skyline, and a staff with none draws its verses and is done.
 #[allow(clippy::too_many_arguments)]
-fn fixed_verse_shift(
-    staff: &StaffLayout,
+fn emit_fixed_lyrics(
+    staff: &mut StaffLayout,
+    curves: &[Mark],
     metrics: &Metrics,
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
@@ -6530,36 +6553,73 @@ fn fixed_verse_shift(
     left: f32,
     music_left: f32,
     right: f32,
-) -> f32 {
+) {
+    // Room for a mark whose skyline ink reaches a little past what
+    // `mark_extent` measures (a line's end, a sloping curve's thickness).
+    const REACH_MARGIN: f32 = 0.5;
     let style = options.lyrics;
+    let first = staff.top + depth;
+    let bottom_line = staff.top + STAFF_SPAN;
     let columns = columns_to(right);
-    let own = staff_skyline(staff, metrics, columns, left, right, |mark| {
-        mark.role() != MarkRole::Barline
-    });
-    verses_present(anchors, carried)
-        .into_iter()
-        .filter_map(|verse| {
-            let baseline = VerseRows::Numbered {
-                first: staff.top + depth,
+
+    let mut own = Skyline::new(columns);
+    let mut reaching = bottom_line + style.gap + REACH_MARGIN > first;
+    let ink = staff
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.marks)
+        .chain(&staff.marks)
+        .chain(curves);
+    for mark in ink {
+        if mark.role() != MarkRole::Barline
+            && mark_extent(mark, metrics).1 + style.gap + REACH_MARGIN > first
+        {
+            own.add_mark(mark, metrics, TextDepth::Descent);
+            reaching = true;
+        }
+    }
+    own.cover(left, right, staff.top, bottom_line);
+
+    let start = staff.marks.len();
+    let mut drawn = Vec::new();
+    for verse in verses_present(anchors, carried) {
+        let baseline = VerseRows::Numbered { first }.baseline(0, verse, style.verse_gap);
+        let mut footprint = Skyline::new(columns);
+        emit_verse(
+            &mut Marks::new(&mut staff.marks),
+            metrics,
+            options,
+            anchors,
+            carried,
+            verse,
+            baseline,
+            music_left,
+            right,
+            reaching.then_some(&mut footprint),
+        );
+        drawn.push((baseline, footprint));
+    }
+    if !reaching {
+        return;
+    }
+
+    let mut shift = 0.0f32;
+    for (baseline, footprint) in &drawn {
+        if let Some(low) = own.lowest_where(footprint) {
+            shift = shift.max(low + style.gap - baseline);
+        }
+    }
+    for mark in &mut staff.marks[start..] {
+        match &mut mark.kind {
+            MarkKind::Text(text) => text.position.y += shift,
+            MarkKind::Line(line) => {
+                line.from.y += shift;
+                line.to.y += shift;
             }
-            .baseline(0, verse, style.verse_gap);
-            let mut drawn = Vec::new();
-            emit_verse(
-                &mut Marks::new(&mut drawn),
-                metrics,
-                options,
-                anchors,
-                carried,
-                verse,
-                baseline,
-                music_left,
-                right,
-            );
-            let columns_of_verse = marks_skyline(&drawn, metrics, columns, TextDepth::Descent);
-            own.lowest_where(&columns_of_verse)
-                .map(|low| low + style.gap - baseline)
-        })
-        .fold(0.0, f32::max)
+            // `emit_verse` draws only syllables, hyphens and lines.
+            MarkKind::Glyph(_) | MarkKind::Path(_) => {}
+        }
+    }
 }
 
 /// Writes the words sung under one staff.
@@ -6582,12 +6642,16 @@ fn emit_lyrics(
     for (row, verse) in verses_present(anchors, carried).into_iter().enumerate() {
         let baseline = rows.baseline(row, verse, options.lyrics.verse_gap);
         emit_verse(
-            marks, metrics, options, anchors, carried, verse, baseline, music_left, right,
+            marks, metrics, options, anchors, carried, verse, baseline, music_left, right, None,
         );
     }
 }
 
 /// Writes one verse of a staff on `baseline`.
+///
+/// `footprint`, where given, gets the columns the verse's syllables, hyphens
+/// and lines cover, from the widths already measured here: reading them back
+/// off the marks would measure every syllable again.
 #[allow(clippy::too_many_arguments)]
 fn emit_verse(
     marks: &mut Marks<'_>,
@@ -6599,8 +6663,19 @@ fn emit_verse(
     baseline: f32,
     music_left: f32,
     right: f32,
+    mut footprint: Option<&mut Skyline>,
 ) {
     let style = options.lyrics;
+    let hyphen = if footprint.is_some() {
+        hyphen_width(metrics, options)
+    } else {
+        0.0
+    };
+    let mut covers = |from: f32, to: f32| {
+        if let Some(skyline) = footprint.as_deref_mut() {
+            skyline.cover(from, to, 0.0, 1.0);
+        }
+    };
     let half =
         |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size * 0.5;
     let sung: Vec<&LyricAnchor> = anchors
@@ -6621,6 +6696,7 @@ fn emit_verse(
                         to: Point::new(to, baseline),
                         thickness: metrics.repeat_ending_line,
                     });
+                    covers(music_left, to);
                 }
             }
             // The other half of the hyphen the previous system drew, for
@@ -6630,17 +6706,16 @@ fn emit_verse(
                 // room is left: the first syllable of a system stands over
                 // the first notehead, and there is rarely any.
                 if let Some(first) = sung.first() {
+                    let at = first.x - half(first) - style.separation * 0.5;
                     marks.on(*source).push(TextMark {
                         role: MarkRole::Lyric,
                         content: "-".into(),
-                        position: Point::new(
-                            first.x - half(first) - style.separation * 0.5,
-                            baseline,
-                        ),
+                        position: Point::new(at, baseline),
                         size: style.size,
                         align: TextAlign::End,
                         style: FontStyle::REGULAR,
                     });
+                    covers(at - hyphen, at);
                 }
             }
             Carried::Broken => {}
@@ -6657,6 +6732,7 @@ fn emit_verse(
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
         });
+        covers(anchor.x - width * 0.5, anchor.x + width * 0.5);
 
         // A hyphen joins this syllable to the next of the same word; a
         // line runs from a held one to wherever the next word begins, or
@@ -6682,6 +6758,10 @@ fn emit_verse(
                     align: TextAlign::Center,
                     style: FontStyle::REGULAR,
                 });
+                covers(
+                    0.5 * (from + to) - hyphen * 0.5,
+                    0.5 * (from + to) + hyphen * 0.5,
+                );
             }
         } else if anchor.extend {
             let from = anchor.x + width * 0.5 + style.separation;
@@ -6696,6 +6776,7 @@ fn emit_verse(
                     to: Point::new(to, baseline),
                     thickness: metrics.repeat_ending_line,
                 });
+                covers(from, to);
             }
         }
     }
@@ -12249,6 +12330,25 @@ fn emit_curves(
     left: f32,
     right: f32,
 ) {
+    let curves = curve_marks(system, metrics, staves, ties, slurs, left, right);
+    attach_curves(system, curves);
+}
+
+/// Each staff's curves, drawn but not yet on the staves.
+///
+/// They read only the staves' measure marks and the collected ends, never a
+/// staff's lyrics or its other marks, so they come out the same whenever they
+/// are drawn once the shifted chords have moved. That is what lets a fixed verse
+/// be measured against them before they are attached.
+fn curve_marks(
+    system: &SystemLayout,
+    metrics: &Metrics,
+    staves: &[StaffKey],
+    ties: &[Vec<TieAnchor>],
+    slurs: &[Vec<SlurAnchor>],
+    left: f32,
+    right: f32,
+) -> Vec<Vec<Mark>> {
     let mut curves: Vec<Vec<Mark>> = vec![Vec::new(); system.staves.len()];
     let mut slot = 0;
     while slot < staves.len() {
@@ -12276,6 +12376,12 @@ fn emit_curves(
         slot = end;
     }
 
+    curves
+}
+
+/// Puts the curves drawn by [`curve_marks`] on their staves, after the marks
+/// they were drawn clear of.
+fn attach_curves(system: &mut SystemLayout, curves: Vec<Vec<Mark>>) {
     for (staff, drawn) in system.staves.iter_mut().zip(curves) {
         staff.marks.extend(drawn);
     }
@@ -18171,8 +18277,8 @@ mod tests {
         depths
     }
 
-    /// Bottom of `staff`'s ink under the notes: everything but rows, barlines
-    /// and verses.
+    /// Bottom of `staff`'s ink under the notes: everything but rows, barlines,
+    /// curves and verses.
     fn ink_above_the_verses(staff: &StaffLayout, metrics: &Metrics) -> f32 {
         staff
             .measures
@@ -18188,6 +18294,8 @@ mod tests {
                         | MarkRole::Hairpin
                         | MarkRole::Pedal
                         | MarkRole::ChordSymbol
+                        | MarkRole::Slur
+                        | MarkRole::Tie
                 )
             })
             .map(|mark| mark_extent(mark, metrics).1)
@@ -18279,6 +18387,106 @@ mod tests {
             (depths[0] - 10.25).abs() < 1e-4,
             "verse 2 at {}, wanted 8.0 + 2.25",
             depths[0]
+        );
+    }
+
+    /// One treble bar of four quarter-note E4s sung on the middle two, joined
+    /// by a slur that arches below them, with the verses fixed at `depth`.
+    fn slurred_sung_bar_engraved(font: &otofu_font::SmuflFont, depth: f32) -> Layout {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+            if index == 1 || index == 2 {
+                chord.lyrics.push(Lyric {
+                    number: 1,
+                    text: "la".into(),
+                    syllabic: Syllabic::Single,
+                    extend: false,
+                });
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let ends = |part: &Part| {
+            let chord_at = |index: usize| match &part.staves[0].measures[0].voices[0].events[index]
+            {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the bar holds only chords"),
+            };
+            (chord_at(0), chord_at(3))
+        };
+        let (from, to) = ends(&score.parts[0]);
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Slur, from, to).with_placement(Some(Placement::Below)));
+        score.assign_ids();
+        let mut options = EngraveOptions::default();
+        options.lyrics.first_baseline = Some(depth);
+        engrave(&score, font, &otofu_font::NominalText, &options)
+    }
+
+    #[test]
+    fn a_fixed_verse_clears_a_slur_arching_under_its_syllables() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let gap = EngraveOptions::default().lyrics.gap;
+        // Deep enough for the notes alone, whose ink needs less than 8.2,
+        // and too shallow for the slur arching under them.
+        let depth = 8.2;
+        let layout = slurred_sung_bar_engraved(&font, depth);
+        let staff = &layout.pages[0].systems[0].staves[0];
+
+        let notes = ink_above_the_verses(staff, &metrics) - staff.top;
+        assert!(
+            notes + gap <= depth,
+            "premise: the notes alone ({notes} + {gap}) leave the verse at {depth}"
+        );
+        let of_role = |role: MarkRole| -> Vec<&Mark> {
+            staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .chain(staff.marks.iter())
+                .filter(|mark| mark.role() == role)
+                .collect()
+        };
+        let columns = columns_to(layout.pages[0].systems[0].right);
+        let slur = marks_skyline(
+            of_role(MarkRole::Slur),
+            &metrics,
+            columns,
+            TextDepth::Descent,
+        );
+        let syllables = marks_skyline(
+            of_role(MarkRole::Lyric),
+            &metrics,
+            columns,
+            TextDepth::Descent,
+        );
+        let under = slur
+            .lowest_where(&syllables)
+            .expect("the slur runs over the syllables")
+            - staff.top;
+        assert!(
+            under + gap > depth + 0.3,
+            "premise: the slur ({under} + {gap}) must push the verse below {depth}"
+        );
+
+        // The verse keeps the clearance it keeps from notes: `gap` from the
+        // ink above it to its baseline, no more and no less.
+        let baseline = verse_depths(staff)[0];
+        assert!(
+            (baseline - (under + gap)).abs() < 1e-3,
+            "verse at {baseline}, slur ink {under} + gap {gap}"
         );
     }
 
