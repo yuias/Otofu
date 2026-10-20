@@ -479,12 +479,19 @@ pub struct LyricStyle {
     /// Cap height of the syllables, in staff spaces.
     pub size: f32,
     /// Space between the staff's lowest ink and the first verse's baseline.
+    /// Where `first_baseline` fixes the verses, it is also the least distance
+    /// from the sung staff's ink beneath a verse to that verse's baseline.
     pub gap: f32,
     /// Distance from one verse's baseline to the next.
     pub verse_gap: f32,
     /// Smallest gap between two syllables of different words.
     pub separation: f32,
     pub broken_word: BrokenWordHyphen,
+    /// Where a house fixes the first verse: its baseline, in staff spaces
+    /// below the staff's top line, with later verses `verse_gap` apart by verse
+    /// number. `None` stacks the verses below the staff's lowest ink.
+    #[serde(default)]
+    pub first_baseline: Option<f32>,
 }
 
 impl Default for LyricStyle {
@@ -495,6 +502,7 @@ impl Default for LyricStyle {
             verse_gap: 2.6,
             separation: 0.6,
             broken_word: BrokenWordHyphen::default(),
+            first_baseline: None,
         }
     }
 }
@@ -5955,14 +5963,36 @@ fn emit_system(
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
         }
-        let lowest = staff_ink(staff, metrics, staff.top).1;
+        let rows = match options.lyrics.first_baseline {
+            None => VerseRows::Stacked {
+                first: staff_ink(staff, metrics, staff.top).1 + options.lyrics.gap,
+            },
+            Some(depth) => {
+                // Measured on the staff as it will be drawn, like the stacked
+                // case, so a shifted chord's ink counts where it landed.
+                let shift = fixed_verse_shift(
+                    staff,
+                    metrics,
+                    options,
+                    &pending.anchors,
+                    &pending.carried,
+                    depth,
+                    left,
+                    music_left,
+                    right,
+                );
+                VerseRows::Numbered {
+                    first: staff.top + depth + shift,
+                }
+            }
+        };
         emit_lyrics(
             &mut Marks::new(&mut staff.marks),
             metrics,
             options,
             &pending.anchors,
             &pending.carried,
-            lowest,
+            rows,
             music_left,
             right,
         );
@@ -6448,10 +6478,94 @@ fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
     })
 }
 
+/// Where the verses of one staff go on one system.
+#[derive(Debug, Clone, Copy)]
+enum VerseRows {
+    /// From `first`, one `verse_gap` apart, in the order of the verses present.
+    Stacked { first: f32 },
+    /// Verse `n` at `first + (n - 1) * verse_gap`, whichever verses are present.
+    Numbered { first: f32 },
+}
+
+impl VerseRows {
+    /// The baseline of `verse`, the `row`th of the verses present.
+    fn baseline(self, row: usize, verse: u8, verse_gap: f32) -> f32 {
+        match self {
+            Self::Stacked { first } => first + row as f32 * verse_gap,
+            Self::Numbered { first } => first + f32::from(verse.saturating_sub(1)) * verse_gap,
+        }
+    }
+}
+
+/// The verse numbers a system draws on one staff, in order. A verse held over
+/// from the previous system still takes its row here, even where nothing is
+/// sung on this one.
+fn verses_present(anchors: &[LyricAnchor], carried: &[(u8, Carried, Source)]) -> Vec<u8> {
+    let mut seen: Vec<u8> = anchors
+        .iter()
+        .map(|anchor| anchor.verse)
+        .chain(carried.iter().map(|(verse, _, _)| *verse))
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    seen
+}
+
+/// How far below its fixed place a staff's verse block goes on one system,
+/// where `LyricStyle::first_baseline` fixes the verses `depth` staff spaces
+/// below the staff's top line.
+///
+/// A verse is lowered only for the ink of its own staff inside that verse's
+/// columns (syllables, hyphens and extenders), so it keeps `LyricStyle::gap`
+/// from it; ink elsewhere on the line does not move it. All verses move
+/// together, which keeps the spacing between them.
+#[allow(clippy::too_many_arguments)]
+fn fixed_verse_shift(
+    staff: &StaffLayout,
+    metrics: &Metrics,
+    options: &EngraveOptions,
+    anchors: &[LyricAnchor],
+    carried: &[(u8, Carried, Source)],
+    depth: f32,
+    left: f32,
+    music_left: f32,
+    right: f32,
+) -> f32 {
+    let style = options.lyrics;
+    let columns = columns_to(right);
+    let own = staff_skyline(staff, metrics, columns, left, right, |mark| {
+        mark.role() != MarkRole::Barline
+    });
+    verses_present(anchors, carried)
+        .into_iter()
+        .filter_map(|verse| {
+            let baseline = VerseRows::Numbered {
+                first: staff.top + depth,
+            }
+            .baseline(0, verse, style.verse_gap);
+            let mut drawn = Vec::new();
+            emit_verse(
+                &mut Marks::new(&mut drawn),
+                metrics,
+                options,
+                anchors,
+                carried,
+                verse,
+                baseline,
+                music_left,
+                right,
+            );
+            let columns_of_verse = marks_skyline(&drawn, metrics, columns, TextDepth::Descent);
+            own.lowest_where(&columns_of_verse)
+                .map(|low| low + style.gap - baseline)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Writes the words sung under one staff.
 ///
-/// Verses stack downwards from the staff, each syllable centred on the notehead
-/// it is sung on. A word broken across notes is joined by a hyphen between its
+/// Verses go where `rows` puts them, each syllable centred on the notehead it
+/// is sung on. A word broken across notes is joined by a hyphen between its
 /// syllables, and a syllable held over the notes after it by a line running out
 /// from it.
 #[allow(clippy::too_many_arguments)]
@@ -6461,121 +6575,127 @@ fn emit_lyrics(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
-    lowest: f32,
+    rows: VerseRows,
+    music_left: f32,
+    right: f32,
+) {
+    for (row, verse) in verses_present(anchors, carried).into_iter().enumerate() {
+        let baseline = rows.baseline(row, verse, options.lyrics.verse_gap);
+        emit_verse(
+            marks, metrics, options, anchors, carried, verse, baseline, music_left, right,
+        );
+    }
+}
+
+/// Writes one verse of a staff on `baseline`.
+#[allow(clippy::too_many_arguments)]
+fn emit_verse(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    options: &EngraveOptions,
+    anchors: &[LyricAnchor],
+    carried: &[(u8, Carried, Source)],
+    verse: u8,
+    baseline: f32,
     music_left: f32,
     right: f32,
 ) {
     let style = options.lyrics;
     let half =
         |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size * 0.5;
-    // A verse held over from the previous system still takes its row here, even
-    // where nothing is sung on this one.
-    let verses: Vec<u8> = {
-        let mut seen: Vec<u8> = anchors
-            .iter()
-            .map(|anchor| anchor.verse)
-            .chain(carried.iter().map(|(verse, _, _)| *verse))
-            .collect();
-        seen.sort_unstable();
-        seen.dedup();
-        seen
-    };
-    for (row, verse) in verses.iter().enumerate() {
-        let baseline = lowest + style.gap + row as f32 * style.verse_gap;
-        let sung: Vec<&LyricAnchor> = anchors
-            .iter()
-            .filter(|anchor| anchor.verse == *verse)
-            .collect();
-        if let Some((_, carried, source)) = carried.iter().find(|(number, _, _)| number == verse) {
-            match carried {
-                Carried::Held => {
-                    let to = match sung.first() {
-                        Some(first) => first.x - half(first) - style.separation,
-                        None => right,
-                    };
-                    if to > music_left {
-                        marks.on(*source).push(LineMark {
-                            role: MarkRole::Lyric,
-                            from: Point::new(music_left, baseline),
-                            to: Point::new(to, baseline),
-                            thickness: metrics.repeat_ending_line,
-                        });
-                    }
-                }
-                // The other half of the hyphen the previous system drew, for
-                // the houses that write it at both ends of the break.
-                Carried::Broken if style.broken_word == BrokenWordHyphen::BothEnds => {
-                    // Tight against the syllable rather than centred in what
-                    // room is left: the first syllable of a system stands over
-                    // the first notehead, and there is rarely any.
-                    if let Some(first) = sung.first() {
-                        marks.on(*source).push(TextMark {
-                            role: MarkRole::Lyric,
-                            content: "-".into(),
-                            position: Point::new(
-                                first.x - half(first) - style.separation * 0.5,
-                                baseline,
-                            ),
-                            size: style.size,
-                            align: TextAlign::End,
-                            style: FontStyle::REGULAR,
-                        });
-                    }
-                }
-                Carried::Broken => {}
-            }
-        }
-        for (index, anchor) in sung.iter().enumerate() {
-            let width = metrics.text.width(&anchor.text, false, false) * style.size;
-            let mut marks = marks.on(anchor.source);
-            marks.push(TextMark {
-                role: MarkRole::Lyric,
-                content: anchor.text.clone(),
-                position: Point::new(anchor.x - width * 0.5, baseline),
-                size: style.size,
-                align: TextAlign::Start,
-                style: FontStyle::REGULAR,
-            });
-
-            // A hyphen joins this syllable to the next of the same word; a
-            // line runs from a held one to wherever the next word begins, or
-            // to the edge of the system when there is no next word here.
-            let next = sung.get(index + 1);
-            let runs_on = matches!(anchor.syllabic, Syllabic::Begin | Syllabic::Middle);
-            if runs_on {
-                // A word split by a system break is hyphenated on the system
-                // that holds its first half. Whether the next line opens with
-                // one too is `LyricStyle::broken_word`, and it is drawn from
-                // there rather than from here, since this system has already
-                // ended by then.
-                let (from, to) = match next {
-                    Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
-                    None => (anchor.x + width * 0.5, right),
-                };
-                if to - from > hyphen_width(metrics, options) {
-                    marks.push(TextMark {
-                        role: MarkRole::Lyric,
-                        content: "-".into(),
-                        position: Point::new(0.5 * (from + to), baseline),
-                        size: style.size,
-                        align: TextAlign::Center,
-                        style: FontStyle::REGULAR,
-                    });
-                }
-            } else if anchor.extend {
-                let from = anchor.x + width * 0.5 + style.separation;
-                let to = match next {
-                    Some(next) => next.x - half(next) - style.separation,
+    let sung: Vec<&LyricAnchor> = anchors
+        .iter()
+        .filter(|anchor| anchor.verse == verse)
+        .collect();
+    if let Some((_, carried, source)) = carried.iter().find(|(number, _, _)| *number == verse) {
+        match carried {
+            Carried::Held => {
+                let to = match sung.first() {
+                    Some(first) => first.x - half(first) - style.separation,
                     None => right,
                 };
-                if to > from {
-                    marks.push(LineMark {
+                if to > music_left {
+                    marks.on(*source).push(LineMark {
                         role: MarkRole::Lyric,
-                        from: Point::new(from, baseline),
+                        from: Point::new(music_left, baseline),
                         to: Point::new(to, baseline),
                         thickness: metrics.repeat_ending_line,
                     });
                 }
+            }
+            // The other half of the hyphen the previous system drew, for
+            // the houses that write it at both ends of the break.
+            Carried::Broken if style.broken_word == BrokenWordHyphen::BothEnds => {
+                // Tight against the syllable rather than centred in what
+                // room is left: the first syllable of a system stands over
+                // the first notehead, and there is rarely any.
+                if let Some(first) = sung.first() {
+                    marks.on(*source).push(TextMark {
+                        role: MarkRole::Lyric,
+                        content: "-".into(),
+                        position: Point::new(
+                            first.x - half(first) - style.separation * 0.5,
+                            baseline,
+                        ),
+                        size: style.size,
+                        align: TextAlign::End,
+                        style: FontStyle::REGULAR,
+                    });
+                }
+            }
+            Carried::Broken => {}
+        }
+    }
+    for (index, anchor) in sung.iter().enumerate() {
+        let width = metrics.text.width(&anchor.text, false, false) * style.size;
+        let mut marks = marks.on(anchor.source);
+        marks.push(TextMark {
+            role: MarkRole::Lyric,
+            content: anchor.text.clone(),
+            position: Point::new(anchor.x - width * 0.5, baseline),
+            size: style.size,
+            align: TextAlign::Start,
+            style: FontStyle::REGULAR,
+        });
+
+        // A hyphen joins this syllable to the next of the same word; a
+        // line runs from a held one to wherever the next word begins, or
+        // to the edge of the system when there is no next word here.
+        let next = sung.get(index + 1);
+        let runs_on = matches!(anchor.syllabic, Syllabic::Begin | Syllabic::Middle);
+        if runs_on {
+            // A word split by a system break is hyphenated on the system
+            // that holds its first half. Whether the next line opens with
+            // one too is `LyricStyle::broken_word`, and it is drawn from
+            // there rather than from here, since this system has already
+            // ended by then.
+            let (from, to) = match next {
+                Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
+                None => (anchor.x + width * 0.5, right),
+            };
+            if to - from > hyphen_width(metrics, options) {
+                marks.push(TextMark {
+                    role: MarkRole::Lyric,
+                    content: "-".into(),
+                    position: Point::new(0.5 * (from + to), baseline),
+                    size: style.size,
+                    align: TextAlign::Center,
+                    style: FontStyle::REGULAR,
+                });
+            }
+        } else if anchor.extend {
+            let from = anchor.x + width * 0.5 + style.separation;
+            let to = match next {
+                Some(next) => next.x - half(next) - style.separation,
+                None => right,
+            };
+            if to > from {
+                marks.push(LineMark {
+                    role: MarkRole::Lyric,
+                    from: Point::new(from, baseline),
+                    to: Point::new(to, baseline),
+                    thickness: metrics.repeat_ending_line,
+                });
             }
         }
     }
@@ -17999,6 +18119,195 @@ mod tests {
                         | MarkRole::ChordSymbol
                 )
             })
+    }
+
+    /// One treble staff of two whole-note bars at `pitches`, with `verses`
+    /// verses of "la" under each, engraved with the verses fixed at `depth`
+    /// below the staff's top line and `step` apart.
+    fn fixed_verses_engraved(
+        font: &otofu_font::SmuflFont,
+        pitches: [Pitch; 2],
+        verses: [u8; 2],
+        depth: f32,
+        step: f32,
+        keep_verse: Option<u8>,
+    ) -> Layout {
+        let mut options = EngraveOptions::default();
+        options.lyrics.first_baseline = Some(depth);
+        options.lyrics.verse_gap = step;
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![two_bars_of_whole_notes(pitches, verses)],
+        )]);
+        if let Some(keep) = keep_verse {
+            for measure in &mut score.parts[0].staves[0].measures {
+                for event in &mut measure.voices[0].events {
+                    if let Event::Chord(chord) = event {
+                        chord.lyrics.retain(|lyric| lyric.number == keep);
+                    }
+                }
+            }
+        }
+        engrave(&score, font, &otofu_font::NominalText, &options)
+    }
+
+    /// The distinct baselines of `staff`'s syllables, top to bottom, relative
+    /// to the staff's top line.
+    fn verse_depths(staff: &StaffLayout) -> Vec<f32> {
+        let mut depths: Vec<f32> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Lyric => {
+                    Some(text.position.y - staff.top)
+                }
+                _ => None,
+            })
+            .collect();
+        depths.sort_by(f32::total_cmp);
+        depths.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        depths
+    }
+
+    /// Bottom of `staff`'s ink under the notes: everything but rows, barlines
+    /// and verses.
+    fn ink_above_the_verses(staff: &StaffLayout, metrics: &Metrics) -> f32 {
+        staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .filter(|mark| {
+                !matches!(
+                    mark.role(),
+                    MarkRole::Barline
+                        | MarkRole::Lyric
+                        | MarkRole::Direction
+                        | MarkRole::Hairpin
+                        | MarkRole::Pedal
+                        | MarkRole::ChordSymbol
+                )
+            })
+            .map(|mark| mark_extent(mark, metrics).1)
+            .fold(staff.top + STAFF_SPAN, f32::max)
+    }
+
+    #[test]
+    fn a_fixed_verse_stays_put_where_nothing_hangs_below_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let g4 = Pitch::new(Step::G, 0, 4);
+        let layout = fixed_verses_engraved(&font, [g4, g4], [2, 2], 8.0, 2.25, None);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let depths = verse_depths(staff);
+        assert_eq!(depths.len(), 2, "premise: two verses, got {depths:?}");
+        assert!((depths[0] - 8.0).abs() < 1e-4, "verse 1 at {}", depths[0]);
+        assert!((depths[1] - 10.25).abs() < 1e-4, "verse 2 at {}", depths[1]);
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
+    }
+
+    #[test]
+    fn a_fixed_verse_drops_only_as_far_as_the_ink_in_its_columns_needs() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let a3 = Pitch::new(Step::A, 0, 3);
+        let layout = fixed_verses_engraved(&font, [a3, a3], [2, 2], 8.0, 2.25, None);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let ink = ink_above_the_verses(staff, &metrics) - staff.top;
+        let gap = EngraveOptions::default().lyrics.gap;
+        assert!(
+            ink + gap > 8.0 + 0.5,
+            "premise: the note's ink at {ink} must push the verse below 8.0"
+        );
+        let depths = verse_depths(staff);
+        assert_eq!(depths.len(), 2, "premise: two verses, got {depths:?}");
+        assert!(
+            (depths[0] - (ink + gap)).abs() < 1e-3,
+            "verse 1 at {}, ink {ink} + gap {gap}",
+            depths[0]
+        );
+        assert!(
+            (depths[1] - depths[0] - 2.25).abs() < 1e-3,
+            "verse 2 at {}, verse 1 at {}",
+            depths[1],
+            depths[0]
+        );
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
+    }
+
+    #[test]
+    fn ink_outside_a_verses_columns_does_not_move_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let (a3, g4) = (Pitch::new(Step::A, 0, 3), Pitch::new(Step::G, 0, 4));
+        let layout = fixed_verses_engraved(&font, [a3, g4], [0, 1], 8.0, 2.25, None);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let ink = ink_above_the_verses(staff, &metrics) - staff.top;
+        assert!(
+            ink + EngraveOptions::default().lyrics.gap > 8.0 + 0.5,
+            "premise: the low note in bar 1 would push a verse under it below 8.0"
+        );
+        assert_eq!(verse_depths(staff).len(), 1, "premise: one verse");
+        let depth = verse_depths(staff)[0];
+        assert!((depth - 8.0).abs() < 1e-4, "verse 1 at {depth}");
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
+    }
+
+    #[test]
+    fn a_fixed_verse_keeps_its_row_when_the_verses_before_it_are_absent() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let g4 = Pitch::new(Step::G, 0, 4);
+        let layout = fixed_verses_engraved(&font, [g4, g4], [2, 2], 8.0, 2.25, Some(2));
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let depths = verse_depths(staff);
+        assert_eq!(depths.len(), 1, "premise: only verse 2 is sung");
+        assert!(
+            (depths[0] - 10.25).abs() < 1e-4,
+            "verse 2 at {}, wanted 8.0 + 2.25",
+            depths[0]
+        );
+    }
+
+    #[test]
+    fn a_fixed_verse_still_opens_the_gap_for_the_staff_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.lyrics.first_baseline = Some(8.0);
+        options.lyrics.verse_gap = 2.25;
+        let score = verse_in_bar_two_over([Pitch::new(Step::G, 0, 4), Pitch::new(Step::C, 0, 7)]);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let upper = &system.staves[0];
+        let depths = verse_depths(upper);
+        assert!(
+            depths.len() == 2 && (depths[0] - 8.0).abs() < 1e-4,
+            "the verses keep their fixed rows whatever the gap, got {depths:?}"
+        );
+        let nominal = STAFF_SPAN + options.system.part_gap;
+        assert!(
+            system.staves[1].top - upper.top > nominal + 1e-3,
+            "premise: the high note under the verse opens the boundary"
+        );
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
     }
 
     #[test]
