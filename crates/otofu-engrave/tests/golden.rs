@@ -710,13 +710,9 @@ fn a_title_too_long_for_the_page_is_set_to_fit() {
     );
 }
 
-/// A first page that is not the last is spread to fill its height, and the
-/// rights line at its foot is part of what it has to stay above: the page was
-/// planned without that room, so spreading into it pushes the last system
-/// onto the line.
-#[test]
-fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
-    let font = font_or_skip!();
+/// Sixty bars of eight eighths on a treble staff, with or without a rights
+/// line: enough to run past one page.
+fn long_score(rights: bool) -> Score {
     let mut measures = Vec::new();
     for number in 1..=60u32 {
         let mut measure = Measure::new(number);
@@ -731,19 +727,58 @@ fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
         measure.voices.push(voice);
         measures.push(measure);
     }
-    let score = Score {
+    Score {
         info: ScoreInfo {
-            copyright: Some("© nobody".into()),
+            copyright: rights.then(|| "© nobody".into()),
             ..ScoreInfo::default()
         },
         parts: vec![part(measures)],
         ..Score::default()
-    };
+    }
+}
+
+/// The rights line hangs in the bottom margin, so a first page that is not the
+/// last is spread over the same height with it as without it.
+#[test]
+fn the_rights_line_takes_no_room_from_a_spread_first_page() {
+    let font = font_or_skip!();
     // Pinned open: packing brings the score onto one page, and the last page
     // is not spread, so there would be no spread first page to check.
     let mut options = options();
     no_packing(&mut options);
-    let layout = engrave(&score, &font, &NominalText, &options);
+    let with = engrave(&long_score(true), &font, &NominalText, &options);
+    let without = engrave(&long_score(false), &font, &NominalText, &options);
+    assert!(
+        with.pages.len() > 1,
+        "premise: the score runs past one page"
+    );
+    assert_eq!(with.pages.len(), without.pages.len());
+
+    let tops = |layout: &otofu_engrave::layout::Layout| -> Vec<f32> {
+        layout.pages[0]
+            .systems
+            .iter()
+            .flat_map(|system| system.staves.iter().map(|staff| staff.top))
+            .collect()
+    };
+    let (with_tops, without_tops) = (tops(&with), tops(&without));
+    assert_eq!(with_tops.len(), without_tops.len());
+    for (a, b) in with_tops.iter().zip(&without_tops) {
+        assert!(
+            (a - b).abs() < 1e-4,
+            "staff tops {with_tops:?} should match {without_tops:?}"
+        );
+    }
+}
+
+/// A first page that is not the last is spread to fill its height; the rights
+/// line hangs below the text block and below whatever ink the page carries.
+#[test]
+fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
+    let font = font_or_skip!();
+    let mut options = options();
+    no_packing(&mut options);
+    let layout = engrave(&long_score(true), &font, &NominalText, &options);
     assert!(
         layout.pages.len() > 1,
         "premise: the score runs past one page"
@@ -758,17 +793,28 @@ fn a_spread_first_page_keeps_its_systems_above_the_rights_line() {
             _ => None,
         })
         .expect("the first page carries the rights line");
-    let footer = options.heading.copyright_size * 2.0;
-    let last_line = first
+    let cap_top = rights - options.heading.copyright_size;
+    let text_block_bottom =
+        (options.page.size.height_mm - options.page.margins.bottom) / first.staff_space_mm;
+    let paper_height = options.page.size.height_mm / first.staff_space_mm;
+    let metrics = Metrics::new(&font, &NominalText);
+    let lowest_ink = first
         .systems
-        .last()
-        .and_then(|system| system.staves.last())
-        .map(|staff| staff.top + 4.0)
-        .expect("the first page holds a system");
+        .iter()
+        .flat_map(|system| system.marks())
+        .map(|mark| bounds(mark, &metrics).bottom)
+        .fold(f32::NEG_INFINITY, f32::max);
     assert!(
-        last_line <= rights - footer + 1e-3,
-        "the last staff's bottom line ({last_line}) should stay above the room kept for the rights line ({})",
-        rights - footer
+        cap_top >= text_block_bottom + 1.0 - 1e-3,
+        "the rights line's capitals ({cap_top}) should stand 1 sp under the text block ({text_block_bottom})"
+    );
+    assert!(
+        cap_top >= lowest_ink + 0.5 - 1e-3,
+        "the rights line's capitals ({cap_top}) should clear the page's lowest ink ({lowest_ink})"
+    );
+    assert!(
+        rights <= paper_height,
+        "the rights line's baseline ({rights}) should be on the paper ({paper_height})"
     );
 }
 

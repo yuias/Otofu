@@ -568,7 +568,8 @@ pub struct HeadingStyle {
     /// Cap height of the composer's name and whatever else is credited beside
     /// it.
     pub credit_size: f32,
-    /// Cap height of the rights line at the foot of the first page.
+    /// Cap height of the rights line, drawn in the bottom margin of the first
+    /// page below the music.
     pub copyright_size: f32,
 }
 
@@ -1145,8 +1146,7 @@ pub fn engrave(
         // As above: one refit against the shortfall a taller-than-guessed
         // title block leaves is enough, the ink and lyric floors above
         // included, since they do not move between passes either.
-        let footer = first_page_footer(score, options);
-        if let Some(overrun) = tall_overrun(&fitted, &layout, footer) {
+        if let Some(overrun) = tall_overrun(&fitted, &layout) {
             let room = staff_room(score, options, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
@@ -1293,7 +1293,8 @@ fn engrave_pass(
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
     let heading = emit_headings(score, &mut page, options, text, left, right, top);
-    let footer_height = emit_copyright(score, &mut page, options, left, right, bottom);
+    // The rights line is drawn once page 0's systems stand (see `footer_baseline`).
+    let paper_height = page_height;
 
     // Resolving a spanner end to (staff, measure) is shared across every
     // system's `visible_staves` call, so it is built once here rather than
@@ -1484,7 +1485,7 @@ fn engrave_pass(
         .collect();
     let mut clear = skyline_clearances(&skylines);
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
-    let first_page_height = bottom - top - heading_height - footer_height;
+    let first_page_height = bottom - top - heading_height;
     let page_height = bottom - top;
 
     // `Allow` is the opt-out from every automatic fit, packing included.
@@ -1610,16 +1611,48 @@ fn engrave_pass(
         // topmost ink lands: aligning ink to the margin would make the staff
         // shift from page to page depending on what happened to stick up.
         let mut previous: Option<(usize, f32, f32)> = None;
+        let mut lowest_ink = f32::NEG_INFINITY;
         for index in page_systems.clone() {
             let cursor = if previous.is_none() {
                 page_top
             } else {
                 next_top(previous, index, &|pair| clear[pair], gap)
             };
+            lowest_ink = lowest_ink.max(cursor + extents[index].1);
             systems[index].translate(cursor);
             page.systems.push(std::mem::take(&mut systems[index]));
             previous = Some((index, cursor, spans[index]));
         }
+        if page_index == 0 {
+            emit_copyright(
+                score,
+                &mut page,
+                options,
+                left,
+                right,
+                footer_baseline(
+                    bottom,
+                    lowest_ink,
+                    options.heading.copyright_size,
+                    paper_height,
+                ),
+            );
+        }
+    }
+    if pages.is_empty() {
+        emit_copyright(
+            score,
+            &mut page,
+            options,
+            left,
+            right,
+            footer_baseline(
+                bottom,
+                f32::NEG_INFINITY,
+                options.heading.copyright_size,
+                paper_height,
+            ),
+        );
     }
 
     layout.pages.push(page);
@@ -2582,7 +2615,7 @@ fn fitted_options(options: &EngraveOptions, factor: f32, space_mm: f32) -> Engra
 }
 
 /// Staff space, in mm, at which a staff span of `span` plus `fixed`
-/// staff spaces of heading and footer fills `body_mm` exactly.
+/// staff spaces of heading fills `body_mm` exactly.
 fn fitting_space(body_mm: f32, span: f32, fixed: f32) -> f32 {
     body_mm / (span + fixed)
 }
@@ -2625,7 +2658,7 @@ fn fit(staves: usize, gaps: f32, least: f32, room: f32, nominal: f32, body_mm: f
     // is `fixed_span + gaps * least` regardless of `factor`'s exact value.
     let span_min = fixed_span + gaps * least;
     // `room = body_mm / nominal - fixed`, so this recovers `fixed` — the
-    // heading and footer, in staff spaces — without measuring it again.
+    // heading, in staff spaces — without measuring it again.
     let fixed = body_mm / nominal - room;
     Fit {
         gap_factor: least,
@@ -2706,15 +2739,16 @@ fn fit_with_floors(
 }
 
 /// The room, in staff spaces, a system's staff span may take on the
-/// tightest page at `space_mm`: the printable height less the title block
-/// and the rights line, both measured on a scratch page that is thrown away.
+/// tightest page at `space_mm`: the printable height less the title block,
+/// measured on a scratch page that is thrown away. The rights line takes
+/// nothing: it hangs in the bottom margin.
 ///
 /// The title block is measured as if nothing stood above the first staff
 /// line, which a tempo mark or a tuplet bracket can still make taller once
 /// the system is actually drawn; `engrave`'s correction pass covers that.
-/// Both the title block and the rights line are non-negative, so the room
-/// this gives is always the tightest page's — the first, under the
-/// heading — without comparing it against a page with no heading at all.
+/// The title block is non-negative, so the room this gives is always the
+/// tightest page's — the first, under the heading — without comparing it
+/// against a page with no heading at all.
 fn staff_room(
     score: &Score,
     options: &EngraveOptions,
@@ -2733,17 +2767,7 @@ fn staff_room(
     let heading = emit_headings(score, &mut scratch, options, text, 0.0, width, 0.0);
     let heading_height = heading.height_above(0.0, options);
 
-    body - heading_height - first_page_footer(score, options)
-}
-
-/// Height of the rights line at the foot of the first page, in staff spaces,
-/// measured on a scratch page that is thrown away.
-///
-/// Independent of `space_mm` like the heading: the text sizes it is built
-/// from are staff spaces, not millimetres.
-fn first_page_footer(score: &Score, options: &EngraveOptions) -> f32 {
-    let mut scratch = new_page(options, 1.0);
-    emit_copyright(score, &mut scratch, options, 0.0, 0.0, 0.0)
+    body - heading_height
 }
 
 /// The largest amount, in staff spaces, that a page's last staff line falls
@@ -2751,17 +2775,12 @@ fn first_page_footer(score: &Score, options: &EngraveOptions) -> f32 {
 ///
 /// Measured on the drawn layout rather than assumed, because `staff_room`'s
 /// heading estimate can undershoot once ink above the first staff — a tempo
-/// mark, a tuplet bracket — makes the real title block taller. `footer`, like
-/// `engrave_at`, only narrows the first page: the rights line is only ever
-/// drawn there.
-fn tall_overrun(options: &EngraveOptions, layout: &Layout, footer: f32) -> Option<f32> {
+/// mark, a tuplet bracket — makes the real title block taller.
+fn tall_overrun(options: &EngraveOptions, layout: &Layout) -> Option<f32> {
     let mut worst: f32 = 0.0;
-    for (index, page) in layout.pages.iter().enumerate() {
-        let mut bottom =
+    for page in &layout.pages {
+        let bottom =
             (options.page.size.height_mm - options.page.margins.bottom) / page.staff_space_mm;
-        if index == 0 {
-            bottom -= footer;
-        }
         if let Some(last) = page.systems.last().and_then(|system| system.staves.last()) {
             worst = worst.max(last.top + STAFF_SPAN - bottom);
         }
@@ -12825,34 +12844,47 @@ fn emit_headings(
     }
 }
 
-/// Writes the rights line at the foot of the first page, returning the room it
-/// takes from the bottom of the text block.
+/// Writes the rights line at the foot of the first page, centred on `baseline`.
 ///
 /// Set below the music rather than with the other credits, which is where a
-/// reader expects it and where it stays out of the way of the title.
+/// reader expects it and where it stays out of the way of the title. It takes
+/// no room from the music: it hangs in the bottom margin (see
+/// [`footer_baseline`]).
 fn emit_copyright(
     score: &Score,
     page: &mut PageLayout,
     options: &EngraveOptions,
     left: f32,
     right: f32,
-    bottom: f32,
-) -> f32 {
+    baseline: f32,
+) {
     let style = options.heading;
     let Some(copyright) = &score.info.copyright else {
-        return 0.0;
+        return;
     };
     Marks::new(&mut page.marks)
         .on(Source::nth(score.info.id, ScoreInfo::COPYRIGHT))
         .push(TextMark {
             role: MarkRole::Heading,
             content: copyright.clone(),
-            position: Point::new(0.5 * (left + right), bottom),
+            position: Point::new(0.5 * (left + right), baseline),
             size: style.copyright_size,
             align: TextAlign::Center,
             style: FontStyle::REGULAR,
         });
-    style.copyright_size * 2.0
+}
+
+/// Where the rights line's baseline goes: in the bottom margin, its capitals
+/// [`INK_CLEARANCE`] below the text block's bottom or below the first page's
+/// lowest ink, whichever is lower, and never so low that its descenders leave
+/// the paper.
+///
+/// Nothing is reserved for it, so it cannot cost the music a system or a page;
+/// following the ink rather than a fixed spot keeps it clear of a note that
+/// hangs below the text block (see `ink_budget`). All in page staff spaces.
+fn footer_baseline(bottom: f32, lowest_ink: f32, size: f32, page_height: f32) -> f32 {
+    let top = bottom.max(lowest_ink) + INK_CLEARANCE;
+    (top + size).min(page_height - 0.5 * size)
 }
 
 #[cfg(test)]
@@ -14332,8 +14364,26 @@ mod tests {
     }
 
     #[test]
+    fn footer_baseline_hangs_below_the_text_block() {
+        let baseline = footer_baseline(100.0, 90.0, 1.4, 120.0);
+        assert!((baseline - 102.4).abs() < 1e-4, "baseline = {baseline}");
+    }
+
+    #[test]
+    fn footer_baseline_drops_below_ink_in_the_margin() {
+        let baseline = footer_baseline(100.0, 103.0, 1.4, 120.0);
+        assert!((baseline - 105.4).abs() < 1e-4, "baseline = {baseline}");
+    }
+
+    #[test]
+    fn footer_baseline_keeps_its_descenders_on_the_paper() {
+        let baseline = footer_baseline(100.0, 119.0, 1.4, 120.0);
+        assert!((baseline - 119.3).abs() < 1e-4, "baseline = {baseline}");
+    }
+
+    #[test]
     fn fit_scales_the_whole_staff_when_the_floor_is_not_enough() {
-        // A room of 1.0 sp at 1.75 mm leaves 20.0 sp of heading and footer
+        // A room of 1.0 sp at 1.75 mm leaves 20.0 sp of heading
         // (body_mm = 1.75 * (1.0 + 20.0)); even the floored span
         // 4*4 + 30*0.6 = 34 does not fit that room, so the staff itself
         // scales down to fill body_mm exactly at the floored span.
@@ -15435,9 +15485,8 @@ mod tests {
         );
 
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
-        let footer = first_page_footer(&score, &options);
         assert!(
-            tall_overrun(&options, &layout, footer).is_none(),
+            tall_overrun(&options, &layout).is_none(),
             "the last staff should not fall past the bottom margin"
         );
     }
@@ -15994,9 +16043,8 @@ mod tests {
         }
         let score = score_of(parts);
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
-        let footer = first_page_footer(&score, &options);
         assert!(
-            tall_overrun(&options, &layout, footer).is_none(),
+            tall_overrun(&options, &layout).is_none(),
             "the sung system's last staff should not fall past the bottom margin"
         );
     }
@@ -16051,9 +16099,8 @@ mod tests {
         }
         let score = score_of(parts);
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
-        let footer = first_page_footer(&score, &options);
         assert!(
-            tall_overrun(&options, &layout, footer).is_none(),
+            tall_overrun(&options, &layout).is_none(),
             "the system's last staff should not fall past the bottom margin"
         );
         assert!(
@@ -16370,9 +16417,8 @@ mod tests {
              measures into one system"
         );
 
-        let footer = first_page_footer(&score, &options);
         assert!(
-            tall_overrun(&options, &layout, footer).is_none(),
+            tall_overrun(&options, &layout).is_none(),
             "the merged system's last staff should not fall past the bottom margin"
         );
     }

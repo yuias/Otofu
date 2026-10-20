@@ -4,7 +4,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
   text Heading "A Lyricist" x=8.571 y=24.229 size=2.000 align=Start
   text Heading "A Composer" x=111.429 y=24.229 size=2.000 align=End
   text Heading "An Arranger" x=111.429 y=28.229 size=2.000 align=End
-  text Heading "© nobody" x=60.000 y=158.286 size=1.400 align=Center
+  text Heading "© nobody" x=60.000 y=160.686 size=1.400 align=Center
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=32.229
       line StaffLine x1=14.271 y1=32.229 x2=111.429 y2=32.229 w=0.130
