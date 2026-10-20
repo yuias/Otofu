@@ -2230,7 +2230,7 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
             continue;
         }
         let below = &system.staves[index + 1];
-        let lowest_rel = lyric_ink_below(above, metrics, below.top) - above.top;
+        let lowest_rel = lyric_ink_below(above, metrics) - above.top;
         let highest_rel =
             staff_ink_without_directions(below, metrics, below.top, above.top + STAFF_SPAN).0
                 - below.top;
@@ -2252,14 +2252,11 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
 /// lyrics and whatever direction row or octave line shares their clearance,
 /// can newly reach into the gap once the staff is sung.
 ///
-/// A mark reaching past `limit` (the staff below's own top line) is left out
-/// regardless of role: nothing an ordinary lyric or direction row draws goes
-/// anywhere near that far — only a cross-staff curve leaving this staff for
-/// the one below (drawn on the staff it leaves, same as above, but this time
-/// stretching the *whole* way across the gap rather than just into it) does,
-/// and that is the same "not a collision" case, just one [`MarkRole`] alone
-/// cannot tell apart from a genuine reach.
-fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics, limit: f32) -> f32 {
+/// Nothing is left out for how far it reaches: a last verse can hang past the
+/// staff below's top line while the gap is still nominal, and dropping it
+/// there would make the need grow as the gap opens, which [`settle_needs`]'
+/// halving guard reads as a row it cannot settle and leaves short.
+fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics) -> f32 {
     let mut lowest = staff.top + STAFF_SPAN;
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
     for mark in measures.chain(staff.marks.iter()) {
@@ -2274,19 +2271,15 @@ fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics, limit: f32) -> f32 {
             continue;
         }
         let (_, below) = mark_extent(mark, metrics);
-        if below > limit {
-            continue;
-        }
         lowest = lowest.max(below);
     }
     lowest
 }
 
 /// [`staff_ink`], with a row of directions, hairpins, pedal marks or a chord
-/// name left out, and with the same cross-staff exclusion [`lyric_ink_below`]
-/// applies, mirrored: a mark reaching past `limit` (the staff above's own
-/// bottom line) is left out, since nothing but a curve leaving this staff
-/// for the one above reaches that far.
+/// name left out, and with a mark reaching past `limit` (the staff above's own
+/// bottom line) left out, since nothing but a curve leaving this staff for the
+/// one above reaches that far.
 ///
 /// [`lyric_needs`] uses this for the staff *below* a sung one, whose own
 /// above-placed row (a tempo, an instrument cue) is centred by
@@ -2412,7 +2405,8 @@ fn widest(a: &[f32], b: &[f32]) -> Vec<f32> {
 /// row of directions on the staff *below*, whose own squeeze this function
 /// does not otherwise correct for (see [`lyric_needs`]'s doc comment), is
 /// excluded from what it measures for that reason, as is a cross-staff curve
-/// (see [`lyric_ink_below`]'s doc comment). Nothing stops some other,
+/// (see [`lyric_ink_below`]'s and [`staff_ink_without_directions`]'s doc
+/// comments). Nothing stops some other,
 /// unforeseen source of ink from moving with the gap in a way that does not
 /// halve, though: this is checked for and guarded against explicitly (a
 /// shortfall that has not at least halved since the pass before reverts that
@@ -16168,8 +16162,8 @@ mod tests {
     /// own ink must not make [`settle_needs`] widen the boundary
     /// without bound: excluded from [`lyric_needs`]'s measurements by the
     /// same cross-staff heuristic that keeps a note's own reach from being
-    /// mistaken for one (see `lyric_ink_below`'s and
-    /// `staff_ink_without_directions`'s doc comments), and, were that filter
+    /// mistaken for one (see `lyric_ink_below`'s role filter and
+    /// `staff_ink_without_directions`'s doc comment), and, were that filter
     /// ever to miss a case like it, caught by the halving check in
     /// `settle_needs` instead of compounding a wrong correction pass
     /// after pass.
@@ -16933,6 +16927,60 @@ mod tests {
         // Kept although it was not short here, so packing can honour it at a
         // smaller gap.
         assert_eq!(settled.floor[1], 5.0);
+    }
+
+    /// A sung staff whose last verse hangs below the next staff's top line at
+    /// the nominal gap of 16.6, over a staff with a tuplet bracket 5 sp above
+    /// its own top line.
+    fn verse_over_bracket_drawing(needs: &[f32]) -> Drawn {
+        let gap = needs.get(1).copied().unwrap_or(0.0).max(16.6);
+        let line = |role: MarkRole, y: f32| {
+            Mark::from(LineMark {
+                role,
+                from: Point::new(0.0, y),
+                to: Point::new(10.0, y),
+                thickness: 0.2,
+            })
+        };
+        let upper = StaffLayout {
+            top: 0.0,
+            marks: vec![line(MarkRole::Lyric, 13.0), line(MarkRole::Lyric, 17.0)],
+            ..StaffLayout::default()
+        };
+        let lower = StaffLayout {
+            top: gap,
+            marks: vec![line(MarkRole::Tuplet, gap - 5.0)],
+            ..StaffLayout::default()
+        };
+        Drawn {
+            system: SystemLayout {
+                staves: vec![upper, lower],
+                ..SystemLayout::default()
+            },
+            span: gap + STAFF_SPAN,
+            shown: Vec::new(),
+            ink_needs: vec![0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn settle_needs_leaves_no_verse_short_of_a_bracket_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let narrow = lyric_needs(&verse_over_bracket_drawing(&[]).system, &metrics)[1];
+        let wide = lyric_needs(&verse_over_bracket_drawing(&[0.0, 30.0]).system, &metrics)[1];
+        assert_eq!(narrow, wide, "a verse's need must not depend on the gap");
+
+        let settled = settle_needs(&metrics, Vec::new(), verse_over_bracket_drawing);
+        let gap = settled.system.staves[1].top - settled.system.staves[0].top;
+        let need = lyric_needs(&settled.system, &metrics)[1];
+        assert!(
+            gap >= need - 1e-4,
+            "drawn {gap}, its own verses need {need}"
+        );
     }
 
     /// One bar at `time` holding a single chord with `directions` on it.
