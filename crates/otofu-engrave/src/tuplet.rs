@@ -5,7 +5,7 @@
 //! boundaries the source recorded are therefore what delimits a group, and the
 //! ratio only says what number to print.
 
-use otofu_model::{Event, TupletRatio, Voice};
+use otofu_model::{Event, TupletRatio, TupletStyle, Voice};
 
 /// A run of consecutive events written under one tuplet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub struct Group {
     /// Indices into the voice's events, in order; always at least two.
     pub events: Vec<usize>,
     pub ratio: TupletRatio,
+    /// How the tuplet is printed, as the event that opens it says.
+    pub style: TupletStyle,
 }
 
 /// Whether a tuplet opens at this event.
@@ -20,6 +22,14 @@ fn starts(event: &Event) -> bool {
     match event {
         Event::Chord(chord) => chord.tuplet_start,
         Event::Rest(rest) => rest.tuplet_start,
+    }
+}
+
+/// How the tuplet that opens at this event is printed.
+fn style(event: &Event) -> TupletStyle {
+    match event {
+        Event::Chord(chord) => chord.tuplet_style,
+        Event::Rest(rest) => rest.tuplet_style,
     }
 }
 
@@ -53,32 +63,40 @@ fn all_hidden(voice: &Voice, events: &[usize]) -> bool {
 /// notes.
 pub fn groups(voice: &Voice) -> Vec<Group> {
     let mut groups = Vec::new();
-    let mut open: Option<(Vec<usize>, TupletRatio)> = None;
+    let mut open: Option<(Vec<usize>, TupletRatio, TupletStyle)> = None;
 
     for (index, event) in voice.events.iter().enumerate() {
         if open.is_none() && starts(event) {
             let Some(ratio) = ratio(event) else { continue };
-            open = Some((Vec::new(), ratio));
+            open = Some((Vec::new(), ratio, style(event)));
         }
-        let Some((events, _)) = open.as_mut() else {
+        let Some((events, ..)) = open.as_mut() else {
             continue;
         };
         events.push(index);
         if stops(event) {
-            let (events, ratio) = open.take().expect("a group was open");
+            let (events, ratio, style) = open.take().expect("a group was open");
             if events.len() >= 2 && !is_tremolo_pair(voice, &events) && !all_hidden(voice, &events)
             {
-                groups.push(Group { events, ratio });
+                groups.push(Group {
+                    events,
+                    ratio,
+                    style,
+                });
             }
         }
     }
     // A tuplet left open at the end of the measure is still worth drawing.
-    if let Some((events, ratio)) = open
+    if let Some((events, ratio, style)) = open
         && events.len() >= 2
         && !is_tremolo_pair(voice, &events)
         && !all_hidden(voice, &events)
     {
-        groups.push(Group { events, ratio });
+        groups.push(Group {
+            events,
+            ratio,
+            style,
+        });
     }
     groups
 }
@@ -97,7 +115,10 @@ fn is_tremolo_pair(voice: &Voice, events: &[usize]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Chord, Duration, NoteValue, Pitch, Step, TREMOLO_PAIR_RATIO, Tremolo};
+    use otofu_model::{
+        Chord, Duration, NoteValue, Pitch, Rest, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletBracket,
+        TupletNumber,
+    };
 
     fn triplet_note(start: bool, stop: bool) -> Event {
         let mut chord = Chord::single(
@@ -196,5 +217,59 @@ mod tests {
             events: vec![first, second],
         };
         assert!(groups(&voice).is_empty());
+    }
+
+    #[test]
+    fn a_group_carries_the_style_of_its_first_event() {
+        let hidden = TupletStyle {
+            number: TupletNumber::Hidden,
+            bracket: TupletBracket::Hidden,
+        };
+        let forced = TupletStyle {
+            number: TupletNumber::Actual,
+            bracket: TupletBracket::Shown,
+        };
+        let mut first = triplet_note(true, false);
+        let mut last = triplet_note(false, true);
+        // The closing note's style is not read: only the opening one says how
+        // the tuplet is printed.
+        let (Event::Chord(first_chord), Event::Chord(last_chord)) = (&mut first, &mut last) else {
+            unreachable!()
+        };
+        first_chord.tuplet_style = hidden;
+        last_chord.tuplet_style = forced;
+        let voice = Voice {
+            number: 1,
+            events: vec![first, triplet_note(false, false), last],
+        };
+        let found = groups(&voice);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].style, hidden);
+
+        let mut opening_rest =
+            Rest::new(Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2)));
+        opening_rest.tuplet_start = true;
+        opening_rest.tuplet_style = forced;
+        let voice = Voice {
+            number: 1,
+            events: vec![
+                Event::Rest(opening_rest),
+                triplet_note(false, false),
+                triplet_note(false, true),
+            ],
+        };
+        assert_eq!(groups(&voice)[0].style, forced);
+        assert_eq!(
+            groups(&Voice {
+                number: 1,
+                events: vec![
+                    triplet_note(true, false),
+                    triplet_note(false, false),
+                    triplet_note(false, true),
+                ],
+            })[0]
+                .style,
+            TupletStyle::default()
+        );
     }
 }

@@ -20,7 +20,7 @@ use otofu_model::{
     Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
     Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
     RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
-    TimeSymbol, Voice,
+    TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -12535,8 +12535,11 @@ fn emit_beams(
 
 /// Draws a tuplet's number, and the bracket enclosing it when one is needed.
 ///
-/// A tuplet whose notes are all under one beam needs no bracket: the beam
+/// What is drawn follows the group's style. The number is the count of notes
+/// unless hidden. The bracket is always drawn when forced, never when hidden,
+/// and otherwise only where the notes are not all under one beam: the beam
 /// already shows how far the group reaches, and a bracket over it is clutter.
+/// A bracket without its number is one unbroken line between its two hooks.
 fn emit_tuplet(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
@@ -12545,6 +12548,9 @@ fn emit_tuplet(
     tips: &BTreeMap<usize, BeamTip>,
     beams: &[beam::Group],
 ) {
+    if group.style.number == TupletNumber::Hidden && group.style.bracket == TupletBracket::Hidden {
+        return;
+    }
     let Some((stem_up, extreme)) = tuplet_side(context, group, tips) else {
         return;
     };
@@ -12560,7 +12566,10 @@ fn emit_tuplet(
     let left = context.positions[first];
     let right = context.positions[last] + metrics.width("noteheadBlack");
 
-    let digits = digits(group.ratio.actual.min(99) as u8);
+    let digits = match group.style.number {
+        TupletNumber::Actual => digits(group.ratio.actual.min(99) as u8),
+        TupletNumber::Hidden => Vec::new(),
+    };
     let number_width: f32 = digits
         .iter()
         .map(|digit| metrics.width(tuplet_digit_glyph(*digit)))
@@ -12584,7 +12593,12 @@ fn emit_tuplet(
     let fully_beamed = beams
         .iter()
         .any(|beam| group.events.iter().all(|event| beam.events.contains(event)));
-    if fully_beamed {
+    let bracketed = match group.style.bracket {
+        TupletBracket::Shown => true,
+        TupletBracket::Auto => !fully_beamed,
+        TupletBracket::Hidden => false,
+    };
+    if !bracketed {
         return;
     }
 
@@ -12598,14 +12612,18 @@ fn emit_tuplet(
         });
     };
     line(Point::new(left, y + hook), Point::new(left, y));
-    line(
-        Point::new(left, y),
-        Point::new(centre - number_width * 0.5 - TUPLET_NUMBER_GAP, y),
-    );
-    line(
-        Point::new(centre + number_width * 0.5 + TUPLET_NUMBER_GAP, y),
-        Point::new(right, y),
-    );
+    if digits.is_empty() {
+        line(Point::new(left, y), Point::new(right, y));
+    } else {
+        line(
+            Point::new(left, y),
+            Point::new(centre - number_width * 0.5 - TUPLET_NUMBER_GAP, y),
+        );
+        line(
+            Point::new(centre + number_width * 0.5 + TUPLET_NUMBER_GAP, y),
+            Point::new(right, y),
+        );
+    }
     line(Point::new(right, y), Point::new(right, y + hook));
 }
 
@@ -19500,6 +19518,123 @@ mod tests {
             "the lower staff's ink should stay {INK_CLEARANCE} below the upper \
              staff's bottom line, ink top {lower_top} upper bottom line {}",
             staves[0].top + STAFF_SPAN
+        );
+    }
+
+    /// How many glyphs and lines the tuplet of one engraved voice draws: three
+    /// unbeamed quarters or three beamed eighths, opened with `style`.
+    fn tuplet_glyphs_and_lines(style: otofu_model::TupletStyle, beamed: bool) -> (usize, usize) {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return (usize::MAX, usize::MAX);
+        };
+        let ratio = TupletRatio::new(3, 2);
+        let (value, time) = if beamed {
+            (NoteValue::Eighth, TimeSignature::new(1, 4))
+        } else {
+            (NoteValue::Quarter, TimeSignature::new(2, 4))
+        };
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(time);
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..3 {
+            let mut chord = Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(value).with_tuplet(ratio),
+            );
+            if beamed {
+                chord.beams = vec![match index {
+                    0 => BeamAction::Begin,
+                    2 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                }];
+            }
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            if index == 0 {
+                chord.tuplet_style = style;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let tuplet_marks = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter(|mark| mark.role() == MarkRole::Tuplet);
+        tuplet_marks.fold((0, 0), |(glyphs, lines), mark| match &mark.kind {
+            MarkKind::Glyph(_) => (glyphs + 1, lines),
+            MarkKind::Line(_) => (glyphs, lines + 1),
+            _ => (glyphs, lines),
+        })
+    }
+
+    fn tuplet_style(
+        number: otofu_model::TupletNumber,
+        bracket: otofu_model::TupletBracket,
+    ) -> otofu_model::TupletStyle {
+        otofu_model::TupletStyle { number, bracket }
+    }
+
+    #[test]
+    fn a_tuplet_with_its_number_hidden_draws_no_digits() {
+        // Without the number there is no gap in the span: two hooks and one
+        // unbroken line.
+        assert_eq!(
+            tuplet_glyphs_and_lines(
+                tuplet_style(TupletNumber::Hidden, TupletBracket::Auto),
+                false
+            ),
+            (0, 3)
+        );
+    }
+
+    #[test]
+    fn a_tuplet_with_its_bracket_hidden_draws_only_its_number() {
+        assert_eq!(
+            tuplet_glyphs_and_lines(
+                tuplet_style(TupletNumber::Actual, TupletBracket::Hidden),
+                false
+            ),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn a_forced_bracket_is_drawn_over_a_beam() {
+        assert_eq!(
+            tuplet_glyphs_and_lines(
+                tuplet_style(TupletNumber::Actual, TupletBracket::Shown),
+                true
+            ),
+            (1, 4)
+        );
+        // Left to the engraver, the beam stands in for the bracket.
+        assert_eq!(
+            tuplet_glyphs_and_lines(otofu_model::TupletStyle::default(), true),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn a_tuplet_hiding_both_draws_nothing() {
+        assert_eq!(
+            tuplet_glyphs_and_lines(
+                tuplet_style(TupletNumber::Hidden, TupletBracket::Hidden),
+                false
+            ),
+            (0, 0)
         );
     }
 
