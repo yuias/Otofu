@@ -51,9 +51,9 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 }
 
 /// Replaces the page size, margins, staff space, lyric size, staff and system
-/// distances and system breaks in `options` with the ones the source file
-/// declared, where it declared them. Fields the file did not state, or did not
-/// break a system on, are left as they are.
+/// distances, first-system indent and system breaks in `options` with the ones
+/// the source file declared, where it declared them. Fields the file did not
+/// state, or did not break a system on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -91,6 +91,12 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     }
     if let Some(distance) = layout.distances.part {
         system.part_gap = distance;
+    }
+    // Taken as stated, even 0: the source's own names are drawn inside its
+    // margin, and `plan_indents` still widens the first system where Otofu's
+    // names need more room than the margin gives.
+    if let Some(indent) = layout.first_system_indent {
+        options.part_names.first_indent = indent;
     }
     // A source that sets a wider distance between staves than between parts
     // would otherwise invert the nesting; the engine reads
@@ -181,6 +187,28 @@ mod tests {
         assert_eq!(options.page.size, before.page.size);
         assert_eq!(options.page.overflow, before.page.overflow);
         assert_eq!(options.system.least_gaps, before.system.least_gaps);
+        assert_eq!(
+            options.part_names.first_indent,
+            before.part_names.first_indent
+        );
+    }
+
+    #[test]
+    fn the_source_first_system_margin_replaces_the_first_indent() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            first_system_indent: Some(0.0),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.part_names.first_indent, 0.0);
+
+        let layout = SourceLayout {
+            first_system_indent: Some(12.0),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.part_names.first_indent, 12.0);
     }
 
     #[test]

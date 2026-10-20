@@ -522,8 +522,10 @@ pub struct PartNameStyle {
     /// How far the first system is set in even where nothing is written beside
     /// it, in staff spaces.
     ///
-    /// A first system starts short of the others whether or not it is labelled;
-    /// it is what tells a reader that the music begins here.
+    /// Otofu's default sets a first system in whether or not it is labelled;
+    /// it is what tells a reader that the music begins here. An imported score
+    /// takes its source's first-system margin instead, which may be 0. Names
+    /// wider than this still push the first system in.
     pub first_indent: f32,
 }
 
