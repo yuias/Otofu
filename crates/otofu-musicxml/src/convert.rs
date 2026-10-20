@@ -10,7 +10,7 @@ use otofu_model::{
     MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
     PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
     Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletRatio, Voice,
+    TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -1262,6 +1262,7 @@ impl<'a> PartReader<'a> {
                     visible: element.attribute("print-object") != Some("no"),
                     tuplet_start,
                     tuplet_stop,
+                    tuplet_style: TupletStyle::default(),
                     directions,
                     clef_change,
                     fermata: read_fermata(element),
@@ -1367,6 +1368,7 @@ impl<'a> PartReader<'a> {
             beams: read_beams(element),
             tuplet_start,
             tuplet_stop,
+            tuplet_style: TupletStyle::default(),
             articulations: read_articulations(element),
             directions,
             clef_change,

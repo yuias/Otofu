@@ -25,5 +25,6 @@ pub use score::{
     GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, Lyric, Measure,
     MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement,
     Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection,
-    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, Voice,
+    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
+    TupletNumber, TupletStyle, Voice,
 };

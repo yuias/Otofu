@@ -1097,6 +1097,36 @@ impl Tremolo {
     }
 }
 
+/// How a tuplet that opens on an event is printed. The defaults leave it to
+/// the engraver, which is what every score written before this existed means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TupletStyle {
+    #[serde(default)]
+    pub number: TupletNumber,
+    #[serde(default)]
+    pub bracket: TupletBracket,
+}
+
+/// Whether a tuplet's number is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TupletNumber {
+    /// The count of notes the tuplet holds, `3` for a triplet.
+    #[default]
+    Actual,
+    Hidden,
+}
+
+/// Whether a tuplet's bracket is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TupletBracket {
+    /// Wherever the notes are not all under one beam.
+    #[default]
+    Auto,
+    /// Always, over a beam too.
+    Shown,
+    Hidden,
+}
+
 /// The ratio both chords of a two-chord tremolo are written under.
 pub const TREMOLO_PAIR_RATIO: TupletRatio = TupletRatio::new(2, 1);
 
@@ -1136,6 +1166,10 @@ pub struct Chord {
     pub tuplet_start: bool,
     #[serde(default)]
     pub tuplet_stop: bool,
+    /// How the tuplet that opens here is printed; read only where
+    /// `tuplet_start` is set.
+    #[serde(default)]
+    pub tuplet_style: TupletStyle,
     /// Marks written against the chord, outermost last.
     #[serde(default)]
     pub articulations: Vec<Articulation>,
@@ -1223,6 +1257,7 @@ impl Chord {
             beams: Vec::new(),
             tuplet_start: false,
             tuplet_stop: false,
+            tuplet_style: TupletStyle::default(),
             articulations: Vec::new(),
             directions: Vec::new(),
             clef_change: None,
@@ -1282,6 +1317,9 @@ pub struct Rest {
     pub tuplet_start: bool,
     #[serde(default)]
     pub tuplet_stop: bool,
+    /// See [`Chord::tuplet_style`].
+    #[serde(default)]
+    pub tuplet_style: TupletStyle,
     /// Directions printed at this rest.
     #[serde(default)]
     pub directions: Vec<Direction>,
@@ -1301,6 +1339,7 @@ impl Rest {
             visible: true,
             tuplet_start: false,
             tuplet_stop: false,
+            tuplet_style: TupletStyle::default(),
             directions: Vec::new(),
             clef_change: None,
             fermata: None,
@@ -1970,6 +2009,7 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.beams == b.beams
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
+    && a.tuplet_style == b.tuplet_style
     && a.articulations == b.articulations
     && a.directions == b.directions
     && a.clef_change == b.clef_change
@@ -1989,6 +2029,7 @@ eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.visible == b.visible
     && a.tuplet_start == b.tuplet_start
     && a.tuplet_stop == b.tuplet_stop
+    && a.tuplet_style == b.tuplet_style
     && a.directions == b.directions
     && a.clef_change == b.clef_change
     && a.fermata == b.fermata);
@@ -2561,6 +2602,54 @@ mod tests {
         let read: Part = serde_json::from_value(saved).expect("a part without the keys reads back");
         assert!(read.print_name && read.print_abbreviation);
         assert!(Part::default().print_name && Part::default().print_abbreviation);
+    }
+
+    /// A tuplet style that differs from the default in both fields.
+    fn forced_tuplet_style() -> TupletStyle {
+        TupletStyle {
+            number: TupletNumber::Hidden,
+            bracket: TupletBracket::Shown,
+        }
+    }
+
+    #[test]
+    fn a_chord_saved_without_a_tuplet_style_reads_the_default() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.tuplet_style = forced_tuplet_style();
+        let mut saved = serde_json::to_value(&chord).expect("a chord serialises to a value");
+        let object = saved
+            .as_object_mut()
+            .expect("a chord serialises as an object");
+        assert!(object.remove("tuplet_style").is_some());
+        let read: Chord =
+            serde_json::from_value(saved).expect("a chord without the key reads back");
+        assert_eq!(read.tuplet_style, TupletStyle::default());
+    }
+
+    #[test]
+    fn a_rest_saved_without_a_tuplet_style_reads_the_default() {
+        let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+        rest.tuplet_style = forced_tuplet_style();
+        let mut saved = serde_json::to_value(&rest).expect("a rest serialises to a value");
+        let object = saved
+            .as_object_mut()
+            .expect("a rest serialises as an object");
+        assert!(object.remove("tuplet_style").is_some());
+        let read: Rest = serde_json::from_value(saved).expect("a rest without the key reads back");
+        assert_eq!(read.tuplet_style, TupletStyle::default());
+    }
+
+    #[test]
+    fn a_tuplet_style_takes_part_in_equality() {
+        let plain = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        let mut styled = plain.clone();
+        styled.tuplet_style = forced_tuplet_style();
+        assert_ne!(plain, styled);
+
+        let plain = Rest::new(Duration::new(NoteValue::Quarter));
+        let mut styled = plain.clone();
+        styled.tuplet_style = forced_tuplet_style();
+        assert_ne!(plain, styled);
     }
 
     #[test]

@@ -1125,6 +1125,7 @@ impl Session {
                         beams: Vec::new(),
                         tuplet_start: rest.tuplet_start,
                         tuplet_stop: rest.tuplet_stop,
+                        tuplet_style: rest.tuplet_style,
                         articulations: Vec::new(),
                         directions: rest.directions.clone(),
                         clef_change: rest.clef_change,
