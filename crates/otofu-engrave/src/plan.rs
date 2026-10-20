@@ -2433,7 +2433,9 @@ fn widest(a: &[f32], b: &[f32]) -> Vec<f32> {
 /// beam, which `boundary_ink_needs` leaves without a row term while
 /// `place_directions` places the row against it, or (ii) a cross-staff curve
 /// or tuplet number lies in the row's columns, which placement counts and the
-/// need does not.
+/// need does not: that includes a curve stored on another staff that arches
+/// over the sung staff's bottom line (`reaching_ink`), which only placement
+/// reads on the row's own side.
 ///
 /// There a boundary whose gap was already opened by a previous pass (`floor`,
 /// or this function's own previous iteration) and still comes up short is not
@@ -9733,8 +9735,8 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// (`footprints`): its own staff's extreme there sets where it starts (never
 /// short of that staff's lines or any of its verses), the far staff's what
 /// [`row_below`] and [`row_above`] test it against. A high or low note
-/// elsewhere on the line does not push it. The far staff's extreme is the very
-/// quantity [`boundary_ink_needs`] sizes the gap by, so a gap opened exactly
+/// elsewhere on the line does not push it. Both extremes are the very
+/// quantities [`boundary_ink_needs`] sizes the gap by, so a gap opened exactly
 /// that far leaves the row uncentred. A row above the first staff or below the
 /// last, or on a gap holding a cross-staff beam, stands clear of its staff's
 /// whole ink.
@@ -10262,13 +10264,35 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// own fit test is weaker than the stacked one, so once the stacked need is met
 /// both are uncentred and `DIRECTION_GAP` apart, rather than overlapping.
 ///
-/// A row stands `DIRECTION_GAP` from its own staff's whole ink, so that side
-/// of its term is the whole staff. The far staff counts only within the
-/// row's `footprints`, the very columns `place_directions` fits the row
-/// against, and the two rows of a gap are stacked only if their footprints
-/// share a column. Reading the far side more widely here than there would ask
-/// for room the fit test does not need, and reading it less widely would
-/// leave the row centred into its own staff's ink.
+/// A row in a gap reads both staves in the columns it occupies (`footprints`),
+/// the very columns `place_directions` places and fits it by: the far staff is
+/// what the row is fitted against, the own staff is where the row starts
+/// (never short of that staff's lines, and for a row below, never above its
+/// verses). Ink elsewhere on the line pushes neither the row nor the gap. Two
+/// rows of a gap are stacked only if their footprints share a column, and then
+/// the stacked term uses the same local own-side ink, since that is where each
+/// row is placed. Reading either side more widely here than there would ask
+/// for room the placement does not use, and reading it less widely would leave
+/// the row centred into the staff's ink. A row without a footprint reads that
+/// staff whole.
+///
+/// Rows above the first staff or below the last are not measured here: no
+/// boundary term reads them.
+///
+/// The skylines here leave out what [`spans_the_gap`] names, where placement
+/// leaves out only barlines. That is the pairing the whole-staff terms always
+/// had (`need_ink` against `staff_ink`): the two differ only by ink that spans
+/// the gap on purpose.
+///
+/// One residue is left on purpose: the own side does not include the ink of
+/// other staves that arches over it (`reaching_ink`), which placement also
+/// clears. That ink moves with another boundary, so counting it would make this
+/// need depend on the gaps it is sized at. Where such a curve reaches past the
+/// staff's own ink in a row's columns, a lone row centres, touching once the
+/// curve reaches `2 * DIRECTION_GAP` past it; on a gap sized by the stacked
+/// term the row is not centred but moves toward the other row, overlapping it
+/// once the curve reaches past by `DIRECTION_GAP` (see [`settle_needs`]). Only
+/// a system of three staves or more has such ink.
 ///
 /// A gap holding a cross-staff beam has no row term: `place_directions` places
 /// a row there against ink that includes the beam, which moves with the gap, so
@@ -10304,13 +10328,16 @@ fn boundary_ink_needs(
                         + side_extent(metrics, staff_anchors, below, false)
                 })
         };
-        let row = if obstacles.is_empty() {
-            let height_below = row_height(boundary - 1, true);
-            let height_above = row_height(boundary, false);
-            // Each row stands clear of its own staff's whole ink, but the far
-            // staff counts only within the row's columns: that is the ink
-            // `place_directions` fits the row against. A row with no
-            // footprint counts the far staff whole, as it does there.
+        let height_below = row_height(boundary - 1, true);
+        let height_above = row_height(boundary, false);
+        let row = if obstacles.is_empty() && (height_below.is_some() || height_above.is_some()) {
+            // Both staves are read in the row's own columns, the very ink
+            // `place_directions` fits it against: the far staff by the fit
+            // test, the own staff by where the row starts. A row with no
+            // footprint reads that staff whole, as it does there. The own
+            // side leaves out the ink of other staves that arches over it
+            // (`reaching_ink`): that moves with another boundary, so a row
+            // can centre where such a curve reaches past the staff's ink.
             let footprint_below = footprints
                 .get(boundary - 1)
                 .and_then(|rows| rows.below.as_ref());
@@ -10327,31 +10354,40 @@ fn boundary_ink_needs(
                     |mark| !spans_the_gap(mark, metrics, cross, &obstacles),
                 )
             };
+            let none = Skyline::new(columns_to(system.right));
+            let (upper_sky, lower_sky) = (skyline_of(upper_staff), skyline_of(lower_staff));
+            let own_low = footprint_below.map_or(low, |rows| {
+                own_low_under(upper_staff, metrics, &upper_sky, &none, rows) - upper_staff.top
+            });
+            let own_high = footprint_above.map_or(high, |rows| {
+                own_high_over(lower_staff, &lower_sky, &none, rows) - lower_staff.top
+            });
             let below_term = height_below.map(|height| {
                 let far_high = footprint_below.map_or(high, |rows| {
-                    skyline_of(lower_staff)
+                    lower_sky
                         .highest_where(rows)
                         .map_or(0.0, |y| (y - lower_staff.top).min(0.0))
                 });
-                low - far_high + 2.0 * DIRECTION_GAP + height
+                own_low - far_high + 2.0 * DIRECTION_GAP + height
             });
             let above_term = height_above.map(|height| {
                 let far_low = footprint_above.map_or(low, |rows| {
-                    skyline_of(upper_staff)
+                    upper_sky
                         .lowest_where(rows)
                         .map_or(STAFF_SPAN, |y| (y - upper_staff.top).max(STAFF_SPAN))
                 });
-                far_low - high + 2.0 * DIRECTION_GAP + height
+                far_low - own_high + 2.0 * DIRECTION_GAP + height
             });
             // Each row's position is fixed by its own staff, so the two meet
-            // only where they share a column.
+            // only where they share a column. They stand where the placement
+            // puts them, so the stacked term reads the same local ink.
             let stacked = height_below.zip(height_above).filter(|_| {
                 footprint_below
                     .zip(footprint_above)
                     .is_none_or(|(below, above)| below.shares_a_column(above))
             });
-            let stacked_term =
-                stacked.map(|(below, above)| low - high + 3.0 * DIRECTION_GAP + below + above);
+            let stacked_term = stacked
+                .map(|(below, above)| own_low - own_high + 3.0 * DIRECTION_GAP + below + above);
             [below_term, above_term, stacked_term]
                 .into_iter()
                 .flatten()
@@ -18069,22 +18105,8 @@ mod tests {
         let words_bottom = direction_ink(&system.staves[0], &metrics).1;
         let dynamic_top = direction_ink(&system.staves[1], &metrics).0;
         let between = dynamic_top - words_bottom;
-        // The gap is sized by the whole of each staff, so the rows stand
-        // further apart by what each staff's ink outside their columns adds.
-        let (words_left, _, words_right, _) = direction_box(&system.staves[0], &metrics);
-        let (dynamic_left, _, dynamic_right, _) = direction_box(&system.staves[1], &metrics);
-        let slack = bare_ink(&system.staves[0], &metrics).1
-            - bare_ink_bottom_within(&system.staves[0], &metrics, words_left, words_right, 1.0)
-            + bare_ink_top_within(
-                &system.staves[1],
-                &metrics,
-                dynamic_left,
-                dynamic_right,
-                1.0,
-            )
-            - bare_ink(&system.staves[1], &metrics).0;
         assert!(
-            (DIRECTION_GAP + slack - 1e-3..=DIRECTION_GAP + slack + 0.05).contains(&between),
+            (DIRECTION_GAP - 1e-3..=DIRECTION_GAP + 0.05).contains(&between),
             "the two rows should stand {DIRECTION_GAP} apart, no closer and not \
              double-counted, got {between}"
         );
@@ -18296,11 +18318,7 @@ mod tests {
             "the dynamic should stand {DIRECTION_GAP} clear of the staff above it, \
              row_top={row_top} treble_bottom={treble_bottom}"
         );
-        // The gap is still sized against the staff above across its whole
-        // width, so it is as wide as the row would need had it been placed
-        // below that ink.
-        let whole_bottom = bare_ink(treble, &metrics).1;
-        let expected = row_need + (whole_bottom - treble_bottom) - (local_top - bass.top);
+        let expected = row_need - (local_top - bass.top);
         assert!(
             (boundary_gap(&layout, 1) - expected).abs() < 1e-3,
             "the boundary should be set by the ink under the dynamic, expected \
@@ -18501,6 +18519,126 @@ mod tests {
             "the dynamic should stand {DIRECTION_GAP} clear of the staff below, \
              p_bottom={p_bottom} bass_top={bass_top}"
         );
+    }
+
+    #[test]
+    fn a_row_needs_room_only_beside_its_own_columns() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let d3 = Pitch::new(Step::D, 0, 3);
+        let score = low_note_then_a_dynamic_below(Some([d3, d3]));
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let (treble, bass) = (&system.staves[0], &system.staves[1]);
+        let (p_left, _, p_right, p_bottom) = direction_box(treble, &metrics);
+        let whole_bottom = bare_ink(treble, &metrics).1;
+        let local_bottom = bare_ink_bottom_within(treble, &metrics, p_left, p_right, 1.0);
+        assert!(
+            whole_bottom - local_bottom > 1.0,
+            "premise: the low note should reach well below the ink under the \
+             dynamic, whole-staff bottom {whole_bottom}, local bottom {local_bottom}"
+        );
+        let local_top = bare_ink_top_within(bass, &metrics, p_left, p_right, 1.0);
+        let expected = (p_bottom - treble.top) + DIRECTION_GAP - (local_top - bass.top);
+        let bass_high = bare_ink(bass, &metrics).0 - bass.top;
+        assert!(
+            (whole_bottom - treble.top) + INK_CLEARANCE < expected - 1e-3
+                && STAFF_SPAN + INK_CLEARANCE - bass_high < expected - 1e-3,
+            "premise: the intrusion term should not bind, expected {expected}"
+        );
+
+        let (p_top, _) = direction_ink(treble, &metrics);
+        assert!(
+            (p_top - local_bottom - DIRECTION_GAP).abs() < 1e-3,
+            "the dynamic should stand uncentred {DIRECTION_GAP} from the ink under \
+             it, p_top={p_top} local_bottom={local_bottom}"
+        );
+        assert!(
+            (boundary_gap(&layout, 1) - expected).abs() < 1e-3,
+            "the boundary should be set by the ink beside the dynamic only, \
+             expected {expected}, got {}",
+            boundary_gap(&layout, 1)
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn stacked_rows_read_their_own_columns() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let none = || Vec::new();
+        // A low treble note and a bass note far above its staff, both in bar 1,
+        // away from the two rows in bar 2.
+        let treble = two_bars_with_rows(
+            Clef::TREBLE,
+            [Pitch::new(Step::A, 0, 3), Pitch::new(Step::C, 0, 5)],
+            [
+                none(),
+                vec![direction(
+                    DirectionKind::Dynamic("p".into()),
+                    Placement::Below,
+                )],
+            ],
+        );
+        let bass = two_bars_with_rows(
+            Clef::BASS,
+            [Pitch::new(Step::G, 0, 4), Pitch::new(Step::D, 0, 3)],
+            [
+                none(),
+                vec![direction(
+                    DirectionKind::Dynamic("f".into()),
+                    Placement::Above,
+                )],
+            ],
+        );
+        let score = grand_staff_score_of_bars(treble, bass);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        assert_eq!(system.staves.len(), 2, "premise: two staves");
+        let (treble, bass) = (&system.staves[0], &system.staves[1]);
+        let (p_left, _, p_right, _) = direction_box(treble, &metrics);
+        let (f_left, _, f_right, _) = direction_box(bass, &metrics);
+        let treble_bottom = bare_ink_bottom_within(treble, &metrics, p_left, p_right, 1.0);
+        let bass_top = bare_ink_top_within(bass, &metrics, f_left, f_right, 1.0);
+        assert!(
+            bare_ink(treble, &metrics).1 - treble_bottom > 1.0
+                && bass_top - bare_ink(bass, &metrics).0 > 1.0,
+            "premise: both staves have ink away from the rows that reaches further \
+             than the ink beside them"
+        );
+
+        let (p_top, p_bottom) = direction_ink(treble, &metrics);
+        let (f_top, f_bottom) = direction_ink(bass, &metrics);
+        assert!(
+            (p_top - treble_bottom - DIRECTION_GAP).abs() < 1e-3,
+            "the lower dynamic should be uncentred, p_top={p_top} \
+             treble_bottom={treble_bottom}"
+        );
+        assert!(
+            (bass_top - f_bottom - DIRECTION_GAP).abs() < 1e-3,
+            "the upper dynamic should be uncentred, f_bottom={f_bottom} bass_top={bass_top}"
+        );
+        // Both rows share a column, so the gap is the stacked term: the rows
+        // stand exactly `DIRECTION_GAP` apart, not further by the ink elsewhere.
+        assert!(
+            (f_top - p_bottom - DIRECTION_GAP).abs() < 1e-3,
+            "the rows should stand {DIRECTION_GAP} apart, got {}",
+            f_top - p_bottom
+        );
+        assert_needs_settled(&score, &options);
     }
 
     #[test]
