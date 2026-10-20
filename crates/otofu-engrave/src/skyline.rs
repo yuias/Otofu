@@ -9,7 +9,7 @@
 
 use otofu_drawlist::{PathCommand, Point};
 
-use crate::layout::{MarkKind, SystemLayout};
+use crate::layout::{Mark, MarkKind, SystemLayout};
 use crate::metrics::Metrics;
 
 /// Width of one skyline column, in staff spaces.
@@ -39,7 +39,7 @@ pub(crate) struct Skyline {
 
 impl Skyline {
     /// A skyline of `columns` columns with no ink in any.
-    fn empty(columns: usize) -> Self {
+    pub(crate) fn new(columns: usize) -> Self {
         Self {
             top: vec![f32::INFINITY; columns],
             bottom: vec![f32::NEG_INFINITY; columns],
@@ -49,7 +49,7 @@ impl Skyline {
     /// Records ink over page x `[left, right]` and y `[high, low]`, widened
     /// sideways by [`SIDE_PADDING`]. Columns past either edge of the page take
     /// the ink of the edge column, so ink hanging over the margin still counts.
-    fn cover(&mut self, left: f32, right: f32, high: f32, low: f32) {
+    pub(crate) fn cover(&mut self, left: f32, right: f32, high: f32, low: f32) {
         let Some(last) = self.top.len().checked_sub(1) else {
             return;
         };
@@ -96,6 +96,78 @@ impl Skyline {
             self.cover(left, right, a.min(b) - half, a.max(b) + half);
         }
     }
+
+    /// Records the ink of one mark. Text is covered down to its baseline or
+    /// to its descenders, as `depth` says; width and alignment come from the
+    /// hit box either way.
+    pub(crate) fn add_mark(&mut self, mark: &Mark, metrics: &Metrics, depth: TextDepth) {
+        match &mark.kind {
+            MarkKind::Glyph(glyph) => {
+                let rect = crate::hit::glyph_bounds(glyph, metrics);
+                self.cover(rect.left, rect.right, rect.top, rect.bottom);
+            }
+            MarkKind::Line(line) => self.cover_segment(line.from, line.to, line.thickness),
+            MarkKind::Path(shape) => {
+                let thickness = shape.stroke.unwrap_or(0.0);
+                cover_path(self, &shape.path.commands, thickness);
+            }
+            MarkKind::Text(text) => {
+                let rect = crate::hit::bounds(mark, metrics);
+                let low = match depth {
+                    TextDepth::Baseline => text.position.y,
+                    TextDepth::Descent => rect.bottom,
+                };
+                self.cover(rect.left, rect.right, text.position.y - text.size, low);
+            }
+        }
+    }
+
+    /// Topmost ink of `self` over the columns where `footprint` has ink;
+    /// `None` where they share no column.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn highest_where(&self, footprint: &Skyline) -> Option<f32> {
+        self.shared_columns(footprint)
+            .map(|c| self.top[c])
+            .reduce(f32::min)
+    }
+
+    /// Bottommost ink of `self` over the columns where `footprint` has ink;
+    /// `None` where they share no column.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn lowest_where(&self, footprint: &Skyline) -> Option<f32> {
+        self.shared_columns(footprint)
+            .map(|c| self.bottom[c])
+            .reduce(f32::max)
+    }
+
+    /// Whether some column holds ink in both.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn shares_a_column(&self, other: &Skyline) -> bool {
+        self.shared_columns(other).next().is_some()
+    }
+
+    /// The columns where both skylines have ink.
+    fn shared_columns<'a>(&'a self, other: &'a Skyline) -> impl Iterator<Item = usize> + 'a {
+        self.top
+            .iter()
+            .zip(&other.top)
+            .enumerate()
+            .filter(|(_, (mine, theirs))| mine.is_finite() && theirs.is_finite())
+            .map(|(column, _)| column)
+    }
+}
+
+/// How far a line of text reaches below its baseline in a skyline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextDepth {
+    /// To the baseline: stacking systems, where a skyline must never ask for
+    /// more than `system_extent` does.
+    Baseline,
+    /// To the descenders, as `hit::bounds` and so `mark_extent` measure it:
+    /// needs between the staves of one system, which must agree with row
+    /// placement.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Descent,
 }
 
 /// The skyline of `system` (drawn at the origin, as `emit_system` returns
@@ -106,33 +178,28 @@ impl Skyline {
 /// does: glyphs use their rotated box, text its line box without descent, and
 /// curves the points they pass through, which lie inside their control points.
 pub(crate) fn system_skyline(system: &SystemLayout, metrics: &Metrics, columns: usize) -> Skyline {
-    let mut skyline = Skyline::empty(columns);
-    for mark in system.marks() {
-        match &mark.kind {
-            MarkKind::Glyph(glyph) => {
-                let rect = crate::hit::glyph_bounds(glyph, metrics);
-                skyline.cover(rect.left, rect.right, rect.top, rect.bottom);
-            }
-            MarkKind::Line(line) => skyline.cover_segment(line.from, line.to, line.thickness),
-            MarkKind::Path(shape) => {
-                let thickness = shape.stroke.unwrap_or(0.0);
-                cover_path(&mut skyline, &shape.path.commands, thickness);
-            }
-            MarkKind::Text(text) => {
-                // Width and alignment come from the hit box, depth does not:
-                // the system's extent stops at the baseline, and a skyline
-                // reaching lower could ask for more room than the extent.
-                let rect = crate::hit::bounds(mark, metrics);
-                skyline.cover(
-                    rect.left,
-                    rect.right,
-                    text.position.y - text.size,
-                    text.position.y,
-                );
-            }
-        }
+    marks_skyline(system.marks(), metrics, columns, TextDepth::Baseline)
+}
+
+/// The skyline of `marks` over `columns` columns, with text reaching as far
+/// below its baseline as `depth` says.
+pub(crate) fn marks_skyline<'a>(
+    marks: impl IntoIterator<Item = &'a Mark>,
+    metrics: &Metrics,
+    columns: usize,
+    depth: TextDepth,
+) -> Skyline {
+    let mut skyline = Skyline::new(columns);
+    for mark in marks {
+        skyline.add_mark(mark, metrics, depth);
     }
     skyline
+}
+
+/// Columns a skyline over a system reaching to page x `right` needs.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn columns_to(right: f32) -> usize {
+    (right.max(0.0) / SKYLINE_COLUMN).ceil() as usize + 2
 }
 
 /// Calls `chord` for every straight piece of `commands`, with each bezier
@@ -446,6 +513,85 @@ mod tests {
         let column = (20.5 / SKYLINE_COLUMN) as usize;
         assert!((skyline.bottom[column] - 3.0).abs() < 1e-4);
         assert!((skyline.top[column] - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn text_with_descent_reaches_below_its_baseline() {
+        let Some(font) = bravura() else { return };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mark: Mark = crate::layout::TextMark {
+            role: MarkRole::Lyric,
+            content: "gy".to_string(),
+            position: Point::new(20.0, 3.0),
+            size: 1.5,
+            align: otofu_drawlist::TextAlign::Start,
+            style: otofu_drawlist::FontStyle::REGULAR,
+        }
+        .into();
+        let column = (20.5 / SKYLINE_COLUMN) as usize;
+        let deepest = |depth| marks_skyline([&mark], &metrics, 260, depth).bottom[column];
+        let expected = 3.0 + 1.5 * metrics.text.descent();
+        assert!((deepest(TextDepth::Descent) - expected).abs() < 1e-4);
+        assert!((deepest(TextDepth::Baseline) - 3.0).abs() < 1e-4);
+    }
+
+    /// Two stems, at x 10 reaching up to y -8 and at x 50 reaching up to y -2,
+    /// both standing on a line at y 0.
+    fn two_stems() -> Vec<Mark> {
+        vec![
+            line((10.0, -8.0), (10.0, 0.0), 0.0),
+            line((50.0, -2.0), (50.0, 0.0), 0.0),
+        ]
+    }
+
+    /// A skyline with ink over page x `[left, right]` and no height worth
+    /// reading, as a row's footprint is.
+    fn footprint(left: f32, right: f32) -> Skyline {
+        let mut footprint = Skyline::new(260);
+        footprint.cover(left, right, 0.0, 0.0);
+        footprint
+    }
+
+    #[test]
+    fn highest_where_reads_only_the_footprints_columns() {
+        let Some(font) = bravura() else { return };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let skyline = marks_skyline(&two_stems(), &metrics, 260, TextDepth::Baseline);
+        let near = skyline
+            .highest_where(&footprint(48.0, 52.0))
+            .expect("the footprint stands over the second stem");
+        assert!((near + 2.0).abs() < 1e-4, "got {near}");
+        assert_eq!(skyline.highest_where(&footprint(80.0, 90.0)), None);
+    }
+
+    #[test]
+    fn lowest_where_mirrors_it() {
+        let Some(font) = bravura() else { return };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let marks = [
+            line((10.0, 0.0), (10.0, 8.0), 0.0),
+            line((50.0, 0.0), (50.0, 2.0), 0.0),
+        ];
+        let skyline = marks_skyline(&marks, &metrics, 260, TextDepth::Baseline);
+        let near = skyline
+            .lowest_where(&footprint(48.0, 52.0))
+            .expect("the footprint stands over the second stem");
+        assert!((near - 2.0).abs() < 1e-4, "got {near}");
+        assert_eq!(skyline.lowest_where(&footprint(80.0, 90.0)), None);
+    }
+
+    #[test]
+    fn footprints_a_staff_space_apart_share_a_column() {
+        let first = footprint(10.0, 12.0);
+        assert!(first.shares_a_column(&footprint(12.8, 14.0)));
+        assert!(!first.shares_a_column(&footprint(14.0, 16.0)));
+    }
+
+    #[test]
+    fn columns_to_reaches_past_the_right_edge() {
+        assert_eq!(columns_to(10.0), 22);
+        assert_eq!(columns_to(10.2), 23);
+        assert_eq!(columns_to(-3.0), 2);
     }
 
     #[test]
