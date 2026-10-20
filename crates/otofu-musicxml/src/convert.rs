@@ -10,7 +10,7 @@ use otofu_model::{
     MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
     PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
     Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletRatio, TupletStyle, Voice,
+    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -1243,7 +1243,7 @@ impl<'a> PartReader<'a> {
                 let directions = self.take_pending(staff, onset);
                 let clef_change = self.take_pending_clef(staff, onset);
                 let duration = self.read_duration(element, ticks)?;
-                let (tuplet_start, tuplet_stop) = read_tuplet_boundaries(element);
+                let (tuplet_start, tuplet_stop, tuplet_style) = read_tuplet_marks(element);
                 let target = measures[staff].voice_mut(voice);
                 pad(target, gap);
                 target.events.push(Event::Rest(Rest {
@@ -1262,7 +1262,7 @@ impl<'a> PartReader<'a> {
                     visible: element.attribute("print-object") != Some("no"),
                     tuplet_start,
                     tuplet_stop,
-                    tuplet_style: TupletStyle::default(),
+                    tuplet_style,
                     directions,
                     clef_change,
                     fermata: read_fermata(element),
@@ -1346,10 +1346,10 @@ impl<'a> PartReader<'a> {
         let duration = self.read_duration(element, ticks)?;
         // A two-chord tremolo's chords carry no bracket, whatever a `<tuplet>`
         // notation on this note says.
-        let (tuplet_start, tuplet_stop) = if is_tremolo_pair_boundary(element) {
-            (false, false)
+        let (tuplet_start, tuplet_stop, tuplet_style) = if is_tremolo_pair_boundary(element) {
+            (false, false, TupletStyle::default())
         } else {
-            read_tuplet_boundaries(element)
+            read_tuplet_marks(element)
         };
         let graces = bar
             .graces
@@ -1368,7 +1368,7 @@ impl<'a> PartReader<'a> {
             beams: read_beams(element),
             tuplet_start,
             tuplet_stop,
-            tuplet_style: TupletStyle::default(),
+            tuplet_style,
             articulations: read_articulations(element),
             directions,
             clef_change,
@@ -2116,32 +2116,47 @@ fn read_stem(element: &Element) -> StemDirection {
     }
 }
 
-/// The beaming a note spells out, indexed by beam level with the outermost
-/// beam first.
-///
-/// MusicXML numbers the levels rather than listing them, and an exporter may
-/// leave one out; a missing level below the deepest one becomes
-/// [`BeamAction::Continue`] so that position `n` in the vector is still beam
-/// level `n + 1`. A note that spells no beam at all yields an empty vector,
-/// which is the common case and leaves the grouping to the engraver.
-/// Where a tuplet opens and closes, from the `<notations>` of one note.
+/// Where a tuplet opens and closes, and how the one that opens is printed,
+/// from the `<notations>` of one note.
 ///
 /// The ratio itself comes from `<time-modification>`; these marks say which
 /// notes the bracket spans, which cannot be recovered from the ratio alone
 /// because two tuplets of the same ratio may stand next to each other.
-fn read_tuplet_boundaries(element: &Element) -> (bool, bool) {
+///
+/// The display comes from the first `type="start"` `<tuplet>` and reads only
+/// `show-number` and `bracket`. `show-number="none"` hides the number;
+/// `actual`, `both` and an absent attribute print the actual number (the
+/// ratio form of `both` is not drawn). `bracket="no"` hides the bracket,
+/// `"yes"` forces it, and an absent attribute leaves it to the engraver.
+fn read_tuplet_marks(element: &Element) -> (bool, bool, TupletStyle) {
     let mut starts = false;
     let mut stops = false;
+    let mut style = TupletStyle::default();
     for notations in element.children("notations") {
         for tuplet in notations.children("tuplet") {
             match tuplet.attribute("type") {
-                Some("start") => starts = true,
+                Some("start") => {
+                    if !starts {
+                        style = TupletStyle {
+                            number: match tuplet.attribute("show-number") {
+                                Some("none") => TupletNumber::Hidden,
+                                _ => TupletNumber::Actual,
+                            },
+                            bracket: match tuplet.attribute("bracket") {
+                                Some("no") => TupletBracket::Hidden,
+                                Some("yes") => TupletBracket::Shown,
+                                _ => TupletBracket::Auto,
+                            },
+                        };
+                    }
+                    starts = true;
+                }
                 Some("stop") => stops = true,
                 _ => {}
             }
         }
     }
-    (starts, stops)
+    (starts, stops, style)
 }
 
 /// MusicXML's measure cursor.
@@ -2839,6 +2854,14 @@ fn tie_placement(element: &Element) -> Option<Placement> {
     }
 }
 
+/// The beaming a note spells out, indexed by beam level with the outermost
+/// beam first.
+///
+/// MusicXML numbers the levels rather than listing them, and an exporter may
+/// leave one out; a missing level below the deepest one becomes
+/// [`BeamAction::Continue`] so that position `n` in the vector is still beam
+/// level `n + 1`. A note that spells no beam at all yields an empty vector,
+/// which is the common case and leaves the grouping to the engraver.
 fn read_beams(element: &Element) -> Vec<BeamAction> {
     // MusicXML limits `number` to the eight beam levels; the bound also keeps a
     // nonsensical number from sizing the vector.

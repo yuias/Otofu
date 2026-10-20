@@ -9,7 +9,7 @@ use otofu_model::{
     FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Note, NotePlacement,
     NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
     Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo,
+    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -1204,6 +1204,96 @@ fn reads_a_triplet_from_a_time_modification() {
         Some(NoteValue::Quarter)
     );
     assert_eq!(voice.length(&common()), Beats::new(1, 4));
+}
+
+/// One measure of three triplet eighths whose first note opens the tuplet with
+/// the given `<tuplet>` attributes. `first` is `note` for a pitched note or
+/// `rest` for a rest.
+fn triplet_with(first: &str, attributes: &str) -> Score {
+    let note = |body: &str, notations: &str| {
+        format!(
+            "<note>{body}<duration>1</duration><voice>1</voice><type>eighth</type>             <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes>             </time-modification>{notations}</note>"
+        )
+    };
+    let pitch = "<pitch><step>C</step><octave>5</octave></pitch>";
+    let opening = note(
+        if first == "rest" { "<rest/>" } else { pitch },
+        &format!("<notations><tuplet type=\"start\" {attributes}/></notations>"),
+    );
+    let middle = note(pitch, "");
+    let closing = note(pitch, "<notations><tuplet type=\"stop\"/></notations>");
+    parse(&format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">         <part-name>Clarinet</part-name></score-part></part-list><part id=\"P1\">         <measure number=\"1\"><attributes><divisions>3</divisions>         <time><beats>1</beats><beat-type>4</beat-type></time>         <clef><sign>G</sign><line>2</line></clef></attributes>         {opening}{middle}{closing}</measure></part></score-partwise>"
+    ))
+}
+
+fn first_chord_style(score: &Score) -> TupletStyle {
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    chord(&voice.events[0]).tuplet_style
+}
+
+#[test]
+fn a_tuplets_hidden_number_and_bracket_are_read() {
+    let score = triplet_with("note", "bracket=\"no\" show-number=\"none\"");
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    assert!(chord(&voice.events[0]).tuplet_start);
+    assert_eq!(
+        first_chord_style(&score),
+        TupletStyle {
+            number: TupletNumber::Hidden,
+            bracket: TupletBracket::Hidden,
+        }
+    );
+    assert_eq!(chord(&voice.events[1]).tuplet_style, TupletStyle::default());
+    assert_eq!(chord(&voice.events[2]).tuplet_style, TupletStyle::default());
+}
+
+#[test]
+fn a_tuplet_without_display_attributes_keeps_the_default() {
+    let score = triplet_with("note", "");
+
+    assert!(chord(&score.parts[0].staves[0].measures[0].voices[0].events[0]).tuplet_start);
+    assert_eq!(first_chord_style(&score), TupletStyle::default());
+}
+
+#[test]
+fn a_tuplets_ratio_number_reads_as_the_actual_number() {
+    let score = triplet_with("note", "show-number=\"both\"");
+
+    assert_eq!(first_chord_style(&score).number, TupletNumber::Actual);
+    assert_eq!(first_chord_style(&score).bracket, TupletBracket::Auto);
+}
+
+#[test]
+fn a_forced_bracket_is_read() {
+    let score = triplet_with("note", "bracket=\"yes\"");
+
+    assert_eq!(
+        first_chord_style(&score),
+        TupletStyle {
+            number: TupletNumber::Actual,
+            bracket: TupletBracket::Shown,
+        }
+    );
+}
+
+#[test]
+fn a_tuplet_opening_on_a_rest_keeps_its_style() {
+    let score = triplet_with("rest", "bracket=\"no\" show-number=\"none\"");
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let Event::Rest(opening) = &voice.events[0] else {
+        panic!("expected a rest, found {:?}", voice.events[0]);
+    };
+    assert!(opening.tuplet_start);
+    assert_eq!(
+        opening.tuplet_style,
+        TupletStyle {
+            number: TupletNumber::Hidden,
+            bracket: TupletBracket::Hidden,
+        }
+    );
 }
 
 #[test]
