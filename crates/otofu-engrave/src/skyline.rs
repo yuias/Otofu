@@ -124,7 +124,6 @@ impl Skyline {
 
     /// Topmost ink of `self` over the columns where `footprint` has ink;
     /// `None` where they share no column.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn highest_where(&self, footprint: &Skyline) -> Option<f32> {
         self.shared_columns(footprint)
             .map(|c| self.top[c])
@@ -133,7 +132,6 @@ impl Skyline {
 
     /// Bottommost ink of `self` over the columns where `footprint` has ink;
     /// `None` where they share no column.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn lowest_where(&self, footprint: &Skyline) -> Option<f32> {
         self.shared_columns(footprint)
             .map(|c| self.bottom[c])
@@ -141,7 +139,6 @@ impl Skyline {
     }
 
     /// Whether some column holds ink in both.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn shares_a_column(&self, other: &Skyline) -> bool {
         self.shared_columns(other).next().is_some()
     }
