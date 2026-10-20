@@ -1679,7 +1679,7 @@ pub struct Transpose {
 }
 
 /// One instrument or performer's music.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Part {
     #[serde(default)]
     pub id: Id,
@@ -1690,6 +1690,14 @@ pub struct Part {
     pub name: Option<String>,
     #[serde(default)]
     pub abbreviation: Option<String>,
+    /// Whether `name` is drawn beside the first system. A source may name a
+    /// part without printing the name; the text is kept for the editor and the
+    /// part list.
+    #[serde(default = "printed")]
+    pub print_name: bool,
+    /// Whether `abbreviation` is drawn beside the systems after the first.
+    #[serde(default = "printed")]
+    pub print_abbreviation: bool,
     /// One entry per staff; a piano part has two.
     #[serde(default)]
     pub staves: Vec<Staff>,
@@ -1705,6 +1713,28 @@ pub struct Part {
     /// it is asked for when something needs to know what the part sounds.
     #[serde(default)]
     pub transpose: Option<Transpose>,
+}
+
+fn printed() -> bool {
+    true
+}
+
+// Not derived: a part prints its names unless told otherwise, and a derived
+// `false` would silently hide them from every `..Part::default()`.
+impl Default for Part {
+    fn default() -> Self {
+        Self {
+            id: Id::default(),
+            source_id: String::new(),
+            name: None,
+            abbreviation: None,
+            print_name: true,
+            print_abbreviation: true,
+            staves: Vec::new(),
+            spanners: Vec::new(),
+            transpose: None,
+        }
+    }
 }
 
 impl Part {
@@ -2512,6 +2542,25 @@ mod tests {
         let read: Chord =
             serde_json::from_value(without_key).expect("a chord without the key reads back");
         assert_eq!(read.clef_change, None);
+    }
+
+    #[test]
+    fn a_part_saved_without_print_flags_prints_both_names() {
+        let part = Part {
+            name: Some("Guitar".into()),
+            print_name: false,
+            print_abbreviation: false,
+            ..Part::default()
+        };
+        let mut saved = serde_json::to_value(&part).expect("a part serialises to a value");
+        let object = saved
+            .as_object_mut()
+            .expect("a part serialises as an object");
+        object.remove("print_name");
+        object.remove("print_abbreviation");
+        let read: Part = serde_json::from_value(saved).expect("a part without the keys reads back");
+        assert!(read.print_name && read.print_abbreviation);
+        assert!(Part::default().print_name && Part::default().print_abbreviation);
     }
 
     #[test]

@@ -125,6 +125,14 @@ fn read_group(element: &Element) -> PartGroup {
     }
 }
 
+/// Whether the child `tag` of a `score-part` is printed; a part may be named
+/// without the name being drawn beside the systems.
+fn prints(element: &Element, tag: &str) -> bool {
+    element
+        .child(tag)
+        .is_none_or(|child| child.attribute("print-object") != Some("no"))
+}
+
 /// The parts named by `part-list`, in the order the score presents them.
 fn declared_parts(root: &Element) -> Vec<Part> {
     let Some(list) = root.child("part-list") else {
@@ -136,6 +144,8 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             source_id: element.attribute("id").unwrap_or_default().to_owned(),
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
+            print_name: prints(element, "part-name"),
+            print_abbreviation: prints(element, "part-abbreviation"),
             staves: Vec::new(),
             spanners: Vec::new(),
             transpose: None,

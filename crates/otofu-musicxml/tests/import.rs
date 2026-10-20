@@ -2395,6 +2395,27 @@ fn untyped_credits_are_read_by_position() {
 }
 
 #[test]
+fn a_part_name_marked_print_object_no_is_kept_but_not_printed() {
+    let note = "<measure number=\"1\"><attributes><divisions>1</divisions></attributes>        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>        </measure>";
+    let xml = format!(
+        "<score-partwise><part-list>         <score-part id=\"P1\"><part-name print-object=\"no\">Guitar</part-name>         <part-abbreviation>Gtr.</part-abbreviation></score-part>         <score-part id=\"P2\"><part-name>Voice</part-name>         <part-abbreviation print-object=\"no\">Vc.</part-abbreviation></score-part>         </part-list><part id=\"P1\">{note}</part><part id=\"P2\">{note}</part></score-partwise>"
+    );
+    let score = parse(&xml);
+
+    let guitar = &score.parts[0];
+    assert_eq!(guitar.name.as_deref(), Some("Guitar"));
+    assert_eq!(guitar.abbreviation.as_deref(), Some("Gtr."));
+    assert!(!guitar.print_name);
+    assert!(guitar.print_abbreviation);
+
+    let voice = &score.parts[1];
+    assert_eq!(voice.name.as_deref(), Some("Voice"));
+    assert_eq!(voice.abbreviation.as_deref(), Some("Vc."));
+    assert!(voice.print_name);
+    assert!(!voice.print_abbreviation);
+}
+
+#[test]
 fn untyped_centred_credits_extend_a_typed_title() {
     let xml = "<score-partwise><part-list><score-part id=\"P1\"><part-name>Voice</part-name></score-part></part-list>\
         <defaults><page-layout><page-height>1760</page-height><page-width>1360</page-width></page-layout></defaults>\

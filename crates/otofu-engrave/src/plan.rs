@@ -6202,7 +6202,17 @@ fn plan_labels(
             last += 1;
         }
         let named = score.parts.get(part);
-        let text = named.and_then(|part| written(&part.name, &part.abbreviation));
+        // A name the source does not print counts as absent; `written` never
+        // falls back to the other name, so a hidden one cannot leak through.
+        let text = named.and_then(|part| {
+            written(
+                &part.name.clone().filter(|_| part.print_name),
+                &part
+                    .abbreviation
+                    .clone()
+                    .filter(|_| part.print_abbreviation),
+            )
+        });
         if let (Some(text), Some(owner)) = (text, named.map(|part| part.id)) {
             let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max) + style.gap;
             write(
@@ -18675,5 +18685,55 @@ mod tests {
             "a number that moves with the gap cannot ask for more of it"
         );
         assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_part_name_the_source_does_not_print_is_not_drawn() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let text = otofu_font::NominalText;
+        let options = EngraveOptions::default();
+
+        let mut first = two_measure_score().parts.remove(0);
+        first.name = Some("Hidden".into());
+        first.abbreviation = Some("Hid.".into());
+        first.print_name = false;
+        let mut second = two_measure_score().parts.remove(0);
+        second.source_id = "P2".into();
+        second.name = Some("Shown".into());
+        second.abbreviation = Some("Shn.".into());
+        let mut score = score_of(vec![first, second]);
+        let shown = score.parts[1].id;
+
+        let layout = engrave(&score, &font, &text, &options);
+        let names = |system: &SystemLayout| -> Vec<(Source, String)> {
+            system
+                .marks()
+                .filter_map(|mark| match (&mark.kind, mark.source) {
+                    (MarkKind::Text(text), Some(source)) if text.role == MarkRole::PartName => {
+                        Some((source, text.content.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(&layout.pages[0].systems[0]),
+            vec![(Source::nth(shown, Part::NAME), "Shown".to_owned())],
+            "the first system draws only the part whose name is printed"
+        );
+
+        // The abbreviation is a separate flag: hiding it leaves the full name
+        // drawn.
+        score.parts[0].print_name = true;
+        score.parts[0].print_abbreviation = false;
+        let layout = engrave(&score, &font, &text, &options);
+        assert_eq!(
+            names(&layout.pages[0].systems[0]).len(),
+            2,
+            "a hidden abbreviation does not hide the full name"
+        );
     }
 }
