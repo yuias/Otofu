@@ -908,6 +908,8 @@ mod tests {
             },
             system_breaks: false,
             first_system_indent: None,
+            lyric_baseline: None,
+            lyric_verse_gap: None,
         }
     }
 

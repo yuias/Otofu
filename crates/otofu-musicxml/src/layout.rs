@@ -6,7 +6,7 @@
 //! Everything else `<defaults>` can carry — the other fonts, line widths — is
 //! out of scope; see the crate documentation.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use otofu_model::Score;
 
@@ -15,8 +15,8 @@ use crate::tree::Element;
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
 /// millimetres, the distances between its staves and systems, in staff
 /// spaces, and whether its measures carry system or page breaks of their
-/// own. Every page/margin/staff/distance/indent field is `None` where the
-/// file does not say, or says something unusable.
+/// own. Every page/margin/staff/distance/indent/verse-baseline field is `None`
+/// where the file does not say, or says something unusable.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -38,6 +38,14 @@ pub struct SourceLayout {
     /// <system-margins><left-margin>`. In tenths of a staff space, so it needs
     /// no scale.
     pub first_system_indent: Option<f32>,
+    /// The first verse's baseline below the staff's top line, in staff spaces:
+    /// the median `-default-y / 10` of every verse-1 `<lyric>` that has one.
+    /// In tenths of a staff space, so it needs no scale.
+    pub lyric_baseline: Option<f32>,
+    /// The step from one verse's baseline to the next, in staff spaces:
+    /// `(m_n - m_1) / (n - 1)` over the per-verse medians `m_1..m_n` of the
+    /// longest run of verses 1..=n that all have one; `None` below two verses.
+    pub lyric_verse_gap: Option<f32>,
 }
 
 /// A page's printed size, in millimetres.
@@ -94,22 +102,25 @@ pub struct Imported {
 }
 
 /// Reads the page size, margins and staff space from a document's
-/// `<defaults>`, plus the distances and the first system's left margin, which
-/// need no scale. A `<print>` element in a measure can restate `<page-layout>`
-/// for a later page, but that restated size is ignored even though the break
-/// itself is read elsewhere (see `Measure::source_break`): honouring a later
-/// page's size without the break that puts it in force would misapply it to
-/// the wrong page. Only the first measure's `<print>` is read for the first
-/// system's margin.
+/// `<defaults>`, plus the distances, the first system's left margin and the
+/// verse baselines, which need no scale. A `<print>` element in a measure can
+/// restate `<page-layout>` for a later page, but that restated size is ignored
+/// even though the break itself is read elsewhere (see
+/// `Measure::source_break`): honouring a later page's size without the break
+/// that puts it in force would misapply it to the wrong page. Only the first
+/// measure's `<print>` is read for the first system's margin.
 pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
-    // Distances and the first system's margin are in tenths of a staff space,
-    // so they need no scale.
+    // Distances, the first system's margin and the verse baselines are in
+    // tenths of a staff space, so they need no scale.
     let distances = read_distances(root);
     let first_system_indent = read_first_system_indent(root);
+    let (lyric_baseline, lyric_verse_gap) = read_verse_baselines(root);
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout {
             distances,
             first_system_indent,
+            lyric_baseline,
+            lyric_verse_gap,
             ..SourceLayout::default()
         };
     };
@@ -123,6 +134,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_size_pt,
             distances,
             first_system_indent,
+            lyric_baseline,
+            lyric_verse_gap,
             ..SourceLayout::default()
         };
     };
@@ -152,6 +165,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         distances,
         system_breaks: false,
         first_system_indent,
+        lyric_baseline,
+        lyric_verse_gap,
     }
 }
 
@@ -246,6 +261,55 @@ fn read_first_system_indent(root: &Element) -> Option<f32> {
         .filter_map(|measure| measure.child("print"))
         .find_map(margin)
         .or_else(|| root.child("defaults").and_then(margin))
+}
+
+/// Where the source puts its verses: the first verse's baseline and the step
+/// to the next, in staff spaces below the staff's top line; see
+/// [`SourceLayout::lyric_baseline`] and [`SourceLayout::lyric_verse_gap`].
+///
+/// A file written by an exporter that places every syllable states one
+/// `default-y` per verse, so the median per verse is that value, and a stray
+/// syllable the user dragged elsewhere does not move the verse. Verse numbers
+/// follow the lyric reader: the `number` attribute, else the lyric's position
+/// among the note's `<lyric>` children.
+fn read_verse_baselines(root: &Element) -> (Option<f32>, Option<f32>) {
+    let mut verses: BTreeMap<u8, Vec<f32>> = BTreeMap::new();
+    for note in root
+        .children("part")
+        .flat_map(|part| part.children("measure"))
+        .flat_map(|measure| measure.children("note"))
+    {
+        for (index, lyric) in note.children("lyric").enumerate() {
+            let number = lyric
+                .attribute("number")
+                .and_then(|number| number.parse().ok())
+                .or_else(|| u8::try_from(index + 1).ok());
+            let depth = lyric
+                .attribute("default-y")
+                .and_then(|y| y.parse::<f32>().ok())
+                .map(|tenths| -tenths);
+            // A positive `default-y` is a verse above the staff, which Otofu
+            // does not place; a depth beyond 40 sp is a unit mistake.
+            if let (Some(number), Some(depth)) = (number, depth)
+                && depth.is_finite()
+                && depth > 0.0
+                && depth <= 400.0
+            {
+                verses.entry(number).or_default().push(depth);
+            }
+        }
+    }
+    let medians: Vec<f32> = (1..=u8::MAX)
+        .map_while(|number| verses.remove(&number).and_then(median))
+        .collect();
+    let baseline = medians.first().map(|tenths| tenths / 10.0);
+    let gap = match (medians.first(), medians.last()) {
+        (Some(first), Some(last)) if medians.len() >= 2 => {
+            Some((last - first) / (medians.len() - 1) as f32 / 10.0)
+        }
+        _ => None,
+    };
+    (baseline, gap.filter(|gap| (0.5..=10.0).contains(gap)))
 }
 
 /// A distance element's value in staff spaces, `None` unless it parses to a

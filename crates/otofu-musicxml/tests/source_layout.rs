@@ -379,3 +379,120 @@ fn the_first_system_margin_needs_no_scale() {
     assert_eq!(layout.first_system_indent, Some(0.0));
     assert_eq!(layout.staff_space_mm, None);
 }
+
+/// A one-part score whose single measure holds one note per entry of
+/// `notes`, each carrying the given `<lyric>` elements verbatim.
+fn score_with_lyrics(defaults: &str, notes: &[&[&str]]) -> String {
+    let notes: String = notes
+        .iter()
+        .map(|lyrics| {
+            format!(
+                "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>{}</note>",
+                lyrics.concat()
+            )
+        })
+        .collect();
+    format!(
+        r#"<score-partwise version="4.0">
+  {defaults}
+  <part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    {notes}
+  </measure></part>
+</score-partwise>"#
+    )
+}
+
+fn lyric(number: Option<u8>, default_y: Option<i32>) -> String {
+    let number = number
+        .map(|number| format!(r#" number="{number}""#))
+        .unwrap_or_default();
+    let default_y = default_y
+        .map(|y| format!(r#" default-y="{y}""#))
+        .unwrap_or_default();
+    format!("<lyric{number}{default_y}><syllabic>single</syllabic><text>la</text></lyric>")
+}
+
+#[test]
+fn verse_baselines_are_the_median_default_y_of_each_verse() {
+    let first = |y| lyric(Some(1), Some(y));
+    let notes: Vec<Vec<String>> = vec![
+        vec![
+            first(-82),
+            lyric(Some(2), Some(-104)),
+            lyric(Some(3), Some(-127)),
+        ],
+        vec![first(-82)],
+        vec![first(-60)],
+        vec![first(-82)],
+        vec![first(-82)],
+    ];
+    let notes: Vec<Vec<&str>> = notes
+        .iter()
+        .map(|lyrics| lyrics.iter().map(String::as_str).collect())
+        .collect();
+    let notes: Vec<&[&str]> = notes.iter().map(Vec::as_slice).collect();
+    let layout = layout_of(&score_with_lyrics("", &notes));
+    assert_eq!(layout.lyric_baseline, Some(8.2));
+    assert_eq!(layout.lyric_verse_gap, Some(2.25));
+}
+
+#[test]
+fn a_single_verse_sets_no_verse_gap() {
+    let one = lyric(Some(1), Some(-97));
+    let layout = layout_of(&score_with_lyrics("", &[&[&one]]));
+    assert_eq!(layout.lyric_baseline, Some(9.7));
+    assert_eq!(layout.lyric_verse_gap, None);
+}
+
+#[test]
+fn lyrics_without_default_y_set_nothing() {
+    let bare = lyric(Some(1), None);
+    let layout = layout_of(&score_with_lyrics("", &[&[&bare]]));
+    assert_eq!(layout.lyric_baseline, None);
+    assert_eq!(layout.lyric_verse_gap, None);
+}
+
+#[test]
+fn a_lyric_above_the_staff_is_ignored() {
+    let above = lyric(Some(1), Some(25));
+    let layout = layout_of(&score_with_lyrics("", &[&[&above]]));
+    assert_eq!(layout.lyric_baseline, None);
+    assert_eq!(layout.lyric_verse_gap, None);
+}
+
+#[test]
+fn an_unnumbered_lyric_counts_by_its_position() {
+    let first = lyric(None, Some(-80));
+    let second = lyric(None, Some(-105));
+    let layout = layout_of(&score_with_lyrics("", &[&[&first, &second]]));
+    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_verse_gap, Some(2.5));
+}
+
+#[test]
+fn a_verse_gap_needs_consecutive_verses_from_the_first() {
+    // Verse 3 is stated but verse 2 is not, so only verse 1 counts.
+    let first = lyric(Some(1), Some(-80));
+    let third = lyric(Some(3), Some(-130));
+    let layout = layout_of(&score_with_lyrics("", &[&[&first, &third]]));
+    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_verse_gap, None);
+}
+
+#[test]
+fn verse_baselines_need_no_scale() {
+    let first = lyric(Some(1), Some(-80));
+    let second = lyric(Some(2), Some(-100));
+    let layout = layout_of(&score_with_lyrics("", &[&[&first, &second]]));
+    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_verse_gap, Some(2.0));
+    assert_eq!(layout.staff_space_mm, None);
+
+    // Also past a `<defaults>` whose scaling is unusable.
+    let defaults = format!("<defaults>{}</defaults>", scaling("6.35", "0"));
+    let layout = layout_of(&score_with_lyrics(&defaults, &[&[&first, &second]]));
+    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_verse_gap, Some(2.0));
+}

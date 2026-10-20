@@ -176,6 +176,8 @@ mod tests {
             distances: Default::default(),
             system_breaks: false,
             first_system_indent: None,
+            lyric_baseline: None,
+            lyric_verse_gap: None,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);
