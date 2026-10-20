@@ -62,6 +62,10 @@ clef, and split itself over several staves.
 | Clef | by register |
 | Percussion | on where every note of the row is on channel 10 |
 
+The dialog's **Piano grand staff** button replaces every row with one: all
+tracks and channels, named Piano, on a Hand Width Split. It is the one layout
+asked for often enough to deserve a button rather than four edits.
+
 Splits:
 
 - **None** — one staff, or two by register when the clef is left to the

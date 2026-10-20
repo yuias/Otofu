@@ -229,6 +229,7 @@
   "map_add_row": "Add staff",
   "map_remove_row": "Remove",
   "map_reset": "Reset to tracks",
+  "map_piano": "Piano grand staff",
   "quant_title": "Quantization Settings",
   "quant_smallest": "Smallest Note Value",
   "quant_no_tuplets": "No Tuplets",

@@ -116,6 +116,16 @@
     percussion: false,
   };
 
+  /// Every track and channel as one grand staff, the hands told apart by
+  /// reach rather than by register so a melody dipping below middle C stays
+  /// on the top staff. The name is printed on the score, so it is not
+  /// translated with the interface.
+  const PIANO_ROW: StaffMapping = {
+    ...BLANK_ROW,
+    split: { HandWidth: { span: 14 } },
+    name: 'Piano',
+  };
+
   let wanted = $state<EditableRow[]>([]);
 
   // Read again every time the dialog opens, the same as the settings dialogs
@@ -254,6 +264,10 @@
 
   function reset() {
     if (summary) wanted = defaultMapping(summary).map(toEditable);
+  }
+
+  function usePiano() {
+    wanted = [toEditable(PIANO_ROW)];
   }
 
   function submit(event: SubmitEvent) {
@@ -434,6 +448,7 @@
           <button type="button" class="button quiet" disabled={!summary} onclick={reset}>
             {m.map_reset()}
           </button>
+          <button type="button" class="button quiet" onclick={usePiano}>{m.map_piano()}</button>
           <span class="spacer"></span>
           <Dialog.Close type="button" class="button quiet">{m.info_cancel()}</Dialog.Close>
           <button type="submit" class="button primary">

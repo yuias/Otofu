@@ -229,6 +229,7 @@
   "map_add_row": "五線を追加",
   "map_remove_row": "削除",
   "map_reset": "トラックごとに戻す",
+  "map_piano": "ピアノ大譜表",
   "quant_title": "クオンタイズ設定",
   "quant_smallest": "最小音価",
   "quant_no_tuplets": "連符なし",
