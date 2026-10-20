@@ -491,8 +491,8 @@ page 1 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
       line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.130
       line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.130
-      glyph Direction dynamicMezzo x=91.156 y=33.790 scale=1.000
-      glyph Direction dynamicPiano x=92.904 y=33.790 scale=1.000
+      glyph Direction dynamicMezzo x=91.156 y=33.490 scale=1.000
+      glyph Direction dynamicPiano x=92.904 y=33.490 scale=1.000
       measure 20 left=8.571 right=32.090
         glyph Clef gClef x=9.171 y=30.429 scale=1.000
         glyph Rest restWhole x=21.907 y=28.429 scale=1.000

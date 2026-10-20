@@ -7,8 +7,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
       text Direction "poco" x=21.435 y=8.837 size=1.700 align=Start italic
-      line Hairpin x1=22.035 y1=19.011 x2=87.430 y2=18.261 w=0.160
-      line Hairpin x1=22.035 y1=19.011 x2=87.430 y2=19.761 w=0.160
+      line Hairpin x1=22.035 y1=18.711 x2=87.430 y2=17.961 w=0.160
+      line Hairpin x1=22.035 y1=18.711 x2=87.430 y2=19.461 w=0.160
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000

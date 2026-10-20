@@ -660,8 +660,22 @@ const SLUR_GAP: f32 = 0.5;
 /// How far a slur reaches when its partner is on another system.
 const SLUR_STUB: f32 = 2.5;
 
-/// Space between the ink of a staff and the row its directions sit on.
+/// Space between the ink of a staff and a line of words or a chord name set on
+/// its row.
+///
+/// Measured from the row's baseline, and text hangs entirely above it: the
+/// descenders of a row below a staff are not counted, so the letters stand
+/// about 0.6 off the ink beside them.
 const DIRECTION_GAP: f32 = 1.2;
+
+/// Space between the ink beside a row and a dynamic, a hairpin or a pedal mark
+/// on it.
+///
+/// Finale's median for dynamics, measured on its own engravings; hairpins and
+/// pedal lines are held to the same clearance as the dynamics they share a row
+/// with. A row of several kinds stands where each of its items clears the ink
+/// by its own clearance (see [`direction_clearance`]).
+const DYNAMIC_CLEARANCE: f32 = 0.9;
 
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
@@ -9728,7 +9742,8 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// notes they mark up and down: a row of them reads as one stream, and a ragged
 /// one reads as several. A row therefore clears its whole staff, and the
 /// neighbouring staff too, since the gap between the hands of a grand staff is
-/// exactly where a dynamic belongs.
+/// exactly where a dynamic belongs. A row is one baseline, but every item on it
+/// keeps its own clearance from the ink beside it ([`direction_clearance`]).
 ///
 /// On a gap with no cross-staff beam (`obstacle_free`), a row stands clear of
 /// both neighbours' ink only within the columns the row occupies
@@ -10262,7 +10277,7 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// redraw at it settles the boundary. Both rows of a gap (the one below the
 /// upper staff and the one above the lower) are counted in one sum. Each row's
 /// own fit test is weaker than the stacked one, so once the stacked need is met
-/// both are uncentred and `DIRECTION_GAP` apart, rather than overlapping.
+/// both are uncentred and one clearance apart, rather than overlapping.
 ///
 /// A row in a gap reads both staves in the columns it occupies (`footprints`),
 /// the very columns `place_directions` places and fits it by: the far staff is
@@ -10279,6 +10294,12 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// Rows above the first staff or below the last are not measured here: no
 /// boundary term reads them.
 ///
+/// A row is sized item by item, as [`row_below`] and [`row_above`] place it
+/// (see [`Reach`]): it needs room for the furthest each of its items reaches
+/// either way from the baseline, with that item's own clearance. Two stacked
+/// rows stand one clearance apart, that of dynamics if both are, else the
+/// larger of the two.
+///
 /// The skylines here leave out what [`spans_the_gap`] names, where placement
 /// leaves out only barlines. That is the pairing the whole-staff terms always
 /// had (`need_ink` against `staff_ink`): the two differ only by ink that spans
@@ -10289,10 +10310,10 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// clears. That ink moves with another boundary, so counting it would make this
 /// need depend on the gaps it is sized at. Where such a curve reaches past the
 /// staff's own ink in a row's columns, a lone row centres, touching once the
-/// curve reaches `2 * DIRECTION_GAP` past it; on a gap sized by the stacked
-/// term the row is not centred but moves toward the other row, overlapping it
-/// once the curve reaches past by `DIRECTION_GAP` (see [`settle_needs`]). Only
-/// a system of three staves or more has such ink.
+/// curve reaches twice the row's clearance past it; on a gap sized by the
+/// stacked term the row is not centred but moves toward the other row,
+/// overlapping it once the curve reaches past by one clearance (see
+/// [`settle_needs`]). Only a system of three staves or more has such ink.
 ///
 /// A gap holding a cross-staff beam has no row term: `place_directions` places
 /// a row there against ink that includes the beam, which moves with the gap, so
@@ -10318,19 +10339,22 @@ fn boundary_ink_needs(
         let high = ink(lower_staff).0 - lower_staff.top;
         let intrusion = (low + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
 
-        let row_height = |staff: usize, below: bool| {
+        let row_size = |staff: usize, below: bool| {
             let staff_anchors = anchors.get(staff)?;
             staff_anchors
                 .iter()
                 .any(|anchor| anchor.below == below)
-                .then(|| {
-                    side_extent(metrics, staff_anchors, below, true)
-                        + side_extent(metrics, staff_anchors, below, false)
+                .then(|| RowSize {
+                    rise: side_extent(metrics, staff_anchors, below, true, true),
+                    drop: side_extent(metrics, staff_anchors, below, false, true),
+                    rise_bare: side_extent(metrics, staff_anchors, below, true, false).extent,
+                    drop_bare: side_extent(metrics, staff_anchors, below, false, false).extent,
+                    clearance: row_clearance(staff_anchors, below),
                 })
         };
-        let height_below = row_height(boundary - 1, true);
-        let height_above = row_height(boundary, false);
-        let row = if obstacles.is_empty() && (height_below.is_some() || height_above.is_some()) {
+        let size_below = row_size(boundary - 1, true);
+        let size_above = row_size(boundary, false);
+        let row = if obstacles.is_empty() && (size_below.is_some() || size_above.is_some()) {
             // Both staves are read in the row's own columns, the very ink
             // `place_directions` fits it against: the far staff by the fit
             // test, the own staff by where the row starts. A row with no
@@ -10362,32 +10386,45 @@ fn boundary_ink_needs(
             let own_high = footprint_above.map_or(high, |rows| {
                 own_high_over(lower_staff, &lower_sky, &none, rows) - lower_staff.top
             });
-            let below_term = height_below.map(|height| {
+            // A row is as tall as its items reach with their clearances
+            // (`RowSize::clearances` and `RowSize::heights`), the same
+            // reaches `row_below` and `row_above` place it by.
+            let below_term = size_below.map(|size| {
                 let far_high = footprint_below.map_or(high, |rows| {
                     lower_sky
                         .highest_where(rows)
                         .map_or(0.0, |y| (y - lower_staff.top).min(0.0))
                 });
-                own_low - far_high + 2.0 * DIRECTION_GAP + height
+                own_low - far_high + size.clearances() + size.heights()
             });
-            let above_term = height_above.map(|height| {
+            let above_term = size_above.map(|size| {
                 let far_low = footprint_above.map_or(low, |rows| {
                     upper_sky
                         .lowest_where(rows)
                         .map_or(STAFF_SPAN, |y| (y - upper_staff.top).max(STAFF_SPAN))
                 });
-                far_low - own_high + 2.0 * DIRECTION_GAP + height
+                far_low - own_high + size.clearances() + size.heights()
             });
             // Each row's position is fixed by its own staff, so the two meet
             // only where they share a column. They stand where the placement
-            // puts them, so the stacked term reads the same local ink.
-            let stacked = height_below.zip(height_above).filter(|_| {
+            // puts them, so the stacked term reads the same local ink. The
+            // rows stand one clearance apart: that of dynamics and the like if
+            // both are, else the larger of the two.
+            let stacked = size_below.zip(size_above).filter(|_| {
                 footprint_below
                     .zip(footprint_above)
                     .is_none_or(|(below, above)| below.shares_a_column(above))
             });
-            let stacked_term = stacked
-                .map(|(below, above)| own_low - own_high + 3.0 * DIRECTION_GAP + below + above);
+            let stacked_term = stacked.map(|(below, above)| {
+                let between = below.clearance.max(above.clearance);
+                // Each row starts its own clearance past its staff's ink and
+                // ends its own before the next staff's; what lies between
+                // them is the bare extent of the two sides facing each other.
+                own_low - own_high
+                    + (below.rise.clearance + between + above.drop.clearance)
+                    + (below.rise.extent + below.drop_bare)
+                    + (above.rise_bare + above.drop.extent)
+            });
             [below_term, above_term, stacked_term]
                 .into_iter()
                 .flatten()
@@ -10398,6 +10435,30 @@ fn boundary_ink_needs(
         needs[boundary] = intrusion.max(row);
     }
     needs
+}
+
+/// What one row of directions on one side of a staff asks of its gap.
+#[derive(Clone, Copy)]
+struct RowSize {
+    /// How far the row reaches up and down from its baseline, with the
+    /// clearance of the item that reaches furthest.
+    rise: Reach,
+    drop: Reach,
+    /// The same without any clearance, for where two rows face each other.
+    rise_bare: f32,
+    drop_bare: f32,
+    /// The clearance of the row as a whole: the largest of its items'.
+    clearance: f32,
+}
+
+impl RowSize {
+    fn clearances(self) -> f32 {
+        self.rise.clearance + self.drop.clearance
+    }
+
+    fn heights(self) -> f32 {
+        self.rise.extent + self.drop.extent
+    }
 }
 
 /// The ink of one system that spans the gap between two staves on purpose,
@@ -10702,9 +10763,9 @@ fn dodge_gap_ink(
 /// Both edges of a band ask for [`DODGE_CLEARANCE`], not the wider
 /// [`INK_CLEARANCE`] two full staves keep between each other: this fallback
 /// only ever runs inside a gap that `row_above`/`row_below` already could not
-/// give its ordinary [`DIRECTION_GAP`], so asking a full staff-to-staff
-/// clearance of both a beam and a staff squeezed into what is left of it
-/// would fail almost everywhere the fallback is needed at all.
+/// give its ordinary clearance ([`direction_clearance`]), so asking a full
+/// staff-to-staff clearance of both a beam and a staff squeezed into what is
+/// left of it would fail almost everywhere the fallback is needed at all.
 #[allow(clippy::too_many_arguments)]
 fn dodge_vertically(
     metrics: &Metrics,
@@ -10886,7 +10947,7 @@ fn pedal_offset(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool) -> 
     if !occupied {
         return 0.0;
     }
-    row_extent(metrics, anchors, below, !below) + PEDAL_ROW
+    row_extent(metrics, anchors, below, !below, false).extent + PEDAL_ROW
 }
 
 fn is_pedal(kind: &DirectionKind) -> bool {
@@ -11421,9 +11482,13 @@ fn push_trill_line(
 
 /// The baseline of the row under a staff.
 ///
-/// It sits below that staff's ink and above the next staff's. Where the two
-/// leave less room than the row needs, the row is centred in what there is, so
-/// that whatever it touches it touches equally.
+/// It sits below that staff's ink and above the next staff's, every item of the
+/// row keeping its own clearance from both (see [`Reach`]): the baseline is the
+/// lowest the ink above allows (`lowest` plus the furthest any item reaches up
+/// from it with its clearance) and no lower than the ink below allows (`limit`
+/// less the furthest any reaches down, likewise). Where the two leave less room
+/// than the row needs, the row is centred in what there is, so that whatever it
+/// touches it touches equally.
 ///
 /// `lowest` is the ink the row starts below: the staff's whole ink for a row
 /// under the last staff or across a gap with a cross-staff beam, else only
@@ -11438,16 +11503,16 @@ fn row_below(
     lowest: f32,
     next_highest: Option<f32>,
 ) -> f32 {
-    let rises = side_extent(metrics, anchors, true, true);
-    let drops = side_extent(metrics, anchors, true, false);
-    let first_free = lowest + DIRECTION_GAP;
+    let rises = side_extent(metrics, anchors, true, true, true);
+    let drops = side_extent(metrics, anchors, true, false, true);
+    let first_free = lowest + rises.clearance;
     let start = match next_highest {
-        Some(limit) if limit - DIRECTION_GAP - first_free < rises + drops => {
-            (first_free + limit - DIRECTION_GAP - rises - drops) * 0.5
+        Some(limit) if limit - drops.clearance - first_free < rises.extent + drops.extent => {
+            (first_free + limit - drops.clearance - rises.extent - drops.extent) * 0.5
         }
         _ => first_free,
     };
-    start + rises
+    start + rises.extent
 }
 
 /// The same above a staff, kept clear of the staff before it. `highest` is
@@ -11458,16 +11523,16 @@ fn row_above(
     highest: f32,
     previous_lowest: Option<f32>,
 ) -> f32 {
-    let rises = side_extent(metrics, anchors, false, true);
-    let drops = side_extent(metrics, anchors, false, false);
-    let last_free = highest - DIRECTION_GAP;
+    let rises = side_extent(metrics, anchors, false, true, true);
+    let drops = side_extent(metrics, anchors, false, false, true);
+    let last_free = highest - drops.clearance;
     let end = match previous_lowest {
-        Some(limit) if last_free - (limit + DIRECTION_GAP) < rises + drops => {
-            (last_free + limit + DIRECTION_GAP + rises + drops) * 0.5
+        Some(limit) if last_free - (limit + rises.clearance) < rises.extent + drops.extent => {
+            (last_free + limit + rises.clearance + rises.extent + drops.extent) * 0.5
         }
         _ => last_free,
     };
-    end - drops
+    end - drops.extent
 }
 
 /// How far one staff's music reaches above and below, staff lines included.
@@ -11581,21 +11646,33 @@ fn reaching_ink<'a>(
 /// How far one side of a staff is written on, the pedal row included.
 ///
 /// Measured from the baseline the dynamics share, either upwards or downwards.
-fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, rising: bool) -> f32 {
-    let row = row_extent(metrics, anchors, below, rising);
+/// With `cleared`, each item also keeps its own clearance from the ink beyond
+/// (see [`Reach`]); without it the clearance is nothing and `extent` is how far
+/// the side is written on.
+fn side_extent(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    below: bool,
+    rising: bool,
+    cleared: bool,
+) -> Reach {
+    let row = row_extent(metrics, anchors, below, rising, cleared);
     let pedals = anchors
         .iter()
         .any(|anchor| anchor.below == below && is_pedal(&anchor.kind));
-    let extent = if !pedals {
+    let reach = if !pedals {
         row
     } else {
         // The room a pedal row of its own takes has to be asked for here, or
         // the staff beyond would sit on top of it. Its hooks turn back
         // towards the staff, so the line itself is the furthest the row
         // reaches away from the music, whichever side it is on.
-        let away = pedal_offset(metrics, anchors, below);
+        let away = Reach {
+            clearance: if cleared { DYNAMIC_CLEARANCE } else { 0.0 },
+            extent: pedal_offset(metrics, anchors, below),
+        };
         match (below, rising) {
-            (true, false) | (false, true) => row.max(away),
+            (true, false) | (false, true) => row.or_further(away),
             _ => row,
         }
     };
@@ -11604,18 +11681,22 @@ fn side_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, risi
     // nothing else above, the chord names are the whole of it.
     let lift = harmony_lift(anchors);
     if below || !rising || lift == 0.0 {
-        return extent;
+        return reach;
     }
     let others: Vec<DirectionAnchor> = anchors
         .iter()
         .filter(|anchor| !matches!(anchor.kind, DirectionKind::Harmony(_)))
         .cloned()
         .collect();
-    let rest = side_extent(metrics, &others, below, rising);
-    if rest > 0.0 {
-        rest + lift
+    let rest = side_extent(metrics, &others, below, rising, cleared);
+    let names = Reach {
+        clearance: if cleared { DIRECTION_GAP } else { 0.0 },
+        extent: HARMONY_SIZE,
+    };
+    if rest.extent > 0.0 {
+        rest.pushed_out(lift).or_further(names)
     } else {
-        HARMONY_SIZE
+        names
     }
 }
 
@@ -11632,44 +11713,127 @@ fn harmony_lift(anchors: &[DirectionAnchor]) -> f32 {
     }
 }
 
-/// The same, counting only what is written on the row itself.
-fn row_extent(metrics: &Metrics, anchors: &[DirectionAnchor], below: bool, rising: bool) -> f32 {
+/// How far a row reaches from its baseline in one direction: the `extent` of
+/// the item that reaches furthest, and the `clearance` that item keeps from
+/// the ink beyond.
+///
+/// With no clearance counted this is the bare extent. With it, the item that
+/// binds is the one whose extent and clearance together reach furthest, so a
+/// row of several kinds stands where each of its items clears the ink by its
+/// own clearance. The two parts are kept apart so that a row of one kind, whose
+/// items all share one clearance, is placed by the very arithmetic it always
+/// was.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Reach {
+    clearance: f32,
+    extent: f32,
+}
+
+impl Reach {
+    fn total(self) -> f32 {
+        self.clearance + self.extent
+    }
+
+    /// The one that reaches further; `self` on a tie.
+    fn or_further(self, other: Reach) -> Reach {
+        if other.total() > self.total() {
+            other
+        } else {
+            self
+        }
+    }
+
+    /// The same, reaching `by` further from the baseline.
+    fn pushed_out(self, by: f32) -> Reach {
+        Reach {
+            extent: self.extent + by,
+            ..self
+        }
+    }
+}
+
+/// How close one kind of direction stands to the ink beside its row.
+fn direction_clearance(kind: &DirectionKind) -> f32 {
+    match kind {
+        DirectionKind::Words { .. } | DirectionKind::Harmony(_) => DIRECTION_GAP,
+        DirectionKind::Dynamic(_)
+        | DirectionKind::HairpinStart { .. }
+        | DirectionKind::HairpinStop { .. }
+        | DirectionKind::PedalDown { .. }
+        | DirectionKind::PedalUp
+        | DirectionKind::PedalChange => DYNAMIC_CLEARANCE,
+    }
+}
+
+/// The clearance of the row on one side of a staff: the largest any of its
+/// items keeps, or nothing for a side with no row.
+fn row_clearance(anchors: &[DirectionAnchor], below: bool) -> f32 {
     anchors
         .iter()
         .filter(|anchor| anchor.below == below)
-        .flat_map(|anchor| match &anchor.kind {
-            DirectionKind::Dynamic(text) => text
-                .chars()
-                .filter_map(dynamic_glyph)
-                .map(|glyph| {
-                    let (above, under) = metrics.vertical_extent(glyph);
-                    if rising { -above } else { under }
-                })
-                .collect::<Vec<f32>>(),
-            // Text hangs entirely above its baseline.
-            DirectionKind::Words { .. } => vec![if rising { WORDS_SIZE } else { 0.0 }],
-            // A hairpin straddles the letters of the dynamics beside it, so it
-            // asks for no more room than they do unless it opens further.
-            DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
-                let (above, beneath) = metrics.vertical_extent("dynamicPiano");
-                let centre = (above + beneath) * 0.5;
-                vec![if rising {
-                    HAIRPIN_SPREAD * 0.5 - centre
-                } else {
-                    HAIRPIN_SPREAD * 0.5 + centre
-                }]
-            }
-            // Where a pedal shares this row its line is the baseline itself,
-            // with the hooks turning off it towards the staff — upwards from a
-            // row below the staff and downwards from one above. Where it has a
-            // row of its own, that room is counted by the caller instead.
-            DirectionKind::PedalDown { .. }
-            | DirectionKind::PedalUp
-            | DirectionKind::PedalChange => vec![if rising == below { PEDAL_HOOK } else { 0.0 }],
-            // Text hangs entirely above its baseline, like a words direction.
-            DirectionKind::Harmony(_) => vec![if rising { HARMONY_SIZE } else { 0.0 }],
+        .map(|anchor| direction_clearance(&anchor.kind))
+        .fold(0.0, f32::max)
+}
+
+/// The same, counting only what is written on the row itself, and with each
+/// item's clearance too when `cleared`.
+fn row_extent(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    below: bool,
+    rising: bool,
+    cleared: bool,
+) -> Reach {
+    anchors
+        .iter()
+        .filter(|anchor| anchor.below == below)
+        .flat_map(|anchor| {
+            let extents = match &anchor.kind {
+                DirectionKind::Dynamic(text) => text
+                    .chars()
+                    .filter_map(dynamic_glyph)
+                    .map(|glyph| {
+                        let (above, under) = metrics.vertical_extent(glyph);
+                        if rising { -above } else { under }
+                    })
+                    .collect::<Vec<f32>>(),
+                // Text hangs entirely above its baseline.
+                DirectionKind::Words { .. } => vec![if rising { WORDS_SIZE } else { 0.0 }],
+                // A hairpin straddles the letters of the dynamics beside it, so
+                // it asks for no more room than they do unless it opens further.
+                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
+                    let (above, beneath) = metrics.vertical_extent("dynamicPiano");
+                    let centre = (above + beneath) * 0.5;
+                    vec![if rising {
+                        HAIRPIN_SPREAD * 0.5 - centre
+                    } else {
+                        HAIRPIN_SPREAD * 0.5 + centre
+                    }]
+                }
+                // Where a pedal shares this row its line is the baseline
+                // itself, with the hooks turning off it towards the staff —
+                // upwards from a row below the staff and downwards from one
+                // above. Where it has a row of its own, that room is counted by
+                // the caller instead.
+                DirectionKind::PedalDown { .. }
+                | DirectionKind::PedalUp
+                | DirectionKind::PedalChange => {
+                    vec![if rising == below { PEDAL_HOOK } else { 0.0 }]
+                }
+                // Text hangs entirely above its baseline, like a words
+                // direction.
+                DirectionKind::Harmony(_) => vec![if rising { HARMONY_SIZE } else { 0.0 }],
+            };
+            let clearance = if cleared {
+                direction_clearance(&anchor.kind)
+            } else {
+                0.0
+            };
+            extents
+                .into_iter()
+                .map(move |extent| Reach { clearance, extent })
         })
-        .fold(0.0f32, f32::max)
+        .fold(Reach::default(), Reach::or_further)
 }
 
 /// Every column any staff of the system created in this measure, and the
@@ -14423,12 +14587,75 @@ mod tests {
             .filter(|anchor| !matches!(anchor.kind, DirectionKind::Harmony(_)))
             .cloned()
             .collect();
-        let base = side_extent(&metrics, &without_harmony, false, true);
-        let lifted = side_extent(&metrics, &with_harmony, false, true);
+        let base = side_extent(&metrics, &without_harmony, false, true, false).extent;
+        let lifted = side_extent(&metrics, &with_harmony, false, true, false).extent;
         // The words stand a chord-name row further out than they would alone.
         assert!(
             (lifted - base - lift).abs() < 1e-4,
             "lifted {lifted}, base {base}, lift {lift}"
+        );
+    }
+
+    /// How far the glyphs of a dynamic rise above and drop below its baseline.
+    fn dynamic_reach(metrics: &Metrics, letters: &str) -> (f32, f32) {
+        letters
+            .chars()
+            .filter_map(dynamic_glyph)
+            .map(|glyph| metrics.vertical_extent(glyph))
+            .fold((0.0f32, 0.0f32), |(rise, drop), (above, under)| {
+                (rise.max(-above), drop.max(under))
+            })
+    }
+
+    #[test]
+    fn a_rows_baseline_is_set_by_the_item_that_binds() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let (rise, drop) = dynamic_reach(&metrics, "mf");
+        let lowest = 10.0;
+
+        // Words alone: the gap from the baseline, and the letters hang
+        // above it.
+        let words = vec![words_anchor(true)];
+        let on_words = row_below(&metrics, &words, lowest, None);
+        assert!((on_words - (lowest + DIRECTION_GAP + WORDS_SIZE)).abs() < 1e-4);
+
+        // A dynamic alone clears by its own, smaller clearance.
+        let dynamic = vec![dynamic_anchor(true)];
+        let on_dynamic = row_below(&metrics, &dynamic, lowest, None);
+        assert!(
+            (on_dynamic - (lowest + DYNAMIC_CLEARANCE + rise)).abs() < 1e-4,
+            "a dynamic should start {DYNAMIC_CLEARANCE} from the ink, baseline \
+             {on_dynamic}"
+        );
+
+        // Together, each item clears the ink above the row by its own gap.
+        let mixed = vec![dynamic_anchor(true), words_anchor(true)];
+        let from_above = (DYNAMIC_CLEARANCE + rise).max(DIRECTION_GAP + WORDS_SIZE);
+        assert!((row_below(&metrics, &mixed, lowest, None) - (lowest + from_above)).abs() < 1e-4);
+
+        // And the ink below the row by its own: the dynamic hangs below the
+        // baseline, the words do not.
+        let from_below = (DYNAMIC_CLEARANCE + drop).max(DIRECTION_GAP);
+        let exact = lowest + from_above + from_below;
+        let baseline = row_below(&metrics, &mixed, lowest, Some(exact));
+        assert!(
+            (baseline - (lowest + from_above)).abs() < 1e-4,
+            "a row that just fits should not be centred, baseline {baseline}"
+        );
+        let short = row_below(&metrics, &mixed, lowest, Some(exact - 1.0));
+        assert!(
+            (short - (lowest + from_above - 0.5)).abs() < 1e-4,
+            "a row 1 sp short should give up half of it each way, baseline {short}"
         );
     }
 
@@ -18015,13 +18242,13 @@ mod tests {
         let lower_top = bare_ink(&system.staves[1], &metrics).0;
         let (row_top, row_bottom) = direction_ink(&system.staves[0], &metrics);
         assert!(
-            row_top >= upper_bottom + DIRECTION_GAP - 1e-3,
-            "the row should stand {DIRECTION_GAP} clear of the staff above it, \
+            row_top >= upper_bottom + DYNAMIC_CLEARANCE - 1e-3,
+            "the row should stand {DYNAMIC_CLEARANCE} clear of the staff above it, \
              row_top={row_top} upper_bottom={upper_bottom}"
         );
         assert!(
-            row_bottom + DIRECTION_GAP <= lower_top + 1e-3,
-            "the row should stand {DIRECTION_GAP} clear of the staff below it, \
+            row_bottom + DYNAMIC_CLEARANCE <= lower_top + 1e-3,
+            "the row should stand {DYNAMIC_CLEARANCE} clear of the staff below it, \
              row_bottom={row_bottom} lower_top={lower_top}"
         );
         assert_needs_settled(&score, &options);
@@ -18305,7 +18532,7 @@ mod tests {
             "premise: the ink over the bass should be well above that under the \
              dynamic, whole-staff top {whole_top}, local top {local_top}"
         );
-        let row_need = (pp_bottom - treble.top) + DIRECTION_GAP;
+        let row_need = (pp_bottom - treble.top) + DYNAMIC_CLEARANCE;
         assert!(
             STAFF_SPAN + INK_CLEARANCE - (whole_top - bass.top) < row_need - 1e-3,
             "premise: the intrusion term should not bind"
@@ -18314,8 +18541,8 @@ mod tests {
         let (row_top, _) = direction_ink(treble, &metrics);
         let treble_bottom = bare_ink_bottom_within(treble, &metrics, pp_left, pp_right, 1.0);
         assert!(
-            row_top >= treble_bottom + DIRECTION_GAP - 1e-3,
-            "the dynamic should stand {DIRECTION_GAP} clear of the staff above it, \
+            row_top >= treble_bottom + DYNAMIC_CLEARANCE - 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} clear of the staff above it, \
              row_top={row_top} treble_bottom={treble_bottom}"
         );
         let expected = row_need - (local_top - bass.top);
@@ -18359,8 +18586,8 @@ mod tests {
             "premise: the note under the dynamic reaches above the bass staff"
         );
         assert!(
-            pp_bottom + DIRECTION_GAP <= local_top + 1e-3,
-            "the dynamic should stand {DIRECTION_GAP} clear of the ink below it, \
+            pp_bottom + DYNAMIC_CLEARANCE <= local_top + 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} clear of the ink below it, \
              pp_bottom={pp_bottom} local_top={local_top}"
         );
         assert!(
@@ -18411,8 +18638,8 @@ mod tests {
              words_top={words_top} treble_bottom={treble_bottom}"
         );
         assert!(
-            p_bottom + DIRECTION_GAP <= bass_top + 1e-3,
-            "the dynamic should stand {DIRECTION_GAP} clear of its own staff, \
+            p_bottom + DYNAMIC_CLEARANCE <= bass_top + 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} clear of its own staff, \
              p_bottom={p_bottom} bass_top={bass_top}"
         );
         let between = p_top - words_bottom;
@@ -18508,15 +18735,15 @@ mod tests {
 
         let (p_top, _) = direction_ink(treble, &metrics);
         assert!(
-            (p_top - local_bottom - DIRECTION_GAP).abs() < 1e-3,
-            "the dynamic should stand {DIRECTION_GAP} from the ink under it, not \
+            (p_top - local_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} from the ink under it, not \
              from the low note elsewhere, p_top={p_top} local_bottom={local_bottom} \
              whole_bottom={whole_bottom}"
         );
         let bass_top = bare_ink_top_within(bass, &metrics, p_left, p_right, 1.0);
         assert!(
-            p_bottom + DIRECTION_GAP <= bass_top + 1e-3,
-            "the dynamic should stand {DIRECTION_GAP} clear of the staff below, \
+            p_bottom + DYNAMIC_CLEARANCE <= bass_top + 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} clear of the staff below, \
              p_bottom={p_bottom} bass_top={bass_top}"
         );
     }
@@ -18546,7 +18773,7 @@ mod tests {
              dynamic, whole-staff bottom {whole_bottom}, local bottom {local_bottom}"
         );
         let local_top = bare_ink_top_within(bass, &metrics, p_left, p_right, 1.0);
-        let expected = (p_bottom - treble.top) + DIRECTION_GAP - (local_top - bass.top);
+        let expected = (p_bottom - treble.top) + DYNAMIC_CLEARANCE - (local_top - bass.top);
         let bass_high = bare_ink(bass, &metrics).0 - bass.top;
         assert!(
             (whole_bottom - treble.top) + INK_CLEARANCE < expected - 1e-3
@@ -18556,8 +18783,8 @@ mod tests {
 
         let (p_top, _) = direction_ink(treble, &metrics);
         assert!(
-            (p_top - local_bottom - DIRECTION_GAP).abs() < 1e-3,
-            "the dynamic should stand uncentred {DIRECTION_GAP} from the ink under \
+            (p_top - local_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
+            "the dynamic should stand uncentred {DYNAMIC_CLEARANCE} from the ink under \
              it, p_top={p_top} local_bottom={local_bottom}"
         );
         assert!(
@@ -18623,22 +18850,297 @@ mod tests {
         let (p_top, p_bottom) = direction_ink(treble, &metrics);
         let (f_top, f_bottom) = direction_ink(bass, &metrics);
         assert!(
-            (p_top - treble_bottom - DIRECTION_GAP).abs() < 1e-3,
+            (p_top - treble_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
             "the lower dynamic should be uncentred, p_top={p_top} \
              treble_bottom={treble_bottom}"
         );
         assert!(
-            (bass_top - f_bottom - DIRECTION_GAP).abs() < 1e-3,
+            (bass_top - f_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
             "the upper dynamic should be uncentred, f_bottom={f_bottom} bass_top={bass_top}"
         );
         // Both rows share a column, so the gap is the stacked term: the rows
-        // stand exactly `DIRECTION_GAP` apart, not further by the ink elsewhere.
+        // stand exactly `DYNAMIC_CLEARANCE` apart, not further by the ink elsewhere.
         assert!(
-            (f_top - p_bottom - DIRECTION_GAP).abs() < 1e-3,
-            "the rows should stand {DIRECTION_GAP} apart, got {}",
+            (f_top - p_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
+            "the rows should stand {DYNAMIC_CLEARANCE} apart, got {}",
             f_top - p_bottom
         );
         assert_needs_settled(&score, &options);
+    }
+
+    /// Top and bottom of the dynamics on `staff` (`dynamics`) or of its
+    /// lines of words, which end at their baseline as in [`direction_ink`].
+    fn kind_ink(staff: &StaffLayout, metrics: &Metrics, dynamics: bool) -> (f32, f32) {
+        staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if !dynamics => {
+                    Some((text.position.y - text.size, text.position.y))
+                }
+                MarkKind::Glyph(_) if dynamics => Some(mark_extent(mark, metrics)),
+                _ => None,
+            })
+            .fold((f32::MAX, f32::MIN), |(top, bottom), (above, below)| {
+                (top.min(above), bottom.max(below))
+            })
+    }
+
+    /// A treble C4 over a bass `bass_pitch`, with `rows` below the treble's
+    /// note: the shape every test of a row in a gap below needs.
+    fn rows_below_a_treble_over(bass_pitch: Pitch, rows: Vec<DirectionKind>) -> Score {
+        grand_staff_with_rows(
+            bass_pitch,
+            rows.into_iter()
+                .map(|kind| direction(kind, Placement::Below))
+                .collect(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn a_dynamic_stands_its_clearance_from_the_ink_beside_it_on_both_sides() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        // A ledgered bass note, so the gap has to open for the row.
+        let score = rows_below_a_treble_over(
+            Pitch::new(Step::C, 0, 5),
+            vec![DirectionKind::Dynamic("p".into())],
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let (treble, bass) = {
+            let staves = &layout.pages[0].systems[0].staves;
+            (&staves[0], &staves[1])
+        };
+        let (left, _, right, _) = direction_box(treble, &metrics);
+        let own_bottom = bare_ink_bottom_within(treble, &metrics, left, right, 1.0);
+        let far_top = bare_ink_top_within(bass, &metrics, left, right, 1.0);
+        let (top, bottom) = kind_ink(treble, &metrics, true);
+        assert!(
+            (top - own_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} from the ink above it, \
+             got {}",
+            top - own_bottom
+        );
+        assert!(
+            (far_top - bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
+            "the dynamic should stand {DYNAMIC_CLEARANCE} from the ink below it, \
+             got {}",
+            far_top - bottom
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_hairpin_stands_the_dynamic_clearance_from_the_ink_beside_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let score = rows_below_a_treble_over(
+            Pitch::new(Step::C, 0, 5),
+            vec![
+                DirectionKind::HairpinStart {
+                    number: 1,
+                    shape: Hairpin::Crescendo,
+                },
+                DirectionKind::HairpinStop { number: 1 },
+            ],
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let (treble, bass) = {
+            let staves = &layout.pages[0].systems[0].staves;
+            (&staves[0], &staves[1])
+        };
+        let hairpins: Vec<&Mark> = treble
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(treble.marks.iter())
+            .filter(|mark| mark.role() == MarkRole::Hairpin)
+            .collect();
+        assert!(!hairpins.is_empty(), "premise: a hairpin is drawn");
+        let (left, right) = hairpins.iter().fold((f32::MAX, f32::MIN), |(l, r), mark| {
+            let rect = hit::bounds(mark, &metrics);
+            (l.min(rect.left), r.max(rect.right))
+        });
+        let own_bottom = bare_ink_bottom_within(treble, &metrics, left, right, 1.0);
+        let far_top = bare_ink_top_within(bass, &metrics, left, right, 1.0);
+        let (top, bottom) = hairpins
+            .iter()
+            .map(|mark| mark_extent(mark, &metrics))
+            .fold((f32::MAX, f32::MIN), |(t, b), (above, below)| {
+                (t.min(above), b.max(below))
+            });
+        // The row is sized by the wedge's centre lines, so the strokes' own
+        // half thickness reaches past the clearance.
+        let expected = DYNAMIC_CLEARANCE - metrics.hairpin * 0.5;
+        assert!(
+            (top - own_bottom - expected).abs() < 1e-3,
+            "the hairpin should stand {expected} from the ink above it, got {}",
+            top - own_bottom
+        );
+        assert!(
+            (far_top - bottom - expected).abs() < 1e-3,
+            "the hairpin should stand {expected} from the ink below it, got {}",
+            far_top - bottom
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_line_of_words_keeps_its_gap_from_the_ink_beside_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let score = rows_below_a_treble_over(Pitch::new(Step::C, 0, 5), vec![words("dolce")]);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let (treble, bass) = {
+            let staves = &layout.pages[0].systems[0].staves;
+            (&staves[0], &staves[1])
+        };
+        let (left, _, right, _) = direction_box(treble, &metrics);
+        let own_bottom = bare_ink_bottom_within(treble, &metrics, left, right, 1.0);
+        let far_top = bare_ink_top_within(bass, &metrics, left, right, 1.0);
+        let (top, baseline) = kind_ink(treble, &metrics, false);
+        assert!(
+            (top - own_bottom - DIRECTION_GAP).abs() < 1e-3,
+            "the words should stand {DIRECTION_GAP} from the ink above them, got {}",
+            top - own_bottom
+        );
+        assert!(
+            (far_top - baseline - DIRECTION_GAP).abs() < 1e-3,
+            "the words' baseline should stand {DIRECTION_GAP} from the ink below, got {}",
+            far_top - baseline
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_row_of_a_dynamic_and_words_clears_each_item_by_its_own_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let score = rows_below_a_treble_over(
+            Pitch::new(Step::C, 0, 5),
+            vec![DirectionKind::Dynamic("p".into()), words("dolce")],
+        );
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let (treble, bass) = {
+            let staves = &layout.pages[0].systems[0].staves;
+            (&staves[0], &staves[1])
+        };
+        let (left, _, right, _) = direction_box(treble, &metrics);
+        let own_bottom = bare_ink_bottom_within(treble, &metrics, left, right, 1.0);
+        let far_top = bare_ink_top_within(bass, &metrics, left, right, 1.0);
+        let (p_top, p_bottom) = kind_ink(treble, &metrics, true);
+        let (words_top, baseline) = kind_ink(treble, &metrics, false);
+        assert!(
+            (p_top - baseline).abs() > 0.1 && p_bottom > baseline + 0.1,
+            "premise: the dynamic hangs below the words' baseline"
+        );
+
+        // Toward the staff: nothing closer than its own clearance, and the
+        // words, which reach further from the baseline, bind.
+        let own_slack = [
+            p_top - own_bottom - DYNAMIC_CLEARANCE,
+            words_top - own_bottom - DIRECTION_GAP,
+        ];
+        assert!(
+            own_slack.iter().all(|slack| *slack >= -1e-3),
+            "an item stands too close to the staff above, slack {own_slack:?}"
+        );
+        assert!(
+            own_slack.iter().copied().fold(f32::MAX, f32::min).abs() < 1e-3,
+            "the row should start where its binding item just clears, slack {own_slack:?}"
+        );
+        // Away from it, the dynamic hangs lower than the baseline and binds
+        // at its own, smaller clearance.
+        let far_slack = [
+            far_top - p_bottom - DYNAMIC_CLEARANCE,
+            far_top - baseline - DIRECTION_GAP,
+        ];
+        assert!(
+            far_slack.iter().all(|slack| *slack >= -1e-3),
+            "an item stands too close to the staff below, slack {far_slack:?}"
+        );
+        assert!(
+            far_slack.iter().copied().fold(f32::MAX, f32::min).abs() < 1e-3,
+            "the gap should open only as far as the binding item needs, \
+             slack {far_slack:?}"
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_row_of_dynamics_and_a_row_of_words_stack_by_the_larger_clearance() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 2.0;
+        let d3 = Pitch::new(Step::D, 0, 3);
+        // Dynamics on both sides of the gap stand 0.9 apart; a dynamic below
+        // the upper staff over words above the lower one stands 1.2 from them.
+        let upper_dynamic_lower_words = grand_staff_with_rows(
+            d3,
+            vec![direction(
+                DirectionKind::Dynamic("p".into()),
+                Placement::Below,
+            )],
+            vec![direction(words("dolce"), Placement::Above)],
+        );
+        let both_dynamics = grand_staff_with_rows(
+            d3,
+            vec![direction(
+                DirectionKind::Dynamic("p".into()),
+                Placement::Below,
+            )],
+            vec![direction(
+                DirectionKind::Dynamic("f".into()),
+                Placement::Above,
+            )],
+        );
+        for (score, upper_dynamics, lower_dynamics, expected) in [
+            (&both_dynamics, true, true, DYNAMIC_CLEARANCE),
+            (&upper_dynamic_lower_words, true, false, DIRECTION_GAP),
+        ] {
+            let layout = engrave(score, &font, &otofu_font::NominalText, &options);
+            let staves = &layout.pages[0].systems[0].staves;
+            let upper = kind_ink(&staves[0], &metrics, upper_dynamics);
+            let lower = kind_ink(&staves[1], &metrics, lower_dynamics);
+            let between = lower.0 - upper.1;
+            assert!(
+                (expected - 1e-3..=expected + 0.05).contains(&between),
+                "the rows should stand {expected} apart, got {between}"
+            );
+            assert_needs_settled(score, &options);
+        }
     }
 
     #[test]
@@ -18663,7 +19165,7 @@ mod tests {
         );
         let (p_top, _) = direction_ink(staff, &metrics);
         assert!(
-            (p_top - whole_bottom - DIRECTION_GAP).abs() < 1e-3,
+            (p_top - whole_bottom - DYNAMIC_CLEARANCE).abs() < 1e-3,
             "a row below the last staff stands clear of the whole staff, \
              p_top={p_top} whole_bottom={whole_bottom}"
         );
@@ -18955,8 +19457,8 @@ mod tests {
         let row_top = direction_ink(staff, &metrics).0;
         let between = row_top - curve_bottom;
         assert!(
-            (DIRECTION_GAP - 1e-3..=DIRECTION_GAP + 0.05).contains(&between),
-            "the dynamic should stand {DIRECTION_GAP} below the curve, not below its hull, got {between}"
+            (DYNAMIC_CLEARANCE - 1e-3..=DYNAMIC_CLEARANCE + 0.05).contains(&between),
+            "the dynamic should stand {DYNAMIC_CLEARANCE} below the curve, not below its hull, got {between}"
         );
         assert_needs_settled(&score, &options);
     }
@@ -19204,7 +19706,7 @@ mod tests {
             .map(|mark| mark_extent(mark, &metrics).0)
             .fold(f32::MAX, f32::min);
         assert!(
-            row_top >= notes_bottom + DIRECTION_GAP - 1e-3,
+            row_top >= notes_bottom + DYNAMIC_CLEARANCE - 1e-3,
             "the pp should hang clear below the treble's notes: row top {row_top}, \
              notes bottom {notes_bottom}"
         );
