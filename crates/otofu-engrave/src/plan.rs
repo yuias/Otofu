@@ -34,7 +34,7 @@ use crate::layout::{
     PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
-use crate::skyline::{SKYLINE_COLUMN, Skyline, skyline_clearance, system_skyline};
+use crate::skyline::{SKYLINE_COLUMN, Skyline, for_each_chord, skyline_clearance, system_skyline};
 use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
 use crate::tuplet;
@@ -10374,7 +10374,8 @@ fn dodge_vertically(
     None
 }
 
-/// The same ink [`staff_ink`] reads, restricted to `x_range` the way
+/// The same ink [`staff_ink`] reads, though with a curve bounded by its
+/// control points rather than flattened, restricted to `x_range` the way
 /// [`ink_in_x_range`] restricts one mark's own — what [`dodge_vertically`]
 /// reads as the room a staff's own ink leaves it, rather than the whole
 /// staff's extent, which would count ink far outside the direction's own x
@@ -11372,7 +11373,30 @@ fn dynamic_glyph(letter: char) -> Option<&'static str> {
 }
 
 /// How far above and below its own position one mark reaches.
+///
+/// A curve reaches as far as the curve it draws, not as far as the hull of its
+/// control points, which for a tie or slur's symmetric arch stands a quarter
+/// of the control height clear of it. Needs between staves and the clearance
+/// of a row from the ink beside it both read this, and they must measure a
+/// curve the same way: a need taken from the flattened curve against a row
+/// placed from the hull would settle at a gap where the row no longer fits
+/// and has to be centred. Lyrics, octave lines, endings and repeat counts,
+/// placed through [`staff_ink`], stand against the curve too. `hit::bounds`
+/// keeps the hull, which is what a click should hit and what the dodges
+/// read.
 fn mark_extent(mark: &Mark, metrics: &Metrics) -> (f32, f32) {
+    if let MarkKind::Path(shape) = &mark.kind {
+        let mut top = f32::MAX;
+        let mut bottom = f32::MIN;
+        for_each_chord(&shape.path.commands, |from, to| {
+            top = top.min(from.y).min(to.y);
+            bottom = bottom.max(from.y).max(to.y);
+        });
+        if top <= bottom {
+            let half = shape.stroke.unwrap_or(0.0) * 0.5;
+            return (top - half, bottom + half);
+        }
+    }
     let rect = hit::bounds(mark, metrics);
     (rect.top, rect.bottom)
 }
@@ -17288,6 +17312,129 @@ mod tests {
             boundary_gap(&layout, 1),
             STAFF_SPAN + 8.0,
             "a curve that crosses the gap on purpose should not widen it"
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_slurs_extent_is_its_curve_not_its_control_points() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut path = otofu_drawlist::Path::new();
+        path.move_to(0.0, 0.0);
+        path.cubic_to(5.0, 8.0, 15.0, 8.0, 20.0, 0.0);
+        let slur = Mark::from(PathMark {
+            role: MarkRole::Slur,
+            path,
+            stroke: None,
+        });
+
+        let (top, bottom) = mark_extent(&slur, &metrics);
+        // The curve peaks at three quarters of its controls' height; the hull
+        // that hit testing uses reaches 8.
+        assert!((bottom - 6.0).abs() < 0.05, "the curve reaches {bottom}");
+        assert!(top.abs() < 0.05, "the curve starts at {top}");
+        assert_eq!(hit::bounds(&slur, &metrics).bottom, 8.0);
+    }
+
+    #[test]
+    fn a_row_under_a_slur_stands_clear_of_the_curve_not_its_hull() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        // Both stems point up, so the slur joining the notes is drawn below
+        // them, and the dynamic under the first has to clear it.
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (step, directions) in [
+            (
+                Step::C,
+                vec![direction(
+                    DirectionKind::Dynamic("p".into()),
+                    Placement::Below,
+                )],
+            ),
+            (Step::D, Vec::new()),
+        ] {
+            let mut chord =
+                Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Quarter));
+            chord.directions = directions;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let ids: Vec<Id> = score.parts[0].staves[0].measures[0].voices[0]
+            .events
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the measure holds two chords"),
+            })
+            .collect();
+        score.parts[0]
+            .spanners
+            .push(Spanner::new(SpannerKind::Slur, ids[0], ids[1]));
+        score.assign_ids();
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let marks: Vec<&Mark> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .collect();
+        let slur = marks
+            .iter()
+            .copied()
+            .find(|mark| mark.role() == MarkRole::Slur)
+            .expect("the slur is drawn");
+
+        // The flattened bottom, read from the skyline that stacks systems,
+        // which has always followed the curve.
+        let alone = SystemLayout {
+            left: 0.0,
+            right: 400.0,
+            staves: Vec::new(),
+            marks: vec![slur.clone()],
+        };
+        let skyline = system_skyline(&alone, &metrics, 800);
+        let curve_bottom = skyline
+            .bottom
+            .iter()
+            .copied()
+            .filter(|bottom| bottom.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
+
+        let other_bottom = marks
+            .iter()
+            .filter(|mark| !matches!(mark.role(), MarkRole::Slur | MarkRole::Direction))
+            .map(|mark| hit::bounds(mark, &metrics).bottom)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let hull_bottom = hit::bounds(slur, &metrics).bottom;
+        assert!(
+            curve_bottom > other_bottom,
+            "premise: the curve ({curve_bottom}) should be the lowest ink, not a note ({other_bottom})"
+        );
+        assert!(
+            hull_bottom >= curve_bottom + 0.3,
+            "premise: the hull ({hull_bottom}) should reach well below the curve ({curve_bottom})"
+        );
+
+        let row_top = direction_ink(staff, &metrics).0;
+        let between = row_top - curve_bottom;
+        assert!(
+            (DIRECTION_GAP - 1e-3..=DIRECTION_GAP + 0.05).contains(&between),
+            "the dynamic should stand {DIRECTION_GAP} below the curve, not below its hull, got {between}"
         );
         assert_needs_settled(&score, &options);
     }

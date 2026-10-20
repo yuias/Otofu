@@ -135,17 +135,15 @@ pub(crate) fn system_skyline(system: &SystemLayout, metrics: &Metrics, columns: 
     skyline
 }
 
-/// Covers a path as the chords of its flattened outline, each stroked with
-/// `thickness`. A filled path is covered by its outline alone, which is
-/// where its extreme points are.
-fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
+/// Calls `chord` for every straight piece of `commands`, with each bezier
+/// cut into `CURVE_STEPS` chords and a `Close` joined back to its start.
+///
+/// The points lie on the curve, so what they bound is the curve itself and
+/// not the hull of its control points. Needs between staves and the placement
+/// of rows both measure curves through this, so that they agree.
+pub(crate) fn for_each_chord(commands: &[PathCommand], mut chord: impl FnMut(Point, Point)) {
     let mut start: Option<Point> = None;
     let mut current: Option<Point> = None;
-    let chord = |skyline: &mut Skyline, from: Option<Point>, to: Point| {
-        if let Some(from) = from {
-            skyline.cover_segment(from, to, thickness);
-        }
-    };
     for command in commands {
         match *command {
             PathCommand::MoveTo(point) => {
@@ -153,7 +151,9 @@ fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
                 current = Some(point);
             }
             PathCommand::LineTo(point) => {
-                chord(skyline, current, point);
+                if let Some(from) = current {
+                    chord(from, point);
+                }
                 current = Some(point);
             }
             PathCommand::QuadTo { control, to } => {
@@ -166,7 +166,7 @@ fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
                             u * u * from.x + 2.0 * u * t * control.x + t * t * to.x,
                             u * u * from.y + 2.0 * u * t * control.y + t * t * to.y,
                         );
-                        chord(skyline, Some(previous), point);
+                        chord(previous, point);
                         previous = point;
                     }
                 }
@@ -187,7 +187,7 @@ fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
                             a * from.x + b * control1.x + c * control2.x + d * to.x,
                             a * from.y + b * control1.y + c * control2.y + d * to.y,
                         );
-                        chord(skyline, Some(previous), point);
+                        chord(previous, point);
                         previous = point;
                     }
                 }
@@ -195,12 +195,23 @@ fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
             }
             PathCommand::Close => {
                 if let Some(to) = start {
-                    chord(skyline, current, to);
+                    if let Some(from) = current {
+                        chord(from, to);
+                    }
                     current = Some(to);
                 }
             }
         }
     }
+}
+
+/// Covers a path as the chords of its flattened outline, each stroked with
+/// `thickness`. A filled path is covered by its outline alone, which is
+/// where its extreme points are.
+fn cover_path(skyline: &mut Skyline, commands: &[PathCommand], thickness: f32) {
+    for_each_chord(commands, |from, to| {
+        skyline.cover_segment(from, to, thickness);
+    });
 }
 
 /// The least top-to-top distance at which no column's ink of `lower` comes
@@ -370,6 +381,25 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max);
         // The curve peaks at three quarters of its controls' height.
         assert!((deepest - 6.0).abs() < 0.05, "deepest ink at {deepest}");
+    }
+
+    #[test]
+    fn for_each_chord_follows_a_cubic() {
+        let mut path = Path::new();
+        path.move_to(0.0, 0.0);
+        path.cubic_to(5.0, 8.0, 15.0, 8.0, 20.0, 0.0);
+        let mut chords = 0;
+        let mut deepest = f32::NEG_INFINITY;
+        for_each_chord(&path.commands, |from, to| {
+            chords += 1;
+            deepest = deepest.max(from.y).max(to.y);
+        });
+        assert_eq!(chords, CURVE_STEPS);
+        // The curve peaks at three quarters of its controls' height.
+        assert!(
+            (deepest - 6.0).abs() < 0.05,
+            "deepest chord end at {deepest}"
+        );
     }
 
     #[test]
