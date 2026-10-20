@@ -1323,7 +1323,7 @@ fn engrave_pass(
             &places,
         );
         let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
-        let (system, ink_needs) = emit_system(
+        let (system, ink_needs, cross_staff) = emit_system(
             score,
             &shown.staves,
             &staves,
@@ -1355,6 +1355,7 @@ fn engrave_pass(
             span,
             shown: shown.staves.into_owned(),
             ink_needs,
+            cross_staff,
         }
     };
 
@@ -2217,8 +2218,19 @@ fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
 /// of the lower staff as easily as a verse can reach down out of the upper
 /// one. Only a staff that carries lyrics is checked, so a system with no sung
 /// staff is untouched; see [`lyric_ink_below`] for what of that staff's own
-/// ink counts, and [`staff_ink_without_directions`] for the staff below.
-fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
+/// ink counts.
+///
+/// The staff below counts every mark but a row of directions, hairpins, pedal
+/// marks or chord names (its own above-placed row is centred by
+/// [`row_above`]/[`row_below`] between whatever ink stands on each side of it,
+/// so reading its current, possibly still-squeezed position would open the
+/// boundary for a reason unrelated to lyrics) and the ink that spans the gap on
+/// purpose (see [`spans_the_gap`], named by identity in `cross`). Everything
+/// left in is assumed to be drawn relative to its own staff, so that its reach
+/// does not depend on the gap the system was drawn at; a tie or slur between
+/// two chords of one voice, one of them shifted to another staff, is not
+/// named in `cross` and breaks that assumption.
+fn lyric_needs(system: &SystemLayout, metrics: &Metrics, cross: &CrossStaff) -> Vec<f32> {
     let mut needs = vec![0.0; system.staves.len()];
     for index in 0..system.staves.len().saturating_sub(1) {
         let above = &system.staves[index];
@@ -2230,11 +2242,23 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
             continue;
         }
         let below = &system.staves[index + 1];
+        let upper_marks = gap_marks_of(above);
+        let lower_marks = gap_marks_of(below);
+        let beam_group = cross_staff_beam_obstacles(metrics, &upper_marks, &lower_marks);
         let lowest_rel = lyric_ink_below(above, metrics) - above.top;
-        let highest_rel =
-            staff_ink_without_directions(below, metrics, below.top, above.top + STAFF_SPAN).0
-                - below.top;
-        needs[index + 1] = INK_CLEARANCE + lowest_rel - highest_rel;
+        let mut highest = below.top;
+        let marks = below.measures.iter().flat_map(|measure| &measure.marks);
+        for mark in marks.chain(below.marks.iter()) {
+            if matches!(
+                mark.role(),
+                MarkRole::Direction | MarkRole::Hairpin | MarkRole::Pedal | MarkRole::ChordSymbol
+            ) || spans_the_gap(mark, metrics, cross, &beam_group)
+            {
+                continue;
+            }
+            highest = highest.min(mark_extent(mark, metrics).0);
+        }
+        needs[index + 1] = INK_CLEARANCE + lowest_rel - (highest - below.top);
     }
     needs
 }
@@ -2255,7 +2279,9 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics) -> Vec<f32> {
 /// Nothing is left out for how far it reaches: a last verse can hang past the
 /// staff below's top line while the gap is still nominal, and dropping it
 /// there would make the need grow as the gap opens, which [`settle_needs`]'
-/// halving guard reads as a row it cannot settle and leaves short.
+/// halving guard reads as a row it cannot settle and leaves short. The same
+/// holds on the staff below, where ink that spans the gap is left out by
+/// identity ([`spans_the_gap`]) and never by how far it reaches.
 fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics) -> f32 {
     let mut lowest = staff.top + STAFF_SPAN;
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
@@ -2276,50 +2302,6 @@ fn lyric_ink_below(staff: &StaffLayout, metrics: &Metrics) -> f32 {
     lowest
 }
 
-/// [`staff_ink`], with a row of directions, hairpins, pedal marks or a chord
-/// name left out, and with a mark reaching past `limit` (the staff above's own
-/// bottom line) left out, since nothing but a curve leaving this staff for the
-/// one above reaches that far.
-///
-/// [`lyric_needs`] uses this for the staff *below* a sung one, whose own
-/// above-placed row (a tempo, an instrument cue) is centred by
-/// [`row_above`]/[`row_below`] between whatever ink already stands on each
-/// side of it, exactly as [`lyric_ink_below`]'s own doc comment describes for
-/// the staff above — but here the staff's own notes and beams are what
-/// matters, not the row: a boundary that already reads back the row's
-/// current, possibly still-squeezed position (rather than where it settles)
-/// would open up for a reason unrelated to lyrics, past what
-/// [`settle_needs`]'s multi-pass correction (built for [`row_below`])
-/// is there to fix.
-fn staff_ink_without_directions(
-    staff: &StaffLayout,
-    metrics: &Metrics,
-    staff_top: f32,
-    limit: f32,
-) -> (f32, f32) {
-    let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
-    let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
-    for mark in measures.chain(staff.marks.iter()) {
-        if matches!(
-            mark.role(),
-            MarkRole::Barline
-                | MarkRole::Direction
-                | MarkRole::Hairpin
-                | MarkRole::Pedal
-                | MarkRole::ChordSymbol
-        ) {
-            continue;
-        }
-        let (above, below) = mark_extent(mark, metrics);
-        if above < limit {
-            continue;
-        }
-        highest = highest.min(above);
-        lowest = lowest.max(below);
-    }
-    (highest, lowest)
-}
-
 /// One drawing of a system, as [`settle_needs`] asks for it.
 struct Drawn {
     system: SystemLayout,
@@ -2329,6 +2311,9 @@ struct Drawn {
     /// The ink needs of this drawing, per boundary; they do not depend on the
     /// gaps the system was drawn at.
     ink_needs: Vec<f32>,
+    /// The ink of this drawing that spans a gap on purpose, which
+    /// [`lyric_needs`] leaves out of the staff below a sung one.
+    cross_staff: CrossStaff,
 }
 
 /// A system drawn with every boundary need settled.
@@ -2404,8 +2389,8 @@ fn widest(a: &[f32], b: &[f32]) -> Vec<f32> {
 /// The doubling assumes the residual comes from exactly this centring — a
 /// row of directions on the staff *below*, whose own squeeze this function
 /// does not otherwise correct for (see [`lyric_needs`]'s doc comment), is
-/// excluded from what it measures for that reason, as is a cross-staff curve
-/// (see [`lyric_ink_below`]'s and [`staff_ink_without_directions`]'s doc
+/// excluded from what it measures for that reason, as is ink that spans the
+/// gap on purpose (see [`lyric_needs`]'s and [`spans_the_gap`]'s doc
 /// comments). Nothing stops some other,
 /// unforeseen source of ink from moving with the gap in a way that does not
 /// halve, though: this is checked for and guarded against explicitly (a
@@ -2447,7 +2432,7 @@ where
     // correction equally regardless of what it is correcting for.
     let mut previous_shortfall = vec![0.0; lyric.len()];
     for _ in 0..2 {
-        let found = lyric_needs(&drawn.system, metrics);
+        let found = lyric_needs(&drawn.system, metrics, &drawn.cross_staff);
         let mut corrected = lyric.clone();
         let mut short = false;
         for (index, staff) in drawn.system.staves.iter().enumerate() {
@@ -2492,7 +2477,7 @@ where
     }
     let floor = widest(
         &widest(&drawn_with, &drawn.ink_needs),
-        &lyric_needs(&drawn.system, metrics),
+        &lyric_needs(&drawn.system, metrics, &drawn.cross_staff),
     );
     Settled {
         system: drawn.system,
@@ -5702,7 +5687,7 @@ fn emit_system(
     is_last: bool,
     is_first: bool,
     several: bool,
-) -> (SystemLayout, Vec<f32>) {
+) -> (SystemLayout, Vec<f32>, CrossStaff) {
     let stretches = system_stretches(plans, options, width, is_first, is_last);
 
     // Measure boundaries are shared by every staff, which is what keeps
@@ -5970,15 +5955,12 @@ fn emit_system(
     // curves rather than through them: `place_directions` reads every staff's
     // ink once, up front. The boundary needs are taken just before it for the
     // same reason: the staves hold no rows yet, only what the rows must clear.
-    let cross_staff_curves = cross_staff_curve_ids(&ties, &slurs);
+    let cross = CrossStaff {
+        curves: cross_staff_curve_ids(&ties, &slurs),
+        tuplets: cross_staff_tuplets,
+    };
     emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right);
-    let ink_needs = boundary_ink_needs(
-        &system,
-        metrics,
-        &directions,
-        &cross_staff_curves,
-        &cross_staff_tuplets,
-    );
+    let ink_needs = boundary_ink_needs(&system, metrics, &directions, &cross);
     place_directions(&mut system, metrics, &directions, &offsets, top);
     emit_system_furniture(
         &mut system,
@@ -6015,7 +5997,7 @@ fn emit_system(
     // After the endings, since a count on a bar that also closes an ending has
     // to stand clear of the bracket that is already there.
     emit_repeat_counts(&mut system, metrics, score, staves, plans, &edges);
-    (system, ink_needs)
+    (system, ink_needs, cross)
 }
 
 /// Writes how many times a section is played over the barline that closes it.
@@ -9993,8 +9975,7 @@ fn boundary_ink_needs(
     system: &SystemLayout,
     metrics: &Metrics,
     anchors: &[Vec<DirectionAnchor>],
-    cross_staff_curves: &HashSet<Id>,
-    cross_staff_tuplets: &HashSet<Id>,
+    cross: &CrossStaff,
 ) -> Vec<f32> {
     let mut needs = vec![0.0; system.staves.len()];
     let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
@@ -10003,15 +9984,7 @@ fn boundary_ink_needs(
         let lower_staff = &system.staves[boundary];
         let obstacles =
             cross_staff_beam_obstacles(metrics, &gap_marks[boundary - 1], &gap_marks[boundary]);
-        let ink = |staff: &StaffLayout| {
-            need_ink(
-                staff,
-                metrics,
-                cross_staff_curves,
-                cross_staff_tuplets,
-                &obstacles,
-            )
-        };
+        let ink = |staff: &StaffLayout| need_ink(staff, metrics, cross, &obstacles);
         let low = ink(upper_staff).1 - upper_staff.top;
         let high = ink(lower_staff).0 - lower_staff.top;
         let intrusion = (low + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
@@ -10042,10 +10015,41 @@ fn boundary_ink_needs(
     needs
 }
 
+/// The ink of one system that spans the gap between two staves on purpose,
+/// named by identity, so that the needs measured with it do not depend on the
+/// gap the system was drawn at.
+#[derive(Debug, Clone, Default)]
+struct CrossStaff {
+    /// Spanners of ties and slurs whose two ends sit on different staves.
+    curves: HashSet<Id>,
+    /// Tuplets whose number is set against a beam reaching another staff.
+    tuplets: HashSet<Id>,
+}
+
+/// Whether `mark` is left out of a boundary's needs: a barline, a curve in
+/// `cross.curves`, a tuplet number in `cross.tuplets`, a beam of `beam_group`,
+/// or a stem ending on one (see [`stem_ends_on`]).
+fn spans_the_gap(mark: &Mark, metrics: &Metrics, cross: &CrossStaff, beam_group: &[&Mark]) -> bool {
+    match mark.role() {
+        MarkRole::Barline => true,
+        MarkRole::Tie | MarkRole::Slur => mark
+            .source
+            .is_some_and(|source| cross.curves.contains(&source.id)),
+        MarkRole::Tuplet => mark
+            .source
+            .is_some_and(|source| cross.tuplets.contains(&source.id)),
+        MarkRole::Beam => beam_group.iter().any(|beam| beam.source == mark.source),
+        MarkRole::Stem => beam_group
+            .iter()
+            .any(|beam| stem_ends_on(metrics, beam, mark)),
+        _ => false,
+    }
+}
+
 /// [`staff_ink`] without the ink that spans a gap on purpose and moves with
-/// it: the cross-staff curves, the beams of `beam_group` with the stems that
-/// end on them, and the numbers of `cross_staff_tuplets`. Barlines are left
-/// out as there.
+/// it (see [`spans_the_gap`]): the cross-staff curves, the beams of
+/// `beam_group` with the stems that end on them, and the numbers of
+/// `cross.tuplets`. Barlines are left out as there.
 ///
 /// A tuplet under a beam that reaches another staff keeps its number on this
 /// one, set against the beam, so it moves with the gap; counting it would ask
@@ -10059,28 +10063,13 @@ fn boundary_ink_needs(
 fn need_ink(
     staff: &StaffLayout,
     metrics: &Metrics,
-    cross_staff_curves: &HashSet<Id>,
-    cross_staff_tuplets: &HashSet<Id>,
+    cross: &CrossStaff,
     beam_group: &[&Mark],
 ) -> (f32, f32) {
     let (mut highest, mut lowest) = (staff.top, staff.top + STAFF_SPAN);
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
     for mark in measures.chain(staff.marks.iter()) {
-        let spans_the_gap = match mark.role() {
-            MarkRole::Barline => true,
-            MarkRole::Tie | MarkRole::Slur => mark
-                .source
-                .is_some_and(|source| cross_staff_curves.contains(&source.id)),
-            MarkRole::Tuplet => mark
-                .source
-                .is_some_and(|source| cross_staff_tuplets.contains(&source.id)),
-            MarkRole::Beam => beam_group.iter().any(|beam| beam.source == mark.source),
-            MarkRole::Stem => beam_group
-                .iter()
-                .any(|beam| stem_ends_on(metrics, beam, mark)),
-            _ => false,
-        };
-        if spans_the_gap {
+        if spans_the_gap(mark, metrics, cross, beam_group) {
             continue;
         }
         let (above, below) = mark_extent(mark, metrics);
@@ -15380,10 +15369,10 @@ mod tests {
     /// room than the gap it was drawn with — the same check
     /// `settle_needs` iterates against, so this probes whether it
     /// actually converged rather than restating its own claim.
-    fn assert_lyrics_settled(layout: &Layout, metrics: &Metrics) {
+    fn assert_lyrics_settled(layout: &Layout, metrics: &Metrics, cross: &CrossStaff) {
         for (page_index, page) in layout.pages.iter().enumerate() {
             for (system_index, system) in page.systems.iter().enumerate() {
-                let needs = lyric_needs(system, metrics);
+                let needs = lyric_needs(system, metrics, cross);
                 for (index, need) in needs.iter().enumerate().skip(1) {
                     let gap = system.staves[index].top - system.staves[index - 1].top;
                     assert!(
@@ -15471,7 +15460,7 @@ mod tests {
             "premise: the boundary should have opened up beyond its nominal {nominal}, \
              got {opened}"
         );
-        assert_lyrics_settled(&layout, &metrics);
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
     }
 
     #[test]
@@ -15545,7 +15534,7 @@ mod tests {
              ordinary gap, sung={sung_gap} packed={packed_gap}"
         );
 
-        assert_lyrics_settled(&layout, &metrics);
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
     }
 
     /// The same tall, packed fixture as
@@ -16112,7 +16101,7 @@ mod tests {
             "the last staff line reaches {low}, past the text block's {bottom}"
         );
 
-        assert_lyrics_settled(&layout, &metrics);
+        assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
     }
 
     /// A two-staff part: the lower plays a chord that opens a slur, then
@@ -16184,13 +16173,10 @@ mod tests {
 
     /// A cross-staff curve reaching from the staff below into a sung staff's
     /// own ink must not make [`settle_needs`] widen the boundary
-    /// without bound: excluded from [`lyric_needs`]'s measurements by the
-    /// same cross-staff heuristic that keeps a note's own reach from being
-    /// mistaken for one (see `lyric_ink_below`'s role filter and
-    /// `staff_ink_without_directions`'s doc comment), and, were that filter
-    /// ever to miss a case like it, caught by the halving check in
-    /// `settle_needs` instead of compounding a wrong correction pass
-    /// after pass.
+    /// without bound: excluded from [`lyric_needs`]'s measurements by identity
+    /// (see [`spans_the_gap`]), and, were that ever to miss a case like it,
+    /// caught by the halving check in `settle_needs` instead of compounding a
+    /// wrong correction pass after pass.
     #[test]
     fn a_cross_staff_slur_into_a_sung_staff_does_not_run_the_gap_away() {
         let Some(assets) = otofu_font::assets_dir() else {
@@ -16217,7 +16203,12 @@ mod tests {
             "a cross-staff slur should not run the boundary away without \
              bound, nominal={nominal}, opened={opened}"
         );
-        assert_lyrics_settled(&layout, &metrics);
+        let slur = score.parts[0].spanners[0].id;
+        let cross = CrossStaff {
+            curves: HashSet::from([slur]),
+            ..CrossStaff::default()
+        };
+        assert_lyrics_settled(&layout, &metrics, &cross);
     }
 
     /// One staff, 4/4, two bars of four quarters each.
@@ -16911,6 +16902,7 @@ mod tests {
             span: gap + STAFF_SPAN,
             shown: Vec::new(),
             ink_needs: vec![0.0, ink_need],
+            cross_staff: CrossStaff::default(),
         }
     }
 
@@ -16984,6 +16976,7 @@ mod tests {
             span: gap + STAFF_SPAN,
             shown: Vec::new(),
             ink_needs: vec![0.0, 0.0],
+            cross_staff: CrossStaff::default(),
         }
     }
 
@@ -16994,13 +16987,68 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let narrow = lyric_needs(&verse_over_bracket_drawing(&[]).system, &metrics)[1];
-        let wide = lyric_needs(&verse_over_bracket_drawing(&[0.0, 30.0]).system, &metrics)[1];
+        let narrow = lyric_needs(
+            &verse_over_bracket_drawing(&[]).system,
+            &metrics,
+            &CrossStaff::default(),
+        )[1];
+        let wide = lyric_needs(
+            &verse_over_bracket_drawing(&[0.0, 30.0]).system,
+            &metrics,
+            &CrossStaff::default(),
+        )[1];
         assert_eq!(narrow, wide, "a verse's need must not depend on the gap");
 
         let settled = settle_needs(&metrics, Vec::new(), verse_over_bracket_drawing);
         let gap = settled.system.staves[1].top - settled.system.staves[0].top;
-        let need = lyric_needs(&settled.system, &metrics)[1];
+        let need = lyric_needs(&settled.system, &metrics, &CrossStaff::default())[1];
+        assert!(
+            gap >= need - 1e-4,
+            "drawn {gap}, its own verses need {need}"
+        );
+    }
+
+    /// [`verse_over_bracket_drawing`] with the bracket 13 sp above the lower
+    /// staff's top line, so that at the nominal gap it stands above the sung
+    /// staff's bottom line and at a wider one it does not.
+    fn verse_over_high_bracket_drawing(needs: &[f32]) -> Drawn {
+        let mut drawn = verse_over_bracket_drawing(needs);
+        let gap = drawn.system.staves[1].top;
+        let bracket = Mark::from(LineMark {
+            role: MarkRole::Tuplet,
+            from: Point::new(0.0, gap - 13.0),
+            to: Point::new(10.0, gap - 13.0),
+            thickness: 0.2,
+        });
+        drawn.system.staves[1].marks = vec![bracket];
+        drawn
+    }
+
+    #[test]
+    fn a_verses_need_does_not_depend_on_the_gap_over_a_bracket_reaching_past_its_line() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let narrow = lyric_needs(
+            &verse_over_high_bracket_drawing(&[]).system,
+            &metrics,
+            &CrossStaff::default(),
+        )[1];
+        let wide = lyric_needs(
+            &verse_over_high_bracket_drawing(&[0.0, 40.0]).system,
+            &metrics,
+            &CrossStaff::default(),
+        )[1];
+        assert!(
+            (narrow - wide).abs() < 1e-4,
+            "a verse's need must not depend on the gap: {narrow} at the nominal gap, {wide} at 40"
+        );
+
+        let settled = settle_needs(&metrics, Vec::new(), verse_over_high_bracket_drawing);
+        let gap = settled.system.staves[1].top - settled.system.staves[0].top;
+        let need = lyric_needs(&settled.system, &metrics, &CrossStaff::default())[1];
         assert!(
             gap >= need - 1e-4,
             "drawn {gap}, its own verses need {need}"
@@ -17075,7 +17123,24 @@ mod tests {
 
     /// Top and bottom of `staff`'s ink once its rows are left out.
     fn bare_ink(staff: &StaffLayout, metrics: &Metrics) -> (f32, f32) {
-        staff_ink_without_directions(staff, metrics, staff.top, f32::NEG_INFINITY)
+        let (mut highest, mut lowest) = (staff.top, staff.top + STAFF_SPAN);
+        let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
+        for mark in measures.chain(staff.marks.iter()) {
+            if matches!(
+                mark.role(),
+                MarkRole::Barline
+                    | MarkRole::Direction
+                    | MarkRole::Hairpin
+                    | MarkRole::Pedal
+                    | MarkRole::ChordSymbol
+            ) {
+                continue;
+            }
+            let (above, below) = mark_extent(mark, metrics);
+            highest = highest.min(above);
+            lowest = lowest.max(below);
+        }
+        (highest, lowest)
     }
 
     /// Asserts that no boundary of a pass at the options' own staff size is
