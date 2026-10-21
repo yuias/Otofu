@@ -199,13 +199,16 @@ fn write_text(
     // `Text::size` is a cap-to-baseline height, and an em is what a font's
     // outlines and its `font-size` are both measured in, so the two differ by
     // however tall the font draws a capital. The whole run takes the first
-    // font's, or a line mixing scripts would step up and down mid-word.
-    let size = match fonts.text().first().map(otofu_font::TextFont::cap_height) {
+    // font's of its order, or a line mixing scripts would step up and down
+    // mid-word. A family the library holds goes first in that order; any other
+    // name (the generic `serif`) leaves it as it is.
+    let family = Some(spec.family.as_str());
+    let size = match fonts.cap_height_in(family) {
         Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
         _ => text.size,
     };
     if !fonts.text().is_empty() {
-        return write_outlined_text(body, defs, text, fonts, spec.style, size);
+        return write_outlined_text(body, defs, text, fonts, family, spec.style, size);
     }
     write_named_text(body, text, fonts, spec, size)
 }
@@ -221,10 +224,11 @@ fn write_outlined_text(
     defs: &mut BTreeMap<String, Path>,
     text: &Text,
     fonts: &FontLibrary,
+    family: Option<&str>,
     style: otofu_drawlist::FontStyle,
     size: f32,
 ) -> Result<(), SvgError> {
-    let runs = fonts.plan(&text.content, style.italic, style.bold);
+    let runs = fonts.plan_in(family, &text.content, style.italic, style.bold);
     let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,

@@ -880,3 +880,119 @@ fn crop_marks_are_drawn_in_registration_outside_the_bleed() {
         "the marks need room beyond the bleed: {trim:?} in {media:?}"
     );
 }
+
+/// The Source Serif 4 faces, with the Overused Grotesk ones behind them when
+/// `with_grotesk` is set.
+fn serif_then_grotesk(with_grotesk: bool) -> Option<FontLibrary> {
+    let dir = otofu_font::assets_dir()?;
+    let mut names = vec![
+        "SourceSerif4-Regular.otf",
+        "SourceSerif4-It.otf",
+        "SourceSerif4-Bold.otf",
+        "SourceSerif4-BoldIt.otf",
+    ];
+    if with_grotesk {
+        names.extend(["OverusedGrotesk-Roman.otf", "OverusedGrotesk-Italic.otf"]);
+    }
+    let mut fonts = FontLibrary::new();
+    for name in names {
+        fonts.insert_text(otofu_font::TextFont::load(&dir.join(name)).ok()?);
+    }
+    Some(fonts)
+}
+
+fn grotesk_regular() -> Option<otofu_font::TextFont> {
+    otofu_font::TextFont::load(&otofu_font::assets_dir()?.join("OverusedGrotesk-Roman.otf")).ok()
+}
+
+/// The form a family name takes in a `/BaseFont`.
+fn base_font_name(family: &str) -> String {
+    family
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// A one-page list whose text font names `family`.
+fn text_list_in(family: &str, content: &str) -> DrawList {
+    let mut list = DrawList::new();
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: family.into(),
+        style: Default::default(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Text(Text {
+        ink: Ink::Black,
+        font,
+        content: content.to_owned(),
+        origin: Point::new(30.0, 20.0),
+        size: TEXT_SIZE,
+        align: TextAlign::Start,
+    }));
+    list.pages.push(page);
+    list
+}
+
+/// The `a` operand of the first `Tm`: the size a run is set at.
+fn text_matrix_size(content: &str) -> f32 {
+    let end = content
+        .find(" Tm")
+        .expect("the run should set a text matrix");
+    let operands: Vec<&str> = content[..end].split_whitespace().rev().take(6).collect();
+    // Reversed, so `a` comes last.
+    operands[5].parse().expect("`a` should be a number")
+}
+
+#[test]
+fn a_run_naming_a_held_family_is_set_in_it() {
+    let (Some(fonts), Some(grotesk)) = (serif_then_grotesk(true), grotesk_regular()) else {
+        eprintln!("skipping: no text fonts found; run scripts/fetch-assets.sh");
+        return;
+    };
+    let pdf = otofu_render_pdf::render(&text_list_in(grotesk.family(), "Ave Maria"), &fonts)
+        .expect("rendering should work");
+
+    let name = base_font_name(grotesk.family());
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(
+        text.contains(&format!("+{name}")),
+        "the run should embed the named family, wanted {name}"
+    );
+    let serif = base_font_name(fonts.text()[0].family());
+    assert!(
+        !text.contains(&format!("+{serif}")),
+        "the stack's own face should not be needed for a run the named family covers"
+    );
+
+    let size = text_matrix_size(&content_stream(&pdf));
+    let want = TEXT_SIZE / grotesk.cap_height();
+    assert!(
+        (size - want).abs() < 1e-3,
+        "the size should follow the named family's capitals, got {size} for {want}"
+    );
+}
+
+#[test]
+fn a_run_naming_serif_is_set_in_the_stack() {
+    let (Some(with), Some(without), Some(grotesk)) = (
+        serif_then_grotesk(true),
+        serif_then_grotesk(false),
+        grotesk_regular(),
+    ) else {
+        eprintln!("skipping: no text fonts found; run scripts/fetch-assets.sh");
+        return;
+    };
+    let list = text_list_in("serif", "Ave Maria");
+    let pdf = otofu_render_pdf::render(&list, &with).expect("rendering should work");
+
+    assert!(
+        !String::from_utf8_lossy(&pdf).contains(&format!("+{}", base_font_name(grotesk.family()))),
+        "a generic family should embed no face of the named one"
+    );
+    assert_eq!(
+        pdf,
+        otofu_render_pdf::render(&list, &without).expect("rendering should work"),
+        "a family nothing answers to should set the run as the stack does"
+    );
+}

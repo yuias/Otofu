@@ -247,3 +247,125 @@ fn an_aligned_run_is_measured_in_the_font_it_is_set_in() {
         start - end
     );
 }
+
+/// The Source Serif 4 faces, with the Overused Grotesk ones behind them when
+/// `with_grotesk` is set.
+fn serif_then_grotesk(with_grotesk: bool) -> Option<FontLibrary> {
+    let dir = otofu_font::assets_dir()?;
+    let mut names = vec![
+        "SourceSerif4-Regular.otf",
+        "SourceSerif4-It.otf",
+        "SourceSerif4-Bold.otf",
+        "SourceSerif4-BoldIt.otf",
+    ];
+    if with_grotesk {
+        names.extend(["OverusedGrotesk-Roman.otf", "OverusedGrotesk-Italic.otf"]);
+    }
+    let mut fonts = FontLibrary::new();
+    for name in names {
+        fonts.insert_text(otofu_font::TextFont::load(&dir.join(name)).ok()?);
+    }
+    Some(fonts)
+}
+
+/// A page holding one run of text whose font names `family`.
+fn page_in(family: &str, content: &str) -> DrawList {
+    let mut list = DrawList::new();
+    let font = list.font(FontSpec {
+        kind: FontKind::Text,
+        family: family.into(),
+        style: Default::default(),
+    });
+    let mut page = Page::new(PageSize::A4, STAFF_SPACE_MM);
+    page.push(DrawItem::Text(Text {
+        ink: Ink::Black,
+        font,
+        content: content.into(),
+        origin: Point::new(30.0, 20.0),
+        size: 1.7,
+        align: TextAlign::Start,
+    }));
+    list.pages.push(page);
+    list
+}
+
+/// The index in `text()` of the font each `<use>` traces.
+fn traced_fonts(svg: &str) -> Vec<usize> {
+    svg.match_indices("<use xlink:href=\"#t")
+        .map(|(at, marker)| {
+            svg[at + marker.len()..]
+                .split('-')
+                .next()
+                .expect("a font index")
+                .parse()
+                .expect("a number")
+        })
+        .collect()
+}
+
+/// The factor every `scale(..)` in `svg` carries, which must be one number.
+fn scale_of(svg: &str) -> f32 {
+    let scales: Vec<f32> = svg
+        .match_indices("scale(")
+        .map(|(at, marker)| {
+            svg[at + marker.len()..]
+                .split(')')
+                .next()
+                .expect("a factor")
+                .parse()
+                .expect("a number")
+        })
+        .collect();
+    assert!(!scales.is_empty(), "the run should be traced: {svg}");
+    assert!(
+        scales.iter().all(|scale| (scale - scales[0]).abs() < 1e-3),
+        "one run should be set at one size: {scales:?}"
+    );
+    scales[0]
+}
+
+#[test]
+fn a_run_naming_a_held_family_is_traced_from_it() {
+    let (Some(fonts), Some(dir)) = (serif_then_grotesk(true), otofu_font::assets_dir()) else {
+        eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    let grotesk = otofu_font::TextFont::load(&dir.join("OverusedGrotesk-Roman.otf"))
+        .expect("the Grotesk face should load");
+    let svg = otofu_render_svg::render(&page_in(grotesk.family(), "Ave Maria"), &fonts)
+        .expect("rendering should work")
+        .remove(0);
+
+    let held: Vec<usize> = fonts
+        .text()
+        .iter()
+        .enumerate()
+        .filter(|(_, font)| font.answers_to(grotesk.family()))
+        .map(|(index, _)| index)
+        .collect();
+    let traced = traced_fonts(&svg);
+    assert!(!traced.is_empty(), "the run should be traced: {svg}");
+    assert!(
+        traced.iter().all(|index| held.contains(index)),
+        "every glyph should come from the named family, got {traced:?} against {held:?}"
+    );
+    assert!(
+        (scale_of(&svg) - 1.7 / grotesk.cap_height()).abs() < 1e-3,
+        "the size should follow the named family's capitals: {svg}"
+    );
+}
+
+#[test]
+fn a_run_naming_serif_is_traced_from_the_stack() {
+    let (Some(with), Some(without)) = (serif_then_grotesk(true), serif_then_grotesk(false)) else {
+        eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
+        return;
+    };
+    let list = page_in("serif", "Ave Maria");
+    let render = |fonts: &FontLibrary| {
+        otofu_render_svg::render(&list, fonts)
+            .expect("rendering should work")
+            .remove(0)
+    };
+    assert_eq!(render(&with), render(&without));
+}

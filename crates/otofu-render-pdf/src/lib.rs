@@ -326,10 +326,12 @@ fn collect_used_text(
             let DrawItem::Text(text) = &item.draw else {
                 continue;
             };
-            // Resolved for its error even though the family it names is not
-            // honoured: the fallback order decides which font sets what.
-            let style = font_spec(list, text.font)?.style;
-            for run in fonts.plan(&text.content, style.italic, style.bold) {
+            // A family the library holds goes first in the fallback order; any
+            // other name (the generic `serif`) leaves the order as it is.
+            let spec = font_spec(list, text.font)?;
+            let style = spec.style;
+            let family = Some(spec.family.as_str());
+            for run in fonts.plan_in(family, &text.content, style.italic, style.bold) {
                 for (index, glyph) in run.glyphs.iter().enumerate() {
                     used[run.font]
                         .entry(glyph.id.0)
@@ -472,26 +474,27 @@ fn write_text(
     fonts: &FontLibrary,
     text_embedded: &[Option<EmbeddedFont>],
 ) -> Result<(), PdfError> {
-    // The run's family is not honoured — which font sets what is the fallback
-    // order's decision — but the id is still resolved so that a stale
-    // reference is reported the same way it is for a glyph.
-    let style = font_spec(list, text.font)?.style;
+    // A family the library holds goes first in the fallback order; any other
+    // name (the generic `serif`) leaves the order as it is. The id is resolved
+    // either way so that a stale reference is reported the same way it is for
+    // a glyph.
+    let spec = font_spec(list, text.font)?;
+    let style = spec.style;
+    let family = Some(spec.family.as_str());
     if fonts.text().is_empty() {
         return write_standard_text(content, text);
     }
 
     // `Text::size` is a cap-to-baseline height, so the size a font must be set
     // at to honour it depends on how tall that font draws a capital. The whole
-    // run takes the first font's, or a line mixing scripts would step up and
-    // down mid-word.
-    let cap_height = fonts.text()[0].cap_height();
-    let size = if cap_height > 0.0 {
-        text.size / cap_height
-    } else {
-        text.size
+    // run takes the first font's of its order, or a line mixing scripts would
+    // step up and down mid-word.
+    let size = match fonts.cap_height_in(family) {
+        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
+        _ => text.size,
     };
 
-    let runs = fonts.plan(&text.content, style.italic, style.bold);
+    let runs = fonts.plan_in(family, &text.content, style.italic, style.bold);
     let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
     let shift = match text.align {
         TextAlign::Start => 0.0,
