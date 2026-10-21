@@ -1267,6 +1267,19 @@ fn a_tuplets_ratio_number_reads_as_the_actual_number() {
 }
 
 #[test]
+fn a_tuplets_placement_is_read() {
+    assert_eq!(
+        first_chord_style(&triplet_with("note", "placement=\"above\"")).placement,
+        Some(Placement::Above)
+    );
+    assert_eq!(
+        first_chord_style(&triplet_with("note", "placement=\"below\"")).placement,
+        Some(Placement::Below)
+    );
+    assert_eq!(first_chord_style(&triplet_with("note", "")).placement, None);
+}
+
+#[test]
 fn a_forced_bracket_is_read() {
     let score = triplet_with("note", "bracket=\"yes\"");
 

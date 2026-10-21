@@ -2124,10 +2124,11 @@ fn read_stem(element: &Element) -> StemDirection {
 /// because two tuplets of the same ratio may stand next to each other.
 ///
 /// The display comes from the first `type="start"` `<tuplet>` and reads only
-/// `show-number` and `bracket`. `show-number="none"` hides the number;
-/// `actual`, `both` and an absent attribute print the actual number (the
-/// ratio form of `both` is not drawn). `bracket="no"` hides the bracket,
+/// `show-number`, `bracket` and `placement`. `show-number="none"` hides the
+/// number; `actual`, `both` and an absent attribute print the actual number
+/// (the ratio form of `both` is not drawn). `bracket="no"` hides the bracket,
 /// `"yes"` forces it, and an absent attribute leaves it to the engraver.
+/// `placement` picks the side; without it the tuplet follows the stems.
 fn read_tuplet_marks(element: &Element) -> (bool, bool, TupletStyle) {
     let mut starts = false;
     let mut stops = false;
@@ -2147,7 +2148,11 @@ fn read_tuplet_marks(element: &Element) -> (bool, bool, TupletStyle) {
                                 Some("yes") => TupletBracket::Shown,
                                 _ => TupletBracket::Auto,
                             },
-                            placement: None,
+                            placement: match tuplet.attribute("placement") {
+                                Some("above") => Some(Placement::Above),
+                                Some("below") => Some(Placement::Below),
+                                _ => None,
+                            },
                         };
                     }
                     starts = true;
