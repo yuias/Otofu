@@ -68,6 +68,15 @@ pub trait TextMetrics {
         let _ = family;
         self.descent()
     }
+
+    /// How far the ink of this run hangs below its baseline, in cap heights:
+    /// zero for letters with no descender, where [`TextMetrics::descent_in`]
+    /// is the depth the face reserves for any text. Faces that cannot see
+    /// glyph outlines answer with the reserve.
+    fn ink_descent_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        let _ = (text, italic, bold);
+        self.descent_in(family)
+    }
 }
 
 /// A stand-in for callers with no fonts to hand.

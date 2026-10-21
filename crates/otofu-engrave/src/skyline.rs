@@ -116,6 +116,16 @@ impl Skyline {
                 let low = match depth {
                     TextDepth::Baseline => text.position.y,
                     TextDepth::Descent => rect.bottom,
+                    TextDepth::Ink => {
+                        let family = text.family.as_deref();
+                        let hang = metrics.text.ink_descent_in(
+                            family,
+                            &text.content,
+                            text.style.italic,
+                            text.style.bold,
+                        );
+                        text.position.y + text.size * hang
+                    }
                 };
                 self.cover(rect.left, rect.right, text.position.y - text.size, low);
             }
@@ -164,6 +174,10 @@ pub(crate) enum TextDepth {
     /// needs between the staves of one system, which must agree with row
     /// placement.
     Descent,
+    /// To the lowest ink of the glyphs actually set, as the clearance a
+    /// lyric needs from the staff beneath it: a syllable with no descender
+    /// reaches no lower than its baseline. Never deeper than `Descent`.
+    Ink,
 }
 
 /// The skyline of `system` (drawn at the origin, as `emit_system` returns

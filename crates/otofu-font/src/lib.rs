@@ -449,6 +449,32 @@ impl TextMetrics for FontLibrary {
             _ => descent,
         }
     }
+
+    fn ink_descent_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        let order = self.order(family);
+        let Some(&first) = order.first() else {
+            return NominalText.descent();
+        };
+        // The runs are the ones that get drawn, so the glyphs measured are the
+        // substituted and positioned ones, not the characters' nominal ones.
+        let mut lowest = 0.0_f32;
+        for run in self.plan_in(family, text, italic, bold) {
+            let font = &self.text[run.font];
+            let face = font.face();
+            let units = font.units_per_em();
+            for glyph in &run.glyphs {
+                if let Some(bounds) = face.glyph_bounding_box(glyph.id) {
+                    let bottom = glyph.offset.1 + bounds.y_min as f32 / units;
+                    lowest = lowest.min(bottom);
+                }
+            }
+        }
+        let depth = -lowest;
+        match self.text[first].cap_height() {
+            height if height > 0.0 => depth / height,
+            _ => depth,
+        }
+    }
 }
 
 /// Collects a `ttf-parser` outline into a [`Path`], scaling font units to staff

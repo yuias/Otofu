@@ -2342,7 +2342,18 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics, cross: &CrossStaff) -> 
                         | MarkRole::OctaveLine
                 )
             });
-        let verses = marks_skyline(hanging, metrics, columns, TextDepth::Descent);
+        // A syllable reaches only as low as its glyphs' ink, which is what
+        // clears the staff below; direction text keeps the descent box that
+        // its own row is placed by.
+        let mut verses = Skyline::new(columns);
+        for mark in hanging {
+            let depth = if mark.role() == MarkRole::Lyric {
+                TextDepth::Ink
+            } else {
+                TextDepth::Descent
+            };
+            verses.add_mark(mark, metrics, depth);
+        }
         let beneath = staff_skyline(below, metrics, columns, system.left, system.right, |mark| {
             !matches!(
                 mark.role(),
@@ -18507,6 +18518,80 @@ mod tests {
             "drawn {gap}, its own verses need {need}"
         );
     }
+
+    /// A sung staff whose one syllable hangs into the staff below, which is
+    /// drawn `gap` under it.
+    fn syllable_over_staff(content: &str, baseline: f32, gap: f32) -> SystemLayout {
+        let syllable = Mark::from(TextMark {
+            role: MarkRole::Lyric,
+            content: content.to_string(),
+            position: Point::new(10.0, baseline),
+            size: 1.6,
+            align: TextAlign::Center,
+            style: FontStyle::REGULAR,
+            family: None,
+        });
+        SystemLayout {
+            right: 40.0,
+            staves: vec![
+                StaffLayout {
+                    top: 0.0,
+                    marks: vec![syllable],
+                    ..StaffLayout::default()
+                },
+                StaffLayout {
+                    top: gap,
+                    ..StaffLayout::default()
+                },
+            ],
+            ..SystemLayout::default()
+        }
+    }
+
+    #[test]
+    fn a_syllable_is_cleared_by_the_ink_it_draws() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let Some(dir) = otofu_font::assets_dir() else {
+            return;
+        };
+        let Ok(serif) = otofu_font::TextFont::load(&dir.join("SourceSerif4-Regular.otf")) else {
+            eprintln!("skipping: no text font; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut library = otofu_font::FontLibrary::new();
+        library.insert_text(serif);
+        let (baseline, gap) = (10.0, 8.0);
+        let need = |text: &TextMetricsRef, content: &str| {
+            let metrics = Metrics::new(&font, text.0);
+            let system = syllable_over_staff(content, baseline, gap);
+            lyric_needs(&system, &metrics, &CrossStaff::default())[1]
+        };
+        let real = TextMetricsRef(&library);
+        let flat = need(&real, "we");
+        let hanging = need(&real, "gp");
+        // Rounded letters overshoot the baseline by a hair; nothing more.
+        assert!(
+            (flat - (baseline + INK_CLEARANCE)).abs() < 0.1,
+            "no descenders: the staff below clears the baseline, got {flat}"
+        );
+        let ink = library.ink_descent_in(None, "gp", false, false);
+        assert!(
+            (hanging - (baseline + 1.6 * ink + INK_CLEARANCE)).abs() < 1e-3,
+            "descenders: cleared by the ink's own depth, got {hanging}"
+        );
+        assert!(hanging - flat > 0.3);
+
+        // Metrics that cannot see outlines keep the reserved descent.
+        let nominal = TextMetricsRef(&otofu_font::NominalText);
+        let boxed = need(&nominal, "we");
+        let reserve = 1.6 * otofu_font::NominalText.descent();
+        assert!((boxed - (baseline + reserve + INK_CLEARANCE)).abs() < 1e-3);
+    }
+
+    struct TextMetricsRef<'a>(&'a dyn TextMetrics);
 
     /// Two bars of 4/4 whole notes at `pitches`, each with as many verses of
     /// "la" under it as `verses` says.

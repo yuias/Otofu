@@ -175,3 +175,28 @@ fn nominal_text_answers_with_its_own_width() {
     assert_eq!(NominalText.descent_in(Some("x")), NominalText.descent());
     assert!(!NominalText.has_family("x"));
 }
+
+#[test]
+fn ink_descent_follows_the_glyphs_actually_set() {
+    let Some(setup) = setup() else {
+        return;
+    };
+    let library = &setup.library;
+    let flat = library.ink_descent_in(None, "we", false, false);
+    let hanging = library.ink_descent_in(None, "gp", false, false);
+    assert!(flat < 0.05, "'we' has no ink below the baseline: {flat}");
+    assert!(
+        hanging > 0.2 && hanging < library.descent_in(None) + 0.5,
+        "'gp' hangs below the baseline: {hanging}"
+    );
+    assert_eq!(library.ink_descent_in(None, "", false, false), 0.0);
+    assert!(library.ink_descent_in(None, "-", false, false) < 0.05);
+}
+
+#[test]
+fn nominal_text_has_no_ink_of_its_own() {
+    assert_eq!(
+        NominalText.ink_descent_in(None, "we", false, false),
+        NominalText.descent()
+    );
+}
