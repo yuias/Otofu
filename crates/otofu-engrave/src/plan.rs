@@ -500,7 +500,7 @@ impl Default for LyricStyle {
             size: 1.7,
             gap: 2.4,
             verse_gap: 2.6,
-            separation: 0.6,
+            separation: 0.4,
             broken_word: BrokenWordHyphen::default(),
             first_baseline: None,
         }

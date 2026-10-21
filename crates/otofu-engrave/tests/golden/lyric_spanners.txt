@@ -20,7 +20,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       text Lyric "-" x=88.126 y=19.461 size=1.700 align=Center
       text Lyric "word" x=90.206 y=19.461 size=1.700 align=Start
       text Lyric "held" x=97.766 y=19.461 size=1.700 align=Start
-      line Lyric x1=101.766 y1=19.461 x2=111.429 y2=19.461 w=0.160
+      line Lyric x1=101.566 y1=19.461 x2=111.429 y2=19.461 w=0.160
       measure 1 left=14.271 right=27.539
         glyph Clef gClef x=14.871 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000

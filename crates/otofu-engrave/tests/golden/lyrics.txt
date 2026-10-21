@@ -11,7 +11,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       text Lyric "ing" x=43.781 y=19.461 size=1.700 align=Start
       text Lyric "words" x=64.852 y=19.461 size=1.700 align=Start
       text Lyric "held" x=87.198 y=19.461 size=1.700 align=Start
-      line Lyric x1=91.198 y1=19.461 x2=111.429 y2=19.461 w=0.160
+      line Lyric x1=90.998 y1=19.461 x2=111.429 y2=19.461 w=0.160
       text Lyric "One" x=21.860 y=22.061 size=1.700 align=Start
       text Lyric "Two" x=43.781 y=22.061 size=1.700 align=Start
       text Lyric "Three" x=64.852 y=22.061 size=1.700 align=Start
