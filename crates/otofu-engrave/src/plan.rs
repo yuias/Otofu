@@ -13615,8 +13615,8 @@ fn footer_baseline(bottom: f32, lowest_ink: f32, size: f32, page_height: f32) ->
 mod tests {
     use super::*;
     use otofu_model::{
-        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, Pitch, SourceBreak, Staff,
-        Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
+        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, LyricAlign, Pitch,
+        SourceBreak, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
     #[test]
@@ -16187,6 +16187,7 @@ mod tests {
                 text: "La".into(),
                 syllabic: Syllabic::Single,
                 extend: false,
+                align: LyricAlign::Center,
             });
         }
         let mut voice = Voice::new(1);
@@ -16312,6 +16313,7 @@ mod tests {
                 text: "La".into(),
                 syllabic: Syllabic::Single,
                 extend: false,
+                align: LyricAlign::Center,
             });
         }
         let mut voice = Voice::new(1);
@@ -16446,6 +16448,7 @@ mod tests {
                 text: "La".into(),
                 syllabic: Syllabic::Single,
                 extend: false,
+                align: LyricAlign::Center,
             });
         }
         let mut voice = Voice::new(1);
@@ -16653,6 +16656,7 @@ mod tests {
             text: "La".into(),
             syllabic: Syllabic::Single,
             extend: false,
+            align: LyricAlign::Center,
         });
         // Asked below explicitly: a sung staff otherwise puts everything but
         // the lyrics above it, so this is what actually stacks a row under
@@ -16744,6 +16748,7 @@ mod tests {
                     text: "La".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             let mut voice = Voice::new(1);
@@ -16821,6 +16826,7 @@ mod tests {
                     text: "La".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             let mut voice = Voice::new(1);
@@ -16940,6 +16946,7 @@ mod tests {
                     text: "La".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             let mut voice = Voice::new(1);
@@ -17142,6 +17149,7 @@ mod tests {
                             text: "La".into(),
                             syllabic: Syllabic::Single,
                             extend: false,
+                            align: LyricAlign::Center,
                         });
                     }
                 }
@@ -17231,6 +17239,7 @@ mod tests {
                     text: "La".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             let mut voice = Voice::new(1);
@@ -17382,6 +17391,7 @@ mod tests {
             text: "La".into(),
             syllabic: Syllabic::Single,
             extend: false,
+            align: LyricAlign::Center,
         });
         let mut voice = Voice::new(1);
         voice.events.push(Event::Chord(chord));
@@ -17844,6 +17854,7 @@ mod tests {
                 text: (*syllable).into(),
                 syllabic: Syllabic::Single,
                 extend: false,
+                align: LyricAlign::Center,
             });
             if index == 2
                 && let Some(text) = second_verse
@@ -17853,6 +17864,7 @@ mod tests {
                     text: text.into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             voice.events.push(Event::Chord(chord));
@@ -17949,6 +17961,7 @@ mod tests {
             text: "Wun".into(),
             syllabic: Syllabic::Begin,
             extend: false,
+            align: LyricAlign::Center,
         });
         voice.events.push(Event::Chord(first));
         let mut second = Chord::single(Pitch::new(Step::D, 0, 5), sixteenth);
@@ -17957,6 +17970,7 @@ mod tests {
             text: "der".into(),
             syllabic: Syllabic::End,
             extend: false,
+            align: LyricAlign::Center,
         });
         voice.events.push(Event::Chord(second));
         voice.events.push(Event::Rest(Rest::spacer(sixteenth)));
@@ -18314,6 +18328,7 @@ mod tests {
                     text: "la".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             let mut voice = Voice::new(1);
@@ -18534,6 +18549,7 @@ mod tests {
                     text: "la".into(),
                     syllabic: Syllabic::Single,
                     extend: false,
+                    align: LyricAlign::Center,
                 });
             }
             voice.events.push(Event::Chord(chord));

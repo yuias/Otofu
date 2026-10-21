@@ -27,10 +27,11 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
-    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign,
+    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner,
+    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -1201,12 +1202,14 @@ fn song_score() -> Score {
             text: text.into(),
             syllabic,
             extend,
+            align: LyricAlign::Center,
         });
         chord.lyrics.push(Lyric {
             number: 2,
             text: second.into(),
             syllabic: Syllabic::Single,
             extend: false,
+            align: LyricAlign::Center,
         });
         Event::Chord(chord)
     };
@@ -1255,6 +1258,7 @@ fn verse_over_high_ledgered_notes_score() -> Score {
             text: "La".into(),
             syllabic: Syllabic::Single,
             extend: false,
+            align: LyricAlign::Center,
         });
     }
     let mut voice = Voice::new(1);
@@ -1544,6 +1548,7 @@ fn broken_song_score() -> Score {
                 text: (*text).into(),
                 syllabic: *syllabic,
                 extend: *extend,
+                align: LyricAlign::Center,
             });
         }
         let mut voice = Voice::new(1);
@@ -5397,6 +5402,7 @@ fn lyrics_after_shift_score() -> Score {
         text: "la".into(),
         syllabic: Syllabic::Single,
         extend: false,
+        align: LyricAlign::Center,
     });
     voice.events.push(Event::Chord(sung));
 

@@ -1248,6 +1248,20 @@ pub struct Lyric {
     /// drawn as a line running out from it.
     #[serde(default)]
     pub extend: bool,
+    #[serde(default)]
+    pub align: LyricAlign,
+}
+
+/// Where a syllable stands against the notehead it is sung on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LyricAlign {
+    /// Centred on the notehead.
+    #[default]
+    Center,
+    /// Starting at the notehead's left edge.
+    Left,
+    /// Ending at the notehead's right edge.
+    Right,
 }
 
 impl Chord {
@@ -2642,6 +2656,25 @@ mod tests {
         assert!(object.remove("tuplet_style").is_some());
         let read: Rest = serde_json::from_value(saved).expect("a rest without the key reads back");
         assert_eq!(read.tuplet_style, TupletStyle::default());
+    }
+
+    #[test]
+    fn a_lyric_saved_without_an_alignment_is_centred() {
+        let lyric = Lyric {
+            number: 1,
+            text: "La".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+            align: LyricAlign::Left,
+        };
+        let mut saved = serde_json::to_value(&lyric).expect("a lyric serialises to a value");
+        let object = saved
+            .as_object_mut()
+            .expect("a lyric serialises as an object");
+        assert!(object.remove("align").is_some());
+        let read: Lyric =
+            serde_json::from_value(saved).expect("a lyric without the key reads back");
+        assert_eq!(read.align, LyricAlign::Center);
     }
 
     #[test]

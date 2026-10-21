@@ -10,9 +10,9 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
     DirectionKind, Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key,
-    Lyric, Measure, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement, Rest, Score,
-    ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
-    TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
+    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -889,6 +889,7 @@ fn worded() -> Score {
         text: "sing".into(),
         syllabic: Syllabic::Single,
         extend: false,
+        align: LyricAlign::Center,
     }];
     chord.directions = vec![
         Direction {

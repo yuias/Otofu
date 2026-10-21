@@ -1132,9 +1132,9 @@ mod tests {
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
-        FermataShape, Grace, Key, Lyric, Measure, MeasureAttributes, Note, OrnamentKind, Part,
-        PartGroup, Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection,
-        Syllabic, TimeSignature, Transpose, Voice,
+        FermataShape, Grace, Key, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
+        OrnamentKind, Part, PartGroup, Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff,
+        StemDirection, Syllabic, TimeSignature, Transpose, Voice,
     };
 
     /// One voice holding one event.
@@ -1182,6 +1182,7 @@ mod tests {
             text: "sing".to_owned(),
             syllabic: Syllabic::Single,
             extend: false,
+            align: LyricAlign::Center,
         }];
         chord.tuplet_stop = true;
 
@@ -1416,6 +1417,7 @@ mod tests {
                         text: "la".to_owned(),
                         syllabic: Syllabic::Single,
                         extend: false,
+                        align: LyricAlign::Center,
                     }],
                 },
             ),

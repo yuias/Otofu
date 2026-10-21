@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, Measure,
-    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign,
+    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
+    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
+    SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
+    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -3041,6 +3041,7 @@ fn read_lyrics(element: &Element) -> Vec<Lyric> {
             extend: lyric
                 .child("extend")
                 .is_some_and(|extend| extend.attribute("type") != Some("stop")),
+            align: LyricAlign::Center,
         });
     }
     lyrics.sort_by_key(|lyric| lyric.number);
