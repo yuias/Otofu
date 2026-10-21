@@ -49,6 +49,25 @@ pub trait TextMetrics {
 
     /// How far letters hang below the baseline, as a multiple of cap height.
     fn descent(&self) -> f32;
+
+    /// Whether some face this measures with answers to `family`.
+    fn has_family(&self, _family: &str) -> bool {
+        false
+    }
+
+    /// [`TextMetrics::width`] for a run set in `family` first, with the usual
+    /// stack behind it. `None`, or a family not held, is exactly `width`.
+    fn width_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        let _ = family;
+        self.width(text, italic, bold)
+    }
+
+    /// [`TextMetrics::descent`], likewise, measured on the first face of that
+    /// order.
+    fn descent_in(&self, family: Option<&str>) -> f32 {
+        let _ = family;
+        self.descent()
+    }
 }
 
 /// A stand-in for callers with no fonts to hand.
@@ -82,6 +101,9 @@ pub struct TextFont {
     data: Vec<u8>,
     units_per_em: f32,
     family: String,
+    /// Every family name the face records, in any language, so that a source
+    /// naming the legacy or localised form of a family still finds it.
+    family_names: Vec<String>,
     weight: u16,
     italic: bool,
     cap_height: f32,
@@ -103,6 +125,7 @@ impl TextFont {
         let face = Face::parse(&data, 0)?;
         let units_per_em = face.units_per_em() as f32;
         let family = family_name(&face).unwrap_or_else(|| "Unknown".to_owned());
+        let family_names = family_names(&face);
         // Letters are set to a cap height rather than to an em, so that a line
         // asked for at 1.6 staff spaces measures 1.6 staff spaces on the page
         // whatever the face's own proportions are.
@@ -118,6 +141,7 @@ impl TextFont {
             data,
             units_per_em,
             family,
+            family_names,
             weight,
             italic,
             cap_height,
@@ -136,6 +160,17 @@ impl TextFont {
 
     pub fn family(&self) -> &str {
         &self.family
+    }
+
+    /// Whether any of the face's family names, in any language, is `family`
+    /// (ASCII case-insensitive, trimmed).
+    pub fn answers_to(&self, family: &str) -> bool {
+        let family = family.trim();
+        !family.is_empty()
+            && self
+                .family_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(family))
     }
 
     pub fn units_per_em(&self) -> f32 {
@@ -264,6 +299,28 @@ fn family_name(face: &Face) -> Option<String> {
         }
     }
     None
+}
+
+/// All the family names in the `name` table (typographic family and legacy
+/// family, every record that decodes), without duplicates.
+fn family_names(face: &Face) -> Vec<String> {
+    let names = face.names();
+    let mut found: Vec<String> = Vec::new();
+    for index in 0..names.len() {
+        let Some(name) = names.get(index) else {
+            continue;
+        };
+        if name.name_id != name_id::TYPOGRAPHIC_FAMILY && name.name_id != name_id::FAMILY {
+            continue;
+        }
+        if let Some(text) = name.to_string() {
+            let text = text.trim();
+            if !text.is_empty() && !found.iter().any(|known| known == text) {
+                found.push(text.to_owned());
+            }
+        }
+    }
+    found
 }
 
 /// Every font file an asset directory holds, in a stable order.

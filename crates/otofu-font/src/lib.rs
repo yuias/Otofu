@@ -226,9 +226,11 @@ impl SmuflFont {
 /// The fonts a render backend may draw with.
 ///
 /// Music fonts are looked up by the family a draw list names. Text fonts are
-/// not: no one names the face a title is set in, and one face rarely covers
-/// both the Latin and the CJK of a score, so they are held as a fallback
-/// order and each character is set in the first of them that has it.
+/// held as a fallback order instead: one face rarely covers both the Latin and
+/// the CJK of a score, so each character is set in the first of them that has
+/// it. A run can reorder that stack by naming a family it holds, which then
+/// goes first; the rest stay behind it, so a character that family lacks still
+/// has somewhere to fall.
 #[derive(Debug, Default)]
 pub struct FontLibrary {
     fonts: std::collections::HashMap<String, SmuflFont>,
@@ -272,6 +274,71 @@ impl FontLibrary {
     /// rather than to another family: a Japanese face has no italic, and
     /// setting one word of a line in a different typeface would be worse than
     /// setting it upright.
+    pub fn text_for_style(&self, codepoint: char, italic: bool, bold: bool) -> Option<&TextFont> {
+        self.text_for_style_in(None, codepoint, italic, bold)
+    }
+
+    /// [`FontLibrary::text_for_style`] for a run that names `family`: its faces
+    /// are tried first, then the rest of the stack in its own order.
+    pub fn text_for_style_in(
+        &self,
+        family: Option<&str>,
+        codepoint: char,
+        italic: bool,
+        bold: bool,
+    ) -> Option<&TextFont> {
+        let order = self.order(family);
+        self.face_in(&order, codepoint, italic, bold)
+            .map(|index| &self.text[index])
+    }
+
+    /// Whether some text face answers to `family`.
+    pub fn has_text_family(&self, family: &str) -> bool {
+        self.text.iter().any(|font| font.answers_to(family))
+    }
+
+    /// The size a run is set by: the cap height of the first face of its
+    /// order, which is what [`TextMetrics::width_in`] divides by too. `None`
+    /// when the library holds no text face.
+    pub fn cap_height_in(&self, family: Option<&str>) -> Option<f32> {
+        let first = *self.order(family).first()?;
+        Some(self.text[first].cap_height())
+    }
+
+    /// Indexes into `text`: faces answering to `family` first, in their own
+    /// order, then every other face in its own order. `None`, or a family no
+    /// face answers to, leaves the stack as it is.
+    fn order(&self, family: Option<&str>) -> Vec<usize> {
+        let named = |font: &TextFont| family.is_some_and(|family| font.answers_to(family));
+        // When nothing is named the first half is empty and the second is
+        // 0..len, so an unknown family needs no special case.
+        let (mut order, rest): (Vec<usize>, Vec<usize>) =
+            (0..self.text.len()).partition(|&index| named(&self.text[index]));
+        order.extend(rest);
+        order
+    }
+
+    /// The face in `order` to set `codepoint` in, as an index into `text`.
+    fn face_in(&self, order: &[usize], codepoint: char, italic: bool, bold: bool) -> Option<usize> {
+        let first = order
+            .iter()
+            .copied()
+            .find(|&index| self.text[index].has(codepoint));
+        let Some(first) = first else {
+            return order.first().copied();
+        };
+        let family = self.text[first].family();
+        order
+            .iter()
+            .copied()
+            .filter(|&index| self.text[index].family() == family)
+            .filter(|&index| self.text[index].has(codepoint))
+            .find(|&index| {
+                self.text[index].is_italic() == italic && self.text[index].is_bold() == bold
+            })
+            .or(Some(first))
+    }
+
     /// Splits a string into runs, each set in the first supplied font that
     /// holds the characters in it, and lays each run out by that font's own
     /// rules.
@@ -281,16 +348,24 @@ impl FontLibrary {
     /// shaping across a change of font would be shaping against a font that is
     /// not there.
     pub fn plan(&self, content: &str, italic: bool, bold: bool) -> Vec<TextRun> {
+        self.plan_in(None, content, italic, bold)
+    }
+
+    /// [`FontLibrary::plan`] for a run that names `family`. `TextRun::font`
+    /// still indexes [`FontLibrary::text`].
+    pub fn plan_in(
+        &self,
+        family: Option<&str>,
+        content: &str,
+        italic: bool,
+        bold: bool,
+    ) -> Vec<TextRun> {
+        let order = self.order(family);
         let mut runs: Vec<(usize, String)> = Vec::new();
         for codepoint in content.chars() {
-            let Some(font) = self.text_for_style(codepoint, italic, bold) else {
+            let Some(index) = self.face_in(&order, codepoint, italic, bold) else {
                 continue;
             };
-            let index = self
-                .text
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, font))
-                .unwrap_or(0);
             match runs.last_mut() {
                 Some((other, source)) if *other == index => source.push(codepoint),
                 _ => runs.push((index, codepoint.to_string())),
@@ -305,23 +380,6 @@ impl FontLibrary {
             .collect()
     }
 
-    pub fn text_for_style(&self, codepoint: char, italic: bool, bold: bool) -> Option<&TextFont> {
-        let covering: Vec<&TextFont> = self
-            .text
-            .iter()
-            .filter(|font| font.has(codepoint))
-            .collect();
-        let family = match covering.first() {
-            Some(first) => first.family(),
-            None => return self.text.first(),
-        };
-        self.text
-            .iter()
-            .filter(|font| font.family() == family && font.has(codepoint))
-            .find(|font| font.is_italic() == italic && font.is_bold() == bold)
-            .or_else(|| covering.first().copied())
-    }
-
     pub fn is_empty(&self) -> bool {
         self.fonts.is_empty()
     }
@@ -331,26 +389,40 @@ impl FontLibrary {
 /// a layout match the page it will be printed on.
 impl TextMetrics for FontLibrary {
     fn width(&self, text: &str, italic: bool, bold: bool) -> f32 {
-        let Some(first) = self.text.first() else {
+        self.width_in(None, text, italic, bold)
+    }
+
+    fn descent(&self) -> f32 {
+        self.descent_in(None)
+    }
+
+    fn has_family(&self, family: &str) -> bool {
+        self.has_text_family(family)
+    }
+
+    fn width_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        let order = self.order(family);
+        let Some(&first) = order.first() else {
             return NominalText.width(text, italic, bold);
         };
         // Runs are measured the way they are set: split by the face that
         // covers each character, then shaped, so a kerned pair or a ligature
         // is as narrow here as it will be on the page.
-        let mut runs: Vec<(&TextFont, String)> = Vec::new();
+        let mut runs: Vec<(usize, String)> = Vec::new();
         for codepoint in text.chars() {
-            let font = self
-                .text_for_style(codepoint, italic, bold)
+            let index = self
+                .face_in(&order, codepoint, italic, bold)
                 .unwrap_or(first);
             match runs.last_mut() {
-                Some((other, source)) if std::ptr::eq(*other, font) => source.push(codepoint),
-                _ => runs.push((font, codepoint.to_string())),
+                Some((other, source)) if *other == index => source.push(codepoint),
+                _ => runs.push((index, codepoint.to_string())),
             }
         }
         let ems: f32 = runs
             .iter()
             .map(|(font, source)| {
-                font.shape(source)
+                self.text[*font]
+                    .shape(source)
                     .iter()
                     .map(|glyph| glyph.advance)
                     .sum::<f32>()
@@ -358,16 +430,17 @@ impl TextMetrics for FontLibrary {
             .sum();
         // The caller asks in cap heights, and a run is set at the size the
         // first face's cap height makes that height.
-        match first.cap_height() {
+        match self.text[first].cap_height() {
             height if height > 0.0 => ems / height,
             _ => ems,
         }
     }
 
-    fn descent(&self) -> f32 {
-        let Some(first) = self.text.first() else {
+    fn descent_in(&self, family: Option<&str>) -> f32 {
+        let Some(&first) = self.order(family).first() else {
             return NominalText.descent();
         };
+        let first = &self.text[first];
         let face = first.face();
         let units = first.units_per_em();
         let descent = -(face.descender() as f32) / units;
