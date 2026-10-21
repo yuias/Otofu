@@ -9751,3 +9751,174 @@ fn a_beamed_run_with_a_hidden_member_draws_no_segment_reaching_it() {
         "the beam (right edge {beam_right}) must not reach the hidden chord's column ({hidden_x})"
     );
 }
+
+/// Text metrics that hold one family, `Narrow`, whose letters are half the
+/// width of everything else's.
+struct PerFamily;
+
+impl TextMetrics for PerFamily {
+    fn width(&self, text: &str, italic: bool, bold: bool) -> f32 {
+        self.width_in(None, text, italic, bold)
+    }
+
+    fn descent(&self) -> f32 {
+        0.3
+    }
+
+    fn has_family(&self, family: &str) -> bool {
+        family == "Narrow"
+    }
+
+    fn width_in(&self, family: Option<&str>, text: &str, _italic: bool, _bold: bool) -> f32 {
+        let advance = match family {
+            Some("Narrow") => 0.25,
+            _ => 0.5,
+        };
+        text.chars().count() as f32 * advance
+    }
+
+    fn descent_in(&self, _family: Option<&str>) -> f32 {
+        0.3
+    }
+}
+
+fn narrow_lyrics(family: Option<&str>) -> EngraveOptions {
+    let mut opts = options();
+    opts.part_names.show = otofu_engrave::PartNames::Always;
+    opts.lyrics.family = family.map(str::to_owned);
+    opts
+}
+
+/// A sung score with a title and a named part, so there is text to leave alone.
+fn titled_song_score() -> Score {
+    let mut score = song_score();
+    score.info.title = Some("A Song".into());
+    score.parts[0].name = Some("Voice".into());
+    score
+}
+
+fn text_marks_of(layout: &Layout) -> Vec<&otofu_engrave::layout::TextMark> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| {
+            page.marks
+                .iter()
+                .chain(page.systems.iter().flat_map(|system| system.marks()))
+        })
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_lyric_family_the_metrics_hold_marks_and_measures_the_lyrics() {
+    let font = font_or_skip!();
+    let opts = narrow_lyrics(Some("Narrow"));
+    let layout = engrave(&titled_song_score(), &font, &PerFamily, &opts);
+    let metrics = Metrics::new(&font, &PerFamily);
+
+    let texts = text_marks_of(&layout);
+    assert!(
+        texts.iter().any(|text| text.role == MarkRole::Heading)
+            && texts.iter().any(|text| text.role == MarkRole::PartName),
+        "premise: the score has a title and a part name"
+    );
+    let mut lyrics = 0;
+    for text in &texts {
+        if text.role == MarkRole::Lyric {
+            lyrics += 1;
+            assert_eq!(text.family.as_deref(), Some("Narrow"), "{}", text.content);
+        } else {
+            assert_eq!(text.family, None, "{:?} {}", text.role, text.content);
+        }
+    }
+    assert!(lyrics > 0, "premise: the score is sung");
+
+    let syllable = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .find(|mark| {
+            matches!(&mark.kind, MarkKind::Text(text)
+                if text.role == MarkRole::Lyric && text.content == "words")
+        })
+        .expect("the fixture sings 'words'");
+    let rect = bounds(syllable, &metrics);
+    let expected = 0.25 * "words".chars().count() as f32 * opts.lyrics.size;
+    assert!(
+        (rect.right - rect.left - expected).abs() < 1e-4,
+        "the ink should be {expected} wide, got {}",
+        rect.right - rect.left
+    );
+}
+
+#[test]
+fn a_lyric_family_the_metrics_lack_changes_nothing() {
+    let font = font_or_skip!();
+    let score = titled_song_score();
+    let with_absent = engrave(&score, &font, &PerFamily, &narrow_lyrics(Some("Absent")));
+    let without = engrave(&score, &font, &PerFamily, &narrow_lyrics(None));
+    assert_eq!(with_absent, without);
+}
+
+/// A bar of eighth notes under syllables much wider than the notes' own room.
+fn long_syllables_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for step in [
+        Step::C,
+        Step::D,
+        Step::E,
+        Step::F,
+        Step::G,
+        Step::A,
+        Step::B,
+        Step::C,
+    ] {
+        let mut chord = Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Eighth));
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: "Constantinople".into(),
+            syllabic: Syllabic::Single,
+            extend: false,
+            align: LyricAlign::Center,
+        });
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn a_narrower_lyric_family_narrows_lyric_bound_measures() {
+    let font = font_or_skip!();
+    let score = long_syllables_score();
+    let floor = |family: Option<&str>| -> f32 {
+        otofu_engrave::spacing_report(&score, &font, &PerFamily, &narrow_lyrics(family))
+            .systems
+            .iter()
+            .flat_map(|system| system.measures_detail.iter())
+            .flat_map(|measure| measure.steps.iter())
+            .map(|step| step.floor_excess)
+            .sum()
+    };
+    let plain = floor(None);
+    let narrow = floor(Some("Narrow"));
+    assert!(plain > 0.0, "premise: the syllables set the floor");
+    assert!(
+        narrow < plain,
+        "narrow lyrics should need less room, {narrow} against {plain}"
+    );
+}

@@ -4200,17 +4200,34 @@ fn lyric_reach(width: f32, head: f32, align: LyricAlign) -> LyricReach {
     LyricReach { lead, body, head }
 }
 
+/// The family lyrics are measured and drawn in: the one the settings name,
+/// where the text metrics hold it, else `None` (the document's own stack).
+/// Checked here so a mark never names a family its width was not measured in.
+fn lyric_family<'o>(metrics: &Metrics, options: &'o EngraveOptions) -> Option<&'o str> {
+    options
+        .lyrics
+        .family
+        .as_deref()
+        .filter(|family| metrics.text.has_family(family))
+}
+
 /// How wide one syllable's own text sets. A syllable that runs on into the
 /// next draws a hyphen beyond this ([`hyphen_width`]), not included here.
 fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model::Lyric) -> f32 {
-    metrics.text.width(&lyric.text, false, false) * options.lyrics.size
+    metrics
+        .text
+        .width_in(lyric_family(metrics, options), &lyric.text, false, false)
+        * options.lyrics.size
 }
 
 /// Width of the hyphen drawn between two syllables of the same word — the
 /// same measure `emit_lyrics` checks before drawing one, so a track's floor
 /// and the glyph it makes room for can never disagree.
 fn hyphen_width(metrics: &Metrics, options: &EngraveOptions) -> f32 {
-    metrics.text.width("-", false, false) * options.lyrics.size
+    metrics
+        .text
+        .width_in(lyric_family(metrics, options), "-", false, false)
+        * options.lyrics.size
 }
 
 /// Gap kept between a rolled chord's line, or a `Together` bracket, and the
@@ -6230,6 +6247,7 @@ fn emit_repeat_counts(
             size: REPEAT_COUNT_SIZE,
             align: TextAlign::End,
             style: FontStyle::REGULAR,
+            family: None,
         });
     }
 }
@@ -6423,6 +6441,7 @@ fn emit_labels(
             size,
             align: TextAlign::End,
             style: FontStyle::REGULAR,
+            family: None,
         });
     }
 }
@@ -6702,6 +6721,7 @@ fn emit_verse(
     mut footprint: Option<&mut Skyline>,
 ) {
     let style = &options.lyrics;
+    let family = lyric_family(metrics, options);
     let hyphen = if footprint.is_some() {
         hyphen_width(metrics, options)
     } else {
@@ -6712,8 +6732,9 @@ fn emit_verse(
             skyline.cover(from, to, 0.0, 1.0);
         }
     };
-    let width_of =
-        |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size;
+    let width_of = |anchor: &LyricAnchor| {
+        metrics.text.width_in(family, &anchor.text, false, false) * style.size
+    };
     // Where a syllable's text starts, which a line or hyphen before it stops
     // short of.
     let start = |anchor: &LyricAnchor| {
@@ -6756,6 +6777,7 @@ fn emit_verse(
                         size: style.size,
                         align: TextAlign::End,
                         style: FontStyle::REGULAR,
+                        family: family.map(str::to_owned),
                     });
                     covers(at - hyphen, at);
                 }
@@ -6775,6 +6797,7 @@ fn emit_verse(
             size: style.size,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
+            family: family.map(str::to_owned),
         });
         covers(left, end);
 
@@ -6801,6 +6824,7 @@ fn emit_verse(
                     size: style.size,
                     align: TextAlign::Center,
                     style: FontStyle::REGULAR,
+                    family: family.map(str::to_owned),
                 });
                 covers(
                     0.5 * (from + to) - hyphen * 0.5,
@@ -6968,6 +6992,7 @@ fn push_ending(
             size: ENDING_SIZE,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
+            family: None,
         });
     }
     if hooked {
@@ -7273,6 +7298,7 @@ fn emit_measure_numbers(
             size: style.size,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
+            family: None,
         });
     }
 }
@@ -10311,6 +10337,7 @@ fn emit_rows(
                                     italic: false,
                                     bold: false,
                                 },
+                                family: None,
                             });
                             cursor += advance;
                         }
@@ -10846,6 +10873,7 @@ fn direction_marks(
                 italic: *italic,
                 bold: *bold,
             },
+            family: None,
         })]),
         _ => None,
     }
@@ -13543,6 +13571,7 @@ fn emit_headings(
                     size,
                     align,
                     style: FontStyle::REGULAR,
+                    family: None,
                 });
         };
 
@@ -13648,6 +13677,7 @@ fn emit_copyright(
             size: style.copyright_size,
             align: TextAlign::Center,
             style: FontStyle::REGULAR,
+            family: None,
         });
 }
 

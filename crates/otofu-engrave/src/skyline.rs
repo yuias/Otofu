@@ -498,6 +498,7 @@ mod tests {
                 size: 1.5,
                 align: otofu_drawlist::TextAlign::Start,
                 style: otofu_drawlist::FontStyle::REGULAR,
+                family: None,
             }
             .into();
             vec![mark]
@@ -521,6 +522,7 @@ mod tests {
             size: 1.5,
             align: otofu_drawlist::TextAlign::Start,
             style: otofu_drawlist::FontStyle::REGULAR,
+            family: None,
         }
         .into();
         let column = (20.5 / SKYLINE_COLUMN) as usize;

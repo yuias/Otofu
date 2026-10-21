@@ -154,10 +154,14 @@ pub fn bounds(mark: &Mark, metrics: &Metrics) -> Rect {
             },
         ),
         MarkKind::Text(text) => {
-            let width = metrics
-                .text
-                .width(&text.content, text.style.italic, text.style.bold)
-                * text.size;
+            // The family the run was laid out in, so its ink is the width
+            // the engraver cleared and the backends draw.
+            let family = text.family.as_deref();
+            let width =
+                metrics
+                    .text
+                    .width_in(family, &text.content, text.style.italic, text.style.bold)
+                    * text.size;
             // The position is the anchor the backend aligns against, so where
             // the words start depends on which end of them it names.
             let left = match text.align {
@@ -171,7 +175,7 @@ pub fn bounds(mark: &Mark, metrics: &Metrics) -> Rect {
                 left + width,
                 // Letters hang below their baseline, and a lyric's descenders
                 // are what would otherwise touch the staff beneath it.
-                text.position.y + text.size * metrics.text.descent(),
+                text.position.y + text.size * metrics.text.descent_in(family),
             )
         }
     }

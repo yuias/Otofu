@@ -89,6 +89,10 @@ pub struct TextMark {
     pub align: TextAlign,
     /// Which cut of the text family sets it.
     pub style: FontStyle,
+    /// A family to set the run in ahead of the document's text fonts, or
+    /// `None` for the document's own. Set only where the text metrics that
+    /// measured the run hold that family.
+    pub family: Option<String>,
 }
 
 /// A filled or stroked shape, used where a straight line will not do.
