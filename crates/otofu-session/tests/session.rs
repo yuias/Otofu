@@ -1231,7 +1231,9 @@ fn text_font() -> Option<TextFont> {
 
 /// Two notes under two long words, which is a measure whose width is decided
 /// by the text rather than by the music: neighbouring syllables have to stand
-/// clear of each other, so how wide they set is how wide the bar gets.
+/// clear of each other, so how wide they set is how wide the bar gets. A bar
+/// of rest comes first, on a system of its own, so the sung bar ends the score
+/// on a final system nothing stretches.
 fn sung() -> Score {
     otofu_musicxml::parse_score(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1244,6 +1246,10 @@ fn sung() -> Score {
         <time><beats>2</beats><beat-type>4</beat-type></time>
         <clef><sign>G</sign><line>2</line></clef>
       </attributes>
+      <note><rest measure="yes"/><duration>2</duration><voice>1</voice></note>
+    </measure>
+    <measure number="2">
+      <print new-system="yes"/>
       <note>
         <pitch><step>C</step><octave>4</octave></pitch>
         <duration>1</duration><voice>1</voice><type>quarter</type>
@@ -1296,24 +1302,35 @@ fn text_is_measured_by_the_font_the_session_was_opened_with() {
     );
 
     assert!(
-        right_edge(&measured) > right_edge(&guessed),
+        right_edge(&measured) > right_edge(&guessed) + 1.0,
         "a real face sets the syllables wider than the guess: {} against {}",
         right_edge(&measured),
         right_edge(&guessed)
     );
 }
 
-/// How far right the ink on the first page reaches.
+/// How far right the lowest staff line on the first page reaches: the last
+/// system's, where a score ends on a system nothing stretches.
 fn right_edge(session: &Session) -> f32 {
-    session
+    let page = session
         .draw(0)
-        .expect("a score engraves to at least one page")
+        .expect("a score engraves to at least one page");
+    let horizontal: Vec<&otofu_drawlist::Line> = page
         .items
         .iter()
         .filter_map(|item| match &item.draw {
-            otofu_drawlist::DrawItem::Line(line) => Some(line.from.x.max(line.to.x)),
+            otofu_drawlist::DrawItem::Line(line) if line.from.y == line.to.y => Some(line),
             _ => None,
         })
+        .collect();
+    let lowest = horizontal
+        .iter()
+        .map(|line| line.from.y)
+        .fold(f32::MIN, f32::max);
+    horizontal
+        .iter()
+        .filter(|line| line.from.y == lowest)
+        .map(|line| line.from.x.max(line.to.x))
         .fold(f32::MIN, f32::max)
 }
 
