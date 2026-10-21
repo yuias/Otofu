@@ -50,11 +50,11 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
         .find(|size| close(size.width_mm, width_mm) && close(size.height_mm, height_mm))
 }
 
-/// Replaces the page size, margins, staff space, lyric size, staff and system
-/// distances, first-system indent, verse positions and system breaks in
-/// `options` with the ones the source file declared, where it declared them.
-/// Fields the file did not state, or did not break a system on, are left as
-/// they are.
+/// Replaces the page size, margins, staff space, lyric size and font, staff
+/// and system distances, first-system indent, verse positions and system
+/// breaks in `options` with the ones the source file declared, where it
+/// declared them. Fields the file did not state, or did not break a system
+/// on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -75,6 +75,11 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     // point size is kept at the same printed size whatever staff it sits on.
     if let Some(points) = layout.lyric_size_pt {
         options.lyrics.size = points * MM_PER_POINT * CAP_HEIGHT_PER_EM / options.staff.space_mm;
+    }
+    // Only a name: whether the asset directory holds the family is the
+    // engraver's question, so a document keeps the source's choice either way.
+    if let Some(family) = &layout.lyric_family {
+        options.lyrics.family = Some(family.clone());
     }
     // Taken as the source states them: boundary needs keep Otofu's own ink
     // (dynamics, tuplet brackets, lyrics) clear at any gap, and a page that
@@ -289,6 +294,22 @@ mod tests {
             "{}",
             options.lyrics.size
         );
+    }
+
+    #[test]
+    fn a_source_lyric_family_is_carried_into_the_options() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            lyric_family: Some("Times New Roman".into()),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.lyrics.family.as_deref(), Some("Times New Roman"));
+
+        // A source that names none leaves the settings' own choice alone.
+        options.lyrics.family = Some("Kept".into());
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.lyrics.family.as_deref(), Some("Kept"));
     }
 
     #[test]

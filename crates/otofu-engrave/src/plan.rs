@@ -474,7 +474,7 @@ pub enum BrokenWordHyphen {
 }
 
 /// The words sung under a staff.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
     /// Cap height of the syllables, in staff spaces.
     pub size: f32,
@@ -492,6 +492,10 @@ pub struct LyricStyle {
     /// number. `None` stacks the verses below the staff's lowest ink.
     #[serde(default)]
     pub first_baseline: Option<f32>,
+    /// The family to set lyrics in ahead of the document's text fonts, where
+    /// the fonts at hand include it; `None` sets them like any other text.
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 impl Default for LyricStyle {
@@ -503,6 +507,7 @@ impl Default for LyricStyle {
             separation: 0.4,
             broken_word: BrokenWordHyphen::default(),
             first_baseline: None,
+            family: None,
         }
     }
 }
@@ -6588,7 +6593,7 @@ fn emit_fixed_lyrics(
     // Room for a mark whose skyline ink reaches a little past what
     // `mark_extent` measures (a line's end, a sloping curve's thickness).
     const REACH_MARGIN: f32 = 0.5;
-    let style = options.lyrics;
+    let style = &options.lyrics;
     let first = staff.top + depth;
     let bottom_line = staff.top + STAFF_SPAN;
     let columns = columns_to(right);
@@ -6696,7 +6701,7 @@ fn emit_verse(
     right: f32,
     mut footprint: Option<&mut Skyline>,
 ) {
-    let style = options.lyrics;
+    let style = &options.lyrics;
     let hyphen = if footprint.is_some() {
         hyphen_width(metrics, options)
     } else {

@@ -518,6 +518,38 @@ fn a_file_written_before_a_field_was_added_to_a_group_still_opens() {
 }
 
 #[test]
+fn a_file_written_before_the_lyric_family_still_opens() {
+    let mut options = EngraveOptions::default();
+    options.lyrics.family = Some("Times New Roman".into());
+    options.lyrics.size = 1.5;
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&Document::new(score, options.clone()).to_json())
+            .expect("what was just written");
+    let lyrics = value
+        .pointer_mut("/options/lyrics")
+        .expect("a document carries its lyric settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        lyrics.remove("family").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the lyric family");
+    assert_eq!(read.options.lyrics.family, None);
+    assert_eq!(
+        read.options.lyrics,
+        otofu_engrave::LyricStyle {
+            family: None,
+            ..options.lyrics
+        }
+    );
+}
+
+#[test]
 fn a_file_written_before_systems_could_close_up_still_opens() {
     let mut score = imported();
     score.assign_ids();

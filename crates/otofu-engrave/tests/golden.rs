@@ -3109,7 +3109,7 @@ fn a_broken_word_is_hyphenated_at_both_ends_where_the_settings_ask() {
     let both = natural_stretch(EngraveOptions {
         lyrics: LyricStyle {
             broken_word: BrokenWordHyphen::BothEnds,
-            ..defaults.lyrics
+            ..defaults.lyrics.clone()
         },
         ..options()
     });
