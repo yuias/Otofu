@@ -3041,7 +3041,11 @@ fn read_lyrics(element: &Element) -> Vec<Lyric> {
             extend: lyric
                 .child("extend")
                 .is_some_and(|extend| extend.attribute("type") != Some("stop")),
-            align: LyricAlign::Center,
+            align: match lyric.attribute("justify") {
+                Some("left") => LyricAlign::Left,
+                Some("right") => LyricAlign::Right,
+                _ => LyricAlign::Center,
+            },
         });
     }
     lyrics.sort_by_key(|lyric| lyric.number);

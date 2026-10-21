@@ -6,10 +6,11 @@ use std::path::Path;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
     ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Note, NotePlacement,
-    NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
-    Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
+    FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
+    RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
+    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -710,6 +711,37 @@ fn reads_ornaments() {
     // simply not read, and the rest itself still comes through untouched.
     assert_eq!(voice.events.len(), 13);
     let _ = rest(&voice.events[12]);
+}
+
+#[test]
+fn a_lyrics_justification_is_read() {
+    let note = |justify: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration>             <voice>1</voice><type>quarter</type><lyric number=\"1\"{justify}>             <syllabic>single</syllabic><text>la</text></lyric></note>"
+        )
+    };
+    let score = parse(&format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">         <part-name>Voice</part-name></score-part></part-list><part id=\"P1\">         <measure number=\"1\"><attributes><divisions>1</divisions>         <time><beats>4</beats><beat-type>4</beat-type></time>         <clef><sign>G</sign><line>2</line></clef></attributes>{}{}{}{}</measure></part>         </score-partwise>",
+        note(" justify=\"left\""),
+        note(" justify=\"right\""),
+        note(" justify=\"center\""),
+        note(""),
+    ));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+    let aligns: Vec<LyricAlign> = voice
+        .events
+        .iter()
+        .map(|event| chord(event).lyrics[0].align)
+        .collect();
+    assert_eq!(
+        aligns,
+        vec![
+            LyricAlign::Left,
+            LyricAlign::Right,
+            LyricAlign::Center,
+            LyricAlign::Center
+        ]
+    );
 }
 
 #[test]
