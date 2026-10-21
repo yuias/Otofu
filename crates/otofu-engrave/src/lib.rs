@@ -58,7 +58,7 @@ pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
 
-pub use beam::BeamSlope;
+pub use beam::{BeamSlope, BeamStemExtension};
 pub use hit::{Target, at, bounds, targets};
 pub use layout::{
     Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,

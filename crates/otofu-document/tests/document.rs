@@ -550,6 +550,33 @@ fn a_file_written_before_the_lyric_family_still_opens() {
 }
 
 #[test]
+fn a_file_written_before_the_stem_extension_still_opens() {
+    let mut options = EngraveOptions::default();
+    options.beams.stem_extension = otofu_engrave::BeamStemExtension::FromTheSecondBeam;
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&Document::new(score, options).to_json())
+            .expect("what was just written");
+    let beams = value
+        .pointer_mut("/options/beams")
+        .expect("a document carries its beam settings")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        beams.remove("stem_extension").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the stem extension");
+    assert_eq!(
+        read.options.beams.stem_extension,
+        otofu_engrave::BeamStemExtension::default()
+    );
+}
+
+#[test]
 fn a_file_written_before_systems_could_close_up_still_opens() {
     let mut score = imported();
     score.assign_ids();

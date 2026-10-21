@@ -378,8 +378,10 @@ pub struct EndingStyle {
 
 /// How the beams over a group of short notes are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BeamStyle {
     pub slope: beam::BeamSlope,
+    pub stem_extension: beam::BeamStemExtension,
 }
 
 /// Everything that controls how a score is laid out on paper.
@@ -7758,6 +7760,7 @@ fn emit_measure(
                 voice_index: rank,
                 voice_count,
                 slope: options.beams.slope,
+                stem_extension: options.beams.stem_extension,
             };
             let mut tips = plan_beams(metrics, &beams, &groups);
             // A tremolo pair is never beamed (see `drawn_tremolo_pair`), so
@@ -12797,6 +12800,7 @@ struct BeamContext<'a> {
     voice_index: usize,
     voice_count: usize,
     slope: beam::BeamSlope,
+    stem_extension: beam::BeamStemExtension,
 }
 
 /// The geometry shared by everything a beam group draws.
@@ -12821,6 +12825,7 @@ fn beam_geometry(
         voice_index,
         voice_count,
         slope,
+        stem_extension,
         ..
     } = *context;
 
@@ -12860,9 +12865,16 @@ fn beam_geometry(
     let beam_step = metrics.beam + metrics.beam_gap;
     let unanimous = stems_up.iter().all(|&up| up == stems_up[0]);
     let line = if unanimous {
-        beam::place(&stems, stems_up[0], STEM_LENGTH, beam_step, slope)
+        beam::place(
+            &stems,
+            stems_up[0],
+            STEM_LENGTH,
+            beam_step,
+            slope,
+            stem_extension,
+        )
     } else {
-        beam::place_between(&stems, &stems_up, STEM_LENGTH, beam_step)
+        beam::place_between(&stems, &stems_up, STEM_LENGTH, beam_step, stem_extension)
     };
     Some(BeamGeometry {
         stems_up,
