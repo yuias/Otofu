@@ -18,9 +18,9 @@ use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
     Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
-    Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
-    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
-    TimeSymbol, TupletBracket, TupletNumber, Voice,
+    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
+    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection,
+    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -3884,8 +3884,11 @@ fn plan_measure(
                         {
                             let head = metrics.width(chord_head(metrics, chord));
                             for lyric in &chord.lyrics {
-                                let width = lyric_width(metrics, options, lyric);
-                                let overhang = (width - head) * 0.5;
+                                let reach = lyric_reach(
+                                    lyric_width(metrics, options, lyric),
+                                    head,
+                                    lyric.align,
+                                );
                                 let source = Some(FloorSource::Lyric {
                                     part: key.part,
                                     staff: key.staff,
@@ -3911,8 +3914,8 @@ fn plan_measure(
                                         staff: key.staff,
                                         verse: lyric.number,
                                     },
-                                    overhang,
-                                    head + overhang + hyphen_room,
+                                    reach.lead,
+                                    reach.body + hyphen_room,
                                     options.lyrics.separation,
                                     source,
                                     source,
@@ -4165,6 +4168,33 @@ fn merge_extent(
     }
 }
 
+/// How far a syllable `width` wide reaches past each side of the notehead it
+/// is sung on, `head` wide: `lead` to the left of the head's left edge and
+/// `body` to the right of it. Either may be negative for a syllable narrower
+/// than the head.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LyricReach {
+    lead: f32,
+    body: f32,
+    head: f32,
+}
+
+impl LyricReach {
+    /// How far the syllable's centre stands right of the notehead's centre.
+    fn centre_offset(self) -> f32 {
+        0.5 * (self.body - self.lead) - 0.5 * self.head
+    }
+}
+
+fn lyric_reach(width: f32, head: f32, align: LyricAlign) -> LyricReach {
+    let (lead, body) = match align {
+        LyricAlign::Center => ((width - head) * 0.5, (width + head) * 0.5),
+        LyricAlign::Left => (0.0, width),
+        LyricAlign::Right => (width - head, head),
+    };
+    LyricReach { lead, body, head }
+}
+
 /// How wide one syllable's own text sets. A syllable that runs on into the
 /// next draws a hyphen beyond this ([`hyphen_width`]), not included here.
 fn lyric_width(metrics: &Metrics, options: &EngraveOptions, lyric: &otofu_model::Lyric) -> f32 {
@@ -4385,22 +4415,19 @@ fn event_extent(
             };
             let (mut lead_is_lyric, mut body_is_lyric) = (false, false);
             if fold_lyrics {
-                // A syllable is centred on its notehead and is usually wider
-                // than it, so the column has to hold the words as well as the
-                // music or one syllable is written over the next.
-                let widest = chord
-                    .lyrics
-                    .iter()
-                    .map(|lyric| lyric_width(metrics, options, lyric))
-                    .fold(0.0f32, f32::max);
-                if widest > 0.0 {
-                    let overhang = (widest - head) * 0.5 + options.lyrics.separation * 0.5;
-                    if overhang > lead {
-                        lead = overhang;
+                // A syllable is usually wider than its notehead, so the column
+                // has to hold the words as well as the music or one syllable
+                // is written over the next.
+                let half_gap = options.lyrics.separation * 0.5;
+                for lyric in &chord.lyrics {
+                    let reach =
+                        lyric_reach(lyric_width(metrics, options, lyric), head, lyric.align);
+                    if reach.lead + half_gap > lead {
+                        lead = reach.lead + half_gap;
                         lead_is_lyric = true;
                     }
-                    if head + overhang > body {
-                        body = head + overhang;
+                    if reach.body + half_gap > body {
+                        body = reach.body + half_gap;
                         body_is_lyric = true;
                     }
                 }
@@ -6629,7 +6656,7 @@ fn emit_fixed_lyrics(
 /// Writes the words sung under one staff.
 ///
 /// Verses go where `rows` puts them, each syllable centred on the notehead it
-/// is sung on. A word broken across notes is joined by a hyphen between its
+/// is sung on unless the source justified it to one of the head's edges. A word broken across notes is joined by a hyphen between its
 /// syllables, and a syllable held over the notes after it by a line running out
 /// from it.
 #[allow(clippy::too_many_arguments)]
@@ -6680,8 +6707,14 @@ fn emit_verse(
             skyline.cover(from, to, 0.0, 1.0);
         }
     };
-    let half =
-        |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size * 0.5;
+    let width_of =
+        |anchor: &LyricAnchor| metrics.text.width(&anchor.text, false, false) * style.size;
+    // Where a syllable's text starts, which a line or hyphen before it stops
+    // short of.
+    let start = |anchor: &LyricAnchor| {
+        let width = width_of(anchor);
+        anchor.centre(width) - width * 0.5
+    };
     let sung: Vec<&LyricAnchor> = anchors
         .iter()
         .filter(|anchor| anchor.verse == verse)
@@ -6690,7 +6723,7 @@ fn emit_verse(
         match carried {
             Carried::Held => {
                 let to = match sung.first() {
-                    Some(first) => first.x - half(first) - style.separation,
+                    Some(first) => start(first) - style.separation,
                     None => right,
                 };
                 if to > music_left {
@@ -6710,7 +6743,7 @@ fn emit_verse(
                 // room is left: the first syllable of a system stands over
                 // the first notehead, and there is rarely any.
                 if let Some(first) = sung.first() {
-                    let at = first.x - half(first) - style.separation * 0.5;
+                    let at = start(first) - style.separation * 0.5;
                     marks.on(*source).push(TextMark {
                         role: MarkRole::Lyric,
                         content: "-".into(),
@@ -6726,17 +6759,19 @@ fn emit_verse(
         }
     }
     for (index, anchor) in sung.iter().enumerate() {
-        let width = metrics.text.width(&anchor.text, false, false) * style.size;
+        let width = width_of(anchor);
+        let left = start(anchor);
+        let end = left + width;
         let mut marks = marks.on(anchor.source);
         marks.push(TextMark {
             role: MarkRole::Lyric,
             content: anchor.text.clone(),
-            position: Point::new(anchor.x - width * 0.5, baseline),
+            position: Point::new(left, baseline),
             size: style.size,
             align: TextAlign::Start,
             style: FontStyle::REGULAR,
         });
-        covers(anchor.x - width * 0.5, anchor.x + width * 0.5);
+        covers(left, end);
 
         // A hyphen joins this syllable to the next of the same word; a
         // line runs from a held one to wherever the next word begins, or
@@ -6750,8 +6785,8 @@ fn emit_verse(
             // there rather than from here, since this system has already
             // ended by then.
             let (from, to) = match next {
-                Some(next) => (anchor.x + width * 0.5, next.x - half(next)),
-                None => (anchor.x + width * 0.5, right),
+                Some(next) => (end, start(next)),
+                None => (end, right),
             };
             if to - from > hyphen_width(metrics, options) {
                 marks.push(TextMark {
@@ -6768,9 +6803,9 @@ fn emit_verse(
                 );
             }
         } else if anchor.extend {
-            let from = anchor.x + width * 0.5 + style.separation;
+            let from = end + style.separation;
             let to = match next {
-                Some(next) => next.x - half(next) - style.separation,
+                Some(next) => start(next) - style.separation,
                 None => right,
             };
             if to > from {
@@ -8274,6 +8309,8 @@ fn emit_chord(
             source: Source::nth(chord.id, index as u16),
             verse: lyric.number,
             x: x + head * 0.5,
+            head,
+            align: lyric.align,
             text: lyric.text.clone(),
             syllabic: lyric.syllabic,
             extend: lyric.extend,
@@ -9729,9 +9766,20 @@ struct LyricAnchor {
     verse: u8,
     /// Centre of the notehead the syllable is sung on.
     x: f32,
+    /// Width of that notehead, which a syllable justified to one of its edges
+    /// lines up with.
+    head: f32,
+    align: LyricAlign,
     text: String,
     syllabic: Syllabic,
     extend: bool,
+}
+
+impl LyricAnchor {
+    /// Centre of the syllable as drawn, for a syllable `width` wide.
+    fn centre(&self, width: f32) -> f32 {
+        self.x + lyric_reach(width, self.head, self.align).centre_offset()
+    }
 }
 
 /// A direction waiting for the row its staff will put it on.
@@ -16169,6 +16217,108 @@ mod tests {
             &places,
         );
         assert_eq!(visible, vec![true, false]);
+    }
+
+    /// Engraves three sixteenths at their tightest, the middle one sung to a
+    /// long syllable set with `align`, under `clearance`. Returns the middle notehead's left edge, how much of the
+    /// room between the outer noteheads lies before the middle one, and where
+    /// the long syllable's text starts and ends.
+    fn justified_syllable(align: LyricAlign, clearance: Clearance) -> Option<(f32, f32, f32, f32)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(3, 16));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (text, align) in [
+            ("a", LyricAlign::Center),
+            ("Schlaflosigkeit", align),
+            ("a", LyricAlign::Center),
+        ] {
+            let mut chord = Chord::single(
+                Pitch::new(Step::B, 0, 4),
+                Duration::new(NoteValue::Sixteenth),
+            );
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: text.into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+                align,
+            });
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        score.assign_ids();
+        let mut options = unstretched_options();
+        options.spacing.clearance = clearance;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let heads: Vec<f32> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                    Some(glyph.position.x)
+                }
+                _ => None,
+            })
+            .collect();
+        let syllable = staff
+            .marks
+            .iter()
+            .find(|mark| {
+                matches!(&mark.kind, MarkKind::Text(text) if text.content == "Schlaflosigkeit")
+            })
+            .map(|mark| hit::bounds(mark, &metrics))?;
+        let before = (heads[1] - heads[0]) / (heads[2] - heads[0]);
+        Some((heads[1], before, syllable.left, syllable.right))
+    }
+
+    #[test]
+    fn a_left_justified_syllable_starts_at_its_notehead() {
+        for clearance in [Clearance::PerStaff, Clearance::AllStaves] {
+            let Some((head, before, left, _)) = justified_syllable(LyricAlign::Left, clearance)
+            else {
+                return;
+            };
+            assert!(
+                (left - head).abs() < 0.01,
+                "{clearance:?}: text starts at {left}, head at {head}"
+            );
+            let Some((_, centred, ..)) = justified_syllable(LyricAlign::Center, clearance) else {
+                return;
+            };
+            // Nothing of the long word reaches back towards the first note, so
+            // the middle note moves towards it.
+            assert!(
+                before < centred - 0.05,
+                "{clearance:?}: left-justified share {before} is not below centred {centred}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_right_justified_syllable_ends_at_its_notehead() {
+        let Some(font) = spacing_test_font() else {
+            return;
+        };
+        let Some((head, _, _, right)) = justified_syllable(LyricAlign::Right, Clearance::PerStaff)
+        else {
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let head_right = head + metrics.width("noteheadBlack");
+        assert!(
+            (right - head_right).abs() < 0.01,
+            "text ends at {right}, head at {head_right}"
+        );
     }
 
     /// `verses` verses under a treble staff, over a second part whose one
