@@ -12647,6 +12647,9 @@ fn obstacle(mark: &Mark, metrics: &Metrics, below: bool) -> Option<Point> {
                     | MarkRole::AugmentationDot
                     | MarkRole::Articulation
                     | MarkRole::Flag
+                    // A tuplet number under a slur that spans its group stays
+                    // under it, as Finale sets it; the slur arches over.
+                    | MarkRole::Tuplet
             ) {
                 return None;
             }
@@ -20678,6 +20681,44 @@ mod tests {
         assert_eq!(
             tuplet_moved_by_slur(true, through, true).map(|(dy, _)| dy),
             Some(0.0)
+        );
+    }
+
+    #[test]
+    fn a_slur_spanning_a_tuplet_arches_over_its_number() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A "3" midway along a flat slur's chord and reaching above it.
+        let measures = vec![MeasureLayout {
+            marks: vec![Mark {
+                source: None,
+                kind: MarkKind::Glyph(GlyphMark {
+                    role: MarkRole::Tuplet,
+                    glyph: tuplet_digit_glyph(3),
+                    position: Point::new(10.0, 0.0),
+                    scale: 1.0,
+                    rotation: 0,
+                }),
+            }],
+            ..MeasureLayout::default()
+        }];
+        let (above, _) = metrics.vertical_extent(tuplet_digit_glyph(3));
+        let clearance = slur_clearance(
+            &measures,
+            &metrics,
+            Point::new(0.0, 0.0),
+            Point::new(20.0, 0.0),
+            false,
+        );
+        // Deep enough at the middle (where a parabola reaches its full depth)
+        // to clear the digit's top.
+        assert!(
+            clearance >= -above,
+            "the slur rises {clearance}, the digit reaches {}",
+            -above
         );
     }
 
