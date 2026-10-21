@@ -12777,7 +12777,7 @@ fn emit_tuplet(
     if group.style.number == TupletNumber::Hidden && group.style.bracket == TupletBracket::Hidden {
         return;
     }
-    let Some((stem_up, extreme)) = tuplet_side(context, group, tips) else {
+    let Some((above, extreme)) = tuplet_side(context, group, tips) else {
         return;
     };
     let Some(&first) = group.events.first() else {
@@ -12787,7 +12787,7 @@ fn emit_tuplet(
         return;
     };
 
-    let outward = if stem_up { -1.0 } else { 1.0 };
+    let outward = if above { -1.0 } else { 1.0 };
     let y = extreme + outward * TUPLET_GAP;
     let left = context.positions[first];
     let right = context.positions[last] + metrics.width("noteheadBlack");
@@ -12856,13 +12856,14 @@ fn emit_tuplet(
 /// Height of a SMuFL tuplet digit above its origin.
 const TUPLET_DIGIT_HEIGHT: f32 = 1.5;
 
-/// Which side of the notes a tuplet's bracket goes, and how far out the notes
-/// already reach on that side.
+/// Which side of the notes a tuplet's bracket goes (`true` above), and how far
+/// out the notes already reach on that side.
 fn tuplet_side(
     context: &BeamContext,
     group: &tuplet::Group,
     tips: &BTreeMap<usize, BeamTip>,
 ) -> Option<(bool, f32)> {
+    let mut stems = BTreeMap::new();
     let mut up_votes = 0i32;
     for index in &group.events {
         if let Some(Event::Chord(chord)) = context.voice.events.get(*index) {
@@ -12877,12 +12878,16 @@ fn tuplet_side(
                     )
                 }
             };
+            stems.insert(*index, up);
             up_votes += if up { 1 } else { -1 };
         }
     }
-    // The bracket sits on the stem side, and a group whose stems disagree
-    // follows the majority.
-    let stem_up = up_votes >= 0;
+    // Without a placement from the source the bracket sits on the stem side,
+    // and a group whose stems disagree follows the majority.
+    let above = match group.style.placement {
+        Some(placement) => placement == Placement::Above,
+        None => up_votes >= 0,
+    };
 
     let mut extreme: Option<f32> = None;
     for index in &group.events {
@@ -12890,24 +12895,30 @@ fn tuplet_side(
             Event::Chord(chord) => {
                 let (highest, lowest) = chord_range(chord, context.readings.get(*index)?);
                 let head =
-                    context.staff_top + staffpos::offset(if stem_up { highest } else { lowest });
-                match tips.get(index) {
-                    Some(tip) => tip.y,
-                    None if drawn_value(&chord.duration).has_stem() => {
-                        head + if stem_up { -STEM_LENGTH } else { STEM_LENGTH }
+                    context.staff_top + staffpos::offset(if above { highest } else { lowest });
+                // A stem pointing away from the bracket leaves only its head
+                // on the bracket's side, reaching half a space past its centre.
+                if stems.get(index) != Some(&above) {
+                    head + if above { -0.5 } else { 0.5 }
+                } else {
+                    match tips.get(index) {
+                        Some(tip) => tip.y,
+                        None if drawn_value(&chord.duration).has_stem() => {
+                            head + if above { -STEM_LENGTH } else { STEM_LENGTH }
+                        }
+                        None => head,
                     }
-                    None => head,
                 }
             }
             Event::Rest(_) => context.staff_top + staffpos::offset(MIDDLE_POSITION),
         };
         extreme = Some(match extreme {
             None => reach,
-            Some(current) if stem_up => current.min(reach),
+            Some(current) if above => current.min(reach),
             Some(current) => current.max(reach),
         });
     }
-    Some((stem_up, extreme?))
+    Some((above, extreme?))
 }
 
 /// The outer staff positions of a chord.
@@ -20156,6 +20167,91 @@ mod tests {
                 false
             ),
             (0, 0)
+        );
+    }
+
+    /// Engraves a beamed triplet of down-stemmed eighths (C5 D5 E5) whose
+    /// tuplet the source puts on `placement`. Returns the tuplet's bounds and
+    /// the top of the highest notehead.
+    fn placed_tuplet(placement: Option<Placement>) -> Option<(Rect, f32)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let ratio = TupletRatio::new(3, 2);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, step) in [Step::C, Step::D, Step::E].into_iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, 5),
+                Duration::new(NoteValue::Eighth).with_tuplet(ratio),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                2 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            if index == 0 {
+                chord.tuplet_style.placement = placement;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let measure_marks = || staff.measures.iter().flat_map(|measure| &measure.marks);
+        let tuplet = measure_marks()
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .reduce(|a, b| {
+                Rect::new(
+                    a.left.min(b.left),
+                    a.top.min(b.top),
+                    a.right.max(b.right),
+                    a.bottom.max(b.bottom),
+                )
+            })?;
+        let head_top = measure_marks()
+            .filter(|mark| mark.role() == MarkRole::Notehead)
+            .map(|mark| hit::bounds(mark, &metrics).top)
+            .fold(f32::MAX, f32::min);
+        Some((tuplet, head_top))
+    }
+
+    #[test]
+    fn a_tuplet_placed_above_down_stems_sits_over_the_noteheads() {
+        let Some((stem_side, head_top)) = placed_tuplet(None) else {
+            return;
+        };
+        assert!(
+            stem_side.top > head_top,
+            "without a placement the tuplet follows the stems down: {stem_side:?}"
+        );
+        let Some((above, head_top)) = placed_tuplet(Some(Placement::Above)) else {
+            return;
+        };
+        assert!(
+            above.bottom <= head_top,
+            "the tuplet reaches {}, below the highest head's top {head_top}",
+            above.bottom
+        );
+        // Set against the heads, not against stems that point the other way.
+        assert!(
+            head_top - above.bottom < 1.0,
+            "{above:?} floats far above {head_top}"
         );
     }
 
