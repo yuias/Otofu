@@ -1,7 +1,7 @@
-//! Reads the page size, margins, staff space and lyric size a MusicXML
-//! file's `<defaults>` declares, the distances it sets its staves and systems
-//! apart by, and whether its measures carry system or page breaks of their
-//! own.
+//! Reads the page size, margins, staff space and lyric size and family a
+//! MusicXML file's `<defaults>` declares, the distances it sets its staves and
+//! systems apart by, and whether its measures carry system or page breaks of
+//! their own.
 //!
 //! Everything else `<defaults>` can carry — the other fonts, line widths — is
 //! out of scope; see the crate documentation.
@@ -17,7 +17,7 @@ use crate::tree::Element;
 /// spaces, and whether its measures carry system or page breaks of their
 /// own. Every page/margin/staff/distance/indent/verse-baseline field is `None`
 /// where the file does not say, or says something unusable.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
     pub page: Option<SourcePage>,
@@ -46,6 +46,9 @@ pub struct SourceLayout {
     /// `(m_n - m_1) / (n - 1)` over the per-verse medians `m_1..m_n` of the
     /// longest run of verses 1..=n that all have one; `None` below two verses.
     pub lyric_verse_gap: Option<f32>,
+    /// The family the lyrics are set in, from the first `<lyric-font>` with a
+    /// `font-family`: its first entry that is not a generic keyword.
+    pub lyric_family: Option<String>,
 }
 
 /// A page's printed size, in millimetres.
@@ -124,14 +127,16 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             ..SourceLayout::default()
         };
     };
-    // A point size needs no scale to be read.
+    // A point size and a family name need no scale to be read.
     let lyric_size_pt = read_lyric_size(defaults);
+    let lyric_family = read_lyric_family(defaults);
     // Nothing below can be converted to millimetres without a scale, so a
     // missing or unusable one leaves every millimetre field unset rather than
     // a half-populated mix of scaled and unscaled numbers.
     let Some(mm_per_tenth) = read_scale(defaults) else {
         return SourceLayout {
             lyric_size_pt,
+            lyric_family,
             distances,
             first_system_indent,
             lyric_baseline,
@@ -167,7 +172,46 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         first_system_indent,
         lyric_baseline,
         lyric_verse_gap,
+        lyric_family,
     }
+}
+
+/// The family the first `<lyric-font>` with a `font-family` names, `None`
+/// where there is none or it names only generic keywords. The attribute is a
+/// comma-separated list that may be quoted and may end in a generic fallback
+/// (`'Book Antiqua', serif`), so the first entry that is not a keyword is the
+/// one a face could answer to.
+fn read_lyric_family(defaults: &Element) -> Option<String> {
+    const GENERIC: [&str; 9] = [
+        "music",
+        "engraved",
+        "handwritten",
+        "text",
+        "serif",
+        "sans-serif",
+        "cursive",
+        "fantasy",
+        "monospace",
+    ];
+    defaults
+        .children("lyric-font")
+        .find_map(|font| font.attribute("font-family"))?
+        .split(',')
+        .map(|entry| {
+            let entry = entry.trim();
+            ["\"", "'"]
+                .iter()
+                .find_map(|quote| entry.strip_prefix(quote)?.strip_suffix(quote))
+                .unwrap_or(entry)
+                .trim()
+        })
+        .find(|entry| {
+            !entry.is_empty()
+                && !GENERIC
+                    .iter()
+                    .any(|generic| entry.eq_ignore_ascii_case(generic))
+        })
+        .map(str::to_owned)
 }
 
 /// The first `<lyric-font>`'s `font-size` in points, `None` where there is

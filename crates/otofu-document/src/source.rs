@@ -188,6 +188,7 @@ mod tests {
             first_system_indent: None,
             lyric_baseline: None,
             lyric_verse_gap: None,
+            lyric_family: None,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);

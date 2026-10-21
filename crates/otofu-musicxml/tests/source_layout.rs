@@ -218,6 +218,54 @@ fn a_keyword_lyric_size_is_left_unset() {
     assert_eq!(layout.lyric_size_pt, None);
 }
 
+fn lyric_family_of(font_family: &str) -> Option<String> {
+    layout_of(&score_with_defaults(&format!(
+        r#"<defaults><lyric-font font-family="{font_family}"/></defaults>"#
+    )))
+    .lyric_family
+}
+
+#[test]
+fn the_lyric_font_family_is_read() {
+    assert_eq!(
+        lyric_family_of("Times New Roman").as_deref(),
+        Some("Times New Roman")
+    );
+    // Read without a `<scaling>`, like the size.
+    let layout = layout_of(&score_with_defaults(
+        r#"<defaults><lyric-font font-family="Times New Roman" font-size="10"/></defaults>"#,
+    ));
+    assert_eq!(layout.lyric_family.as_deref(), Some("Times New Roman"));
+    assert_eq!(layout.staff_space_mm, None);
+}
+
+#[test]
+fn the_first_specific_family_of_a_list_is_read() {
+    assert_eq!(
+        lyric_family_of("'Book Antiqua', serif").as_deref(),
+        Some("Book Antiqua")
+    );
+    assert_eq!(
+        lyric_family_of("serif, Times New Roman").as_deref(),
+        Some("Times New Roman")
+    );
+    assert_eq!(
+        lyric_family_of("&quot;Book Antiqua&quot; , Palatino").as_deref(),
+        Some("Book Antiqua")
+    );
+}
+
+#[test]
+fn a_generic_or_missing_lyric_family_is_left_unset() {
+    assert_eq!(lyric_family_of("serif"), None);
+    assert_eq!(lyric_family_of("Serif, SANS-SERIF"), None);
+    assert_eq!(lyric_family_of(""), None);
+    let no_attribute = layout_of(&score_with_defaults(
+        r#"<defaults><lyric-font font-size="10"/></defaults>"#,
+    ));
+    assert_eq!(no_attribute.lyric_family, None);
+}
+
 /// A two-part score, the second part a grand staff, with `<defaults>` set to
 /// `defaults` and each system's opening `<print>` (one per entry of
 /// `prints`, in both parts) holding the given inner XML. The first part's

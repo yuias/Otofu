@@ -910,6 +910,7 @@ mod tests {
             first_system_indent: None,
             lyric_baseline: None,
             lyric_verse_gap: None,
+            lyric_family: None,
         }
     }
 
