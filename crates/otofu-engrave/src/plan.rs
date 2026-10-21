@@ -20101,7 +20101,11 @@ mod tests {
         number: otofu_model::TupletNumber,
         bracket: otofu_model::TupletBracket,
     ) -> otofu_model::TupletStyle {
-        otofu_model::TupletStyle { number, bracket }
+        otofu_model::TupletStyle {
+            number,
+            bracket,
+            placement: None,
+        }
     }
 
     #[test]

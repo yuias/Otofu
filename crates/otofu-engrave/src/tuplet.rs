@@ -224,10 +224,12 @@ mod tests {
         let hidden = TupletStyle {
             number: TupletNumber::Hidden,
             bracket: TupletBracket::Hidden,
+            placement: None,
         };
         let forced = TupletStyle {
             number: TupletNumber::Actual,
             bracket: TupletBracket::Shown,
+            placement: None,
         };
         let mut first = triplet_note(true, false);
         let mut last = triplet_note(false, true);

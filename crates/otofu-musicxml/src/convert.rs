@@ -2147,6 +2147,7 @@ fn read_tuplet_marks(element: &Element) -> (bool, bool, TupletStyle) {
                                 Some("yes") => TupletBracket::Shown,
                                 _ => TupletBracket::Auto,
                             },
+                            placement: None,
                         };
                     }
                     starts = true;

@@ -1105,6 +1105,10 @@ pub struct TupletStyle {
     pub number: TupletNumber,
     #[serde(default)]
     pub bracket: TupletBracket,
+    /// Which side of the notes the number and bracket go. `None` puts them
+    /// on the stem side.
+    #[serde(default)]
+    pub placement: Option<Placement>,
 }
 
 /// Whether a tuplet's number is printed.
@@ -2609,6 +2613,7 @@ mod tests {
         TupletStyle {
             number: TupletNumber::Hidden,
             bracket: TupletBracket::Shown,
+            placement: Some(Placement::Below),
         }
     }
 
@@ -2637,6 +2642,20 @@ mod tests {
         assert!(object.remove("tuplet_style").is_some());
         let read: Rest = serde_json::from_value(saved).expect("a rest without the key reads back");
         assert_eq!(read.tuplet_style, TupletStyle::default());
+    }
+
+    #[test]
+    fn a_tuplet_style_saved_without_a_placement_keeps_the_stem_side() {
+        let mut saved =
+            serde_json::to_value(forced_tuplet_style()).expect("a style serialises to a value");
+        let object = saved
+            .as_object_mut()
+            .expect("a style serialises as an object");
+        assert!(object.remove("placement").is_some());
+        let read: TupletStyle =
+            serde_json::from_value(saved).expect("a style without the key reads back");
+        assert_eq!(read.placement, None);
+        assert_eq!(read.number, TupletNumber::Hidden);
     }
 
     #[test]

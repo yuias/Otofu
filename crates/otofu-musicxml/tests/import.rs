@@ -1243,6 +1243,7 @@ fn a_tuplets_hidden_number_and_bracket_are_read() {
         TupletStyle {
             number: TupletNumber::Hidden,
             bracket: TupletBracket::Hidden,
+            placement: None,
         }
     );
     assert_eq!(chord(&voice.events[1]).tuplet_style, TupletStyle::default());
@@ -1274,6 +1275,7 @@ fn a_forced_bracket_is_read() {
         TupletStyle {
             number: TupletNumber::Actual,
             bracket: TupletBracket::Shown,
+            placement: None,
         }
     );
 }
@@ -1292,6 +1294,7 @@ fn a_tuplet_opening_on_a_rest_keeps_its_style() {
         TupletStyle {
             number: TupletNumber::Hidden,
             bracket: TupletBracket::Hidden,
+            placement: None,
         }
     );
 }
