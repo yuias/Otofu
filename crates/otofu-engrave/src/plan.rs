@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use otofu_drawlist::{FontStyle, PageSize, Point, Rect, TextAlign};
+use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
     Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
@@ -2287,7 +2287,7 @@ fn apply_needs(offsets: Vec<f32>, needs: &[f32]) -> Vec<f32> {
 /// row or octave line shares their clearance, down to the descenders: its
 /// notes' own stems and beams were already fine before the staff had lyrics,
 /// and a curve leaving it for the staff below is drawn on the staff it leaves
-/// (see [`emit_curves`]), reaching towards the gap on purpose, not as a
+/// (see [`curve_marks`]), reaching towards the gap on purpose, not as a
 /// collision.
 ///
 /// The staff below counts every mark but a row of directions, hairpins, pedal
@@ -5800,6 +5800,7 @@ fn emit_system(
     // moved to their target staff once every staff exists to move them into.
     let mut shifted: Vec<Vec<Shifted>> = Vec::with_capacity(staves.len());
     let mut cross_staff_tuplets: HashSet<Id> = HashSet::new();
+    let mut tuplet_sides: Vec<Vec<(Id, bool)>> = Vec::new();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
     // arrived), not before.
@@ -5903,6 +5904,7 @@ fn emit_system(
         directions.push(std::mem::take(&mut spans.directions));
         shifted.push(std::mem::take(&mut spans.shifted));
         cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
+        tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
 
@@ -6060,10 +6062,12 @@ fn emit_system(
         curves: cross_staff_curve_ids(&ties, &slurs),
         tuplets: cross_staff_tuplets,
     };
-    match early_curves {
-        Some(curves) => attach_curves(&mut system, curves),
-        None => emit_curves(&mut system, metrics, staves, &ties, &slurs, left, right),
-    }
+    let curves = match early_curves {
+        Some(curves) => curves,
+        None => curve_marks(&system, metrics, staves, &ties, &slurs, left, right),
+    };
+    clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
+    attach_curves(&mut system, curves);
     // The needs and the fit tests of the rows read the same footprints, so
     // that a row opens its gap for the ink beneath it and no more, and still
     // fits when the gap is that wide.
@@ -7837,14 +7841,16 @@ fn emit_measure(
                 }) {
                     spans.cross_staff_tuplets.push(first);
                 }
-                emit_tuplet(
+                if let Some(above) = emit_tuplet(
                     &mut Marks::of(&mut layout.marks, Source::new(first)),
                     metrics,
                     &beams,
                     &group,
                     &tips,
                     &groups,
-                );
+                ) {
+                    spans.tuplet_sides.push((first, above));
+                }
             }
 
             for index in 0..voice.events.len() {
@@ -9796,6 +9802,8 @@ struct Spans {
     /// staff. Its number stays on this staff but is set against that beam, so
     /// where it lies relative to this staff depends on the gap between them.
     cross_staff_tuplets: Vec<Id>,
+    /// The first event of every drawn tuplet, and whether it went above.
+    tuplet_sides: Vec<(Id, bool)>,
     octaves: Vec<OctaveAnchor>,
     trills: Vec<TrillAnchor>,
 }
@@ -12321,22 +12329,9 @@ fn emit_slurs(
 /// both of its ends. The curve is drawn on the staff it leaves, which keeps it
 /// inside that staff's ink so a direction row clears it — the staff it lands on
 /// does not.
-fn emit_curves(
-    system: &mut SystemLayout,
-    metrics: &Metrics,
-    staves: &[StaffKey],
-    ties: &[Vec<TieAnchor>],
-    slurs: &[Vec<SlurAnchor>],
-    left: f32,
-    right: f32,
-) {
-    let curves = curve_marks(system, metrics, staves, ties, slurs, left, right);
-    attach_curves(system, curves);
-}
-
-/// Each staff's curves, drawn but not yet on the staves.
 ///
-/// They read only the staves' measure marks and the collected ends, never a
+/// Each staff's curves come back drawn but not yet on the staves. They read
+/// only the staves' measure marks and the collected ends, never a
 /// staff's lyrics or its other marks, so they come out the same whenever they
 /// are drawn once the shifted chords have moved. That is what lets a fixed verse
 /// be measured against them before they are attached.
@@ -12385,6 +12380,119 @@ fn attach_curves(system: &mut SystemLayout, curves: Vec<Vec<Mark>>) {
     for (staff, drawn) in system.staves.iter_mut().zip(curves) {
         staff.marks.extend(drawn);
     }
+}
+
+/// Moves each tuplet that a slur or tie runs through out past the curve, on
+/// the tuplet's own side, as Finale does. The curve keeps the shape it took
+/// against the notes; a curve passing clear of a tuplet, over or under it,
+/// leaves it where it is.
+///
+/// A tuplet set against a cross-staff beam is left alone: where it lies
+/// depends on the gap, and the curves are drawn against this staff only.
+fn clear_tuplets_of_curves(
+    system: &mut SystemLayout,
+    metrics: &Metrics,
+    curves: &[Vec<Mark>],
+    sides: &[Vec<(Id, bool)>],
+    cross_staff: &HashSet<Id>,
+) {
+    for ((staff, curves), sides) in system.staves.iter_mut().zip(curves).zip(sides) {
+        let paths: Vec<&Path> = curves
+            .iter()
+            .filter(|mark| matches!(mark.role(), MarkRole::Slur | MarkRole::Tie))
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) => Some(&shape.path),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            continue;
+        }
+        for &(id, above) in sides {
+            if cross_staff.contains(&id) {
+                continue;
+            }
+            let source = Some(Source::new(id));
+            let mut tuplet: Vec<&mut Mark> = staff
+                .measures
+                .iter_mut()
+                .flat_map(|measure| measure.marks.iter_mut())
+                .filter(|mark| mark.role() == MarkRole::Tuplet && mark.source == source)
+                .collect();
+            // Moving past one curve can land on another; each pass clears at
+            // least one, so there are never more passes than curves.
+            for _ in 0..=paths.len() {
+                let Some(rect) = tuplet
+                    .iter()
+                    .map(|mark| hit::bounds(mark, metrics))
+                    .reduce(rect_union)
+                else {
+                    break;
+                };
+                let mut shift = 0.0f32;
+                for path in &paths {
+                    let Some((top, bottom)) = path_extent_between(path, rect.left, rect.right)
+                    else {
+                        continue;
+                    };
+                    if top >= rect.bottom || bottom <= rect.top {
+                        continue;
+                    }
+                    shift = if above {
+                        shift.min(top - TUPLET_CURVE_GAP - rect.bottom)
+                    } else {
+                        shift.max(bottom + TUPLET_CURVE_GAP - rect.top)
+                    };
+                }
+                if shift == 0.0 {
+                    break;
+                }
+                for mark in tuplet.iter_mut() {
+                    match &mut mark.kind {
+                        MarkKind::Glyph(glyph) => glyph.position.y += shift,
+                        MarkKind::Line(line) => {
+                            line.from.y += shift;
+                            line.to.y += shift;
+                        }
+                        // `emit_tuplet` draws only digits and lines.
+                        MarkKind::Path(_) | MarkKind::Text(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Clearance kept between a tuplet and a slur or tie it was moved past.
+const TUPLET_CURVE_GAP: f32 = 0.3;
+
+/// How high and low a flattened path reaches between `left` and `right`, or
+/// `None` where it does not reach that far across.
+fn path_extent_between(path: &Path, left: f32, right: f32) -> Option<(f32, f32)> {
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for_each_chord(&path.commands, |from, to| {
+        let (a, b) = if from.x <= to.x {
+            (from, to)
+        } else {
+            (to, from)
+        };
+        if b.x < left || a.x > right {
+            return;
+        }
+        let y_at = |x: f32| {
+            if b.x - a.x <= f32::EPSILON {
+                a.y
+            } else {
+                a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x))
+            }
+        };
+        for y in [y_at(a.x.max(left)), y_at(b.x.min(right))] {
+            top = top.min(y);
+            bottom = bottom.max(y);
+        }
+    });
+    (top <= bottom).then_some((top, bottom))
 }
 
 /// Draws one slur, arched far enough to clear whatever it spans.
@@ -12766,6 +12874,9 @@ fn emit_beams(
 /// and otherwise only where the notes are not all under one beam: the beam
 /// already shows how far the group reaches, and a bracket over it is clutter.
 /// A bracket without its number is one unbroken line between its two hooks.
+///
+/// Returns whether the tuplet went above its notes, or `None` if nothing was
+/// drawn.
 fn emit_tuplet(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
@@ -12773,19 +12884,13 @@ fn emit_tuplet(
     group: &tuplet::Group,
     tips: &BTreeMap<usize, BeamTip>,
     beams: &[beam::Group],
-) {
+) -> Option<bool> {
     if group.style.number == TupletNumber::Hidden && group.style.bracket == TupletBracket::Hidden {
-        return;
+        return None;
     }
-    let Some((above, extreme)) = tuplet_side(context, group, tips) else {
-        return;
-    };
-    let Some(&first) = group.events.first() else {
-        return;
-    };
-    let Some(&last) = group.events.last() else {
-        return;
-    };
+    let (above, extreme) = tuplet_side(context, group, tips)?;
+    let &first = group.events.first()?;
+    let &last = group.events.last()?;
 
     let outward = if above { -1.0 } else { 1.0 };
     let y = extreme + outward * TUPLET_GAP;
@@ -12825,7 +12930,7 @@ fn emit_tuplet(
         TupletBracket::Hidden => false,
     };
     if !bracketed {
-        return;
+        return Some(above);
     }
 
     let hook = -outward * TUPLET_HOOK;
@@ -12851,6 +12956,7 @@ fn emit_tuplet(
         );
     }
     line(Point::new(right, y), Point::new(right, y + hook));
+    Some(above)
 }
 
 /// Height of a SMuFL tuplet digit above its origin.
@@ -12919,6 +13025,16 @@ fn tuplet_side(
         });
     }
     Some((above, extreme?))
+}
+
+/// The smallest rectangle holding both.
+fn rect_union(a: Rect, b: Rect) -> Rect {
+    Rect::new(
+        a.left.min(b.left),
+        a.top.min(b.top),
+        a.right.max(b.right),
+        a.bottom.max(b.bottom),
+    )
 }
 
 /// The outer staff positions of a chord.
@@ -17230,7 +17346,7 @@ mod tests {
     /// A two-staff part: the lower plays a chord that opens a slur, then
     /// rests; the upper rests, then sings the chord the slur closes on. The
     /// slur is drawn on the staff it leaves — the lower one (see
-    /// `emit_curves`) — reaching up towards the upper staff on purpose, the
+    /// `curve_marks`) — reaching up towards the upper staff on purpose, the
     /// same as a cross-staff beam would.
     fn sung_staff_with_a_cross_staff_slur_score() -> Score {
         let mut lower_sounds = Measure::new(1);
@@ -20216,14 +20332,7 @@ mod tests {
         let tuplet = measure_marks()
             .filter(|mark| mark.role() == MarkRole::Tuplet)
             .map(|mark| hit::bounds(mark, &metrics))
-            .reduce(|a, b| {
-                Rect::new(
-                    a.left.min(b.left),
-                    a.top.min(b.top),
-                    a.right.max(b.right),
-                    a.bottom.max(b.bottom),
-                )
-            })?;
+            .reduce(rect_union)?;
         let head_top = measure_marks()
             .filter(|mark| mark.role() == MarkRole::Notehead)
             .map(|mark| hit::bounds(mark, &metrics).top)
@@ -20252,6 +20361,110 @@ mod tests {
         assert!(
             head_top - above.bottom < 1.0,
             "{above:?} floats far above {head_top}"
+        );
+    }
+
+    /// Runs [`clear_tuplets_of_curves`] over one staff holding a tuplet "3"
+    /// at (10, 5) and a flat slur at `slur_y` from x 5 to 15. Returns how far
+    /// the digit moved, and its bounds before moving.
+    fn tuplet_moved_by_slur(above: bool, slur_y: f32, cross_staff: bool) -> Option<(f32, Rect)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let id = Id::UNASSIGNED;
+        let digit = Mark {
+            source: Some(Source::new(id)),
+            kind: MarkKind::Glyph(GlyphMark {
+                role: MarkRole::Tuplet,
+                glyph: tuplet_digit_glyph(3),
+                position: Point::new(10.0, 5.0),
+                scale: 1.0,
+                rotation: 0,
+            }),
+        };
+        let before = hit::bounds(&digit, &metrics);
+        let mut system = SystemLayout {
+            staves: vec![StaffLayout {
+                measures: vec![MeasureLayout {
+                    marks: vec![digit],
+                    ..MeasureLayout::default()
+                }],
+                ..StaffLayout::default()
+            }],
+            ..SystemLayout::default()
+        };
+        let mut path = Path::new();
+        path.move_to(5.0, slur_y);
+        path.line_to(15.0, slur_y);
+        path.line_to(15.0, slur_y + 0.1);
+        path.line_to(5.0, slur_y + 0.1);
+        path.close();
+        let slur = Mark {
+            source: None,
+            kind: MarkKind::Path(PathMark {
+                role: MarkRole::Slur,
+                path,
+                stroke: None,
+            }),
+        };
+        let cross: HashSet<Id> = if cross_staff {
+            HashSet::from([id])
+        } else {
+            HashSet::new()
+        };
+        clear_tuplets_of_curves(
+            &mut system,
+            &metrics,
+            &[vec![slur]],
+            &[vec![(id, above)]],
+            &cross,
+        );
+        let MarkKind::Glyph(moved) = &system.staves[0].measures[0].marks[0].kind else {
+            unreachable!("the digit stays a glyph");
+        };
+        Some((moved.position.y - 5.0, before))
+    }
+
+    #[test]
+    fn a_tuplet_is_moved_out_past_a_slur_through_it() {
+        let Some((_, digit)) = tuplet_moved_by_slur(true, 0.0, false) else {
+            return;
+        };
+        let through = 0.5 * (digit.top + digit.bottom);
+        let Some((up, _)) = tuplet_moved_by_slur(true, through, false) else {
+            return;
+        };
+        assert!(
+            digit.bottom + up <= through - TUPLET_CURVE_GAP + 0.001,
+            "an above tuplet moved by {up} still reaches {} past the slur at {through}",
+            digit.bottom + up
+        );
+        let Some((down, _)) = tuplet_moved_by_slur(false, through, false) else {
+            return;
+        };
+        assert!(
+            digit.top + down >= through + 0.1 + TUPLET_CURVE_GAP - 0.001,
+            "a below tuplet moved by {down} still reaches {} into the slur",
+            digit.top + down
+        );
+    }
+
+    #[test]
+    fn a_tuplet_clear_of_a_slur_or_set_against_another_staff_stays() {
+        let Some((_, digit)) = tuplet_moved_by_slur(true, 0.0, false) else {
+            return;
+        };
+        // A slur arching over the number, as a phrase over a tuplet does.
+        assert_eq!(
+            tuplet_moved_by_slur(true, digit.top - 1.0, false).map(|(dy, _)| dy),
+            Some(0.0)
+        );
+        let through = 0.5 * (digit.top + digit.bottom);
+        assert_eq!(
+            tuplet_moved_by_slur(true, through, true).map(|(dy, _)| dy),
+            Some(0.0)
         );
     }
 
