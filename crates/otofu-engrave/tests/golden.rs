@@ -9854,6 +9854,27 @@ fn a_lyric_family_the_metrics_hold_marks_and_measures_the_lyrics() {
         "the ink should be {expected} wide, got {}",
         rect.right - rect.left
     );
+
+    // Placed by the same narrow width it is measured by: a centred syllable
+    // placed by the stack's wider width would sit left of its notehead.
+    let centre = 0.5 * (rect.left + rect.right);
+    let nearest_head = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                Some(glyph.position.x + 0.5 * metrics.width(glyph.glyph))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| (a - centre).abs().total_cmp(&(b - centre).abs()))
+        .expect("the fixture has noteheads");
+    assert!(
+        (nearest_head - centre).abs() < 1e-3,
+        "the syllable is centred at {centre}, its notehead at {nearest_head}"
+    );
 }
 
 #[test]
