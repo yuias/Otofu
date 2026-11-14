@@ -5,8 +5,8 @@ use otofu_document::{
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
 use otofu_model::{
-    Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Located, NoteValue, PartGroup,
-    Pitch, Score, SourceBreak, SpannerKind, Step,
+    Beats, ChordKind, Direction, DirectionAlign, DirectionKind, Event, Grace, Harmony, HarmonyNote,
+    Located, NoteValue, PartGroup, Pitch, Score, SourceBreak, SpannerKind, Step,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -851,4 +851,46 @@ fn a_grace_saved_before_its_staff_shift_opens_drawn_with_its_chord() {
             ..written.graces[0].clone()
         }
     );
+}
+
+#[test]
+fn a_chord_name_offset_saved_inside_the_chord_name_is_kept() {
+    let mut score = imported();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Harmony(Harmony {
+            root: HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            },
+            kind: ChordKind::Major,
+            text: None,
+            bass: None,
+            degrees: vec![],
+        }),
+        placement: None,
+        source_height: None,
+        offset: Beats::new(1, 2),
+        shift: 0,
+        align: None,
+    });
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score.clone())).expect("what was just written");
+    let direction = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions/0")
+        .expect("the direction should be in the file")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        direction.remove("offset").is_some(),
+        "the offset should have been there to remove"
+    );
+    direction["kind"]["Harmony"]["offset"] = serde_json::json!([1, 2]);
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file with the offset inside the chord name");
+    assert_eq!(read.score, score);
 }

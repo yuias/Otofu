@@ -98,7 +98,9 @@ impl Document {
                 understood: VERSION,
             });
         }
-        let mut document: Self = serde_json::from_str(json)?;
+        let mut value: serde_json::Value = serde_json::from_str(json)?;
+        move_chord_name_offsets(&mut value);
+        let mut document: Self = serde_json::from_value(value)?;
         let problems = check::lint(&document.score);
         if !problems.is_empty() {
             return Err(DocumentError::Invalid(problems));
@@ -107,6 +109,30 @@ impl Document {
         // ids that are, and mints nothing, since everything already has one.
         document.score.assign_ids();
         Ok(document)
+    }
+}
+
+/// Moves a chord name's offset from inside the chord name to its direction.
+///
+/// Documents saved before the offset became a field of every direction kept it
+/// in the chord name, and the current model would ignore it there, snapping
+/// an off-beat chord name onto its event. A direction that already has an
+/// offset of its own keeps it.
+fn move_chord_name_offsets(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(direction) => {
+            let old = direction
+                .get_mut("kind")
+                .and_then(|kind| kind.get_mut("Harmony"))
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|harmony| harmony.remove("offset"));
+            if let Some(old) = old {
+                direction.entry("offset").or_insert(old);
+            }
+            direction.values_mut().for_each(move_chord_name_offsets);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(move_chord_name_offsets),
+        _ => {}
     }
 }
 
