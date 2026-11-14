@@ -9854,6 +9854,10 @@ struct DirectionAnchor {
     below: bool,
     /// The direction's `source_height`, copied from the model.
     source_height: Option<i32>,
+    /// How far further from the staff than its row's baseline this direction
+    /// stands, in staff spaces: 0 on the row itself, more on a tier further
+    /// out. Only dynamics and words are ever lifted.
+    lift: f32,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
     /// text direction dodging beam ink in the gap (see
@@ -10364,7 +10368,7 @@ fn emit_rows(
         .map(|(anchor, moved)| {
             let drawn = moved.map_or_else(
                 || {
-                    let baseline = if anchor.below { under } else { raised_over };
+                    let baseline = undodged_baseline(anchor, under, over, raised_over);
                     direction_bounds(metrics, anchor, anchor.middle, baseline)
                 },
                 |(_, _, dodged_box)| dodged_box,
@@ -10377,11 +10381,7 @@ fn emit_rows(
     for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
         let baseline = dodged[anchor_index]
             .map(|(_, baseline, _)| baseline)
-            .unwrap_or(match (anchor.below, &anchor.kind) {
-                (true, _) => under,
-                (false, DirectionKind::Harmony(_)) => over,
-                (false, _) => raised_over,
-            });
+            .unwrap_or_else(|| undodged_baseline(anchor, under, over, raised_over));
         match &anchor.kind {
             DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
                 let reference = dodged[anchor_index]
@@ -11229,6 +11229,17 @@ fn staff_ink_in_x_range(
     (highest, lowest)
 }
 
+/// Where a direction is drawn when nothing dodged it: on its row's baseline,
+/// moved out by its lift. Chord names stand on `over`, the row nearest the
+/// staff, and are never lifted.
+fn undodged_baseline(anchor: &DirectionAnchor, under: f32, over: f32, raised_over: f32) -> f32 {
+    match (anchor.below, &anchor.kind) {
+        (true, _) => under + anchor.lift,
+        (false, DirectionKind::Harmony(_)) => over,
+        (false, _) => raised_over - anchor.lift,
+    }
+}
+
 /// Dodges, for one staff's row, whichever directions' boxes land on a beam
 /// that runs between two staves through the gap they were centred in —
 /// sliding a box left first (see [`dodge_gap_ink`]), and where that cannot
@@ -11279,14 +11290,24 @@ fn dodge_directions(
     for i in order {
         let anchor = &staff_anchors[i];
         let side = usize::from(anchor.below);
-        let baseline = if anchor.below { under } else { over };
+        let baseline = if anchor.below {
+            under + anchor.lift
+        } else {
+            over - anchor.lift
+        };
         let obstacles = if anchor.below {
             obstacles_below
         } else {
             obstacles_above
         };
         let reference = direction_reference(anchor).unwrap();
-        let floor = anchor.floor.max(last_right[side] + DODGE_CLEARANCE);
+        // Only what shares the row's baseline can be pushed into; a lifted
+        // item is already clear of it vertically.
+        let floor = if anchor.lift == 0.0 {
+            anchor.floor.max(last_right[side] + DODGE_CLEARANCE)
+        } else {
+            anchor.floor
+        };
         let (moved, own, cleared) =
             dodge_gap_ink(metrics, anchor, reference, baseline, obstacles, floor);
         let (moved_baseline, own) = if cleared {
@@ -11307,7 +11328,9 @@ fn dodge_directions(
             })
             .unwrap_or((baseline, own))
         };
-        last_right[side] = own.right;
+        if anchor.lift == 0.0 {
+            last_right[side] = own.right;
+        }
         if (moved - reference).abs() > f32::EPSILON
             || (moved_baseline - baseline).abs() > f32::EPSILON
         {
@@ -12195,7 +12218,7 @@ fn harmony_lift(metrics: &Metrics, anchors: &[DirectionAnchor]) -> f32 {
     let drop = anchors
         .iter()
         .filter(|anchor| !anchor.below && !matches!(anchor.kind, DirectionKind::Harmony(_)))
-        .map(|anchor| direction_bounds(metrics, anchor, anchor.middle, 0.0).bottom)
+        .map(|anchor| direction_bounds(metrics, anchor, anchor.middle, 0.0).bottom - anchor.lift)
         .fold(0.0, f32::max);
     rise + HARMONY_ROW_GAP + drop
 }
@@ -12347,9 +12370,18 @@ fn row_extent(
             } else {
                 0.0
             };
-            extents
-                .into_iter()
-                .map(move |extent| Reach { clearance, extent })
+            // A lifted item stands further from the staff than its row's
+            // baseline, so it reaches that much further away and that much
+            // less towards the staff.
+            let shift = if below != rising {
+                anchor.lift
+            } else {
+                -anchor.lift
+            };
+            extents.into_iter().map(move |extent| Reach {
+                clearance,
+                extent: extent + shift,
+            })
         })
         .fold(Reach::default(), Reach::or_further)
 }
@@ -12491,6 +12523,7 @@ fn collect_directions(
             end,
             below,
             source_height: direction.source_height,
+            lift: 0.0,
             floor: columns.content_start,
         };
         match in_staff_depth(&anchor) {
@@ -14940,6 +14973,7 @@ mod tests {
             end: 0.0,
             below,
             source_height: None,
+            lift: 0.0,
             floor: f32::MIN,
         }
     }
@@ -14957,6 +14991,7 @@ mod tests {
             end: 0.0,
             below,
             source_height: None,
+            lift: 0.0,
             floor: f32::MIN,
         }
     }
@@ -14970,6 +15005,7 @@ mod tests {
             end: 0.0,
             below,
             source_height: None,
+            lift: 0.0,
             floor: f32::MIN,
         }
     }
@@ -14998,6 +15034,7 @@ mod tests {
             end: x,
             below,
             source_height: None,
+            lift: 0.0,
             floor: f32::MIN,
         };
         let staff_anchors = vec![
@@ -15280,6 +15317,112 @@ mod tests {
             ),
             None,
             "with neither band big enough, the vertical dodge should give up"
+        );
+    }
+
+    #[test]
+    fn a_lifted_word_reaches_further_from_its_row() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let mut lifted = words_anchor(false);
+        lifted.lift = 2.0;
+        let anchors = [lifted];
+        assert_eq!(
+            side_extent(&metrics, &anchors, false, true, false).extent,
+            WORDS_SIZE + 2.0
+        );
+        // The lift is taken off what hangs towards the staff, never below
+        // nothing.
+        assert_eq!(
+            side_extent(&metrics, &anchors, false, false, false).extent,
+            0.0
+        );
+    }
+
+    #[test]
+    fn a_lifted_dynamic_is_drawn_off_its_row() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let mut lifted = dynamic_anchor(true);
+        lifted.lift = 3.0;
+        let mut placed = Vec::new();
+        emit_rows(
+            &mut placed,
+            &metrics,
+            &[lifted],
+            10.0,
+            0.0,
+            &[],
+            &[],
+            &[StaffLayout::default()],
+            &[0.0],
+            0.0,
+            0,
+            0.0,
+            100.0,
+            &CrossStaff::default(),
+        );
+        let ys: Vec<f32> = placed
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) => Some(glyph.position.y),
+                _ => None,
+            })
+            .collect();
+        assert!(!ys.is_empty(), "the dynamic should be drawn as glyphs");
+        assert!(
+            ys.iter().all(|y| (y - 13.0).abs() < 1e-4),
+            "a dynamic lifted by 3.0 off a row at 10.0 is drawn at 13.0: {ys:?}"
+        );
+    }
+
+    #[test]
+    fn the_pedal_row_clears_a_lifted_dynamic() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let pedal = DirectionAnchor {
+            kind: DirectionKind::PedalDown { line: true },
+            ..dynamic_anchor(true)
+        };
+        let flat = [dynamic_anchor(true), pedal.clone()];
+        let mut raised = dynamic_anchor(true);
+        raised.lift = 3.0;
+        let tiered = [raised, pedal];
+        let difference =
+            pedal_offset(&metrics, &tiered, true) - pedal_offset(&metrics, &flat, true);
+        assert!(
+            (difference - 3.0).abs() < 1e-4,
+            "the pedal row should stand 3.0 further out: {difference}"
         );
     }
 
