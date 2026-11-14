@@ -740,8 +740,21 @@ const MAX_SLUR_HEIGHT: f32 = 4.0;
 const TUPLET_GAP: f32 = 1.0;
 /// Length of the hook turned down at each end of a tuplet bracket.
 const TUPLET_HOOK: f32 = 0.75;
-/// Least space left between the ink of two systems that would otherwise touch.
+/// Least space left between a staff's ink and the lines of the staff next to it,
+/// and between the last ink on a page and its footer.
 const INK_CLEARANCE: f32 = 1.0;
+
+/// Least space left between the ink of two systems that would otherwise touch.
+/// Finale places systems at fixed distances with no clearance rule; its least
+/// gap between the ink of two systems is 0.31, so a smaller value never pushes
+/// systems apart where it left them.
+const SYSTEM_CLEARANCE: f32 = 0.3;
+
+/// Least space left between the words sung under a staff and the ink of the
+/// staff below. Finale's staff distances are fixed, so this is a tolerance: its
+/// tight cases come to 0.42-0.44, and at this value 2 of its 31 staff pairs
+/// would be widened.
+const VERSE_CLEARANCE: f32 = 0.45;
 /// Space left either side of a tuplet's number, where the bracket breaks.
 const TUPLET_NUMBER_GAP: f32 = 0.4;
 
@@ -2052,7 +2065,7 @@ fn system_spacing(
 }
 
 /// The least top-to-top distance at which each system's ink keeps
-/// [`INK_CLEARANCE`] from the next system's, ink in different columns of the
+/// [`SYSTEM_CLEARANCE`] from the next system's, ink in different columns of the
 /// page not counting against each other: entry `i` is for the pair `i`,
 /// `i + 1`. The last system has no partner, so its entry is never read.
 ///
@@ -2062,7 +2075,7 @@ fn skyline_clearances(skylines: &[Skyline]) -> Vec<f32> {
     (0..skylines.len())
         .map(|index| {
             skylines.get(index + 1).map_or(f32::NEG_INFINITY, |next| {
-                skyline_clearance(&skylines[index], next, INK_CLEARANCE)
+                skyline_clearance(&skylines[index], next, SYSTEM_CLEARANCE)
             })
         })
         .collect()
@@ -2075,7 +2088,7 @@ fn ink_clearances(extents: &[(f32, f32)]) -> Vec<f32> {
     (0..extents.len())
         .map(|index| {
             extents.get(index + 1).map_or(f32::NEG_INFINITY, |next| {
-                extents[index].1 + INK_CLEARANCE - next.0
+                extents[index].1 + SYSTEM_CLEARANCE - next.0
             })
         })
         .collect()
@@ -2356,7 +2369,7 @@ fn lyric_needs(system: &SystemLayout, metrics: &Metrics, cross: &CrossStaff) -> 
         });
         // Both skylines are in page coordinates as drawn, so the clearance is
         // how far the lower staff has to move down; add the gap it was drawn at.
-        let clearance = skyline_clearance(&verses, &beneath, INK_CLEARANCE);
+        let clearance = skyline_clearance(&verses, &beneath, VERSE_CLEARANCE);
         if clearance.is_finite() {
             needs[index + 1] = clearance + (below.top - above.top);
         }
@@ -16450,11 +16463,11 @@ mod tests {
 
             let gap = systems[1].staves[0].top - (systems[0].staves[0].top + STAFF_SPAN);
             assert!(
-                gap > options.system.gap + 1.0,
+                gap > options.system.gap + 0.5,
                 "ink in one column should push the systems apart, got {gap}"
             );
             assert!(
-                lowest + INK_CLEARANCE <= highest + 1e-3,
+                lowest + SYSTEM_CLEARANCE <= highest + 1e-3,
                 "ink above reaches {lowest}, ink below starts at {highest}"
             );
         });
@@ -17329,8 +17342,8 @@ mod tests {
         let lyric_bottom = staff_ink(&system.staves[0], &metrics, system.staves[0].top).1;
         let played_top = staff_ink(&system.staves[1], &metrics, system.staves[1].top).0;
         assert!(
-            lyric_bottom + INK_CLEARANCE <= played_top + 1e-3,
-            "the verses should clear the staff below by {INK_CLEARANCE}, \
+            lyric_bottom + VERSE_CLEARANCE <= played_top + 1e-3,
+            "the verses should clear the staff below by {VERSE_CLEARANCE}, \
              lyric_bottom={lyric_bottom}, played_top={played_top}"
         );
     }
@@ -19116,12 +19129,12 @@ mod tests {
         let hanging = need(&real, "gp");
         // Rounded letters overshoot the baseline by a hair; nothing more.
         assert!(
-            (flat - (baseline + INK_CLEARANCE)).abs() < 0.1,
+            (flat - (baseline + VERSE_CLEARANCE)).abs() < 0.1,
             "no descenders: the staff below clears the baseline, got {flat}"
         );
         let ink = library.ink_descent_in(None, "gp", false, false);
         assert!(
-            (hanging - (baseline + 1.6 * ink + INK_CLEARANCE)).abs() < 1e-3,
+            (hanging - (baseline + 1.6 * ink + VERSE_CLEARANCE)).abs() < 1e-3,
             "descenders: cleared by the ink's own depth, got {hanging}"
         );
         assert!(hanging - flat > 0.3);
@@ -19130,7 +19143,7 @@ mod tests {
         let nominal = TextMetricsRef(&otofu_font::NominalText);
         let boxed = need(&nominal, "we");
         let reserve = 1.6 * otofu_font::NominalText.descent();
-        assert!((boxed - (baseline + reserve + INK_CLEARANCE)).abs() < 1e-3);
+        assert!((boxed - (baseline + reserve + VERSE_CLEARANCE)).abs() < 1e-3);
     }
 
     struct TextMetricsRef<'a>(&'a dyn TextMetrics);
