@@ -13045,7 +13045,24 @@ fn beam_geometry(
             stem_extension,
         )
     } else {
-        beam::place_between(&stems, &stems_up, STEM_LENGTH, beam_step, stem_extension)
+        // The beam hangs from the up-stems, which stand on the lower staff.
+        let lower_staff_top = group
+            .events
+            .iter()
+            .zip(&stems_up)
+            .filter(|(_, up)| **up)
+            .filter_map(|(index, _)| readings.get(*index))
+            .map(|reading| reading.staff_top)
+            .fold(f32::MIN, f32::max);
+        beam::place_between(
+            &stems,
+            &stems_up,
+            STEM_LENGTH,
+            beam_step,
+            metrics.beam,
+            lower_staff_top,
+            stem_extension,
+        )
     };
     Some(BeamGeometry {
         stems_up,
@@ -13096,8 +13113,13 @@ fn emit_beams(
     let thickness = metrics.beam;
     let step = thickness + metrics.beam_gap;
     // Deeper beams stack towards the noteheads, so the outermost one always
-    // stays flush with the stem ends.
-    let inward = if geometry.stems_up[0] { 1.0 } else { -1.0 };
+    // stays flush with the stem ends. A cross-staff group stacks on the side
+    // of its up-stems whichever way its first stem points, as the reference does.
+    let inward = if geometry.stems_up.iter().any(|&up| up) {
+        1.0
+    } else {
+        -1.0
+    };
     let half_stem = metrics.stem * 0.5;
 
     for segment in beam::segments(&geometry.stems) {

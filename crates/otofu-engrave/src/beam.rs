@@ -391,55 +391,75 @@ pub fn place(
     line
 }
 
-/// Places a flat beam between two staves, for a group whose stems point both
-/// ways.
+/// How far a cross-staff beam slants over its whole group, in spaces.
+const CROSS_STAFF_RISE: f32 = 1.0;
+
+/// The least space kept between a cross-staff group's primary beam and the
+/// top of the lower staff. Fitted to the reference with that beam alone: the
+/// beams under it stand nearer.
+const CROSS_STAFF_CLEARANCE: f32 = 2.5;
+
+/// Places the beam of a group whose stems point both ways, across two staves.
 ///
-/// Every other beam is measured from its shortest stem outward; a mixed group
-/// has no single "shortest" side to measure from, since a down-stem and an
-/// up-stem lengthen away from each other. Instead the beam sits midway between
-/// the lowest tip a down-stem needs and the highest an up-stem needs — the
-/// same target each stem in `place` would reach on its own, taken as the
-/// midpoint between the two rather than an average over every stem. Where
-/// the two staves leave no room for that, the stems on both sides come out
-/// shorter than `min_stem`, which is what a reader expects of a cross-staff
-/// group: the beam still sits between the staves, only closer to the notes
-/// than an ordinary beam would allow.
+/// The reference hangs such a beam from the up-stems, which belong to the
+/// lower staff, at their normal length, and stretches the down-stems to meet
+/// it; down-stems never constrain it. It slants by a fixed rise towards the
+/// last note rather than a share of the notes' rise, and keeps a margin
+/// above the lower staff so the beam does not crowd its top line, but never
+/// lifts it past the down-stems' normal length. Only where the up-stems would
+/// hang the beam above that does it settle midway between the two, leaving
+/// both stem sets shorter than normal.
+///
+/// `stems` must hold at least one stem in each direction. `lower_staff_top`
+/// is the top line of the staff the up-stems stand on, and `thickness` that
+/// of one beam. The line is not put on the notehead grid, since a beam
+/// hanging from the lower staff's stems is not measured from either staff.
 pub fn place_between(
     stems: &[Stem],
     up: &[bool],
     min_stem: f32,
     beam_step: f32,
+    thickness: f32,
+    lower_staff_top: f32,
     extension: BeamStemExtension,
 ) -> BeamLine {
-    let mut down_tip: Option<f32> = None;
-    let mut up_tip: Option<f32> = None;
-    for (stem, stem_up) in stems.iter().zip(up) {
-        let length = extension.length(min_stem, stem.levels, beam_step);
-        if *stem_up {
-            let tip = stem.reference_y - length;
-            up_tip = Some(up_tip.map_or(tip, |current: f32| current.min(tip)));
-        } else {
-            let tip = stem.reference_y + length;
-            down_tip = Some(down_tip.map_or(tip, |current: f32| current.max(tip)));
-        }
-    }
-
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
         reference_y: 0.0,
         levels: 1,
     });
-    let y = match (down_tip, up_tip) {
-        (Some(down), Some(up)) => 0.5 * (down + up),
-        (Some(down), None) => down,
-        (None, Some(up)) => up,
-        (None, None) => first.reference_y,
+    let last = stems.last().copied().unwrap_or(first);
+    let span = last.x - first.x;
+    let rise = last.reference_y - first.reference_y;
+    let slope = if rise == 0.0 || span == 0.0 || turns(stems) {
+        0.0
+    } else {
+        rise.signum() * CROSS_STAFF_RISE / span
     };
-    let stem_up = up.first().copied().unwrap_or(true);
+
+    let mut y_up = f32::INFINITY;
+    let mut y_down = f32::NEG_INFINITY;
+    for (stem, stem_up) in stems.iter().zip(up) {
+        let length = extension.length(min_stem, stem.levels, beam_step);
+        let along = slope * (stem.x - first.x);
+        if *stem_up {
+            y_up = y_up.min(stem.reference_y - length - along);
+        } else {
+            y_down = y_down.max(stem.reference_y + length - along);
+        }
+    }
+
+    let lowest = y_up + slope.max(0.0) * span + thickness;
+    let clamped = y_up - (lowest - (lower_staff_top - CROSS_STAFF_CLEARANCE)).max(0.0);
+    let y0 = if y_up >= y_down {
+        clamped.max(y_down)
+    } else {
+        0.5 * (y_up + y_down)
+    };
     BeamLine {
         x0: first.x,
-        y0: on_grid(y, first.reference_y, stem_up),
-        slope: 0.0,
+        y0,
+        slope,
     }
 }
 
@@ -934,17 +954,22 @@ mod tests {
     }
 
     #[test]
-    fn a_beam_between_staves_sits_midway_between_what_each_stem_needs() {
+    fn a_beam_between_staves_hangs_from_the_up_stems_and_slants_towards_the_last_note() {
+        // Down-stems never constrain it: the up-stem keeps its normal length,
+        // the down-stem is stretched to meet the beam.
         let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
         let line = place_between(
             &stems,
             &[true, false],
             3.5,
             0.75,
+            0.5,
+            100.0,
             BeamStemExtension::default(),
         );
-        assert_eq!(line.y0, 5.0);
-        assert_eq!(line.slope, 0.0);
+        assert_eq!(line.y0, 6.5);
+        assert_eq!(line.slope, -0.25);
+        assert!(line.y_at(4.0) - 0.0 > 3.5, "the down-stem is stretched");
     }
 
     #[test]
@@ -958,27 +983,75 @@ mod tests {
             &[true, false],
             3.5,
             0.75,
+            0.5,
+            100.0,
             BeamStemExtension::default(),
         );
         assert!(20.0 - line.y0 >= 4.25, "the up-stem is not shortened");
-        assert!(line.y0 - 0.0 >= 3.5, "the down-stem is not shortened");
+        assert!(
+            line.y_at(4.0) - 0.0 >= 3.5,
+            "the down-stem is not shortened"
+        );
     }
 
     #[test]
-    fn a_beam_between_staves_that_sit_close_shortens_both_stems() {
-        // The two references are less than two stem lengths apart, so the
-        // midpoint leaves each stem shorter than `min_stem`.
+    fn a_beam_between_staves_that_sit_close_settles_midway_and_shortens_both_stems() {
+        // The up-stem would hang the beam above where the down-stem's normal
+        // length reaches, so the beam splits the difference.
         let stems = [stem(0.0, 5.0, 1), stem(4.0, 4.0, 1)];
         let line = place_between(
             &stems,
             &[true, false],
             3.5,
             0.75,
+            0.5,
+            100.0,
             BeamStemExtension::default(),
         );
-        assert_eq!(line.y0, 4.5);
+        assert_eq!(line.slope, -0.25);
+        assert_eq!(line.y0, 5.0);
         assert!((line.y0 - 5.0).abs() < 3.5, "the up-stem comes out short");
-        assert!((line.y0 - 4.0).abs() < 3.5, "the down-stem comes out short");
+        assert!(
+            (line.y_at(4.0) - 4.0).abs() < 3.5,
+            "the down-stem comes out short"
+        );
+    }
+
+    #[test]
+    fn a_beam_between_staves_keeps_clear_of_the_lower_staff() {
+        let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
+        let line = place_between(
+            &stems,
+            &[true, false],
+            3.5,
+            0.75,
+            0.5,
+            8.0,
+            BeamStemExtension::default(),
+        );
+        // The beam's lower edge ends up 2.5 above the staff top, which is
+        // higher than the up-stem alone would put it but no higher than the
+        // down-stem's normal length.
+        assert_eq!(line.y0, 5.0);
+        assert!(line.y0.max(line.y_at(4.0)) + 0.5 <= 8.0 - 2.5 + 1e-4);
+    }
+
+    #[test]
+    fn a_rising_beam_between_staves_keeps_its_low_end_clear_of_the_lower_staff() {
+        // The beam slants down to the up-stem at the right, so it is that end
+        // the margin above the lower staff is kept at.
+        let stems = [stem(0.0, 0.0, 1), stem(4.0, 10.0, 1)];
+        let line = place_between(
+            &stems,
+            &[false, true],
+            3.5,
+            0.75,
+            0.5,
+            9.0,
+            BeamStemExtension::default(),
+        );
+        assert_eq!(line.slope, 0.25);
+        assert!((line.y_at(4.0) + 0.5 - (9.0 - 2.5)).abs() < 1e-4);
     }
 
     #[test]
