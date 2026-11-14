@@ -5,10 +5,10 @@ use std::path::Path;
 
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest,
-    RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
+    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
+    Event, Fermata, FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign,
+    Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement,
+    Rest, RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
     TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
     TupletStyle,
 };
@@ -866,6 +866,145 @@ fn directions_keep_the_height_the_source_drew_them_at() {
     );
 }
 
+/// One bar of the given content on a single staff, at eight ticks a quarter.
+fn bar(content: &str) -> String {
+    format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>8</divisions></attributes>{content}\
+        </measure></part></score-partwise>"
+    )
+}
+
+const QUARTER: &str = "<pitch><step>C</step><octave>4</octave></pitch>\
+    <duration>8</duration><type>quarter</type>";
+
+#[test]
+fn a_direction_written_between_notes_keeps_its_moment() {
+    let score = parse(&bar(&format!(
+        "<note>{QUARTER}</note>\
+        <direction><direction-type><words>dim.</words></direction-type><offset>-1</offset></direction>\
+        <note>{QUARTER}</note>\
+        <direction><direction-type><wedge type=\"stop\"/></direction-type><offset>-1</offset></direction>"
+    )));
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let words = &voice.events[1].directions()[0];
+    assert_eq!(words.offset, Beats::new(-1, 32));
+
+    // The stop is written after the bar's last note, so the end-of-bar rule
+    // lands it on that note; its moment is still just before the barline.
+    let stop = &voice.events[1].directions()[1];
+    assert_eq!(
+        Beats::new(1, 4) + stop.offset,
+        Beats::new(1, 2) - Beats::new(1, 32)
+    );
+}
+
+#[test]
+fn a_relative_x_is_a_shift() {
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><words relative-x=\"-104\">Ob. Viol.</words></direction-type></direction>\
+        <note>{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, -104);
+    assert_eq!(direction.align, None);
+}
+
+#[test]
+fn a_default_x_is_read_against_the_note_it_marks() {
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><dynamics default-x=\"115\" halign=\"left\"><p/></dynamics></direction-type></direction>\
+        <note default-x=\"121\">{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, -6);
+    assert_eq!(direction.align, Some(DirectionAlign::Left));
+
+    // Written over the rest but offset onto the note, the same `default-x` as
+    // the note's own is no shift at all.
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><dynamics default-x=\"60\"><p/></dynamics></direction-type><offset>8</offset></direction>\
+        <note default-x=\"10\"><rest/><duration>8</duration><type>quarter</type></note>\
+        <note default-x=\"60\">{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[1].directions()[0];
+
+    assert_eq!(direction.offset, Beats::from_integer(0));
+    assert_eq!(direction.shift, 0);
+}
+
+#[test]
+fn a_default_x_between_notes_is_read_against_the_interpolated_x() {
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><dynamics default-x=\"30\"><p/></dynamics></direction-type><offset>1</offset></direction>\
+        <note default-x=\"16\"><rest/><duration>4</duration><type>eighth</type></note>\
+        <note default-x=\"48\">{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[1].directions()[0];
+
+    // A quarter of the way from 16 to 48 is 24, and 30 stands 6 past it.
+    assert_eq!(direction.offset, Beats::new(-3, 32));
+    assert_eq!(direction.shift, 6);
+}
+
+#[test]
+fn right_aligned_words_keep_their_alignment() {
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><words default-x=\"82\" halign=\"right\">rit.</words></direction-type></direction>\
+        <note default-x=\"76\">{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, 6);
+    assert_eq!(direction.align, Some(DirectionAlign::Right));
+}
+
+#[test]
+fn a_direction_carried_into_the_next_bar_keeps_only_its_relative_shift() {
+    // The lower staff plays nothing in the first bar, so the words wait for
+    // its first note in the second. Their `default-x` named a spot in the
+    // first bar, which means nothing there.
+    let xml = format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>8</divisions><staves>2</staves></attributes>\
+        <direction><direction-type><words default-x=\"90\" relative-x=\"3\">sempre</words></direction-type><staff>2</staff></direction>\
+        <note default-x=\"40\">{QUARTER}<staff>1</staff></note>\
+        </measure><measure number=\"2\">\
+        <note default-x=\"40\">{QUARTER}<staff>2</staff></note>\
+        </measure></part></score-partwise>"
+    );
+    let score = parse(&xml);
+    let direction = &score.parts[0].staves[1].measures[1].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, 3);
+}
+
+#[test]
+fn a_dynamic_under_a_note_reads_its_x_from_the_note() {
+    let score = parse(&bar(&format!(
+        "<note default-x=\"40\">{QUARTER}\
+        <notations><dynamics default-x=\"5\" relative-x=\"-2\" halign=\"center\"><f/></dynamics></notations></note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, 3);
+    assert_eq!(direction.align, Some(DirectionAlign::Center));
+}
+
+#[test]
+fn an_absurd_x_is_ignored() {
+    let score = parse(&bar(&format!(
+        "<direction><direction-type><words relative-x=\"5000\">far</words></direction-type></direction>\
+        <note>{QUARTER}</note>"
+    )));
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0];
+
+    assert_eq!(direction.shift, 0);
+}
+
 #[test]
 fn reads_directions_onto_the_note_they_stand_in_front_of() {
     let score = parse(include_str!("fixtures/directions.musicxml"));
@@ -900,7 +1039,7 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
     // A hairpin and a dynamic can stand against the same note; the dynamic is
     // spelled out here by `other-dynamics`. The direction written after the
     // last note of the bar has nothing later to wait for, so the end-of-bar
-    // rule lands it here too.
+    // rule lands it here too, keeping the quarter note it was written after.
     assert_eq!(
         chord(&voice.events[1]).directions,
         vec![
@@ -931,7 +1070,7 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
                 },
                 placement: None,
                 source_height: None,
-                offset: Beats::from_integer(0),
+                offset: Beats::new(1, 4),
                 shift: 0,
                 align: None,
             },
@@ -966,7 +1105,8 @@ fn a_direction_written_after_the_last_note_lands_on_it() {
     // written in front of D5 with no offset, lands there too. The hairpin
     // stop, written after D5 with nothing later in the bar, is carried by
     // the end-of-bar rule to the same event: D5 was read before voice 2's
-    // F4 at the same onset, so it keeps the staff's `latest` slot.
+    // F4 at the same onset, so it keeps the staff's `latest` slot. It was
+    // written a quarter after D5, and keeps that distance.
     assert_eq!(
         chord(&voice.events[1]).directions,
         vec![
@@ -994,7 +1134,7 @@ fn a_direction_written_after_the_last_note_lands_on_it() {
                 kind: DirectionKind::HairpinStop { number: 1 },
                 placement: None,
                 source_height: None,
-                offset: Beats::from_integer(0),
+                offset: Beats::new(1, 4),
                 shift: 0,
                 align: None,
             },
@@ -2397,7 +2537,7 @@ fn a_direction_left_after_a_crossed_head_lands_on_it_at_the_end_of_the_bar() {
             },
             placement: None,
             source_height: None,
-            offset: Beats::from_integer(0),
+            offset: Beats::new(1, 4),
             shift: 0,
             align: None,
         }]

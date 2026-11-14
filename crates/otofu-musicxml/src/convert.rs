@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign,
-    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
-    SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
+    Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
+    Lyric, LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
+    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
+    ScoreInfo, SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
+    TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -447,6 +447,10 @@ struct PendingDirection {
     /// where the `<direction>` stood plus its `<offset>`.
     at: Beats,
     direction: Direction,
+    /// The part of the direction's shift that came from `relative-x`. A
+    /// direction carried into the next bar keeps only this: its `default-x`
+    /// named a spot in the bar it was written in.
+    relative_shift: i32,
 }
 
 /// An `<octave-shift>` start waiting for the chord it applies from.
@@ -527,6 +531,57 @@ struct BarState {
     /// counting graces — the same count `crossed_notes` and `own_spans` key
     /// their answers on.
     note_ordinal: usize,
+    /// Where this part's notes stand across the bar in the source, from
+    /// `source_columns` run once at the top of `read_measure`.
+    source: SourceColumns,
+}
+
+/// Where a part's notes stand along a bar as the source drew them, to turn a
+/// direction's `default-x` into a distance from the spot its moment falls on.
+///
+/// Otofu spaces notes its own way, so a source x means nothing as a position
+/// on the page; only its difference from the source's x for the same moment
+/// carries over. That is all this is for, so it reads this part's own notes
+/// and not every part's: the engraver places the moment itself over the
+/// columns of the whole system.
+#[derive(Default)]
+struct SourceColumns {
+    /// Each onset's smallest `default-x`: a displaced head or a second voice
+    /// can stand right of the column the others share.
+    xs: BTreeMap<Beats, f64>,
+    /// The furthest any note or `<forward>` reaches, which is the bar's length
+    /// even for a pickup or an unmetered bar, where the time signature does
+    /// not say.
+    length: Beats,
+    /// The measure's `width` in tenths, where the source gives one.
+    width: Option<f64>,
+}
+
+impl SourceColumns {
+    /// The source's x at `at`: a note's own, else interpolated between the
+    /// notes on either side, running toward the barline past the last one.
+    fn x_at(&self, at: Beats) -> Option<f64> {
+        if let Some(&x) = self.xs.get(&at) {
+            return Some(x);
+        }
+        let ratio = |part: Beats, whole: Beats| {
+            (*part.numer() as f64 / *part.denom() as f64)
+                / (*whole.numer() as f64 / *whole.denom() as f64)
+        };
+        let before = self.xs.range(..at).next_back();
+        let after = self.xs.range(at..).next();
+        match (before, after) {
+            (Some((&t0, &x0)), Some((&t1, &x1))) => Some(x0 + (x1 - x0) * ratio(at - t0, t1 - t0)),
+            (Some((&t0, &x0)), None) => match self.width {
+                Some(width) if self.length > t0 => {
+                    Some(x0 + (width - x0) * ratio(at - t0, self.length - t0).clamp(0.0, 1.0))
+                }
+                _ => Some(x0),
+            },
+            (None, Some((_, &x1))) => Some(x1),
+            (None, None) => None,
+        }
+    }
 }
 
 /// The per-part state that MusicXML carries implicitly from measure to measure.
@@ -612,6 +667,7 @@ impl<'a> PartReader<'a> {
         let mut bar = BarState {
             own: self.own_spans(element, &crossed),
             grace_places: grace_places(element, &crossed),
+            source: self.source_columns(element),
             crossed,
             ..BarState::default()
         };
@@ -634,13 +690,13 @@ impl<'a> PartReader<'a> {
                 "direction" => {
                     let staff = staff_index(child.child_text("staff"));
                     let octave_shifts = read_octave_shifts(child);
-                    let directions = read_directions(child);
+                    let offset = self.read_offset(child);
+                    let mut at = bar.cursor.at + offset;
+                    if at < Beats::from_integer(0) {
+                        at = bar.cursor.at;
+                    }
+                    let directions = read_directions(child, bar.source.x_at(at));
                     if !directions.is_empty() || !octave_shifts.is_empty() {
-                        let offset = self.read_offset(child);
-                        let mut at = bar.cursor.at + offset;
-                        if at < Beats::from_integer(0) {
-                            at = bar.cursor.at;
-                        }
                         // An octave line clamps at zero rather than falling back
                         // to the cursor: a negative offset still reaches as far
                         // back as it can, instead of losing the offset entirely.
@@ -662,13 +718,14 @@ impl<'a> PartReader<'a> {
                                 }
                             }
                         }
-                        self.pending.extend(directions.into_iter().map(|direction| {
-                            PendingDirection {
+                        self.pending.extend(directions.into_iter().map(
+                            |(direction, relative_shift)| PendingDirection {
                                 staff,
                                 at,
                                 direction,
-                            }
-                        }));
+                                relative_shift,
+                            },
+                        ));
                     }
                 }
                 // `<harmony>` is a measure child in its own right, not one of
@@ -700,6 +757,7 @@ impl<'a> PartReader<'a> {
                                 shift: 0,
                                 align: None,
                             },
+                            relative_shift: 0,
                         });
                     }
                 }
@@ -728,7 +786,7 @@ impl<'a> PartReader<'a> {
             .into_iter()
             .filter_map(|mut entry| match bar.latest.get(&entry.staff) {
                 Some(&(voice, event, onset)) => {
-                    land_harmony(&mut entry.direction, entry.at, onset);
+                    land(&mut entry.direction, entry.at, onset);
                     if let Some(directions) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
@@ -746,6 +804,7 @@ impl<'a> PartReader<'a> {
                 }
                 None => {
                     entry.at = Beats::from_integer(0);
+                    entry.direction.shift = entry.relative_shift;
                     Some(entry)
                 }
             })
@@ -934,18 +993,6 @@ impl<'a> PartReader<'a> {
         let mut at = Beats::from_integer(0);
         let mut divisions = self.divisions;
         let mut ordinal = 0usize;
-        // Uses the same `parse_decimal`/`ticks_to_whole_notes` pair as the
-        // main pass's `read_ticks`, so a decimal duration or divisions value
-        // converts identically here and there — the pre-scan and the main
-        // pass must never disagree about where a note sounds.
-        let ticks_of = |element: &Element, divisions: Option<Beats>| {
-            element
-                .child_text("duration")
-                .and_then(parse_decimal)
-                .zip(divisions)
-                .and_then(|(ticks, divisions)| ticks_to_whole_notes(ticks, divisions))
-                .unwrap_or_default()
-        };
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => {
@@ -958,7 +1005,7 @@ impl<'a> PartReader<'a> {
                     }
                 }
                 "backup" | "forward" => {
-                    let ticks = ticks_of(child, divisions);
+                    let ticks = duration_in_whole_notes(child, divisions);
                     let delta = if child.name == "backup" {
                         -ticks
                     } else {
@@ -976,7 +1023,7 @@ impl<'a> PartReader<'a> {
                     }
                     let (staff, _) = staff_of(crossed, this_ordinal, child);
                     let voice = voice_number(child.child_text("voice"));
-                    let ticks = ticks_of(child, divisions);
+                    let ticks = duration_in_whole_notes(child, divisions);
                     spans
                         .entry((staff, voice))
                         .or_default()
@@ -987,6 +1034,56 @@ impl<'a> PartReader<'a> {
             }
         }
         spans
+    }
+
+    /// Where this part's notes stand across the bar in the source: the same
+    /// walk as `own_spans`, so that a note's onset here is the one the main
+    /// pass gives it.
+    fn source_columns(&self, element: &Element) -> SourceColumns {
+        let mut columns = SourceColumns {
+            width: read_tenths(element, "width"),
+            ..SourceColumns::default()
+        };
+        let mut at = Beats::from_integer(0);
+        let mut divisions = self.divisions;
+        for child in &element.children {
+            match child.name.as_str() {
+                "attributes" => {
+                    if let Some(read) = child
+                        .child_text("divisions")
+                        .and_then(parse_decimal)
+                        .filter(|&value| value > Beats::from_integer(0))
+                    {
+                        divisions = Some(read);
+                    }
+                }
+                "backup" | "forward" => {
+                    let ticks = duration_in_whole_notes(child, divisions);
+                    if child.name == "backup" {
+                        at = (at - ticks).max(Beats::from_integer(0));
+                    } else {
+                        at += ticks;
+                        columns.length = columns.length.max(at);
+                    }
+                }
+                "note" => {
+                    if child.child("grace").is_some() || child.child("chord").is_some() {
+                        continue;
+                    }
+                    if let Some(x) = read_tenths(child, "default-x") {
+                        columns
+                            .xs
+                            .entry(at)
+                            .and_modify(|known| *known = known.min(x))
+                            .or_insert(x);
+                    }
+                    at += duration_in_whole_notes(child, divisions);
+                    columns.length = columns.length.max(at);
+                }
+                _ => {}
+            }
+        }
+        columns
     }
 
     fn read_note(
@@ -1578,7 +1675,7 @@ impl<'a> PartReader<'a> {
         let mut waiting = Vec::with_capacity(self.pending.len());
         for mut entry in std::mem::take(&mut self.pending) {
             if entry.staff == staff && entry.at <= onset {
-                land_harmony(&mut entry.direction, entry.at, onset);
+                land(&mut entry.direction, entry.at, onset);
                 taken.push(entry.direction);
             } else {
                 waiting.push(entry);
@@ -2309,13 +2406,27 @@ fn read_octave_shifts(element: &Element) -> Vec<OctaveShiftEvent> {
     shifts
 }
 
-/// Sets a landed chord name's offset to the distance between where it was
+/// An element's `<duration>` in whole notes, zero where it has none or cannot
+/// be read.
+///
+/// Uses the same `parse_decimal`/`ticks_to_whole_notes` pair as the main
+/// pass's `read_ticks`, so a decimal duration or divisions value converts
+/// identically in the pre-scans and there: they must never disagree about
+/// where a note sounds.
+fn duration_in_whole_notes(element: &Element, divisions: Option<Beats>) -> Beats {
+    element
+        .child_text("duration")
+        .and_then(parse_decimal)
+        .zip(divisions)
+        .and_then(|(ticks, divisions)| ticks_to_whole_notes(ticks, divisions))
+        .unwrap_or_default()
+}
+
+/// Sets a landed direction's offset to the distance between where it was
 /// written (`at`) and the onset it landed on, both measured from the same bar
-/// start; anything else is left untouched.
-fn land_harmony(direction: &mut Direction, at: Beats, onset: Beats) {
-    if matches!(direction.kind, DirectionKind::Harmony(_)) {
-        direction.offset = at - onset;
-    }
+/// start, so that it still stands at the moment the source wrote.
+fn land(direction: &mut Direction, at: Beats, onset: Beats) {
+    direction.offset = at - onset;
 }
 
 /// `<harmony>`'s content: a chord name, or `None` when the source gives no
@@ -2380,12 +2491,16 @@ fn read_degree(element: &Element) -> Option<Degree> {
     })
 }
 
-/// The directions one `<direction>` carries.
+/// The directions one `<direction>` carries, each with the part of its shift
+/// that came from `relative-x`.
 ///
 /// A single element may hold several `<direction-type>` children, and only the
 /// kinds the model describes are kept; a pedal mark or a hairpin passes through
 /// unread rather than stopping the import.
-fn read_directions(element: &Element) -> Vec<Direction> {
+///
+/// `source_x` is the source's x for the moment the direction falls on, which a
+/// `default-x` is read against (see `read_shift`).
+fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, i32)> {
     let placement = match element.attribute("placement") {
         Some("above") => Some(Placement::Above),
         Some("below") => Some(Placement::Below),
@@ -2401,14 +2516,18 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                 "dynamics" => {
                     let text = read_dynamics_text(item);
                     if !text.is_empty() {
-                        directions.push(Direction {
-                            kind: DirectionKind::Dynamic(text),
-                            placement,
-                            source_height: read_source_height(item),
-                            offset: Beats::from_integer(0),
-                            shift: 0,
-                            align: None,
-                        });
+                        let (shift, relative) = read_shift(item, source_x);
+                        directions.push((
+                            Direction {
+                                kind: DirectionKind::Dynamic(text),
+                                placement,
+                                source_height: read_source_height(item),
+                                offset: Beats::from_integer(0),
+                                shift,
+                                align: read_align(item),
+                            },
+                            relative,
+                        ));
                     }
                 }
                 "wedge" => {
@@ -2430,14 +2549,18 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         Some("stop") => DirectionKind::HairpinStop { number },
                         _ => continue,
                     };
-                    directions.push(Direction {
-                        kind,
-                        placement,
-                        source_height: None,
-                        offset: Beats::from_integer(0),
-                        shift: 0,
-                        align: None,
-                    });
+                    let (shift, relative) = read_shift(item, source_x);
+                    directions.push((
+                        Direction {
+                            kind,
+                            placement,
+                            source_height: None,
+                            offset: Beats::from_integer(0),
+                            shift,
+                            align: None,
+                        },
+                        relative,
+                    ));
                 }
                 "pedal" => {
                     // `continue` says the pedal is still down, which the
@@ -2455,14 +2578,18 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         Some("change") => DirectionKind::PedalChange,
                         _ => continue,
                     };
-                    directions.push(Direction {
-                        kind,
-                        placement,
-                        source_height: None,
-                        offset: Beats::from_integer(0),
-                        shift: 0,
-                        align: None,
-                    });
+                    let (shift, relative) = read_shift(item, source_x);
+                    directions.push((
+                        Direction {
+                            kind,
+                            placement,
+                            source_height: None,
+                            offset: Beats::from_integer(0),
+                            shift,
+                            align: None,
+                        },
+                        relative,
+                    ));
                 }
                 "words" => words.push(item),
                 _ => {}
@@ -2473,19 +2600,23 @@ fn read_directions(element: &Element) -> Vec<Direction> {
             // Style comes from the first run that actually has text: an empty
             // run carries no font of its own worth reading.
             let styled = words.iter().find(|item| item.text().is_some());
-            directions.push(Direction {
-                kind: DirectionKind::Words {
-                    text,
-                    italic: styled
-                        .is_some_and(|item| item.attribute("font-style") == Some("italic")),
-                    bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
+            let (shift, relative) = styled.map_or((0, 0), |item| read_shift(item, source_x));
+            directions.push((
+                Direction {
+                    kind: DirectionKind::Words {
+                        text,
+                        italic: styled
+                            .is_some_and(|item| item.attribute("font-style") == Some("italic")),
+                        bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
+                    },
+                    placement,
+                    source_height: styled.and_then(|item| read_source_height(item)),
+                    offset: Beats::from_integer(0),
+                    shift,
+                    align: styled.and_then(|item| read_align(item)),
                 },
-                placement,
-                source_height: styled.and_then(|item| read_source_height(item)),
-                offset: Beats::from_integer(0),
-                shift: 0,
-                align: None,
-            });
+                relative,
+            ));
         }
     }
     directions
@@ -2496,8 +2627,42 @@ fn read_directions(element: &Element) -> Vec<Direction> {
 ///
 /// A value beyond 100 staff spaces is a unit mistake, not a position.
 fn read_source_height(element: &Element) -> Option<i32> {
-    let tenths: f64 = element.attribute("default-y")?.parse().ok()?;
-    (tenths.is_finite() && tenths.abs() <= 1000.0).then(|| tenths.round() as i32)
+    read_tenths(element, "default-y").map(|tenths| tenths.round() as i32)
+}
+
+/// A position attribute in tenths of a staff space, if it is a plain number
+/// within 100 staff spaces: anything larger is a unit mistake, not a position.
+fn read_tenths(element: &Element, attribute: &str) -> Option<f64> {
+    let tenths: f64 = element.attribute(attribute)?.parse().ok()?;
+    (tenths.is_finite() && tenths.abs() <= 1000.0).then_some(tenths)
+}
+
+/// How far the source moved a direction sideways from where its moment falls,
+/// in tenths, and the part of that which is `relative-x` alone.
+///
+/// A `default-x` is read against `source_x`, the source's own x for the same
+/// moment, and not as a place on the page: Otofu spaces the bar its own way,
+/// so only the distance from the notes around it carries over. Without a
+/// `source_x` to measure from, a `default-x` says nothing.
+fn read_shift(element: &Element, source_x: Option<f64>) -> (i32, i32) {
+    let relative = read_tenths(element, "relative-x").unwrap_or(0.0);
+    let from_default = read_tenths(element, "default-x")
+        .zip(source_x)
+        .map_or(0.0, |(default, source)| default - source);
+    (
+        (relative + from_default).round() as i32,
+        relative.round() as i32,
+    )
+}
+
+/// `halign`, for the marks whose box has an edge to align.
+fn read_align(element: &Element) -> Option<DirectionAlign> {
+    match element.attribute("halign") {
+        Some("left") => Some(DirectionAlign::Left),
+        Some("center") => Some(DirectionAlign::Center),
+        Some("right") => Some(DirectionAlign::Right),
+        _ => None,
+    }
 }
 
 /// A dynamic mark's text, spelled out from `<dynamics>`'s children.
@@ -2532,8 +2697,10 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
                     },
                     source_height: read_source_height(item),
                     offset: Beats::from_integer(0),
-                    shift: 0,
-                    align: None,
+                    // A mark under its note is placed against the note itself,
+                    // so its `default-x` is already a distance from it.
+                    shift: read_shift(item, Some(0.0)).0,
+                    align: read_align(item),
                 });
             }
         }
