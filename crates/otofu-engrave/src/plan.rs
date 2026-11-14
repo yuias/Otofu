@@ -863,6 +863,65 @@ fn shift_target(staves: &[StaffKey], staff_index: usize, shift: i8) -> Option<us
     (candidate.part == home.part).then_some(target)
 }
 
+/// The staff a grace is drawn on, when that is not the staff its chord is
+/// drawn on: `grace_shift` staves below the chord's drawn staff (the home
+/// staff `staff_index` moved by `chord_shift` where that shift takes effect), within
+/// the part. `None` when `grace_shift` is 0 or the result leaves the part, and
+/// the grace is then drawn with its chord. Unlike [`shift_target`], a result
+/// equal to `staff_index` is `Some`: a grace can stay home while its chord is
+/// drawn elsewhere.
+fn grace_target(
+    staves: &[StaffKey],
+    staff_index: usize,
+    chord_shift: i8,
+    grace_shift: i8,
+) -> Option<usize> {
+    if grace_shift == 0 {
+        return None;
+    }
+    let drawn = shift_target(staves, staff_index, chord_shift).unwrap_or(staff_index);
+    let target = usize::try_from(drawn as isize + isize::from(grace_shift)).ok()?;
+    let candidate = staves.get(target)?;
+    (candidate.part == staves.get(staff_index)?.part).then_some(target)
+}
+
+/// One `Reading` per grace of `chord`, in order: `reading` itself for a grace
+/// drawn with its chord; otherwise the clef in force at `onset` on the staff
+/// the grace is drawn on, that staff's top (0.0 where `context.staff_tops` is
+/// empty), the chord's `octaves`, and `shift` counted from the chord's own.
+fn grace_readings(
+    context: &ReadingContext,
+    chord: &Chord,
+    reading: Reading,
+    onset: Beats,
+) -> Vec<Reading> {
+    chord
+        .graces
+        .iter()
+        .map(|grace| {
+            let Some(target) = grace_target(
+                context.staves,
+                context.staff_index,
+                chord.staff_shift,
+                grace.staff_shift,
+            ) else {
+                return reading;
+            };
+            let attributes = context
+                .attributes
+                .get(target)
+                .and_then(|staff| staff.get(context.index))
+                .unwrap_or(&context.attributes[context.staff_index][context.index]);
+            Reading {
+                clef: attributes.clef_at(onset),
+                staff_top: context.staff_tops.get(target).copied().unwrap_or(0.0),
+                octaves: reading.octaves,
+                shift: reading.shift + grace.staff_shift,
+            }
+        })
+        .collect()
+}
+
 /// One `Reading` per event, voice by voice, in `measure.voices` order.
 ///
 /// Every clef-dependent site reads from this table instead of a measure's own
@@ -3879,6 +3938,22 @@ fn plan_measure(
                             && drawn != *key
                         {
                             targets.push(drawn);
+                        }
+                        // A grace drawn on yet another staff of the part puts
+                        // its ink there, ahead of the chord, so a note before
+                        // it on that staff has to clear it too.
+                        if let Event::Chord(chord) = event {
+                            for grace in &chord.graces {
+                                if let Some(target) = grace_target(
+                                    staves,
+                                    staff_index,
+                                    chord.staff_shift,
+                                    grace.staff_shift,
+                                ) && !targets.contains(&staves[target])
+                                {
+                                    targets.push(staves[target]);
+                                }
+                            }
                         }
                         for target in targets {
                             merge_extent(
@@ -7750,17 +7825,15 @@ fn emit_measure(
         let displaced = voice_displacements(measure, &attributes.time);
         // Built over the whole system's staves, so a chord shifted onto
         // another one of the same part reads that staff's clef and top.
-        let readings = event_readings(
-            &ReadingContext {
-                staves,
-                attributes: context.attributes,
-                staff_index,
-                index: score_index,
-                staff_tops: context.staff_tops,
-                octaves: context.octaves,
-            },
-            measure,
-        );
+        let reading_context = ReadingContext {
+            staves,
+            attributes: context.attributes,
+            staff_index,
+            index: score_index,
+            staff_tops: context.staff_tops,
+            octaves: context.octaves,
+        };
+        let readings = event_readings(&reading_context, measure);
         let accidentals = accidental_stacks(measure, metrics, &attributes.time, &readings);
 
         // Every voice is placed before any is drawn: a chord that steps aside
@@ -7848,14 +7921,49 @@ fn emit_measure(
                         // voice's staff, like any other chord's; `emit_system`
                         // moves them to the target staff once every staff of
                         // the system has been emitted.
+                        //
+                        // A grace written on another staff than its chord's
+                        // drawn one moves on its own, so the chord's entry
+                        // leaves its marks alone: moved twice, they would be
+                        // carried off the home staff before the grace's entry
+                        // looks for them there.
+                        let mut chord_ids = event.ids();
+                        for grace in &chord.graces {
+                            let Some(target) = grace_target(
+                                staves,
+                                staff_index,
+                                chord.staff_shift,
+                                grace.staff_shift,
+                            ) else {
+                                continue;
+                            };
+                            let ids: Vec<Id> = std::iter::once(grace.id)
+                                .chain(grace.notes.iter().map(|note| note.id))
+                                .collect();
+                            chord_ids.retain(|id| !ids.contains(id));
+                            if target != staff_index {
+                                spans.shifted.push(Shifted {
+                                    chord: chord.id,
+                                    ids,
+                                    target,
+                                    slot,
+                                });
+                            }
+                        }
                         if let Some(target) = shift_target(staves, staff_index, chord.staff_shift) {
                             spans.shifted.push(Shifted {
                                 chord: chord.id,
-                                ids: event.ids(),
+                                ids: chord_ids,
                                 target,
                                 slot,
                             });
                         }
+                        let graces = grace_readings(
+                            &reading_context,
+                            chord,
+                            readings[voice_index][index],
+                            onset,
+                        );
                         // A hidden chord draws nothing: its marks are built
                         // and thrown away rather than pushed into the layout,
                         // while `curves` stays the real collector, so ties,
@@ -7889,6 +7997,7 @@ fn emit_measure(
                                 onset,
                                 next_onset: onset + event.whole_notes(&attributes.time),
                                 last_in_measure: index + 1 == voice.events.len(),
+                                graces: &graces,
                                 columns: &columns_layout,
                             },
                             &mut SpanCollector {
@@ -8238,6 +8347,9 @@ struct ChordPlacement<'a> {
     /// a trill line stopping here runs up to the barline's own ink rather
     /// than to `next_onset`, which names nothing past the voice's end.
     last_in_measure: bool,
+    /// How each of the chord's graces is read: its own staff's clef and top
+    /// where it is drawn on another staff than the chord, `reading` otherwise.
+    graces: &'a [Reading],
     columns: &'a ColumnLayout<'a>,
 }
 
@@ -8260,6 +8372,7 @@ fn emit_chord(
         beam_tip,
         tremolo_pair,
         onset,
+        graces,
         columns,
         ..
     } = *placement;
@@ -8502,7 +8615,7 @@ fn emit_chord(
         accidental_left.unwrap_or(ledger_left) - ARPEGGIO_GAP,
     );
 
-    emit_graces(marks, metrics, chord, reading, x);
+    emit_graces(marks, metrics, chord, reading, graces, x);
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         let centre = x + head_width * 0.5;
@@ -8698,11 +8811,20 @@ fn collect_trill_anchors(
 /// also keeps a grace out of the argument the voices are having about stem
 /// direction. The slur to the principal is drawn whether or not the source
 /// wrote one, since it belongs to the notation rather than to the source.
-fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading: Reading, x: f32) {
+///
+/// `graces` reads each one: a grace written on another staff than its chord is
+/// placed against that staff's clef and top.
+fn emit_graces(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    reading: Reading,
+    graces: &[Reading],
+    x: f32,
+) {
     if chord.graces.is_empty() {
         return;
     }
-    let staff_top = reading.staff_top;
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
@@ -8713,20 +8835,22 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
     let beam_y = chord
         .graces
         .iter()
-        .map(|grace| {
+        .zip(graces)
+        .map(|(grace, reading)| {
             let highest = grace
                 .notes
                 .iter()
                 .map(|note| reading.position(note))
                 .max()
                 .unwrap_or(0);
-            staff_top + staffpos::offset(highest) - stem_length
+            reading.staff_top + staffpos::offset(highest) - stem_length
         })
         .fold(f32::MAX, f32::min);
     let beamed = chord.graces.len() > 1;
     let mut tips: Vec<Point> = Vec::with_capacity(chord.graces.len());
 
-    for (index, grace) in chord.graces.iter().enumerate() {
+    for (index, (grace, reading)) in chord.graces.iter().zip(graces).enumerate() {
+        let staff_top = reading.staff_top;
         // The group's own id: one stem, one flag and one stroke belong to the
         // group and not to any note of it, which is also where the value a
         // click on one would set is kept.
@@ -8845,6 +8969,12 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
         }
     }
 
+    // The first grace stands on another staff than the chord: the small slur
+    // does not reach across.
+    if graces[0].shift != reading.shift {
+        return;
+    }
+
     // The small slur, from the first grace to the note it leads into. It is
     // the ornament's own mark rather than the principal's, so the first grace
     // names it as the beam over the run does.
@@ -8855,7 +8985,7 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
         .map_or(chord.id, |note| note.id);
     let from = Point::new(
         first,
-        staff_top + staffpos::offset(grace_top(chord, &reading)) - SLUR_GAP,
+        graces[0].staff_top + staffpos::offset(grace_top(chord, graces)) - SLUR_GAP,
     );
     let to = Point::new(x, from.y);
     push_curve(
@@ -8869,14 +8999,15 @@ fn emit_graces(marks: &mut Marks<'_>, metrics: &Metrics, chord: &Chord, reading:
     );
 }
 
-/// The highest note any of a chord's graces reaches, which is what their slur
-/// has to clear.
-fn grace_top(chord: &Chord, reading: &Reading) -> i32 {
+/// The highest note any of a chord's graces reaches on the staff the first of
+/// them is drawn on, which is what their slur has to clear.
+fn grace_top(chord: &Chord, graces: &[Reading]) -> i32 {
     chord
         .graces
         .iter()
-        .flat_map(|grace| grace.notes.iter())
-        .map(|note| reading.position(note))
+        .zip(graces)
+        .filter(|(_, reading)| reading.shift == graces[0].shift)
+        .flat_map(|(grace, reading)| grace.notes.iter().map(|note| reading.position(note)))
         .max()
         .unwrap_or(0)
 }
@@ -18902,6 +19033,239 @@ mod tests {
         assert_no_overlap(
             &ink_boxes(&layout, &metrics, 0, 0),
             "the staff the shifted chord is drawn on",
+        );
+    }
+
+    /// A grand staff in 4/4: a G4 whole note on the upper staff with a slashed
+    /// eighth grace G3 before it, written `grace_shift` staves below, and a
+    /// whole-bar rest on the lower staff.
+    fn grace_on_the_lower_staff_score(grace_shift: i8) -> Score {
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(4, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut chord = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Whole));
+        let mut grace = Grace::single(Pitch::new(Step::G, 0, 3), NoteValue::Eighth);
+        grace.slash = true;
+        grace.staff_shift = grace_shift;
+        chord.graces.push(grace);
+        voice.events.push(Event::Chord(chord));
+        upper.voices.push(voice);
+
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(4, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        lower.voices.push(voice);
+
+        score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])])
+    }
+
+    /// The marks of one staff's first measure that `ids` source.
+    fn marks_sourced_by<'a>(staff: &'a StaffLayout, ids: &[Id]) -> Vec<&'a Mark> {
+        staff.measures[0]
+            .marks
+            .iter()
+            .filter(|mark| mark.source.is_some_and(|source| ids.contains(&source.id)))
+            .collect()
+    }
+
+    fn notehead_at(staff: &StaffLayout, note: Id) -> Option<Point> {
+        marks_sourced_by(staff, &[note])
+            .into_iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.position),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn a_grace_written_on_the_lower_staff_is_drawn_there() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = grace_on_the_lower_staff_score(1);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the upper staff holds a chord");
+        };
+        let grace = &chord.graces[0];
+        let grace_ids: Vec<Id> = std::iter::once(grace.id)
+            .chain(grace.notes.iter().map(|note| note.id))
+            .collect();
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        let head = notehead_at(&staves[1], grace.notes[0].id)
+            .expect("the grace's notehead should be on the lower staff");
+        // G3 is the top space of the bass staff.
+        assert!(
+            (head.y - (staves[1].top + 0.5)).abs() < 1e-4,
+            "read in the bass clef: {head:?} against top {}",
+            staves[1].top
+        );
+        let principal = notehead_at(&staves[0], chord.notes[0].id).expect("the chord's notehead");
+        assert!(head.x < principal.x, "the grace stands left of its note");
+
+        let on_lower = marks_sourced_by(&staves[1], &grace_ids);
+        for role in [MarkRole::Stem, MarkRole::Flag] {
+            assert!(
+                on_lower.iter().any(|mark| mark.role() == role),
+                "the grace's {role:?} should be on the lower staff"
+            );
+        }
+        assert!(
+            marks_sourced_by(&staves[0], &grace_ids).is_empty(),
+            "nothing of the grace should stay on the upper staff"
+        );
+    }
+
+    #[test]
+    fn a_grace_can_stay_home_while_its_chord_is_shifted() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(4, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        upper.voices.push(voice);
+
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(4, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut chord = Chord::single(Pitch::new(Step::E, 0, 3), Duration::new(NoteValue::Whole));
+        chord.staff_shift = -1;
+        let mut grace = Grace::single(Pitch::new(Step::G, 0, 3), NoteValue::Eighth);
+        grace.staff_shift = 1;
+        chord.graces.push(grace);
+        voice.events.push(Event::Chord(chord));
+        lower.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+        let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[0] else {
+            unreachable!("the lower staff holds a chord");
+        };
+        let grace = &chord.graces[0];
+        let grace_ids: Vec<Id> = std::iter::once(grace.id)
+            .chain(grace.notes.iter().map(|note| note.id))
+            .collect();
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        let head = notehead_at(&staves[1], grace.notes[0].id)
+            .expect("the grace should stay on the staff its voice is written on");
+        assert!(
+            (head.y - (staves[1].top + 0.5)).abs() < 1e-4,
+            "read in the bass clef: {head:?} against top {}",
+            staves[1].top
+        );
+        assert!(
+            notehead_at(&staves[0], chord.notes[0].id).is_some(),
+            "the shifted chord is drawn on the upper staff"
+        );
+        assert!(
+            marks_sourced_by(&staves[0], &grace_ids).is_empty(),
+            "the grace should not follow its chord to the upper staff"
+        );
+    }
+
+    #[test]
+    fn a_grace_shifted_out_of_its_part_is_drawn_with_its_chord() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let head_of_grace = |shift: i8| {
+            let mut measure = Measure::new(1);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+            measure.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Whole));
+            let mut grace = Grace::single(Pitch::new(Step::E, 0, 5), NoteValue::Eighth);
+            grace.staff_shift = shift;
+            chord.graces.push(grace);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+            let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+            let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0]
+            else {
+                unreachable!("the staff holds a chord");
+            };
+            let note = chord.graces[0].notes[0].id;
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            notehead_at(&layout.pages[0].systems[0].staves[0], note)
+                .expect("the grace's notehead should be drawn")
+        };
+        assert_eq!(head_of_grace(1), head_of_grace(0));
+    }
+
+    #[test]
+    fn a_grace_on_the_other_staff_takes_room_on_that_staff() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = grace_on_the_lower_staff_score(1);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the upper staff holds a chord");
+        };
+        let mut options = EngraveOptions::default();
+        options.spacing.clearance = Clearance::PerStaff;
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+        let plan = plan_measure(
+            &score,
+            &staves,
+            &attributes,
+            &octaves,
+            0,
+            1,
+            &metrics,
+            &options,
+        );
+
+        let lower = Track::Staff { part: 0, staff: 1 };
+        let extent = plan
+            .columns
+            .iter()
+            .find(|column| column.onset == Beats::from_integer(0))
+            .and_then(|column| column.extents.iter().find(|extent| extent.track == lower))
+            .expect("the lower staff's track should have an extent at the first column");
+        assert!(
+            extent.lead >= graces_width(&metrics, chord),
+            "the grace's room is missing on the lower staff: {extent:?}"
         );
     }
 
