@@ -7,7 +7,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
       text ChordSymbol "C" x=21.435 y=7.729 size=2.125 align=Start
-      text Direction "dolce" x=21.435 y=5.104 size=1.700 align=Start
+      text Direction "dolce" x=21.435 y=3.719 size=1.700 align=Start
       text ChordSymbol "G7(" x=52.139 y=7.729 size=2.125 align=Start
       glyph ChordSymbol csymAccidentalFlat x=55.326 y=7.729 scale=1.000
       text ChordSymbol "9)" x=56.462 y=7.729 size=2.125 align=Start

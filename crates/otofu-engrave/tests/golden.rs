@@ -8280,15 +8280,18 @@ fn chord_names_engrave_as_expected() {
     );
 
     // Chord names sit nearest the staff, so the words direction above them is
-    // lifted clear by the chord-name row's own height plus the gap between
-    // the two rows.
-    const HARMONY_SIZE: f32 = 1.7 * 1.25;
+    // lifted clear of the chord-name row's ink: here the flat in G7(♭9),
+    // which rises 3.0 staff spaces in Bravura, taller than the letters. The
+    // gap between the rows is kept between that ink and dolce's descent
+    // (0.3 of its 1.7 size in the nominal text metrics).
+    const FLAT_RISE: f32 = 3.0;
     const HARMONY_ROW_GAP: f32 = 0.5;
+    const WORDS_DESCENT: f32 = 1.7 * 0.3;
+    let lift = FLAT_RISE + HARMONY_ROW_GAP + WORDS_DESCENT;
     assert!(
-        (c_chord_name.position.y - dolce.position.y - (HARMONY_SIZE + HARMONY_ROW_GAP)).abs()
-            < 0.01,
-        "dolce's baseline should sit HARMONY_SIZE + HARMONY_ROW_GAP above the chord names' \
-         baseline: chord name y {}, dolce y {}",
+        (c_chord_name.position.y - dolce.position.y - lift).abs() < 0.01,
+        "dolce's baseline should sit {lift} above the chord names' baseline: \
+         chord name y {}, dolce y {}",
         c_chord_name.position.y,
         dolce.position.y
     );

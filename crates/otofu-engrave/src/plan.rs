@@ -10271,7 +10271,7 @@ fn emit_rows(
 ) {
     // Chord names sit on `over` itself, the row nearest the staff; every
     // other above-placed direction is pushed further out to clear them.
-    let lift = harmony_lift(staff_anchors);
+    let lift = harmony_lift(metrics, staff_anchors);
     let raised_over = over - lift;
 
     let dodged = dodge_directions(
@@ -11983,7 +11983,7 @@ fn side_extent(
     // The chord names sit on the row nearest the staff, so everything else
     // above the staff reaches further out by the room they take; with
     // nothing else above, the chord names are the whole of it.
-    let lift = harmony_lift(anchors);
+    let lift = harmony_lift(metrics, anchors);
     if below || !rising || lift == 0.0 {
         return reach;
     }
@@ -11995,7 +11995,7 @@ fn side_extent(
     let rest = side_extent(metrics, &others, below, rising, cleared);
     let names = Reach {
         clearance: if cleared { DIRECTION_GAP } else { 0.0 },
-        extent: HARMONY_SIZE,
+        extent: harmony_rise(metrics, anchors),
     };
     if rest.extent > 0.0 {
         rest.pushed_out(lift).or_further(names)
@@ -12006,15 +12006,44 @@ fn side_extent(
 
 /// How far the other above-placed directions rise to clear the chord names:
 /// nothing when the staff has none above it in this system.
-fn harmony_lift(anchors: &[DirectionAnchor]) -> f32 {
-    let has_harmony = anchors
-        .iter()
-        .any(|anchor| !anchor.below && matches!(anchor.kind, DirectionKind::Harmony(_)));
-    if has_harmony {
-        HARMONY_SIZE + HARMONY_ROW_GAP
-    } else {
-        0.0
+fn harmony_lift(metrics: &Metrics, anchors: &[DirectionAnchor]) -> f32 {
+    let rise = harmony_rise(metrics, anchors);
+    if rise == 0.0 {
+        return 0.0;
     }
+    // The words' descenders hang towards the chord names, so the gap is
+    // kept between the two inks, not between the baselines.
+    let drop = anchors
+        .iter()
+        .filter(|anchor| !anchor.below && !matches!(anchor.kind, DirectionKind::Harmony(_)))
+        .map(|anchor| direction_bounds(metrics, anchor, anchor.middle, 0.0).bottom)
+        .fold(0.0, f32::max);
+    rise + HARMONY_ROW_GAP + drop
+}
+
+/// How far the above-placed chord names' ink rises over their baseline, an
+/// accidental glyph standing over the letters included; nothing without any.
+fn harmony_rise(metrics: &Metrics, anchors: &[DirectionAnchor]) -> f32 {
+    anchors
+        .iter()
+        .filter(|anchor| !anchor.below)
+        .map(|anchor| match &anchor.kind {
+            DirectionKind::Harmony(harmony) => harmony_ink_rise(metrics, harmony),
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max)
+}
+
+/// How far one chord name's ink rises over its baseline: the letters' cap
+/// height, or an accidental glyph where it stands taller.
+fn harmony_ink_rise(metrics: &Metrics, harmony: &otofu_model::Harmony) -> f32 {
+    crate::harmony::spell(harmony)
+        .iter()
+        .map(|run| match run {
+            crate::harmony::SymbolRun::Text(_) => HARMONY_SIZE,
+            crate::harmony::SymbolRun::Glyph(glyph) => -metrics.vertical_extent(glyph).0,
+        })
+        .fold(0.0, f32::max)
 }
 
 /// How far a row reaches from its baseline in one direction: the `extent` of
@@ -12126,7 +12155,13 @@ fn row_extent(
                 }
                 // Text hangs entirely above its baseline, like a words
                 // direction.
-                DirectionKind::Harmony(_) => vec![if rising { HARMONY_SIZE } else { 0.0 }],
+                // Text hangs above its baseline; an accidental glyph may stand
+                // over the letters, so the ink is measured.
+                DirectionKind::Harmony(harmony) => vec![if rising {
+                    harmony_ink_rise(metrics, harmony)
+                } else {
+                    0.0
+                }],
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)
@@ -15033,18 +15068,6 @@ mod tests {
     }
 
     #[test]
-    fn no_chord_name_no_lift() {
-        let anchors = vec![words_anchor(false), dynamic_anchor(true)];
-        assert_eq!(harmony_lift(&anchors), 0.0);
-    }
-
-    #[test]
-    fn a_chord_name_below_does_not_lift() {
-        let anchors = vec![plain_harmony_anchor(true)];
-        assert_eq!(harmony_lift(&anchors), 0.0);
-    }
-
-    #[test]
     fn a_chord_name_lifts_the_words_row() {
         let Some(assets) = otofu_font::assets_dir() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
@@ -15058,9 +15081,19 @@ mod tests {
         });
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
 
+        let no_names = vec![words_anchor(false), dynamic_anchor(true)];
+        assert_eq!(harmony_lift(&metrics, &no_names), 0.0);
+        let names_below = vec![plain_harmony_anchor(true)];
+        assert_eq!(harmony_lift(&metrics, &names_below), 0.0);
+
         let with_harmony = vec![plain_harmony_anchor(false), words_anchor(false)];
-        let lift = harmony_lift(&with_harmony);
-        assert_eq!(lift, HARMONY_SIZE + HARMONY_ROW_GAP);
+        let lift = harmony_lift(&metrics, &with_harmony);
+        let rise = harmony_rise(&metrics, &with_harmony);
+        let drop = direction_bounds(&metrics, &with_harmony[1], 0.0, 0.0).bottom;
+        assert!(
+            (lift - (rise + HARMONY_ROW_GAP + drop.max(0.0))).abs() < 1e-4,
+            "the words should clear the chord names' ink by the row gap: lift {lift}, rise {rise}, drop {drop}"
+        );
 
         let without_harmony: Vec<DirectionAnchor> = with_harmony
             .iter()
