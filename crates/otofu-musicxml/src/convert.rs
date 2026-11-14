@@ -2392,7 +2392,7 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         directions.push(Direction {
                             kind: DirectionKind::Dynamic(text),
                             placement,
-                            source_height: None,
+                            source_height: read_source_height(item),
                         });
                     }
                 }
@@ -2460,11 +2460,20 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                     bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
                 },
                 placement,
-                source_height: None,
+                source_height: styled.and_then(|item| read_source_height(item)),
             });
         }
     }
     directions
+}
+
+/// The height a direction element was drawn at, in tenths of a staff space
+/// above the top line (MusicXML's `default-y`).
+///
+/// A value beyond 100 staff spaces is a unit mistake, not a position.
+fn read_source_height(element: &Element) -> Option<i32> {
+    let tenths: f64 = element.attribute("default-y")?.parse().ok()?;
+    (tenths.is_finite() && tenths.abs() <= 1000.0).then(|| tenths.round() as i32)
 }
 
 /// A dynamic mark's text, spelled out from `<dynamics>`'s children.
@@ -2497,7 +2506,7 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
                         Some("below") => Some(Placement::Below),
                         _ => None,
                     },
-                    source_height: None,
+                    source_height: read_source_height(item),
                 });
             }
         }

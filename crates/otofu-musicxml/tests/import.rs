@@ -835,6 +835,32 @@ fn reads_the_families_a_part_list_brackets() {
 }
 
 #[test]
+fn directions_keep_the_height_the_source_drew_them_at() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <direction><direction-type><words default-y=\"-6\">|</words></direction-type></direction>\
+        <direction><direction-type><dynamics default-y=\"10\"><pp/></dynamics></direction-type></direction>\
+        <direction><direction-type><words default-y=\"12.5\">dolce</words></direction-type></direction>\
+        <direction><direction-type><wedge type=\"crescendo\" default-y=\"-57\"/></direction-type></direction>\
+        <direction><direction-type><words>poco</words></direction-type></direction>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type>\
+        <notations><dynamics default-y=\"-80\"><f/></dynamics></notations></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let voice = &score.parts[0].staves[0].measures[0].voices[0];
+
+    let heights: Vec<_> = chord(&voice.events[0])
+        .directions
+        .iter()
+        .map(|direction| direction.source_height)
+        .collect();
+    assert_eq!(
+        heights,
+        vec![Some(-6), Some(10), Some(13), None, None, Some(-80)]
+    );
+}
+
+#[test]
 fn reads_directions_onto_the_note_they_stand_in_front_of() {
     let score = parse(include_str!("fixtures/directions.musicxml"));
     let voice = &score.parts[0].staves[0].measures[0].voices[0];
