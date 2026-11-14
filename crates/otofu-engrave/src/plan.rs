@@ -6252,7 +6252,9 @@ fn emit_system(
         let top = staff.top;
         let mut marks = Marks::new(&mut staff.marks);
         for (anchor, depth) in words {
-            for mark in direction_marks(metrics, anchor, anchor.x, top + depth)
+            let reference =
+                direction_reference(anchor).expect("only a line of words is set inside a staff");
+            for mark in direction_marks(metrics, anchor, reference, top + depth)
                 .into_iter()
                 .flatten()
             {
@@ -7838,7 +7840,12 @@ fn emit_measure(
         offsets: &offsets,
         content_start,
         right,
-        length: layout.length,
+        // A measure written without a metre, or fuller than it, runs past the
+        // metre's length: its closing column is where the music really ends.
+        length: plan
+            .columns
+            .last()
+            .map_or(layout.length, |column| column.onset.max(layout.length)),
         barline_left: right - barline_width(metrics, closing_barline),
     };
 
@@ -10649,7 +10656,9 @@ fn emit_rows(
             let drawn = moved.map_or_else(
                 || {
                     let baseline = undodged_baseline(anchor, under, over, raised_over);
-                    direction_bounds(metrics, anchor, anchor.middle, baseline)
+                    let reference =
+                        direction_reference(anchor).expect("a dynamic answers a reference");
+                    direction_bounds(metrics, anchor, reference, baseline)
                 },
                 |(_, _, dodged_box)| dodged_box,
             );
@@ -11191,14 +11200,20 @@ fn need_ink(
 }
 
 /// The on-page position a direction's own box is measured from, for the kinds
-/// [`dodge_directions`] may move: `middle` for a dynamic, centred on it;
-/// `x` for a line of words, which starts there. Everything else — a hairpin
+/// [`dodge_directions`] may move: where the source put the direction, which
+/// [`direction_marks`] then aligns the box to. Everything else — a hairpin
 /// or a pedal line's position, a chord name's cursor — names a beat rather
 /// than a box, and moving it would misname what it marks.
+///
+/// A dynamic the source gave no alignment stays centred on its note's head,
+/// carried by its offset and shift; one with an alignment stands at its
+/// position, as does every line of words.
 fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
     match &anchor.kind {
-        DirectionKind::Dynamic(_) => Some(anchor.middle),
-        DirectionKind::Words { .. } => Some(anchor.x),
+        DirectionKind::Dynamic(_) if anchor.align.is_none() => {
+            Some(anchor.middle + (anchor.moment - anchor.x) + anchor.shift)
+        }
+        DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => Some(anchor.position()),
         _ => None,
     }
 }
@@ -11211,6 +11226,13 @@ fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
 /// A dynamic is set from the music font, one glyph per letter: the font has
 /// ready-made glyphs for the common marks, but only for those, and spelling
 /// every mark out of its letters is what lets an `sfffz` be set at all.
+///
+/// The box stands on `reference` by the anchor's alignment: starting there,
+/// centred on it (the default for a dynamic) or ending there. A dynamic is
+/// centred by the summed advance width of its glyphs, not by their ink: the
+/// source sets the advance there, and centring the ink does not bring the
+/// result closer, because the source's own font leaves the ink off its centre
+/// by a different amount for each letter.
 fn direction_marks(
     metrics: &Metrics,
     anchor: &DirectionAnchor,
@@ -11220,13 +11242,18 @@ fn direction_marks(
     match &anchor.kind {
         DirectionKind::Dynamic(text) => {
             let mut marks = Vec::new();
+            let share = match anchor.align {
+                Some(DirectionAlign::Left) => 0.0,
+                Some(DirectionAlign::Right) => 1.0,
+                Some(DirectionAlign::Center) | None => 0.5,
+            };
             let mut cursor = reference
                 - text
                     .chars()
                     .filter_map(dynamic_glyph)
                     .map(|glyph| metrics.width(glyph))
                     .sum::<f32>()
-                    * 0.5;
+                    * share;
             for glyph in text.chars().filter_map(dynamic_glyph) {
                 marks.push(Mark::from(GlyphMark {
                     role: MarkRole::Direction,
@@ -11244,7 +11271,11 @@ fn direction_marks(
             content: text.clone(),
             position: Point::new(reference, baseline),
             size: WORDS_SIZE,
-            align: TextAlign::Start,
+            align: match anchor.align {
+                Some(DirectionAlign::Center) => TextAlign::Center,
+                Some(DirectionAlign::Right) => TextAlign::End,
+                Some(DirectionAlign::Left) | None => TextAlign::Start,
+            },
             style: FontStyle {
                 italic: *italic,
                 bold: *bold,
@@ -11264,11 +11295,14 @@ const TIER_EPSILON: f32 = 1e-3;
 /// Gives every dynamic and line of words on each side of one staff its `lift`
 /// (see [`DirectionAnchor::lift`]).
 ///
-/// Items written at one onset (the same `x`) whose boxes overlap are put in an
-/// order, and each takes the nearest tier, [`TIER_GAP`] clear of every item it
-/// overlaps that is already placed. Items at different onsets never tier, even
-/// where their boxes touch: that is a matter of horizontal spacing, and
-/// stacking a run of dynamics on successive notes would climb a staircase. Items
+/// Items written at one moment (the same [`DirectionAnchor::moment`]) whose
+/// boxes overlap are put in an order, and each takes the nearest tier,
+/// [`TIER_GAP`] clear of every item it overlaps that is already placed. Items
+/// at different moments never tier, even where their boxes touch: that is a
+/// matter of horizontal spacing, and stacking a run of dynamics on successive
+/// notes would climb a staircase. Two moments of one long note are different
+/// moments, as are two notes. Items written at one moment that the source
+/// shifted apart tier only if their shifted boxes still overlap. Items
 /// that overlap nothing keep the row's baseline. Of a chain of items each
 /// overlapping only its neighbours, those two places apart share a tier.
 ///
@@ -11288,9 +11322,9 @@ const TIER_EPSILON: f32 = 1e-3;
 /// fixes the stacking of items that all overlap one another; in a chain a later
 /// item may stand nearer the staff than an earlier one it overlaps.
 fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
-    let onsets: Vec<f32> = anchors.iter().map(|anchor| anchor.x).collect();
+    let moments: Vec<f32> = anchors.iter().map(|anchor| anchor.moment).collect();
     let overlap = |a: &(usize, Rect), b: &(usize, Rect)| {
-        (onsets[a.0] - onsets[b.0]).abs() < TIER_EPSILON
+        (moments[a.0] - moments[b.0]).abs() < TIER_EPSILON
             && a.1.left < b.1.right - TIER_EPSILON
             && b.1.left < a.1.right - TIER_EPSILON
     };
@@ -12711,7 +12745,12 @@ fn harmony_lift(metrics: &Metrics, anchors: &[DirectionAnchor]) -> f32 {
     let drop = anchors
         .iter()
         .filter(|anchor| !anchor.below && !matches!(anchor.kind, DirectionKind::Harmony(_)))
-        .map(|anchor| direction_bounds(metrics, anchor, anchor.middle, 0.0).bottom - anchor.lift)
+        .map(|anchor| {
+            // Only the box's height matters here; hairpins and pedals have no
+            // box and so no reference.
+            let reference = direction_reference(anchor).unwrap_or(anchor.moment);
+            direction_bounds(metrics, anchor, reference, 0.0).bottom - anchor.lift
+        })
         .fold(0.0, f32::max);
     rise + HARMONY_ROW_GAP + drop
 }
@@ -12902,8 +12941,15 @@ fn beats_to_f32(value: Beats) -> f32 {
 /// one starts exactly there, otherwise linear interpolation between the
 /// columns to either side, with the measure's own left edge and right
 /// barline standing in where no column reaches that far.
+///
+/// The measure's end is the barline, not the column that closes the measure:
+/// that column stands where the last note stops sounding, short of the
+/// barline, so a mark written at the very end would otherwise sit left of
+/// one written a hair earlier.
 fn column_x_at(layout: &ColumnLayout, t: Beats) -> f32 {
-    if let Some(index) = layout.columns.iter().position(|column| column.onset == t) {
+    if t != layout.length
+        && let Some(index) = layout.columns.iter().position(|column| column.onset == t)
+    {
         return layout.content_start + layout.offsets[index];
     }
     let zero = Beats::from_integer(0);
@@ -23906,6 +23952,342 @@ mod tests {
         );
     }
 
+    /// Dynamics and words as the source wrote them, on the first staff: the
+    /// glyphs of the dynamics left to right, and the lines of words.
+    fn drawn_directions(layout: &Layout) -> (Vec<&GlyphMark>, Vec<&TextMark>) {
+        let (_, marks) = first_staff_marks(layout);
+        let mut glyphs: Vec<&GlyphMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => Some(glyph),
+                _ => None,
+            })
+            .collect();
+        glyphs.sort_by(|a, b| a.position.x.total_cmp(&b.position.x));
+        let texts = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Direction => Some(text),
+                _ => None,
+            })
+            .collect();
+        (glyphs, texts)
+    }
+
+    /// `kind` above the staff, written `offset` whole notes from its event
+    /// and `shift` tenths of a staff space to the right of that moment.
+    fn written_above(kind: DirectionKind, offset: Beats, shift: i32) -> Direction {
+        Direction {
+            placement: Some(Placement::Above),
+            ..written_at(kind, offset, shift)
+        }
+    }
+
+    #[test]
+    fn words_shifted_apart_share_their_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let baselines_and_boxes = |shift: i32| {
+            let layout = engrave(
+                &one_event_with(vec![
+                    written_above(words("Ob. Viol."), Beats::from_integer(0), shift),
+                    written_above(words("Ob."), Beats::from_integer(0), 0),
+                ]),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, texts) = drawn_directions(&layout);
+            let find = |content: &str| {
+                let text = texts
+                    .iter()
+                    .find(|text| text.content == content)
+                    .expect("the words are drawn");
+                (
+                    text.position.y,
+                    hit::bounds(&Mark::from((*text).clone()), &metrics),
+                )
+            };
+            (find("Ob. Viol."), find("Ob."))
+        };
+
+        let (first, second) = baselines_and_boxes(-104);
+        assert_eq!(first.0, second.0, "one baseline");
+        assert!(
+            first.1.right < second.1.left,
+            "side by side: {:?} {:?}",
+            first.1,
+            second.1
+        );
+
+        let (first, second) = baselines_and_boxes(-20);
+        assert_ne!(first.0, second.0, "still intersecting, so they tier");
+    }
+
+    /// The head of the first note, and the advance span of the dynamic drawn
+    /// on it.
+    fn dynamic_span(layout: &Layout, metrics: &Metrics) -> (f32, f32, f32) {
+        let (glyphs, _) = drawn_directions(layout);
+        let first = glyphs.first().expect("the dynamic is drawn");
+        let last = glyphs.last().expect("the dynamic is drawn");
+        (
+            head_xs(layout)[0],
+            first.position.x,
+            last.position.x + metrics.width(last.glyph),
+        )
+    }
+
+    fn one_dynamic_with(
+        text: &str,
+        align: Option<DirectionAlign>,
+        shift: i32,
+        font: &otofu_font::SmuflFont,
+    ) -> Layout {
+        engrave(
+            &one_event_with(vec![Direction {
+                align,
+                ..written_at(
+                    DirectionKind::Dynamic(text.into()),
+                    Beats::from_integer(0),
+                    shift,
+                )
+            }]),
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        )
+    }
+
+    #[test]
+    fn a_left_aligned_dynamic_starts_at_its_position() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = one_dynamic_with("pp", Some(DirectionAlign::Left), 0, &font);
+        let (head, start, _) = dynamic_span(&layout, &metrics);
+        assert!(
+            (start - head).abs() < 1e-4,
+            "the first glyph starts at the event, start={start} event={head}"
+        );
+        let layout = one_dynamic_with("pp", Some(DirectionAlign::Left), -5, &font);
+        let (head, start, _) = dynamic_span(&layout, &metrics);
+        assert!(
+            (start - (head - 0.5)).abs() < 1e-4,
+            "a shift of -5 tenths moves it half a space, start={start} event={head}"
+        );
+    }
+
+    #[test]
+    fn a_centred_dynamic_is_centred_on_its_position() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = one_dynamic_with("mf", Some(DirectionAlign::Center), 7, &font);
+        let (head, start, end) = dynamic_span(&layout, &metrics);
+        let middle = (start + end) * 0.5;
+        assert!(
+            (middle - (head + 0.7)).abs() < 1e-3,
+            "centred on the event moved by the shift, middle={middle} event={head}"
+        );
+    }
+
+    #[test]
+    fn a_dynamic_without_alignment_stays_centred_on_its_head() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = one_dynamic_with("mf", None, 0, &font);
+        let (head, start, end) = dynamic_span(&layout, &metrics);
+        let middle = (start + end) * 0.5;
+        let head_middle = head + metrics.width("noteheadWhole") * 0.5;
+        assert!(
+            (middle - head_middle).abs() < 1e-3,
+            "centred on the head, middle={middle} head_middle={head_middle}"
+        );
+    }
+
+    #[test]
+    fn right_aligned_words_end_at_their_position() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave(
+            &one_event_with(vec![Direction {
+                align: Some(DirectionAlign::Right),
+                ..written_above(words("tutti"), Beats::from_integer(0), 60)
+            }]),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, texts) = drawn_directions(&layout);
+        assert_eq!(texts.len(), 1, "premise: the words are drawn");
+        assert_eq!(texts[0].align, TextAlign::End);
+        let head = head_xs(&layout)[0];
+        assert!(
+            (texts[0].position.x - (head + 6.0)).abs() < 1e-4,
+            "the words end 6 spaces right of the event, x={} event={head}",
+            texts[0].position.x
+        );
+    }
+
+    #[test]
+    fn words_between_two_notes_stand_at_their_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave(
+            &two_quarters_with(
+                vec![],
+                vec![written_above(words("cresc."), Beats::new(-1, 32), 0)],
+            ),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        // Seven eighths of the way from the first quarter to the second.
+        let expected = heads[0] + (heads[1] - heads[0]) * (7.0 / 8.0);
+        let (_, texts) = drawn_directions(&layout);
+        assert_eq!(texts.len(), 1, "premise: the words are drawn");
+        assert!(
+            (texts[0].position.x - expected).abs() < 1e-3,
+            "x={} expected={expected}",
+            texts[0].position.x
+        );
+    }
+
+    #[test]
+    fn words_written_at_the_measure_end_stand_at_the_barline() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let x_at = |offset: Beats| {
+            let layout = engrave(
+                &two_quarters_with(vec![], vec![written_above(words("Ob."), offset, 0)]),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, texts) = drawn_directions(&layout);
+            assert_eq!(texts.len(), 1, "premise: the words are drawn");
+            texts[0].position.x
+        };
+        let at_the_end = x_at(Beats::new(1, 4));
+        let just_before = x_at(Beats::new(1, 4) - Beats::new(1, 8192));
+        assert!(
+            (at_the_end - just_before).abs() < 0.05,
+            "no jump at the end: end={at_the_end} before={just_before}"
+        );
+    }
+
+    #[test]
+    fn words_in_a_measure_without_a_metre_stand_at_their_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // Eight quarters, twice the one whole note a free measure answers.
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::Free);
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..8 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            if index == 6 {
+                chord.directions = vec![written_above(words("o"), Beats::new(-1, 32), 0)];
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let layout = engrave(
+            &score_of(vec![part_of("P1", vec![vec![measure]])]),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        let expected = heads[5] + (heads[6] - heads[5]) * (7.0 / 8.0);
+        let (_, texts) = drawn_directions(&layout);
+        assert_eq!(texts.len(), 1, "premise: the words are drawn");
+        assert!(
+            (texts[0].position.x - expected).abs() < 1e-3,
+            "x={} expected={expected}",
+            texts[0].position.x
+        );
+    }
+
+    #[test]
+    fn in_staff_words_stand_at_their_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let tick = Direction {
+            offset: Beats::new(-1, 32),
+            ..words_at("|", Placement::Below, -6)
+        };
+        let layout = engrave(
+            &two_quarters_with(vec![], vec![tick]),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        // Seven eighths of the way from the first quarter to the second.
+        let expected = heads[0] + (heads[1] - heads[0]) * (7.0 / 8.0);
+        let (_, texts) = drawn_directions(&layout);
+        assert_eq!(texts.len(), 1, "premise: the tick is drawn");
+        assert!(
+            (texts[0].position.x - expected).abs() < 1e-3,
+            "x={} expected={expected}",
+            texts[0].position.x
+        );
+    }
+
+    #[test]
+    fn directions_at_two_moments_of_one_note_do_not_tier() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave(
+            &one_event_with(vec![
+                written_above(words("dolce"), Beats::from_integer(0), 0),
+                written_above(words("dolce"), Beats::new(1, 32), 0),
+            ]),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, texts) = drawn_directions(&layout);
+        assert_eq!(texts.len(), 2, "premise: both are drawn");
+        let boxes: Vec<Rect> = texts
+            .iter()
+            .map(|text| hit::bounds(&Mark::from((*text).clone()), &metrics))
+            .collect();
+        assert!(
+            boxes[0].left < boxes[1].right && boxes[1].left < boxes[0].right,
+            "premise: the boxes intersect: {boxes:?}"
+        );
+        assert_eq!(texts[0].position.y, texts[1].position.y, "one row");
+    }
+
     fn hairpin_anchor(kind: DirectionKind, x: f32) -> DirectionAnchor {
         DirectionAnchor {
             kind,
@@ -23933,9 +24315,9 @@ mod tests {
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
         let [start, stop] = crescendo_between(0.0, 12.0);
         let mut over = words_anchor(false);
-        over.x = 4.0;
+        over.moment = 4.0;
         let mut after = words_anchor(false);
-        after.x = 12.0 + TIER_EPSILON * 2.0;
+        after.moment = 12.0 + TIER_EPSILON * 2.0;
         let mut anchors = [start, stop, over, after];
         assign_tiers(&metrics, &mut anchors);
         assert!(
@@ -23954,7 +24336,7 @@ mod tests {
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
         let [start, _] = crescendo_between(0.0, 12.0);
         let mut words = words_anchor(false);
-        words.x = 1.0;
+        words.moment = 1.0;
         let mut anchors = [start, words];
         assign_tiers(&metrics, &mut anchors);
         assert_eq!(anchors[1].lift, 0.0, "the partner is on another system");
@@ -23987,7 +24369,7 @@ mod tests {
         let first = words_anchor(false);
         let width = box_at_origin(&metrics, &first).right;
         let mut second = words_anchor(false);
-        second.x = first.x + width * 0.5;
+        second.moment = first.moment + width * 0.5;
         let mut anchors = [first, second];
         assign_tiers(&metrics, &mut anchors);
         assert_eq!(
@@ -23995,9 +24377,9 @@ mod tests {
             [0.0, 0.0],
             "the boxes intersect, but the onsets differ"
         );
-        anchors[1].x = anchors[0].x;
+        anchors[1].moment = anchors[0].moment;
         assign_tiers(&metrics, &mut anchors);
-        assert!(anchors[1].lift > 0.0, "at one onset they tier");
+        assert!(anchors[1].lift > 0.0, "at one moment they tier");
     }
 
     #[test]

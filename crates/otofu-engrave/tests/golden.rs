@@ -26,12 +26,12 @@ use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign,
-    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner,
-    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
-    TupletRatio, Voice,
+    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
+    Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
+    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
+    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
+    SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
+    TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -2939,6 +2939,91 @@ fn words_under_a_hairpin_stand_beyond_it() {
         ..Score::default()
     };
     check("words_beneath_a_hairpin", &score, &font);
+}
+
+/// Dynamics and words stand where the source put them along the bar: aligned
+/// by their left edge, centre or right edge at a position moved sideways, and
+/// written between two notes. A mark with no alignment stays centred on its
+/// note's head.
+#[test]
+fn directions_stand_along_the_bar() {
+    let font = font_or_skip!();
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let below =
+        |kind: DirectionKind, offset: Beats, shift: i32, align: Option<DirectionAlign>| Direction {
+            kind,
+            placement: Some(Placement::Below),
+            source_height: None,
+            offset,
+            shift,
+            align,
+        };
+    let words = |text: &str| DirectionKind::Words {
+        text: text.into(),
+        italic: true,
+        bold: false,
+    };
+    let nowhere = Beats::from_integer(0);
+    let mut voice = Voice::new(1);
+    for (step, directions) in [
+        (
+            Step::C,
+            vec![below(
+                DirectionKind::Dynamic("pp".into()),
+                nowhere,
+                -5,
+                Some(DirectionAlign::Left),
+            )],
+        ),
+        (
+            Step::E,
+            vec![below(
+                DirectionKind::Dynamic("mf".into()),
+                nowhere,
+                7,
+                Some(DirectionAlign::Center),
+            )],
+        ),
+        (
+            Step::G,
+            vec![
+                Direction {
+                    placement: Some(Placement::Above),
+                    ..below(words("poco"), Beats::new(-1, 32), 0, None)
+                },
+                below(DirectionKind::Dynamic("p".into()), nowhere, 0, None),
+            ],
+        ),
+        (
+            Step::E,
+            vec![
+                below(
+                    DirectionKind::Dynamic("f".into()),
+                    Beats::new(-1, 16),
+                    0,
+                    None,
+                ),
+                below(words("dim."), nowhere, 130, Some(DirectionAlign::Right)),
+            ],
+        ),
+    ] {
+        let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(NoteValue::Quarter));
+        chord.directions = directions;
+        voice.events.push(Event::Chord(chord));
+    }
+    measure.voices.push(voice);
+
+    let score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    check("directions_along_the_bar", &score, &font);
 }
 
 /// A pedal above a staff hooks downwards, towards the music it holds. Hooking
