@@ -3985,10 +3985,19 @@ fn plan_measure(
                 );
                 let (mut lead, mut ink_lead, mut body) =
                     (extent.lead, extent.ink_lead, extent.body);
-                if let Event::Chord(chord) = event
-                    && displaced[voice_index][event_index]
-                {
-                    body += voice_displacement(metrics, chord);
+                if let Event::Chord(chord) = event {
+                    let shift = displaced[voice_index][event_index];
+                    body += voice_displacement(metrics, chord, shift).max(0.0);
+                    if shift == VoiceShift::Stays && chord.duration.dots() > 0 {
+                        // Its dots stand past the heads of a voice that
+                        // stepped right beside it.
+                        let width = metrics.width(chord_head(metrics, chord));
+                        body += (moved_edge(metrics, measure, time, &displaced, onset) - width)
+                            .max(0.0);
+                    }
+                    let reach = voice_reach(metrics, chord, shift);
+                    lead += reach;
+                    ink_lead += reach;
                 }
                 lead += tremolo_pair_lead(voice, event_index);
                 ink_lead += tremolo_pair_lead(voice, event_index);
@@ -3998,7 +4007,8 @@ fn plan_measure(
                     // measure's own lead may already ask for more, e.g. a wide
                     // lyric syllable, so the two are combined rather than one
                     // replacing the other.
-                    let staff_ink = onset_ink_lead(metrics, measure, time, &accidentals, onset);
+                    let staff_ink =
+                        onset_ink_lead(metrics, measure, time, &accidentals, &displaced, onset);
                     lead = lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                     ink_lead = ink_lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                 }
@@ -4577,6 +4587,7 @@ fn onset_ink_lead(
     measure: &Measure,
     time: &TimeSignature,
     accidentals: &AccidentalStacks,
+    displaced: &[Vec<VoiceShift>],
     onset: Beats,
 ) -> f32 {
     measure
@@ -4598,6 +4609,7 @@ fn onset_ink_lead(
                                 chord,
                                 accidentals.lead(voice_index, event_index),
                             ) + accidentals.inset(voice_index, event_index)
+                                + voice_reach(metrics, chord, displaced[voice_index][event_index])
                                 + tremolo_pair_lead(voice, event_index)
                         }
                         Event::Rest(_) => 0.0,
@@ -4925,13 +4937,58 @@ fn voice_stem_up(chord: &Chord, voice_index: usize, voice_count: usize) -> bool 
     }
 }
 
+/// How a chord steps aside so that two voices do not print one notehead over
+/// another. Declared from least to most displaced: where two shifts meet on
+/// one chord, the larger wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum VoiceShift {
+    /// Stays on its column, with nothing beside it.
+    Stays,
+    /// Stays on its column while a stem-down chord crossed above it steps left
+    /// of the column: only its accidentals and the room the column keeps on
+    /// the left have to follow.
+    Beside,
+    /// Steps left of the column: a stem-down chord whose notes sit above the
+    /// stem-up chord's, so that the voices are crossed.
+    Left,
+    /// Steps right of the column, abutting the stem-up chord's heads: a
+    /// stem-down chord a second below it.
+    Right,
+    /// Steps right of the column with a gap: a stem-down chord on the pitch of
+    /// a stem-up chord whose head differs.
+    Apart,
+}
+
+impl VoiceShift {
+    fn moves(self) -> bool {
+        self > VoiceShift::Beside
+    }
+}
+
 /// Which chords have to step aside so that two voices do not print one
-/// notehead over another.
+/// notehead over another, and which way.
 ///
-/// Voices sounding a second at the same moment collide. The convention is
-/// that the upper — stem-up — voice moves to the right of the stem, exactly as
-/// the two notes of a second inside one chord do, and the whole chord moves
-/// with it, stem included.
+/// Voices sounding a second at the same moment collide. The stem-up chord
+/// keeps the column and the stem-down one steps aside, which is what Finale
+/// does (read off its engravings of the sample scores; each distance is
+/// between the left edges of the two chords' heads, in staff spaces):
+///
+/// - A second with the stem-up voice higher: the stem-down chord stands to
+///   the right, 1.21 apart in all three engravings measured (and 1.2 in the
+///   source positions of two more), i.e. one head less a stem, so that the
+///   two stems coincide in the middle.
+/// - A second with the voices crossed (the stem-down note is the higher): the
+///   stem-down chord stands to the left, 1.00 apart, so that its heads
+///   overlap the other's by a fraction of their width and the stems point
+///   outwards. One measurement only.
+/// - A unison whose heads differ (a quarter against a half): the stem-down
+///   chord stands to the right, 1.50 apart, leaving a gap between the two
+///   heads with the stems side by side. One measurement only.
+///
+/// Whether the voices are crossed is read off the colliding notes, not the
+/// chords' extremes: a stem-up chord is a stem-up chord even where it also
+/// reaches above the other voice. Where one chord meets another in several
+/// ways, a unison or an uncrossed second wins over a crossed second.
 ///
 /// A unison does not collide when both voices draw the same notehead glyph
 /// and accidental: the two heads coincide and read as one head carrying both
@@ -4944,16 +5001,16 @@ fn voice_stem_up(chord: &Chord, voice_index: usize, voice_count: usize) -> bool 
 /// stems agree are left alone: moving either of them would be a guess about
 /// which is meant to be read as the upper part.
 ///
-/// The result carries one flag per event of each voice, in the order the
+/// The result carries one shift per event of each voice, in the order the
 /// measure lists them.
-fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>> {
-    let mut flags: Vec<Vec<bool>> = measure
+fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<VoiceShift>> {
+    let mut shifts: Vec<Vec<VoiceShift>> = measure
         .voices
         .iter()
-        .map(|voice| vec![false; voice.events.len()])
+        .map(|voice| vec![VoiceShift::Stays; voice.events.len()])
         .collect();
     if drawn_voices(measure) < 2 {
-        return flags;
+        return shifts;
     }
 
     let chords: Vec<Vec<Sounding>> = measure
@@ -4973,38 +5030,130 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>
             }
             for one in above.iter().filter(|chord| chord.stem_up) {
                 for other in below.iter().filter(|chord| !chord.stem_up) {
-                    if one.onset == other.onset && collides(one, other) {
-                        flags[upper][one.event] = true;
+                    if one.onset != other.onset {
+                        continue;
+                    }
+                    let Some(shift) = collision(one, other) else {
+                        continue;
+                    };
+                    let moved = &mut shifts[lower][other.event];
+                    *moved = (*moved).max(shift);
+                    if shift == VoiceShift::Left {
+                        let stayed = &mut shifts[upper][one.event];
+                        *stayed = (*stayed).max(VoiceShift::Beside);
                     }
                 }
             }
         }
     }
-    flags
+    shifts
 }
 
-/// Whether any notehead of one chord would be printed over one of another,
-/// as opposed to coinciding with it exactly.
-fn collides(one: &Sounding, other: &Sounding) -> bool {
-    one.positions.iter().enumerate().any(|(i, a)| {
-        other
-            .positions
-            .iter()
-            .enumerate()
-            .any(|(j, b)| match (a - b).abs() {
-                0 => one.heads[i] != other.heads[j],
-                1 => true,
-                _ => false,
-            })
-    })
+/// How the stem-down chord `other` has to step aside, if any notehead of it
+/// would be printed over one of the stem-up chord `one`, as opposed to
+/// coinciding with it exactly.
+fn collision(one: &Sounding, other: &Sounding) -> Option<VoiceShift> {
+    let mut shift = None;
+    for (i, a) in one.positions.iter().enumerate() {
+        for (j, b) in other.positions.iter().enumerate() {
+            let found = match a - b {
+                0 if one.heads[i] != other.heads[j] => VoiceShift::Apart,
+                1 => VoiceShift::Right,
+                -1 => VoiceShift::Left,
+                _ => continue,
+            };
+            shift = shift.max(Some(found));
+        }
+    }
+    shift
 }
 
-/// How far a chord steps aside to clear another voice.
+/// Finale's unlike-head unison stands this far further from the stem-up chord
+/// than an uncrossed second does (1.50 against 1.21 staff spaces).
+const UNLIKE_UNISON_GAP: f32 = 0.29;
+
+/// Finale's crossed second stands this much closer than an uncrossed one
+/// (1.00 against 1.21 staff spaces).
+const CROSSED_SECOND_CLOSING: f32 = 0.21;
+
+/// How far a chord's column moves sideways to clear another voice, positive
+/// to the right.
 ///
 /// One notehead less a stem, so the two heads share the stem's edge rather
-/// than leaving a gap between them.
-fn voice_displacement(metrics: &Metrics, chord: &Chord) -> f32 {
-    metrics.width(chord_head(metrics, chord)) - metrics.stem
+/// than leaving a gap between them, adjusted for a crossed second or an
+/// unlike unison as [`voice_displacements`] says. The chord's own head sets
+/// the width even where the other voice's is the one that counts; the two only
+/// differ for a whole note against a stemmed one, where no source measured
+/// anything.
+fn voice_displacement(metrics: &Metrics, chord: &Chord, shift: VoiceShift) -> f32 {
+    let abutting = metrics.width(chord_head(metrics, chord)) - metrics.stem;
+    match shift {
+        VoiceShift::Stays | VoiceShift::Beside => 0.0,
+        VoiceShift::Left => CROSSED_SECOND_CLOSING - abutting,
+        VoiceShift::Right => abutting,
+        VoiceShift::Apart => abutting + UNLIKE_UNISON_GAP,
+    }
+}
+
+/// How far the noteheads of a chord and the voice it is crossed with reach to
+/// the left of the chord's column, which is what the column has to leave room
+/// for there: the chord's own where it steps left, the other voice's where it
+/// stays beside one that does.
+fn voice_reach(metrics: &Metrics, chord: &Chord, shift: VoiceShift) -> f32 {
+    match shift {
+        VoiceShift::Left | VoiceShift::Beside => {
+            -voice_displacement(metrics, chord, VoiceShift::Left)
+        }
+        VoiceShift::Stays | VoiceShift::Right | VoiceShift::Apart => 0.0,
+    }
+}
+
+/// How far another voice's noteheads reach to the left of a chord's own, which
+/// its accidentals have to clear.
+fn voice_clearance(metrics: &Metrics, chord: &Chord, shift: VoiceShift) -> f32 {
+    match shift {
+        VoiceShift::Right | VoiceShift::Apart => voice_displacement(metrics, chord, shift),
+        VoiceShift::Beside => voice_reach(metrics, chord, shift),
+        // A chord that steps left has already left its accidentals' side
+        // behind it: they stand left of where it landed.
+        VoiceShift::Stays | VoiceShift::Left => 0.0,
+    }
+}
+
+/// How far right of the column the heads of a voice that stepped right to
+/// clear another reach at one onset, or 0 where none did.
+///
+/// The chord left on the column puts its dots past that edge rather than on
+/// the moved heads, and the moved chord's own dots stand there too, so both
+/// voices' dots line up.
+fn moved_edge(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    displaced: &[Vec<VoiceShift>],
+    onset: Beats,
+) -> f32 {
+    let mut edge = 0.0f32;
+    for (voice_index, voice) in measure.voices.iter().enumerate() {
+        let mut voice_onset = Beats::from_integer(0);
+        for (event_index, event) in voice.events.iter().enumerate() {
+            if voice_onset == onset
+                && let Event::Chord(chord) = event
+                && matches!(
+                    displaced[voice_index][event_index],
+                    VoiceShift::Right | VoiceShift::Apart
+                )
+            {
+                let shift = displaced[voice_index][event_index];
+                edge = edge.max(
+                    voice_displacement(metrics, chord, shift)
+                        + metrics.width(chord_head(metrics, chord)),
+                );
+            }
+            voice_onset += event.whole_notes(time);
+        }
+    }
+    edge
 }
 
 /// Decides which notes of a chord sit on the far side of the stem.
@@ -5165,7 +5314,7 @@ fn accidental_stacks(
     metrics: &Metrics,
     time: &TimeSignature,
     readings: &[Vec<Reading>],
-    displaced: &[Vec<bool>],
+    displaced: &[Vec<VoiceShift>],
 ) -> AccidentalStacks {
     let beamed = beamed_stems(measure, time, readings);
     let mut stacks = AccidentalStacks {
@@ -5255,8 +5404,8 @@ fn accidental_stacks(
                 .any(|(_, other, other_event, other_note, at)| {
                     at == position
                         && other != voice
-                        && !displaced[*other][*other_event]
-                        && !displaced[*voice][*event]
+                        && !displaced[*other][*other_event].moves()
+                        && !displaced[*voice][*event].moves()
                         && accidental(other, other_event, other_note)
                             == accidental(voice, event, note)
                 });
@@ -8118,10 +8267,9 @@ fn emit_measure(
                         None => content_start,
                     };
                     let mut x = column_x;
-                    if let Event::Chord(chord) = event
-                        && displaced[voice_index][event_index]
-                    {
-                        x += voice_displacement(metrics, chord);
+                    if let Event::Chord(chord) = event {
+                        x +=
+                            voice_displacement(metrics, chord, displaced[voice_index][event_index]);
                     }
                     positions.push(x);
                     column_xs.push(column_x);
@@ -8161,8 +8309,14 @@ fn emit_measure(
                     // since an accidental between the clef and its note would
                     // read as belonging to the old clef whichever voice it
                     // sounds in.
-                    let staff_ink =
-                        onset_ink_lead(metrics, measure, &attributes.time, &accidentals, onset);
+                    let staff_ink = onset_ink_lead(
+                        metrics,
+                        measure,
+                        &attributes.time,
+                        &accidentals,
+                        &displaced,
+                        onset,
+                    );
                     let lead = staff_ink + clef_change_lead(metrics, &clef);
                     let line_position = (i32::from(clef.line) - 1) * 2;
                     Marks::of(&mut layout.marks, Source::new(event.id())).push(GlyphMark {
@@ -8243,10 +8397,22 @@ fn emit_measure(
                             readings[voice_index][index],
                             &ChordPlacement {
                                 x: positions[index],
-                                displacement: if displaced[voice_index][index] {
-                                    voice_displacement(metrics, chord)
+                                displacement: voice_clearance(
+                                    metrics,
+                                    chord,
+                                    displaced[voice_index][index],
+                                ),
+                                dot_edge: if displaced[voice_index][index] == VoiceShift::Stays {
+                                    positions[index]
+                                        + moved_edge(
+                                            metrics,
+                                            measure,
+                                            &attributes.time,
+                                            &displaced,
+                                            onset,
+                                        )
                                 } else {
-                                    0.0
+                                    positions[index]
                                 },
                                 stem: voice_stem(chord.stem, rank, voice_count),
                                 voices: voice_count,
@@ -8600,6 +8766,10 @@ struct ChordPlacement<'a> {
     /// chord stepped away from measures from the column it left, not from
     /// where it landed.
     displacement: f32,
+    /// Right edge of the heads of a voice that stepped right of this chord's
+    /// column to clear it; this chord's dots stand past it. `x` where no voice
+    /// did.
+    dot_edge: f32,
     stem: StemDirection,
     /// How many voices share the staff, which decides which way a tie or a
     /// slur curves.
@@ -8652,6 +8822,7 @@ fn emit_chord(
     let ChordPlacement {
         x,
         displacement,
+        dot_edge,
         stem,
         voices,
         beam_tip,
@@ -8699,6 +8870,11 @@ fn emit_chord(
         .enumerate()
         .map(|(index, _)| note_x(index) + head_width)
         .fold(x + head_width, f32::max);
+    let dot_column = if chord.duration.dots() > 0 {
+        dot_column.max(dot_edge)
+    } else {
+        dot_column
+    };
 
     // A delayed ornament sits between the chord and the next onset rather
     // than over it, so its centre is not the notehead's; computed once here
@@ -8897,14 +9073,17 @@ fn emit_chord(
         metrics,
         chord,
         reading,
-        accidental_left.unwrap_or(ledger_left) - ARPEGGIO_GAP,
+        accidental_left.unwrap_or(ledger_left - displacement) - ARPEGGIO_GAP,
     );
 
     // The leftmost ink in the order `chord_ink_lead` sums its lead, which is
     // what the graces' room was reserved against.
-    let ink_left = match chord.arpeggio {
-        Some(arpeggio) => accidental_left.unwrap_or(ledger_left) - arpeggio_lead(metrics, arpeggio),
-        None => accidental_left.unwrap_or(ledger_left),
+    let ink_left = {
+        let edge = accidental_left.unwrap_or(ledger_left - displacement);
+        match chord.arpeggio {
+            Some(arpeggio) => edge - arpeggio_lead(metrics, arpeggio),
+            None => edge,
+        }
     };
     curves.spans.grace_slurs.extend(emit_graces(
         marks, metrics, chord, reading, graces, x, ink_left,
@@ -15137,16 +15316,53 @@ mod tests {
         measure.voices.push(voice);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![false]]
+            vec![vec![VoiceShift::Stays]]
         );
     }
 
     #[test]
-    fn the_upper_voice_steps_aside_for_a_second() {
+    fn the_lower_voice_steps_right_for_a_second() {
         let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::D, 5)]);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Right]]
+        );
+    }
+
+    #[test]
+    fn the_higher_voice_steps_left_when_the_voices_are_crossed() {
+        let measure = two_voice_measure(&[(Step::D, 5)], &[(Step::E, 5)]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Beside], vec![VoiceShift::Left]]
+        );
+    }
+
+    #[test]
+    fn crossing_is_read_off_the_colliding_notes_not_the_chord_extremes() {
+        // The stem-up chord reaches above the stem-down note, but it is the
+        // lower of the two that touches it.
+        let mut measure = two_voice_measure(&[(Step::A, 4)], &[(Step::B, 4)]);
+        let Event::Chord(chord) = &mut measure.voices[0].events[0] else {
+            unreachable!("two_voice_measure builds chords");
+        };
+        chord.notes.push(Note::new(Pitch::new(Step::F, 0, 5)));
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Beside], vec![VoiceShift::Left]]
+        );
+    }
+
+    #[test]
+    fn an_uncrossed_second_outweighs_a_crossed_one_on_the_same_chord() {
+        let mut measure = two_voice_measure(&[(Step::D, 5)], &[(Step::E, 5)]);
+        let Event::Chord(chord) = &mut measure.voices[1].events[0] else {
+            unreachable!("two_voice_measure builds chords");
+        };
+        chord.notes.push(Note::new(Pitch::new(Step::C, 0, 5)));
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4))[1],
+            vec![VoiceShift::Right]
         );
     }
 
@@ -15155,7 +15371,7 @@ mod tests {
         let measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![false], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
         );
     }
 
@@ -15168,7 +15384,7 @@ mod tests {
         ));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Apart]]
         );
     }
 
@@ -15214,14 +15430,14 @@ mod tests {
         ));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true], vec![false]],
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Apart]],
             "a black sixteenth parts from a half note"
         );
         sixteenth.notes[0].filled = Some(false);
         measure.voices[0].events[0] = Event::Chord(sixteenth);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![false], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
         );
     }
 
@@ -15234,7 +15450,7 @@ mod tests {
         ));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Apart]]
         );
     }
 
@@ -15247,7 +15463,7 @@ mod tests {
         chord.notes.push(Note::new(Pitch::new(Step::D, 0, 5)));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Right]]
         );
     }
 
@@ -15256,7 +15472,7 @@ mod tests {
         let measure = two_voice_measure(&[(Step::E, 5)], &[(Step::C, 5)]);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![false], vec![false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
         );
     }
 
@@ -15266,7 +15482,10 @@ mod tests {
             two_voice_measure(&[(Step::E, 5), (Step::G, 5)], &[(Step::D, 5), (Step::C, 5)]);
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![true, false], vec![false, false]]
+            vec![
+                vec![VoiceShift::Stays; 2],
+                vec![VoiceShift::Right, VoiceShift::Stays]
+            ]
         );
     }
 
@@ -15278,7 +15497,7 @@ mod tests {
             .insert(0, Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
-            vec![vec![false], vec![false, false]]
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays; 2]]
         );
     }
 

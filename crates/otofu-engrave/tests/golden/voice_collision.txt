@@ -12,17 +12,17 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=24.551 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=23.491 y=11.929 scale=1.000
         glyph Accidental accidentalSharp x=22.335 y=11.929 scale=1.000
-        line Stem x1=25.671 y1=11.761 x2=25.671 y2=8.429 w=0.120
+        line Stem x1=24.611 y1=11.761 x2=24.611 y2=8.429 w=0.120
         glyph Notehead noteheadBlack x=45.211 y=12.929 scale=1.000
         line Stem x1=46.331 y1=12.761 x2=46.331 y2=9.429 w=0.120
         glyph Notehead noteheadBlack x=66.930 y=10.929 scale=1.000
         line Stem x1=68.050 y1=10.761 x2=68.050 y2=7.429 w=0.120
         glyph Notehead noteheadBlack x=88.649 y=10.929 scale=1.000
         line Stem x1=89.769 y1=10.761 x2=89.769 y2=7.429 w=0.120
-        glyph Notehead noteheadBlack x=23.491 y=12.429 scale=1.000
-        line Stem x1=23.551 y1=12.597 x2=23.551 y2=15.929 w=0.120
+        glyph Notehead noteheadBlack x=24.551 y=12.429 scale=1.000
+        line Stem x1=24.611 y1=12.597 x2=24.611 y2=15.929 w=0.120
         glyph Notehead noteheadBlack x=45.211 y=12.929 scale=1.000
         line Stem x1=45.271 y1=13.097 x2=45.271 y2=16.429 w=0.120
         glyph Notehead noteheadBlack x=66.930 y=12.929 scale=1.000

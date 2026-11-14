@@ -2138,7 +2138,7 @@ fn slur_score() -> Score {
     score
 }
 
-/// Two voices meeting at a second, which forces the upper voice off the shared
+/// Two voices meeting at a second, which forces the lower voice off the shared
 /// column, and at a unison of equal heads, which they share as one notehead
 /// carrying both stems.
 fn colliding_voice_score() -> Score {
@@ -2149,8 +2149,8 @@ fn colliding_voice_score() -> Score {
     measure.right_barline = Barline::Final;
 
     let mut upper = Voice::new(1);
-    // An accidental on a chord that steps aside has to stay on the side the
-    // other voice is not, or it lands on that voice's notehead.
+    // An accidental on the chord the other voice steps away from stays on the
+    // column's left, where the stepping voice's own accidentals also stand.
     let mut sharpened = Chord::single(Pitch::new(Step::E, 1, 5), Duration::new(NoteValue::Quarter));
     sharpened.notes[0].accidental = Some(Accidental::Sharp);
     upper.events.push(Event::Chord(sharpened));
@@ -2176,6 +2176,41 @@ fn colliding_voice_score() -> Score {
     span(&mut score, SpannerKind::Tie, (0, 0, 0, 2), (0, 0, 0, 3));
     span(&mut score, SpannerKind::Tie, (0, 0, 1, 2), (0, 0, 1, 3));
     score
+}
+
+/// Two voices whose notes cross: the stem-down voice is the higher, so it steps
+/// to the left of the column, accidental and all, while the stem-up chord, which
+/// also holds a note far above the other voice, keeps the column. The last beat
+/// parts an unlike unison, where the stem-down voice steps right.
+fn crossed_voice_score() -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut upper = Voice::new(1);
+    upper.events.push(note(Step::D, 5, NoteValue::Quarter));
+    let mut reaching = Chord::single(Pitch::new(Step::A, 0, 4), Duration::new(NoteValue::Quarter));
+    reaching.notes.push(Note::new(Pitch::new(Step::F, 0, 5)));
+    upper.events.push(Event::Chord(reaching));
+    upper.events.push(note(Step::C, 5, NoteValue::Half));
+    measure.voices.push(upper);
+
+    let mut lower = Voice::new(2);
+    let mut sharpened = Chord::single(Pitch::new(Step::E, 1, 5), Duration::new(NoteValue::Quarter));
+    sharpened.notes[0].accidental = Some(Accidental::Sharp);
+    lower.events.push(Event::Chord(sharpened));
+    lower.events.push(note(Step::B, 4, NoteValue::Quarter));
+    lower.events.push(note(Step::C, 5, NoteValue::Quarter));
+    lower.events.push(note(Step::C, 5, NoteValue::Quarter));
+    measure.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
 }
 
 /// Renders the layout as stable text, one mark per line.
@@ -4254,6 +4289,293 @@ fn slurs_engrave_as_expected() {
 fn colliding_voices_engrave_as_expected() {
     let font = font_or_skip!();
     check("voice_collision", &colliding_voice_score(), &font);
+}
+
+#[test]
+fn crossed_voices_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("voice_collision_crossed", &crossed_voice_score(), &font);
+}
+
+/// Two single-note voices of a bar, the first stem-up and the second
+/// stem-down, sounding together on the first beat. Returns the left edges of
+/// the two noteheads, the higher one first (the left one first on a unison),
+/// and the x of the up-stem and of the down-stem.
+fn two_voice_collision(
+    font: &SmuflFont,
+    upper: (Step, NoteValue),
+    lower: (Step, NoteValue),
+) -> ([f32; 2], [f32; 2]) {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut up = Voice::new(1);
+    up.events.push(note(upper.0, 5, upper.1));
+    let mut down = Voice::new(2);
+    down.events.push(note(lower.0, 5, lower.1));
+    measure.voices.push(up);
+    measure.voices.push(down);
+    let score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    let layout = engrave(&score, font, &NominalText, &options());
+    let marks: Vec<&Mark> = layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .collect();
+    let mut heads: Vec<(f32, f32)> = marks
+        .iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                Some((glyph.position.y, glyph.position.x))
+            }
+            _ => None,
+        })
+        .collect();
+    heads.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert_eq!(heads.len(), 2, "each voice draws one notehead");
+    let mut up_stem = None;
+    let mut down_stem = None;
+    for mark in &marks {
+        if let MarkKind::Line(line) = &mark.kind
+            && line.role == MarkRole::Stem
+        {
+            if line.to.y < line.from.y {
+                up_stem = Some(line.from.x);
+            } else {
+                down_stem = Some(line.from.x);
+            }
+        }
+    }
+    (
+        [heads[0].1, heads[1].1],
+        [
+            up_stem.expect("the first voice draws an up-stem"),
+            down_stem.expect("the second voice draws a down-stem"),
+        ],
+    )
+}
+
+/// Finale keeps the stem-up chord on the column and stands the stem-down
+/// chord of a second a head less a stem to its right, so that the stems
+/// coincide in the middle.
+#[test]
+fn an_uncrossed_second_puts_the_lower_voice_right_with_the_stems_together() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let width = metrics.width("noteheadBlack");
+    let ([up_head, down_head], [up_stem, down_stem]) = two_voice_collision(
+        &font,
+        (Step::E, NoteValue::Quarter),
+        (Step::D, NoteValue::Quarter),
+    );
+    let stem = metrics.stem;
+    assert!(
+        (down_head - up_head - (width - stem)).abs() < 1e-3,
+        "heads {up_head} and {down_head} are not a head less a stem apart"
+    );
+    assert!(
+        (down_stem - up_stem).abs() < 1e-3,
+        "the stems at {up_stem} and {down_stem} should coincide"
+    );
+}
+
+/// With the voices crossed the higher note, whose stem points down, stands to
+/// the left: 1.00 staff spaces in Finale against 1.21 uncrossed.
+#[test]
+fn a_crossed_second_puts_the_higher_voice_left() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let width = metrics.width("noteheadBlack");
+    // The first voice is the lower one here, so the heads come back higher
+    // first: the stem-down voice's, then the stem-up voice's.
+    let ([down_head, up_head], [up_stem, down_stem]) = two_voice_collision(
+        &font,
+        (Step::D, NoteValue::Quarter),
+        (Step::E, NoteValue::Quarter),
+    );
+    let stem = metrics.stem;
+    assert!(
+        (up_head - down_head - (width - stem - 0.21)).abs() < 1e-3,
+        "heads {down_head} and {up_head} are not a crossed second apart"
+    );
+    assert!(
+        down_stem < down_head + stem && up_stem > up_head + width - 2.0 * stem,
+        "the stems should point away from each other: {down_stem} and {up_stem}"
+    );
+}
+
+/// A quarter against a half on one pitch: the quarter, stem up, keeps the
+/// column and the half stands 0.29 sp further right than a second would put
+/// it, with the two stems side by side between the heads.
+#[test]
+fn an_unlike_unison_puts_the_stem_down_head_right_with_a_gap() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let width = metrics.width("noteheadBlack");
+    let ([up_head, down_head], [up_stem, down_stem]) = two_voice_collision(
+        &font,
+        (Step::C, NoteValue::Quarter),
+        (Step::C, NoteValue::Half),
+    );
+    let stem = metrics.stem;
+    assert!(
+        (down_head - up_head - (width - stem + 0.29)).abs() < 1e-3,
+        "heads {up_head} and {down_head} are not an unlike unison apart"
+    );
+    assert!(
+        (down_stem - up_stem - 0.29).abs() < 1e-3,
+        "the stems at {up_stem} and {down_stem} are not 0.29 apart"
+    );
+}
+
+/// A bar of two voices, a stem-up chord over a stem-down one, sounding
+/// together on the first beat, engraved.
+fn engraved_collision(font: &SmuflFont, upper: Chord, lower: Chord) -> Layout {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut up = Voice::new(1);
+    up.events.push(Event::Chord(upper));
+    let mut down = Voice::new(2);
+    down.events.push(Event::Chord(lower));
+    measure.voices.push(up);
+    measure.voices.push(down);
+    let score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    engrave(&score, font, &NominalText, &options())
+}
+
+fn all_marks(layout: &Layout) -> Vec<&Mark> {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| page.systems.iter())
+        .flat_map(|system| system.marks())
+        .collect()
+}
+
+/// A grace and a rolled chord's bracket stand left of both voices' heads,
+/// including the head of the other voice that stepped left of the column
+/// (crossed voices) and the chord's own when it stepped right (a second).
+#[test]
+fn graces_and_arpeggios_clear_the_other_voices_heads() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let quarter = Duration::new(NoteValue::Quarter);
+    for (name, upper, lower, decorate_upper) in [
+        ("an uncrossed second", Step::E, Step::D, false),
+        ("a crossed second", Step::D, Step::E, true),
+    ] {
+        let mut up = Chord::single(Pitch::new(upper, 0, 5), quarter);
+        let mut down = Chord::single(Pitch::new(lower, 0, 5), quarter);
+        let decorated = if decorate_upper { &mut up } else { &mut down };
+        decorated
+            .graces
+            .push(Grace::single(Pitch::new(Step::B, 0, 4), NoteValue::Eighth));
+        decorated.arpeggio = Some(Arpeggio::Together);
+        let layout = engraved_collision(&font, up, down);
+        let marks = all_marks(&layout);
+
+        let leftmost_head = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph)
+                    if glyph.role == MarkRole::Notehead && glyph.scale == 1.0 =>
+                {
+                    Some(glyph.position.x)
+                }
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min);
+        let grace_right = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead && glyph.scale < 1.0 => {
+                    Some(glyph.position.x + metrics.width(glyph.glyph) * glyph.scale)
+                }
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        let arpeggio_right = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Arpeggio => {
+                    Some(line.from.x.max(line.to.x))
+                }
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            grace_right.is_finite() && grace_right <= leftmost_head,
+            "{name}: the grace ends at {grace_right}, past the head at {leftmost_head}"
+        );
+        assert!(
+            arpeggio_right.is_finite() && arpeggio_right <= leftmost_head,
+            "{name}: the bracket ends at {arpeggio_right}, past the head at {leftmost_head}"
+        );
+    }
+}
+
+/// Dots of a chord left on the column stand past the heads of the voice that
+/// stepped right beside it, and line up with that voice's own.
+#[test]
+fn dots_clear_a_voice_that_stepped_right() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+    for (name, lower_dotted) in [("both dotted", true), ("only the upper", false)] {
+        let up = Chord::single(Pitch::new(Step::E, 0, 5), dotted);
+        let down = Chord::single(
+            Pitch::new(Step::D, 0, 5),
+            if lower_dotted {
+                dotted
+            } else {
+                Duration::new(NoteValue::Quarter)
+            },
+        );
+        let layout = engraved_collision(&font, up, down);
+        let marks = all_marks(&layout);
+        let head_right = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                    Some(glyph.position.x + metrics.width(glyph.glyph))
+                }
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        let dots: Vec<f32> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::AugmentationDot => {
+                    Some(glyph.position.x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots.len(), if lower_dotted { 2 } else { 1 }, "{name}");
+        for x in &dots {
+            assert!(
+                *x >= head_right,
+                "{name}: a dot at {x} sits on a head ending at {head_right}"
+            );
+            assert!(
+                (*x - dots[0]).abs() < 1e-3,
+                "{name}: the dots should line up, at {x} and {}",
+                dots[0]
+            );
+        }
+    }
 }
 
 /// Systems whose notes hang far below the staff, on a page with little room,
