@@ -2155,6 +2155,72 @@ fn a_chord_name_moved_by_a_deletion_keeps_its_onset() {
 }
 
 #[test]
+fn a_dynamic_moved_off_a_deleted_event_keeps_its_bar_position() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        directed(quarter_at(Step::D), "p"),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let before = score.clone();
+    let targets = [event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1)];
+    let mut session = opened(score, font);
+
+    let commands = session
+        .deletion(&targets)
+        .expect("both chords are deletable");
+    session.apply(commands).expect("the batch applies");
+
+    let events = voice_events(&session, 0, 0);
+    let Event::Chord(survivor) = &events[0] else {
+        panic!("E survives, first now")
+    };
+    assert_eq!(survivor.directions.len(), 1, "the dynamic moved onto E");
+    // E is now the voice's first event, onset zero, so its onset plus the
+    // moved offset must equal D's onset before the deletion (one quarter).
+    assert_eq!(
+        survivor.directions[0].offset,
+        beats(1, 4),
+        "onset (zero) plus offset must land on D's original onset"
+    );
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_dynamic_under_rests_a_note_replaces_keeps_its_bar_position() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    let mut voice = Voice::new(1);
+    for _ in 0..4 {
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    }
+    voice.events[2] = directed(voice.events[2].clone(), "f");
+    score.parts[0].staves[0].measures[0].voices = vec![voice];
+    score.assign_ids();
+    let mut session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+
+    let spot = spot_of(&session, bar.columns[3].x, staff.top + 2.0);
+    let entry = session
+        .entry(spot, None, quarter())
+        .expect("the point is on the staff");
+    session.apply(entry.commands).expect("the rests give way");
+
+    // The rests give way to a half rest from the bar's start, and the dynamic
+    // that sat on the third beat now hangs on it.
+    let directions =
+        session.score().parts[0].staves[0].measures[0].voices[0].events[0].directions();
+    assert_eq!(directions.len(), 1);
+    assert_eq!(directions[0].offset, beats(1, 2));
+}
+
+#[test]
 fn a_chord_replaced_by_a_rest_keeps_its_chord_name() {
     let font = font_or_skip!();
     let score = scored(vec![vec![

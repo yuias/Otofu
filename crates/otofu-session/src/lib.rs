@@ -1858,9 +1858,15 @@ impl Session {
         // and dropping it silently is the one outcome worth ruling out. It
         // goes on whatever now stands first, which is where a reader would
         // look for it.
+        let mut carried_from = run.from;
         let carried: Vec<Direction> = events[run.first..run.last]
             .iter()
-            .flat_map(|event| event.directions().to_vec())
+            .flat_map(|event| {
+                let from = carried_from;
+                carried_from += event.whole_notes(time);
+                // Whatever stands first begins where the run did.
+                rehomed(event.directions().to_vec(), from, run.from)
+            })
             .collect();
         if !carried.is_empty()
             && let Some(first) = standing.first_mut()
@@ -2260,11 +2266,10 @@ fn silence_rest(spacer: bool, duration: Duration) -> Rest {
 }
 
 /// Moves `directions` from an event at onset `from` to one at onset `to`,
-/// keeping a chord name at the bar position it was written at: its offset is
-/// measured from the event it hangs on, so re-homing it onto a different
-/// event without adjusting the offset would silently drag the chord name to
-/// wherever that event sits. Every other direction kind has no position of
-/// its own to keep, so it passes through unchanged.
+/// keeping each at the bar position it was written at: a direction's offset
+/// is measured from the event it hangs on, so re-homing it onto a different
+/// event without adjusting the offset would silently drag it to wherever that
+/// event sits.
 fn rehomed(directions: Vec<Direction>, from: Beats, to: Beats) -> Vec<Direction> {
     if from == to {
         return directions;
@@ -2272,9 +2277,7 @@ fn rehomed(directions: Vec<Direction>, from: Beats, to: Beats) -> Vec<Direction>
     directions
         .into_iter()
         .map(|mut direction| {
-            if matches!(direction.kind, DirectionKind::Harmony(_)) {
-                direction.offset += from - to;
-            }
+            direction.offset += from - to;
             direction
         })
         .collect()
