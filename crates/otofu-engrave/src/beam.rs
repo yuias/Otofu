@@ -7,7 +7,6 @@
 
 use crate::plan::drawn_value;
 use otofu_model::{BeamAction, Beats, Event, TimeSignature, Voice};
-use serde::{Deserialize, Serialize};
 
 /// A run of consecutive events in one voice that share at least one beam.
 ///
@@ -215,63 +214,20 @@ impl BeamLine {
 /// notes were a second apart or two octaves. A beam says which way the music
 /// goes, not how far.
 ///
-/// Published tables let a wide interval slant further, so this is one house's
-/// rule rather than the only one, and it is a candidate for the engraving
-/// conventions the settings work will make selectable.
+/// A slant that is not a whole number of half spaces could not put both ends
+/// of the beam on the staff's grid either.
 const SLOPE_RISE: f32 = 0.5;
 
-/// How far a beam slants for what the notes under it do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum BeamSlope {
-    /// Half a space whichever way the notes go and however far they go, which
-    /// is what the reference does. See [`SLOPE_RISE`].
-    #[default]
-    HalfSpace,
-    /// A quarter of the distance between the outer notes, held between a
-    /// quarter of a space and a space and a half, so that a wide leap slants
-    /// further than a step does. What Otofu drew before the reference was
-    /// measured, and what a house following a published table would want.
-    ///
-    /// A slant that is not a whole number of half spaces cannot put both ends
-    /// of the beam on the staff's grid. The end the stems are measured from
-    /// lands on it and the other falls where the slant leaves it.
-    ShareOfTheRise,
+/// The length a stem carrying `levels` beams needs when a single beam asks for
+/// `min_stem`.
+///
+/// Each beam past the second adds one `beam_step`, so a sixteenth group's
+/// shortest stem stays at the plain minimum and a thirty-second group's is one
+/// step longer. Measured over 14 Finale samples, the shortest stem of a
+/// two-beam group was 3.5 spaces, the same as a one-beam group's.
+fn stem_length(min_stem: f32, levels: u8, beam_step: f32) -> f32 {
+    min_stem + f32::from(levels.saturating_sub(2)) * beam_step
 }
-
-/// How much longer a stem gets for carrying more than one beam.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum BeamStemExtension {
-    /// Each beam past the second adds one step, so a sixteenth group's shortest
-    /// stem stays at the plain minimum and a thirty-second group's is one step
-    /// longer. Measured over 14 Finale samples, the shortest stem of a
-    /// two-beam group was 3.5 spaces, the same as a one-beam group's, which is
-    /// why this is the default.
-    #[default]
-    FromTheThirdBeam,
-    /// Each beam past the first adds one step, so the second beam of a
-    /// sixteenth group already lengthens its stems. What Otofu drew before the
-    /// reference was measured, and the usual reading of published tables, which
-    /// keep the innermost beam clear of the notehead by stem length alone.
-    FromTheSecondBeam,
-}
-
-impl BeamStemExtension {
-    /// The length a stem carrying `levels` beams needs when a single beam asks
-    /// for `min_stem`.
-    fn length(self, min_stem: f32, levels: u8, beam_step: f32) -> f32 {
-        let free = match self {
-            Self::FromTheThirdBeam => 2,
-            Self::FromTheSecondBeam => 1,
-        };
-        min_stem + f32::from(levels.saturating_sub(free)) * beam_step
-    }
-}
-
-/// The share of the outer notes' distance a slanting beam takes on under
-/// [`BeamSlope::ShareOfTheRise`], and the least and most it may come to.
-const SHARE: f32 = 0.25;
-const LEAST_SHARE: f32 = 0.25;
-const MOST_SHARE: f32 = 1.5;
 
 /// One step of the grid a beam end lands on: half a staff space.
 ///
@@ -327,16 +283,9 @@ fn turns(stems: &[Stem]) -> bool {
 ///
 /// A stem carrying several beams needs more length, since the beams stack from
 /// the outermost one back towards the notehead and it is the innermost that has
-/// to clear it. `beam_step` is the distance from one beam to the next, and
-/// `extension` says from which beam on each one adds a step to the stem.
-pub fn place(
-    stems: &[Stem],
-    stem_up: bool,
-    min_stem: f32,
-    beam_step: f32,
-    slope: BeamSlope,
-    extension: BeamStemExtension,
-) -> BeamLine {
+/// to clear it. `beam_step` is the distance from one beam to the next; see
+/// [`stem_length`] for how much of it each stem takes on.
+pub fn place(stems: &[Stem], stem_up: bool, min_stem: f32, beam_step: f32) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
         reference_y: 0.0,
@@ -349,11 +298,7 @@ pub fn place(
     let limited = if rise == 0.0 || span == 0.0 || turns(stems) {
         0.0
     } else {
-        rise.signum()
-            * match slope {
-                BeamSlope::HalfSpace => SLOPE_RISE,
-                BeamSlope::ShareOfTheRise => (rise.abs() * SHARE).clamp(LEAST_SHARE, MOST_SHARE),
-            }
+        rise.signum() * SLOPE_RISE
     };
     let slope = if span == 0.0 { 0.0 } else { limited / span };
 
@@ -367,7 +312,7 @@ pub fn place(
     let shift = stems
         .iter()
         .map(|stem| {
-            let length = extension.length(min_stem, stem.levels, beam_step);
+            let length = stem_length(min_stem, stem.levels, beam_step);
             let target = if stem_up {
                 stem.reference_y - length
             } else {
@@ -404,7 +349,7 @@ const CROSS_STAFF_CLEARANCE: f32 = 2.5;
 /// The reference hangs such a beam from the up-stems, which belong to the
 /// lower staff, at their normal length, and stretches the down-stems to meet
 /// it; down-stems never constrain it. It slants by a fixed rise towards the
-/// last note rather than a share of the notes' rise, and keeps a margin
+/// last note, and keeps a margin
 /// above the lower staff so the beam does not crowd its top line, but never
 /// lifts it past the down-stems' normal length. Only where the up-stems would
 /// hang the beam above that does it settle midway between the two, leaving
@@ -421,7 +366,6 @@ pub fn place_between(
     beam_step: f32,
     thickness: f32,
     lower_staff_top: f32,
-    extension: BeamStemExtension,
 ) -> BeamLine {
     let first = stems.first().copied().unwrap_or(Stem {
         x: 0.0,
@@ -440,7 +384,7 @@ pub fn place_between(
     let mut y_up = f32::INFINITY;
     let mut y_down = f32::NEG_INFINITY;
     for (stem, stem_up) in stems.iter().zip(up) {
-        let length = extension.length(min_stem, stem.levels, beam_step);
+        let length = stem_length(min_stem, stem.levels, beam_step);
         let along = slope * (stem.x - first.x);
         if *stem_up {
             y_up = y_up.min(stem.reference_y - length - along);
@@ -615,29 +559,20 @@ mod tests {
         }
     }
 
-    /// Where a level group of up-stems puts its beam under `extension`.
-    fn level_beam_y(levels: u8, extension: BeamStemExtension) -> f32 {
+    /// Where a level group of up-stems puts its beam.
+    fn level_beam_y(levels: u8) -> f32 {
         let stems = [stem(0.0, 0.0, levels), stem(4.0, 0.0, levels)];
-        place(&stems, true, 3.5, 0.75, BeamSlope::default(), extension).y0
+        place(&stems, true, 3.5, 0.75).y0
     }
 
     #[test]
     fn a_stem_carrying_two_beams_is_as_long_as_one_carrying_one() {
         // Finale's sixteenth groups keep the plain minimum; only the third
         // beam asks for more.
-        let default = BeamStemExtension::default();
-        assert_eq!(default, BeamStemExtension::FromTheThirdBeam);
-        assert_eq!(level_beam_y(2, default), level_beam_y(1, default));
+        assert_eq!(level_beam_y(2), level_beam_y(1));
         // A whole space rather than the beam step itself: the third beam asks
         // for three quarters more, and the group then lands on the staff grid.
-        assert_eq!(level_beam_y(1, default) - level_beam_y(3, default), 1.0);
-    }
-
-    #[test]
-    fn every_beam_past_the_first_can_lengthen_a_stem() {
-        let old = BeamStemExtension::FromTheSecondBeam;
-        assert_eq!(level_beam_y(1, old) - level_beam_y(2, old), 1.0);
-        assert_eq!(level_beam_y(1, old) - level_beam_y(3, old), 1.5);
+        assert_eq!(level_beam_y(1) - level_beam_y(3), 1.0);
     }
 
     #[test]
@@ -646,22 +581,13 @@ mod tests {
         // thirty-second's third beam, not the sixteenths' two.
         let mixed = [stem(0.0, 0.0, 2), stem(2.0, 0.0, 3), stem(4.0, 0.0, 2)];
         let shallow = [stem(0.0, 0.0, 2), stem(2.0, 0.0, 2), stem(4.0, 0.0, 2)];
-        let default = BeamStemExtension::default();
-        let beam_y =
-            |stems: &[Stem]| place(stems, true, 3.5, 0.75, BeamSlope::default(), default).y0;
+        let beam_y = |stems: &[Stem]| place(stems, true, 3.5, 0.75).y0;
         assert_eq!(beam_y(&shallow) - beam_y(&mixed), 1.0);
     }
 
     /// How far the beam rises over the group, in staff spaces.
     fn rise_of(stems: &[Stem]) -> f32 {
-        let line = place(
-            stems,
-            true,
-            3.5,
-            0.75,
-            BeamSlope::default(),
-            BeamStemExtension::default(),
-        );
+        let line = place(stems, true, 3.5, 0.75);
         line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
     }
 
@@ -684,66 +610,12 @@ mod tests {
         let level = [stem(0.0, 0.0, 1), stem(4.0, 0.0, 1)];
         // Nearer the grid line it came from than the one it goes to, so
         // rounding to whichever is closest would shorten the stem.
-        let line = place(
-            &level,
-            true,
-            3.6,
-            0.75,
-            BeamSlope::default(),
-            BeamStemExtension::default(),
-        );
+        let line = place(&level, true, 3.6, 0.75);
         assert_eq!(line.y0, -4.0, "an up-stem group moves away from the notes");
-        let line = place(
-            &level,
-            false,
-            3.6,
-            0.75,
-            BeamSlope::default(),
-            BeamStemExtension::default(),
-        );
+        let line = place(&level, false, 3.6, 0.75);
         assert_eq!(line.y0, 4.0, "and a down-stem group the other way");
         // A length already on the grid is left alone.
-        assert_eq!(
-            place(
-                &level,
-                true,
-                3.5,
-                0.75,
-                BeamSlope::default(),
-                BeamStemExtension::default()
-            )
-            .y0,
-            -3.5
-        );
-    }
-
-    #[test]
-    fn a_share_of_the_rise_slants_further_the_further_the_notes_go() {
-        let share = BeamSlope::ShareOfTheRise;
-        let rise = |stems: &[Stem]| {
-            let line = place(stems, true, 3.5, 0.75, share, BeamStemExtension::default());
-            line.y_at(stems.last().unwrap().x) - line.y_at(stems[0].x)
-        };
-        // A second: a quarter of half a space is under the least it may be,
-        // so it comes up to that.
-        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -0.5, 1)]), -0.25);
-        // A fifth: a quarter of two spaces, which is inside the range.
-        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -2.0, 1)]), -0.5);
-        // Two octaves: a quarter of seven spaces is more than it may be, so it
-        // comes down to the most.
-        assert_eq!(rise(&[stem(0.0, 0.0, 1), stem(4.0, -7.0, 1)]), -1.5);
-        // The half-space rule answers the same for both, which is the whole
-        // difference between the two.
-        let flat = BeamSlope::HalfSpace;
-        let line = place(
-            &[stem(0.0, 0.0, 1), stem(4.0, -7.0, 1)],
-            true,
-            3.5,
-            0.75,
-            flat,
-            BeamStemExtension::default(),
-        );
-        assert_eq!(line.y_at(4.0) - line.y_at(0.0), -0.5);
+        assert_eq!(place(&level, true, 3.5, 0.75).y0, -3.5);
     }
 
     #[test]
@@ -895,14 +767,7 @@ mod tests {
                 levels: 1,
             },
         ];
-        let line = place(
-            &stems,
-            true,
-            3.5,
-            0.75,
-            BeamSlope::default(),
-            BeamStemExtension::default(),
-        );
+        let line = place(&stems, true, 3.5, 0.75);
         let rise = line.y_at(6.0) - line.y_at(0.0);
         assert_eq!(
             rise, -SLOPE_RISE,
@@ -958,15 +823,7 @@ mod tests {
         // Down-stems never constrain it: the up-stem keeps its normal length,
         // the down-stem is stretched to meet the beam.
         let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
-        let line = place_between(
-            &stems,
-            &[true, false],
-            3.5,
-            0.75,
-            0.5,
-            100.0,
-            BeamStemExtension::default(),
-        );
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
         assert_eq!(line.y0, 6.5);
         assert_eq!(line.slope, -0.25);
         assert!(line.y_at(4.0) - 0.0 > 3.5, "the down-stem is stretched");
@@ -978,15 +835,7 @@ mod tests {
         // up stem carries a third beam, so it needs `min_stem` plus one more
         // `beam_step`; both come out with room left over.
         let stems = [stem(0.0, 20.0, 3), stem(4.0, 0.0, 1)];
-        let line = place_between(
-            &stems,
-            &[true, false],
-            3.5,
-            0.75,
-            0.5,
-            100.0,
-            BeamStemExtension::default(),
-        );
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
         assert!(20.0 - line.y0 >= 4.25, "the up-stem is not shortened");
         assert!(
             line.y_at(4.0) - 0.0 >= 3.5,
@@ -999,15 +848,7 @@ mod tests {
         // The up-stem would hang the beam above where the down-stem's normal
         // length reaches, so the beam splits the difference.
         let stems = [stem(0.0, 5.0, 1), stem(4.0, 4.0, 1)];
-        let line = place_between(
-            &stems,
-            &[true, false],
-            3.5,
-            0.75,
-            0.5,
-            100.0,
-            BeamStemExtension::default(),
-        );
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 100.0);
         assert_eq!(line.slope, -0.25);
         assert_eq!(line.y0, 5.0);
         assert!((line.y0 - 5.0).abs() < 3.5, "the up-stem comes out short");
@@ -1020,15 +861,7 @@ mod tests {
     #[test]
     fn a_beam_between_staves_keeps_clear_of_the_lower_staff() {
         let stems = [stem(0.0, 10.0, 1), stem(4.0, 0.0, 1)];
-        let line = place_between(
-            &stems,
-            &[true, false],
-            3.5,
-            0.75,
-            0.5,
-            8.0,
-            BeamStemExtension::default(),
-        );
+        let line = place_between(&stems, &[true, false], 3.5, 0.75, 0.5, 8.0);
         // The beam's lower edge ends up 2.5 above the staff top, which is
         // higher than the up-stem alone would put it but no higher than the
         // down-stem's normal length.
@@ -1041,15 +874,7 @@ mod tests {
         // The beam slants down to the up-stem at the right, so it is that end
         // the margin above the lower staff is kept at.
         let stems = [stem(0.0, 0.0, 1), stem(4.0, 10.0, 1)];
-        let line = place_between(
-            &stems,
-            &[false, true],
-            3.5,
-            0.75,
-            0.5,
-            9.0,
-            BeamStemExtension::default(),
-        );
+        let line = place_between(&stems, &[false, true], 3.5, 0.75, 0.5, 9.0);
         assert_eq!(line.slope, 0.25);
         assert!((line.y_at(4.0) + 0.5 - (9.0 - 2.5)).abs() < 1e-4);
     }

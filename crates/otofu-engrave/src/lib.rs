@@ -58,7 +58,6 @@ pub mod spacing;
 pub mod staffpos;
 pub mod tuplet;
 
-pub use beam::{BeamSlope, BeamStemExtension};
 pub use hit::{Target, at, bounds, targets};
 pub use layout::{
     Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
@@ -67,7 +66,7 @@ pub use layout::{
 pub use paint::to_drawlist;
 pub use place::{Spot, spot};
 pub use plan::{
-    BeamStyle, BrokenWordHyphen, EndingStyle, EngraveOptions, FloorSource, GapFloors, HeadingStyle,
+    BrokenWordHyphen, EndingStyle, EngraveOptions, FloorSource, GapFloors, HeadingStyle,
     HideEmptyStaves, LeftOpenEnding, LyricStyle, Margins, MeasureNumberStyle, MeasureNumbers,
     MeasureReport, MeasureWidthMode, Overflow, PageStyle, PartNameStyle, PartNames, Parts,
     RestStyle, SpacingReport, StaffStyle, StepReport, SystemBreaks, SystemReport, SystemStyle,
