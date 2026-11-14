@@ -240,7 +240,6 @@ fn beamed_score() -> Score {
 fn grand_staff_score() -> Score {
     let mut upper_first = Measure::new(1);
     upper_first.attributes.clef = Some(Clef::TREBLE);
-    upper_first.attributes.key = Some(Key::C_MAJOR);
     upper_first.attributes.time = Some(TimeSignature::new(4, 4));
     let mut voice = Voice::new(1);
     voice.events.push(note(Step::A, 4, NoteValue::Half));
@@ -600,6 +599,78 @@ fn pedal_above_score() -> Score {
     Score {
         info: ScoreInfo::default(),
         parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// A tempo mark, an expression mark and a dynamic written on one note above a
+/// two-staff part, one tier each in the order the source drew them, and a lone
+/// dynamic in the next bar that overlaps nothing and keeps the row's baseline.
+fn directions_in_tiers_score() -> Score {
+    let above = |kind: DirectionKind, height: i32| Direction {
+        kind,
+        placement: Some(Placement::Above),
+        source_height: Some(height),
+    };
+    let upper = |number: u32, directions: Vec<Direction>| {
+        let mut measure = Measure::new(number);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
+        chord.directions = directions;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        measure
+    };
+    let lower = |number: u32| {
+        let mut measure = Measure::new(number);
+        measure.attributes.clef = Some(Clef::BASS);
+        if number == 2 {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(5);
+        voice.events.push(note(Step::C, 3, NoteValue::Whole));
+        measure.voices.push(voice);
+        measure
+    };
+    let first = upper(
+        1,
+        vec![
+            above(DirectionKind::Dynamic("pp".into()), 10),
+            above(
+                DirectionKind::Words {
+                    text: "Alla Marcia".into(),
+                    italic: false,
+                    bold: true,
+                },
+                45,
+            ),
+            above(
+                DirectionKind::Words {
+                    text: "Durchaus".into(),
+                    italic: true,
+                    bold: false,
+                },
+                25,
+            ),
+        ],
+    );
+    let mut second = upper(2, vec![above(DirectionKind::Dynamic("mf".into()), 10)]);
+    second.right_barline = Barline::Final;
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            abbreviation: None,
+            staves: vec![
+                Staff::new(vec![first, second]),
+                Staff::new(vec![lower(1), lower(2)]),
+            ],
+            ..Part::default()
+        }],
         ..Score::default()
     }
 }
@@ -1960,7 +2031,6 @@ fn metre_score() -> Score {
 
     let mut first = Measure::new(1);
     first.attributes.clef = Some(Clef::TREBLE);
-    first.attributes.key = Some(Key::C_MAJOR);
     first.attributes.time = Some(TimeSignature::grouped(vec![3, 2], 8));
     first.voices.push(eighths(5));
 
@@ -1981,7 +2051,6 @@ fn metre_score() -> Score {
 fn slur_score() -> Score {
     let mut first = Measure::new(1);
     first.attributes.clef = Some(Clef::TREBLE);
-    first.attributes.key = Some(Key::C_MAJOR);
     first.attributes.time = Some(TimeSignature::new(4, 4));
 
     let mut voice = Voice::new(1);
@@ -2254,6 +2323,12 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+#[test]
+fn overlapping_directions_engrave_in_tiers() {
+    let font = font_or_skip!();
+    check("directions_in_tiers", &directions_in_tiers_score(), &font);
 }
 
 /// Four bars of a two-staff piano part. The first and third each beam four
@@ -4670,7 +4745,6 @@ fn an_empty_measure_takes_as_much_room_as_a_silent_one() {
 fn mid_measure_clef_score() -> Score {
     let mut upper_first = Measure::new(1);
     upper_first.attributes.clef = Some(Clef::TREBLE);
-    upper_first.attributes.key = Some(Key::C_MAJOR);
     upper_first.attributes.time = Some(TimeSignature::new(4, 4));
     let mut voice = Voice::new(1);
     voice.events.push(note(Step::C, 5, NoteValue::Quarter));

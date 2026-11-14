@@ -6138,6 +6138,10 @@ fn emit_system(
             }
         }
     }
+    // Before the footprints, so that every reader below sees the same lifts.
+    for anchors in &mut directions {
+        assign_tiers(metrics, anchors);
+    }
     // The needs and the fit tests of the rows read the same footprints, so
     // that a row opens its gap for the ink beneath it and no more, and still
     // fits when the gap is that wide.
@@ -10967,6 +10971,138 @@ fn direction_marks(
             family: None,
         })]),
         _ => None,
+    }
+}
+
+/// Clear space between the boxes of two tiers, in staff spaces: a chosen value,
+/// close to the gap between a source's own tiers.
+const TIER_GAP: f32 = 0.5;
+/// Float noise allowed when comparing box edges for overlap and clearance.
+const TIER_EPSILON: f32 = 1e-3;
+
+/// Gives every dynamic and line of words on each side of one staff its `lift`
+/// (see [`DirectionAnchor::lift`]).
+///
+/// Items written at one onset (the same `x`) whose boxes overlap are put in an
+/// order, and each takes the nearest tier, [`TIER_GAP`] clear of every item it
+/// overlaps that is already placed. Items at different onsets never tier, even
+/// where their boxes touch: that is a matter of horizontal spacing, and
+/// stacking a run of dynamics on successive notes would climb a staircase. Items
+/// that overlap nothing keep the row's baseline. Of a chain of items each
+/// overlapping only its neighbours, those two places apart share a tier.
+///
+/// The order is the height the source drew each at (the nearer the staff
+/// first), when every item of an overlap cluster has one. Heights from
+/// different sources are not comparable, so a cluster missing one falls back
+/// to the convention: dynamics nearest the staff, bold words (how a tempo mark
+/// is usually set) furthest out, source order between equals. The order only
+/// fixes the stacking of items that all overlap one another; in a chain a later
+/// item may stand nearer the staff than an earlier one it overlaps.
+fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
+    let onsets: Vec<f32> = anchors.iter().map(|anchor| anchor.x).collect();
+    let overlap = |a: &(usize, Rect), b: &(usize, Rect)| {
+        (onsets[a.0] - onsets[b.0]).abs() < TIER_EPSILON
+            && a.1.left < b.1.right - TIER_EPSILON
+            && b.1.left < a.1.right - TIER_EPSILON
+    };
+    for below in [true, false] {
+        let members: Vec<(usize, Rect)> = anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, anchor)| anchor.below == below)
+            .filter_map(|(index, anchor)| {
+                let reference = direction_reference(anchor)?;
+                Some((index, direction_bounds(metrics, anchor, reference, 0.0)))
+            })
+            .collect();
+        // The extent of each box toward and away from the staff, measured
+        // from the row's baseline.
+        let extents: Vec<(f32, f32)> = members
+            .iter()
+            .map(|(_, rect)| {
+                if below {
+                    (-rect.top, rect.bottom)
+                } else {
+                    (rect.bottom, -rect.top)
+                }
+            })
+            .collect();
+        let mut seen = vec![false; members.len()];
+        for start in 0..members.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut cluster = vec![start];
+            let mut next = 0;
+            while next < cluster.len() {
+                let current = cluster[next];
+                next += 1;
+                for other in 0..members.len() {
+                    if !seen[other] && overlap(&members[current], &members[other]) {
+                        seen[other] = true;
+                        cluster.push(other);
+                    }
+                }
+            }
+            if cluster.len() == 1 {
+                continue;
+            }
+            let by_height = cluster
+                .iter()
+                .all(|&member| anchors[members[member].0].source_height.is_some());
+            // Nearest the staff first: lower above it, higher below it.
+            let key = |member: usize| -> (i32, usize) {
+                let index = members[member].0;
+                let anchor = &anchors[index];
+                let rank = match (by_height, anchor.source_height, &anchor.kind) {
+                    (true, Some(height), _) => {
+                        if below {
+                            -height
+                        } else {
+                            height
+                        }
+                    }
+                    (_, _, DirectionKind::Words { bold, .. }) => 1 + i32::from(*bold),
+                    _ => 0,
+                };
+                (rank, index)
+            };
+            cluster.sort_by_key(|&member| key(member));
+            let mut placed: Vec<(usize, f32)> = Vec::with_capacity(cluster.len());
+            for &member in &cluster {
+                let (near, far) = extents[member];
+                let constraints: Vec<(usize, f32)> = placed
+                    .iter()
+                    .copied()
+                    .filter(|&(other, _)| overlap(&members[member], &members[other]))
+                    .collect();
+                // The lowest lift that clears is the row itself or just
+                // beyond one of the items it overlaps.
+                let mut candidates: Vec<f32> = std::iter::once(0.0)
+                    .chain(
+                        constraints
+                            .iter()
+                            .map(|&(other, lift)| lift + extents[other].1 + TIER_GAP + near),
+                    )
+                    .collect();
+                candidates.sort_by(f32::total_cmp);
+                let lift = candidates
+                    .into_iter()
+                    .find(|&lift| {
+                        constraints.iter().all(|&(other, other_lift)| {
+                            let (other_near, other_far) = extents[other];
+                            lift - near >= other_lift + other_far + TIER_GAP - TIER_EPSILON
+                                || other_lift - other_near >= lift + far + TIER_GAP - TIER_EPSILON
+                        })
+                    })
+                    .expect("the farthest candidate clears every overlapped item");
+                placed.push((member, lift));
+            }
+            for (member, lift) in placed {
+                anchors[members[member].0].lift = lift;
+            }
+        }
     }
 }
 
@@ -20401,10 +20537,31 @@ mod tests {
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
         let mut options = EngraveOptions::default();
         options.system.staff_gap = 2.0;
-        let score = rows_below_a_treble_over(
-            Pitch::new(Step::C, 0, 5),
-            vec![DirectionKind::Dynamic("p".into()), words("dolce")],
+        // On two notes, so that they share the row instead of standing on
+        // tiers.
+        let half = TimeSignature::new(2, 4);
+        let mut treble = measure_with_chord(
+            Clef::TREBLE,
+            half.clone(),
+            Pitch::new(Step::C, 0, 4),
+            NoteValue::Quarter,
+            vec![direction(
+                DirectionKind::Dynamic("p".into()),
+                Placement::Below,
+            )],
         );
+        let mut second =
+            Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        second.directions = vec![direction(words("dolce"), Placement::Below)];
+        treble.voices[0].events.push(Event::Chord(second));
+        let bass = measure_with_chord(
+            Clef::BASS,
+            half,
+            Pitch::new(Step::C, 0, 5),
+            NoteValue::Half,
+            Vec::new(),
+        );
+        let score = grand_staff_score(treble, bass);
 
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
         let (treble, bass) = {
@@ -21998,5 +22155,480 @@ mod tests {
             baseline > top + STAFF_SPAN,
             "the words hang below the bottom line, top={top} baseline={baseline}"
         );
+    }
+
+    fn styled_words_at(
+        text: &str,
+        bold: bool,
+        height: Option<i32>,
+        placement: Placement,
+    ) -> Direction {
+        Direction {
+            source_height: height,
+            ..direction(
+                DirectionKind::Words {
+                    text: text.into(),
+                    italic: !bold,
+                    bold,
+                },
+                placement,
+            )
+        }
+    }
+
+    fn dynamic_at(text: &str, height: Option<i32>, placement: Placement) -> Direction {
+        Direction {
+            source_height: height,
+            ..direction(DirectionKind::Dynamic(text.into()), placement)
+        }
+    }
+
+    /// One staff holding a single whole note with `directions` on it.
+    fn one_event_with(directions: Vec<Direction>) -> Score {
+        let measure = measure_with_chord(
+            Clef::TREBLE,
+            TimeSignature::new(4, 4),
+            Pitch::new(Step::C, 0, 5),
+            NoteValue::Whole,
+            directions,
+        );
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// The box of the line of words reading `text`, or of the dynamic when
+    /// `text` is empty, on the first staff.
+    fn direction_box_of(layout: &Layout, metrics: &Metrics, text: &str) -> Rect {
+        let (_, marks) = first_staff_marks(layout);
+        marks
+            .iter()
+            .filter(|mark| match &mark.kind {
+                MarkKind::Text(words) => words.role == MarkRole::Direction && words.content == text,
+                MarkKind::Glyph(glyph) => glyph.role == MarkRole::Direction && text.is_empty(),
+                _ => false,
+            })
+            .map(|mark| hit::bounds(mark, metrics))
+            .reduce(|acc, r| {
+                Rect::new(
+                    acc.left.min(r.left),
+                    acc.top.min(r.top),
+                    acc.right.max(r.right),
+                    acc.bottom.max(r.bottom),
+                )
+            })
+            .unwrap_or_else(|| panic!("no direction drawn for {text:?}"))
+    }
+
+    fn tiered_boxes(directions: Vec<Direction>, texts: &[&str]) -> Vec<Rect> {
+        let font = spacing_test_font().expect("music font assets");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave(
+            &one_event_with(directions),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        texts
+            .iter()
+            .map(|text| direction_box_of(&layout, &metrics, text))
+            .collect()
+    }
+
+    #[test]
+    fn overlapping_directions_tier_by_source_height() {
+        if spacing_test_font().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+        // Written in an order that is neither the height's nor the
+        // convention's.
+        let boxes = tiered_boxes(
+            vec![
+                dynamic_at("pp", Some(10), Placement::Above),
+                styled_words_at("Alla Marcia", true, Some(45), Placement::Above),
+                styled_words_at("Durchaus", false, Some(25), Placement::Above),
+            ],
+            &["Alla Marcia", "Durchaus", ""],
+        );
+        let (alla, durchaus, soft) = (&boxes[0], &boxes[1], &boxes[2]);
+        assert!(
+            alla.bottom < durchaus.top + 1e-3 && durchaus.bottom < soft.top + 1e-3,
+            "the highest-drawn is the furthest out: {alla:?} {durchaus:?} {soft:?}"
+        );
+        for (outer, inner) in [(alla, durchaus), (durchaus, soft)] {
+            assert!(
+                inner.top - outer.bottom >= TIER_GAP - 1e-3,
+                "neighbouring tiers stand {TIER_GAP} apart: {outer:?} over {inner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_directions_without_heights_follow_the_convention() {
+        if spacing_test_font().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+        let boxes = tiered_boxes(
+            vec![
+                styled_words_at("Durchaus", false, None, Placement::Above),
+                styled_words_at("Alla Marcia", true, None, Placement::Above),
+                dynamic_at("pp", None, Placement::Above),
+            ],
+            &["Alla Marcia", "Durchaus", ""],
+        );
+        assert!(
+            boxes[0].bottom < boxes[1].top + 1e-3 && boxes[1].bottom < boxes[2].top + 1e-3,
+            "bold words outside italic words outside the dynamic: {boxes:?}"
+        );
+
+        // Between equals the later one stands further out.
+        let boxes = tiered_boxes(
+            vec![
+                styled_words_at("No. 1", true, None, Placement::Above),
+                styled_words_at("Ziemlich langsam", true, None, Placement::Above),
+            ],
+            &["No. 1", "Ziemlich langsam"],
+        );
+        assert!(
+            boxes[1].bottom < boxes[0].top + 1e-3,
+            "the later words stand further out: {boxes:?}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_missing_a_height_uses_the_convention() {
+        if spacing_test_font().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+        // By height the words (no height) could not be compared; the dynamic
+        // stays nearest even though its height is the larger.
+        let boxes = tiered_boxes(
+            vec![
+                dynamic_at("pp", Some(50), Placement::Above),
+                styled_words_at("dolce", false, None, Placement::Above),
+            ],
+            &["dolce", ""],
+        );
+        assert!(
+            boxes[0].bottom < boxes[1].top + 1e-3,
+            "the dynamic stands nearest the staff: {boxes:?}"
+        );
+    }
+
+    #[test]
+    fn below_directions_tier_downwards_by_source_height() {
+        if spacing_test_font().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+        let boxes = tiered_boxes(
+            vec![
+                styled_words_at("dim.", false, Some(-95), Placement::Below),
+                dynamic_at("p", Some(-80), Placement::Below),
+            ],
+            &["dim.", ""],
+        );
+        assert!(
+            boxes[1].bottom < boxes[0].top + 1e-3,
+            "the words drawn lower stand lower: {boxes:?}"
+        );
+    }
+
+    /// The box `anchor` fills with its reference at 0, so that its left edge
+    /// can be set by moving the anchor.
+    fn box_at_origin(metrics: &Metrics, anchor: &DirectionAnchor) -> Rect {
+        direction_bounds(metrics, anchor, 0.0, 0.0)
+    }
+
+    #[test]
+    fn directions_apart_share_their_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let words = words_anchor(false);
+        let words_right = box_at_origin(&metrics, &words).right;
+        let mut dynamic = dynamic_anchor(false);
+        let dynamic_left = box_at_origin(&metrics, &dynamic).left;
+        // A dynamic at the same onset, whose left edge stands `apart` after the
+        // words' right edge; negative means they overlap by that much.
+        let mut lifts_at = |apart: f32| -> Vec<f32> {
+            dynamic.middle = words.x + words_right + apart - dynamic_left;
+            let mut anchors = [words.clone(), dynamic.clone()];
+            assign_tiers(&metrics, &mut anchors);
+            anchors.iter().map(|anchor| anchor.lift).collect()
+        };
+
+        assert_eq!(lifts_at(0.2), [0.0, 0.0]);
+        assert_eq!(lifts_at(-TIER_EPSILON / 2.0), [0.0, 0.0]);
+        // The dynamic stands nearest the staff by convention.
+        let overlapping = lifts_at(-0.2);
+        assert_eq!(overlapping[1], 0.0);
+        assert!(
+            overlapping[0] > 0.0,
+            "the words are lifted: {overlapping:?}"
+        );
+    }
+
+    #[test]
+    fn intersecting_directions_at_different_onsets_do_not_tier() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let first = words_anchor(false);
+        let width = box_at_origin(&metrics, &first).right;
+        let mut second = words_anchor(false);
+        second.x = first.x + width * 0.5;
+        let mut anchors = [first, second];
+        assign_tiers(&metrics, &mut anchors);
+        assert_eq!(
+            anchors.iter().map(|anchor| anchor.lift).collect::<Vec<_>>(),
+            [0.0, 0.0],
+            "the boxes intersect, but the onsets differ"
+        );
+        anchors[1].x = anchors[0].x;
+        assign_tiers(&metrics, &mut anchors);
+        assert!(anchors[1].lift > 0.0, "at one onset they tier");
+    }
+
+    #[test]
+    fn a_chain_of_overlapping_directions_alternates_two_tiers() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // At one onset words all start at the same x and dynamics are all
+        // centred on the same note, so a chain needs a narrow dynamic inside a
+        // wide one with words that reach the wide one only: words - wide -
+        // narrow, drawn in that order (by height) with the words and the
+        // narrow one two places apart.
+        let height = |anchor: DirectionAnchor, height: i32| DirectionAnchor {
+            source_height: Some(height),
+            ..anchor
+        };
+        let words = height(words_anchor(false), 10);
+        let mut wide = height(dynamic_anchor(false), 20);
+        wide.kind = DirectionKind::Dynamic("pp".into());
+        let mut narrow = height(dynamic_anchor(false), 30);
+        narrow.kind = DirectionKind::Dynamic("p".into());
+        let words_right = words.x + box_at_origin(&metrics, &words).right;
+        let (wide_left, narrow_left) = (
+            box_at_origin(&metrics, &wide).left,
+            box_at_origin(&metrics, &narrow).left,
+        );
+        assert!(wide_left < narrow_left, "a wide and a narrow dynamic");
+        // The words end half way between the two dynamics' left edges.
+        let middle = words_right - (wide_left + narrow_left) * 0.5;
+        wide.middle = middle;
+        narrow.middle = middle;
+
+        let mut chain = [narrow.clone(), wide.clone(), words.clone()];
+        assign_tiers(&metrics, &mut chain);
+        let [narrow_lift, wide_lift, words_lift] = chain.map(|anchor| anchor.lift);
+        assert_eq!(words_lift, 0.0);
+        assert!(wide_lift > 0.0, "the wide dynamic clears the words");
+        assert_eq!(narrow_lift, 0.0, "the narrow one shares the words' tier");
+
+        // Three that all overlap one another stack in three tiers.
+        let mut stack = [
+            height(words_anchor(false), 10),
+            height(words_anchor(false), 20),
+            height(words_anchor(false), 30),
+        ];
+        assign_tiers(&metrics, &mut stack);
+        assert!(
+            stack[0].lift < stack[1].lift && stack[1].lift < stack[2].lift,
+            "three tiers: {:?}",
+            stack.map(|anchor| anchor.lift)
+        );
+    }
+
+    /// Five bars of eight eighth notes, each with `dynamics` written below its
+    /// first notes, alternating between a two-letter and a one-letter mark.
+    /// Five bars on a line put the notes close enough for neighbouring marks'
+    /// boxes to touch.
+    fn eighths_with_dynamics(dynamics: usize) -> Score {
+        let measures = (1..=5)
+            .map(|number| {
+                let mut measure = Measure::new(number);
+                if number == 1 {
+                    measure.attributes.clef = Some(Clef::TREBLE);
+                    measure.attributes.time = Some(TimeSignature::new(4, 4));
+                }
+                let mut voice = Voice::new(1);
+                for index in 0..8 {
+                    let mut chord =
+                        Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Eighth));
+                    if index < dynamics {
+                        let text = if index % 2 == 0 { "sf" } else { "p" };
+                        chord.directions = vec![direction(
+                            DirectionKind::Dynamic(text.into()),
+                            Placement::Below,
+                        )];
+                    }
+                    voice.events.push(Event::Chord(chord));
+                }
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        score_of(vec![part_of("P1", vec![measures])])
+    }
+
+    #[test]
+    fn dynamics_on_successive_notes_stay_on_one_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for dynamics in [4, 8] {
+            let layout = engrave(
+                &eighths_with_dynamics(dynamics),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            let baselines: Vec<f32> = marks
+                .into_iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => {
+                        Some(glyph.position.y)
+                    }
+                    _ => None,
+                })
+                .collect();
+            // "sf" is two glyphs and "p" one.
+            assert!(
+                baselines.len() >= dynamics * 3 / 2,
+                "the first bar is drawn"
+            );
+            assert!(
+                baselines.windows(2).all(|pair| pair[0] == pair[1]),
+                "{dynamics} dynamics per bar on successive notes stand on one row: {baselines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tiered_row_opens_its_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.part_gap = 3.0;
+        let quarter = TimeSignature::new(1, 4);
+        let score_with = |words: Vec<Direction>| {
+            let upper = measure_with_chord(
+                Clef::TREBLE,
+                quarter.clone(),
+                Pitch::new(Step::C, 0, 5),
+                NoteValue::Quarter,
+                Vec::new(),
+            );
+            let lower = measure_with_chord(
+                Clef::TREBLE,
+                quarter.clone(),
+                Pitch::new(Step::G, 0, 4),
+                NoteValue::Quarter,
+                words,
+            );
+            score_of(vec![
+                part_of("P1", vec![vec![upper]]),
+                part_of("P2", vec![vec![lower]]),
+            ])
+        };
+        let tiers = vec![
+            styled_words_at("Allegro", true, Some(50), Placement::Above),
+            styled_words_at("dolce", false, Some(30), Placement::Above),
+            styled_words_at("espressivo", false, Some(20), Placement::Above),
+        ];
+        let score = score_with(tiers.clone());
+        let single = score_with(tiers[..1].to_vec());
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        let (row_left, _, row_right, _) = direction_box(&system.staves[1], &metrics);
+        let upper_bottom =
+            bare_ink_bottom_within(&system.staves[0], &metrics, row_left, row_right, 1.0);
+        let (outer_top, _) = direction_ink(&system.staves[1], &metrics);
+        assert!(
+            outer_top >= upper_bottom + DIRECTION_GAP - 1e-3,
+            "the outermost tier should stand {DIRECTION_GAP} clear of the staff above, \
+             outer_top={outer_top} upper_bottom={upper_bottom}"
+        );
+        let one_row = engrave(&single, &font, &otofu_font::NominalText, &options);
+        assert!(
+            boundary_gap(&layout, 1) > boundary_gap(&one_row, 1) + 2.0 * WORDS_SIZE,
+            "two more tiers should open the gap by their own height, got {} over {}",
+            boundary_gap(&layout, 1),
+            boundary_gap(&one_row, 1)
+        );
+        assert_needs_settled(&score, &options);
+    }
+
+    #[test]
+    fn a_tiered_row_below_opens_its_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.part_gap = 3.0;
+        let quarter = TimeSignature::new(1, 4);
+        let score_with = |words: Vec<Direction>| {
+            let upper = measure_with_chord(
+                Clef::TREBLE,
+                quarter.clone(),
+                Pitch::new(Step::G, 0, 4),
+                NoteValue::Quarter,
+                words,
+            );
+            let lower = measure_with_chord(
+                Clef::TREBLE,
+                quarter.clone(),
+                Pitch::new(Step::C, 0, 5),
+                NoteValue::Quarter,
+                Vec::new(),
+            );
+            score_of(vec![
+                part_of("P1", vec![vec![upper]]),
+                part_of("P2", vec![vec![lower]]),
+            ])
+        };
+        let tiers = vec![
+            styled_words_at("Allegro", true, Some(-80), Placement::Below),
+            styled_words_at("dolce", false, Some(-60), Placement::Below),
+            styled_words_at("espressivo", false, Some(-50), Placement::Below),
+        ];
+        let score = score_with(tiers.clone());
+        let single = score_with(tiers[..1].to_vec());
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let system = &layout.pages[0].systems[0];
+        let (row_left, _, row_right, _) = direction_box(&system.staves[0], &metrics);
+        let lower_top = bare_ink_top_within(&system.staves[1], &metrics, row_left, row_right, 1.0);
+        let (_, outer_bottom) = direction_ink(&system.staves[0], &metrics);
+        assert!(
+            outer_bottom + DIRECTION_GAP <= lower_top + 1e-3,
+            "the outermost tier should stand {DIRECTION_GAP} clear of the staff below, \
+             outer_bottom={outer_bottom} lower_top={lower_top}"
+        );
+        let one_row = engrave(&single, &font, &otofu_font::NominalText, &options);
+        assert!(
+            boundary_gap(&layout, 1) > boundary_gap(&one_row, 1) + 2.0 * WORDS_SIZE,
+            "two more tiers should open the gap by their own height, got {} over {}",
+            boundary_gap(&layout, 1),
+            boundary_gap(&one_row, 1)
+        );
+        assert_needs_settled(&score, &options);
     }
 }
