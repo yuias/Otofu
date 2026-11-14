@@ -455,11 +455,17 @@ fn direction_score() -> Score {
                     },
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 Direction {
                     kind: DirectionKind::Dynamic("pp".into()),
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 Direction {
                     kind: DirectionKind::HairpinStart {
@@ -468,11 +474,17 @@ fn direction_score() -> Score {
                     },
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 Direction {
                     kind: DirectionKind::PedalDown { line: true },
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
             ],
         ),
@@ -486,11 +498,17 @@ fn direction_score() -> Score {
                     kind: DirectionKind::HairpinStop { number: 1 },
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 Direction {
                     kind: DirectionKind::PedalChange,
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
             ],
         ),
@@ -503,6 +521,9 @@ fn direction_score() -> Score {
                     kind: DirectionKind::Dynamic("sfz".into()),
                     placement: Some(Placement::Above),
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 // Comes up here, having gone down on the first note and been
                 // retaken on the third.
@@ -510,6 +531,9 @@ fn direction_score() -> Score {
                     kind: DirectionKind::PedalUp,
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 // Opens here and is never closed, so it runs to the edge.
                 Direction {
@@ -519,6 +543,9 @@ fn direction_score() -> Score {
                     },
                     placement: Some(Placement::Above),
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
             ],
         ),
@@ -576,6 +603,9 @@ fn pedal_above_score() -> Score {
         kind,
         placement: Some(Placement::Above),
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     };
     let mut voice = Voice::new(1);
     for (step, directions) in [
@@ -611,6 +641,9 @@ fn directions_in_tiers_score() -> Score {
         kind,
         placement: Some(Placement::Above),
         source_height: Some(height),
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     };
     let upper = |number: u32, directions: Vec<Direction>| {
         let mut measure = Measure::new(number);
@@ -701,6 +734,9 @@ fn crossed_hairpin_score() -> Score {
                     },
                     placement: Some(Placement::Above),
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
                 // Opens below, where a hairpin goes unless it is told
                 // otherwise.
@@ -711,6 +747,9 @@ fn crossed_hairpin_score() -> Score {
                     },
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 },
             ],
         ),
@@ -722,6 +761,9 @@ fn crossed_hairpin_score() -> Score {
                 kind: DirectionKind::HairpinStop { number: 1 },
                 placement: Some(Placement::Above),
                 source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             }],
         ),
     ] {
@@ -972,6 +1014,9 @@ fn hide_empty_score(hidden_until: Option<u32>) -> Score {
                     kind: DirectionKind::Dynamic("mp".into()),
                     placement: None,
                     source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 }],
                 ..Rest::new(Duration::Measure)
             }
@@ -1571,6 +1616,9 @@ fn tacet_score() -> Score {
             },
             placement: Some(Placement::Above),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         }],
         ..Rest::new(Duration::Measure)
     });
@@ -2397,6 +2445,9 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             kind: DirectionKind::Dynamic("pp".into()),
             placement: Some(Placement::Above),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         }];
         voice.events.push(Event::Chord(chord));
         voice
@@ -2439,6 +2490,9 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             kind: DirectionKind::Dynamic("pp".into()),
             placement: Some(Placement::Above),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         }];
         voice.events.push(Event::Chord(chord));
         voice
@@ -2470,6 +2524,9 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
                 kind: DirectionKind::Dynamic("pp".into()),
                 placement: None,
                 source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             }];
         }
         voice.events.push(Event::Chord(chord));
@@ -2756,11 +2813,17 @@ fn a_hairpin_opening_and_closing_on_one_note_spans_it() {
             },
             placement: Some(Placement::Below),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
         Direction {
             kind: DirectionKind::HairpinStop { number: 1 },
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
     ];
     let mut voice = Voice::new(1);
@@ -4137,6 +4200,9 @@ fn tall_system_score() -> Score {
                 },
                 placement: None,
                 source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             });
         }
         let mut voice = Voice::new(1);
@@ -4257,6 +4323,9 @@ fn wide_system_score() -> Score {
             },
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         });
     }
 
@@ -5772,6 +5841,9 @@ fn octave_line_score() -> Score {
         },
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     }];
     voice.events.push(Event::Chord(e6));
     voice.events.push(note(Step::F, 6, NoteValue::Quarter));
@@ -8249,6 +8321,9 @@ fn chord_names_score() -> Score {
             )),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
         Direction {
             kind: DirectionKind::Words {
@@ -8258,6 +8333,9 @@ fn chord_names_score() -> Score {
             },
             placement: Some(Placement::Above),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
     ];
     voice.events.push(Event::Chord(c5));
@@ -8283,6 +8361,9 @@ fn chord_names_score() -> Score {
         kind: DirectionKind::Harmony(g7_flat9),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     }];
     voice.events.push(Event::Chord(g5));
 
@@ -8307,6 +8388,9 @@ fn chord_names_score() -> Score {
         )),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     }];
     voice.events.push(Event::Chord(c5_whole));
     bar2.voices.push(voice);
@@ -8458,6 +8542,9 @@ fn chord_names_between_notes_score() -> Score {
             )),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
         Direction {
             kind: DirectionKind::Harmony(Harmony {
@@ -8473,6 +8560,9 @@ fn chord_names_between_notes_score() -> Score {
             }),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
         Direction {
             kind: DirectionKind::Harmony(Harmony {
@@ -8488,6 +8578,9 @@ fn chord_names_between_notes_score() -> Score {
             }),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
     ];
     upper_voice.events.push(Event::Chord(c5));

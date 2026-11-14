@@ -696,6 +696,9 @@ impl<'a> PartReader<'a> {
                                 kind: DirectionKind::Harmony(harmony),
                                 placement,
                                 source_height: None,
+                                offset: Beats::from_integer(0),
+                                shift: 0,
+                                align: None,
                             },
                         });
                     }
@@ -2403,6 +2406,9 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                             kind: DirectionKind::Dynamic(text),
                             placement,
                             source_height: read_source_height(item),
+                            offset: Beats::from_integer(0),
+                            shift: 0,
+                            align: None,
                         });
                     }
                 }
@@ -2429,6 +2435,9 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         kind,
                         placement,
                         source_height: None,
+                        offset: Beats::from_integer(0),
+                        shift: 0,
+                        align: None,
                     });
                 }
                 "pedal" => {
@@ -2451,6 +2460,9 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         kind,
                         placement,
                         source_height: None,
+                        offset: Beats::from_integer(0),
+                        shift: 0,
+                        align: None,
                     });
                 }
                 "words" => words.push(item),
@@ -2471,6 +2483,9 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                 },
                 placement,
                 source_height: styled.and_then(|item| read_source_height(item)),
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             });
         }
     }
@@ -2517,6 +2532,9 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
                         _ => None,
                     },
                     source_height: read_source_height(item),
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
                 });
             }
         }

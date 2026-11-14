@@ -851,6 +851,31 @@ pub struct Direction {
     /// words by it only where it lies inside the staff.
     #[serde(default)]
     pub source_height: Option<i32>,
+    /// Where the direction falls, in whole notes from the onset of the event
+    /// it hangs on; negative when it was written before that event. Zero
+    /// unless the source wrote it between onsets.
+    #[serde(default)]
+    pub offset: Beats,
+    /// How far the source moved the direction sideways from where its
+    /// moment falls, in tenths of a staff space, positive to the right.
+    #[serde(default)]
+    pub shift: i32,
+    /// Which part of the direction stands at its position (MusicXML
+    /// `halign`). `None` keeps the kind's own convention: a dynamic centred
+    /// on its note's head, words starting at the note.
+    #[serde(default)]
+    pub align: Option<DirectionAlign>,
+}
+
+/// Which part of a direction's box stands at its position along the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DirectionAlign {
+    /// The box starts there.
+    Left,
+    /// The box is centred there.
+    Center,
+    /// The box ends there.
+    Right,
 }
 
 /// What a note is, and so where it goes on a staff.
@@ -3173,6 +3198,21 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_keeps_its_moment_shift_and_alignment_through_json() {
+        let direction = Direction {
+            kind: DirectionKind::Dynamic("p".into()),
+            placement: Some(Placement::Below),
+            source_height: Some(-40),
+            offset: Beats::new(-1, 32),
+            shift: -6,
+            align: Some(DirectionAlign::Right),
+        };
+        let json = serde_json::to_string(&direction).expect("a direction serialises");
+        let read: Direction = serde_json::from_str(&json).expect("a direction reads back");
+        assert_eq!(read, direction);
+    }
+
+    #[test]
     fn a_chord_name_round_trips_through_json() {
         let direction = Direction {
             kind: DirectionKind::Harmony(Harmony {
@@ -3204,6 +3244,9 @@ mod tests {
             }),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         };
         let json = serde_json::to_string(&direction).expect("a direction serialises");
         let read: Direction = serde_json::from_str(&json).expect("a direction reads back");

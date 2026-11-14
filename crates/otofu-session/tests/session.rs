@@ -715,6 +715,9 @@ fn a_note_entered_onto_rests_takes_their_time() {
         kind: DirectionKind::Dynamic("p".into()),
         placement: Some(Placement::Below),
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     score.parts[0].staves[0].measures[0].voices = vec![voice];
     // Built by hand, so nothing in it answers to anything yet.
@@ -897,6 +900,9 @@ fn worded() -> Score {
             kind: DirectionKind::Dynamic("mf".into()),
             placement: Some(Placement::Below),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
         Direction {
             kind: DirectionKind::Words {
@@ -906,6 +912,9 @@ fn worded() -> Score {
             },
             placement: Some(Placement::Above),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         },
     ];
     score.assign_ids();
@@ -1613,6 +1622,9 @@ fn directed(mut event: Event, dynamic: &str) -> Event {
         kind: DirectionKind::Dynamic(dynamic.to_owned()),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     event
 }
@@ -1634,6 +1646,9 @@ fn harmonized(mut event: Event, offset: Beats) -> Event {
         }),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     event
 }
@@ -2021,6 +2036,9 @@ fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
         kind: DirectionKind::Dynamic("p".into()),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     let mut last = quarter_at(Step::F);
     let Event::Chord(chord) = &mut last else {
@@ -2030,6 +2048,9 @@ fn a_dynamic_on_a_deleted_event_moves_to_the_next_survivor_or_the_refill() {
         kind: DirectionKind::Dynamic("mf".into()),
         placement: None,
         source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     let score = scored(vec![vec![
         first,

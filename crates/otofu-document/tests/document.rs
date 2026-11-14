@@ -5,8 +5,8 @@ use otofu_document::{
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
 use otofu_model::{
-    Direction, DirectionKind, Event, Grace, Located, NoteValue, PartGroup, Pitch, Score,
-    SourceBreak, SpannerKind, Step,
+    Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Located, NoteValue, PartGroup,
+    Pitch, Score, SourceBreak, SpannerKind, Step,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -727,6 +727,9 @@ fn a_file_written_before_directions_kept_their_height_still_opens() {
         kind: DirectionKind::Dynamic("pp".into()),
         placement: None,
         source_height: Some(12),
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
     });
     score.assign_ids();
     let mut value: serde_json::Value =
@@ -753,6 +756,57 @@ fn a_file_written_before_directions_kept_their_height_still_opens() {
             kind: DirectionKind::Dynamic("pp".into()),
             placement: None,
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        }]
+    );
+}
+
+#[test]
+fn a_file_written_before_directions_kept_their_moment_still_opens() {
+    let mut score = imported();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Dynamic("pp".into()),
+        placement: None,
+        source_height: Some(12),
+        offset: Beats::new(-1, 32),
+        shift: -6,
+        align: Some(DirectionAlign::Left),
+    });
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score.clone())).expect("what was just written");
+    let direction = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions/0")
+        .expect("the direction should be in the file")
+        .as_object_mut()
+        .expect("an object");
+    for key in ["offset", "shift", "align"] {
+        assert!(
+            direction.remove(key).is_some(),
+            "{key} should have been there to remove"
+        );
+    }
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the moment");
+    let Event::Chord(read_chord) = &read.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert_eq!(
+        read_chord.directions,
+        vec![Direction {
+            kind: DirectionKind::Dynamic("pp".into()),
+            placement: None,
+            source_height: Some(12),
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         }]
     );
 }

@@ -1128,7 +1128,7 @@ impl Score {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::duration::{Duration, NoteValue};
+    use crate::duration::{Beats, Duration, NoteValue};
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
@@ -1196,6 +1196,9 @@ mod tests {
                 },
                 placement: None,
                 source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             }];
             Event::Rest(rest)
         };
@@ -1437,6 +1440,9 @@ mod tests {
                         kind: DirectionKind::Dynamic("mf".to_owned()),
                         placement: None,
                         source_height: None,
+                        offset: Beats::from_integer(0),
+                        shift: 0,
+                        align: None,
                     }],
                 },
             ),

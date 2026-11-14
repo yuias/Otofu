@@ -16825,6 +16825,9 @@ mod tests {
                 kind: DirectionKind::Dynamic("p".into()),
                 placement: None,
                 source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
             });
         }
         measure
@@ -17704,6 +17707,9 @@ mod tests {
             kind: DirectionKind::Dynamic("p".into()),
             placement: Some(Placement::Below),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         });
         chord.directions.push(Direction {
             kind: DirectionKind::HairpinStart {
@@ -17712,11 +17718,17 @@ mod tests {
             },
             placement: Some(Placement::Below),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         });
         chord.directions.push(Direction {
             kind: DirectionKind::HairpinStop { number: 1 },
             placement: Some(Placement::Below),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         });
         let mut voice = Voice::new(1);
         voice.events.push(Event::Chord(chord));
@@ -20423,6 +20435,9 @@ mod tests {
             kind,
             placement: Some(placement),
             source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
         }
     }
 

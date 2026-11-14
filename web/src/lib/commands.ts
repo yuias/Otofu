@@ -135,6 +135,12 @@ export type Direction = {
   placement?: Placement | null;
   /// Tenths of a staff space above the top line where the source drew it.
   source_height?: number | null;
+  /// Whole notes from the event it hangs on, as `[numerator, denominator]`.
+  offset?: [number, number];
+  /// Tenths of a staff space the source moved it sideways, positive to the right.
+  shift?: number;
+  /// Which part of it stands at its position; null keeps the kind's convention.
+  align?: 'Left' | 'Center' | 'Right' | null;
 };
 
 /// Where in the music a point fell, with nothing drawn there. Only the fields
