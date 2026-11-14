@@ -1142,6 +1142,13 @@ struct MeasurePlan {
     /// Room the right barline needs beyond the padding already kept for it,
     /// which only a repeat asks for.
     suffix: f32,
+    /// Room in front of the right barline for the clef change that opens the
+    /// next measure on whichever staff needs most (see
+    /// [`end_clef_reserve`]), or zero. Not kept by a measure that ends its
+    /// system: the next one reprints its clef full size at the line's start
+    /// instead, so [`system_end_clef`] takes it back wherever widths are
+    /// summed for a whole system.
+    end_clef: f32,
 }
 
 /// Engraves `score` into page geometry.
@@ -3314,6 +3321,33 @@ fn clef_change_lead(metrics: &Metrics, clef: &Clef) -> f32 {
     metrics.width(clef.shape.change_glyph_name()) * clef_change_scale(clef.shape) + CLEF_CHANGE_GAP
 }
 
+/// Gap between the ink of a clef standing at a measure's end and the ink of
+/// the barline after it. The reference engraver puts a clef change that opens
+/// a measure there, before the barline, and measured over its output the clef's
+/// right ink stands 0.33 to 0.39 spaces short of it.
+const END_CLEF_GAP: f32 = 0.36;
+
+/// Where a clef change's ink starts and stops, to the left and right of the
+/// glyph's origin, at the size it is drawn.
+fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
+    let scale = clef_change_scale(clef.shape);
+    let (left, right) = metrics.horizontal_extent(clef.shape.change_glyph_name());
+    (left * scale, right * scale)
+}
+
+/// Room a measure keeps at its end, in front of the barline, for the clef
+/// that opens the measure after it.
+///
+/// The clef belongs to the music that follows but is read before the barline:
+/// the reference engraver draws a change at a measure's start, when it is not
+/// also the start of a system, in the previous measure's last space at change
+/// size. The room comes on top of what the last note keeps for itself, so the
+/// barline moves right and the note stays where it was.
+fn end_clef_reserve(metrics: &Metrics, clef: &Clef) -> f32 {
+    let (left, right) = clef_change_ink(metrics, clef);
+    END_CLEF_GAP + right - left
+}
+
 fn clef_width(metrics: &Metrics, clef: &Clef) -> f32 {
     metrics.width(clef.shape.glyph_name())
 }
@@ -3415,7 +3449,9 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
 /// this staff already draws its own music.
 fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
     let mut reach = 0.0;
-    if at_system_start || attributes.clef_changed {
+    // A clef change inside a system is not here: it stands at the end of the
+    // measure before (see `end_clef_reserve`).
+    if at_system_start {
         reach +=
             clef_width(metrics, &attributes.clef) + clef_gap(metrics, attributes, at_system_start);
     }
@@ -4276,6 +4312,15 @@ fn plan_measure(
                 0.0
             },
         suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
+        end_clef: staves
+            .iter()
+            .enumerate()
+            .filter_map(|(staff_index, _)| {
+                let next = attributes[staff_index].get(index + span)?;
+                next.clef_changed
+                    .then(|| end_clef_reserve(metrics, &next.clef))
+            })
+            .fold(0.0, f32::max),
     }
 }
 
@@ -5308,7 +5353,18 @@ fn measure_width(
     } else {
         plan.prefix_inline
     };
-    prefix + column_positions(plan, spacing, stretch).1 + plan.suffix
+    prefix + column_positions(plan, spacing, stretch).1 + plan.suffix + plan.end_clef
+}
+
+/// What a system's last measure does not keep of its [`MeasurePlan::end_clef`]:
+/// [`measure_width`] counts it for every measure, which is what line breaking
+/// has to assume while it does not know which measure ends the line.
+///
+/// Line breaking keeps that assumption except for a forced segment that fits
+/// one line, so a line it chooses may come out a reserve shorter than it
+/// could have been.
+fn system_end_clef(plans: &[MeasurePlan]) -> f32 {
+    plans.last().map_or(0.0, |plan| plan.end_clef)
 }
 
 fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -> f32 {
@@ -5321,7 +5377,8 @@ fn system_natural_width(plans: &[MeasurePlan], spacing: &Spacing) -> f32 {
         .iter()
         .enumerate()
         .map(|(index, plan)| natural_width(plan, spacing, index == 0))
-        .sum()
+        .sum::<f32>()
+        - system_end_clef(plans)
 }
 
 /// One column-to-column gap of a measure: what the spacing curve asked for,
@@ -5353,7 +5410,9 @@ pub struct MeasureReport {
     /// Room held before the first column: a clef and key at a system start,
     /// or just the padding and any opening barline inline.
     pub prefix: f32,
-    /// Room held after the last column, for a barline heavier than plain.
+    /// Room held after the last column: for a barline heavier than plain, and
+    /// for a clef change that opens the next measure when this one does not
+    /// end its system.
     pub suffix: f32,
     /// The measure's content width: the last column's position plus its
     /// body, padded — what `prefix` and `suffix` do not already cover.
@@ -5453,10 +5512,11 @@ pub fn spacing_report(
                     plan.prefix_inline
                 };
                 let (_, content, steps) = place_columns(plan, &options.spacing, stretches[offset]);
+                let ends_system = offset + 1 == plans_here.len();
                 measures_detail.push(MeasureReport {
                     number: plan.number,
                     prefix,
-                    suffix: plan.suffix,
+                    suffix: plan.suffix + if ends_system { 0.0 } else { plan.end_clef },
                     content,
                     steps,
                 });
@@ -5685,9 +5745,12 @@ fn balanced_segment(
         return;
     }
     let base_system = systems.len();
+    // The segment is one source system, so its last measure ends it and
+    // keeps no room for a clef after it.
     let least_whole: f32 = (start..end)
         .map(|index| measure_width(&plans[index], spacing, least, index == start))
-        .sum();
+        .sum::<f32>()
+        - system_end_clef(&plans[start..end]);
     if least_whole <= width - indents.of(base_system) {
         systems.push(start..end);
         return;
@@ -5871,7 +5934,8 @@ fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) ->
             .iter()
             .enumerate()
             .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
-            .sum()
+            .sum::<f32>()
+            - system_end_clef(plans)
     })
 }
 
@@ -5883,9 +5947,10 @@ fn solve_stretch_one(
     least: f32,
     width: f32,
     at_system_start: bool,
+    dropped: f32,
 ) -> f32 {
     solve_stretch_for(width, least, |stretch| {
-        measure_width(plan, spacing, stretch, at_system_start)
+        measure_width(plan, spacing, stretch, at_system_start) - dropped
     })
 }
 
@@ -5939,10 +6004,17 @@ fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) 
     if system_natural_width(plans, spacing) > width {
         return vec![solve_stretch(plans, options, width); plans.len()];
     }
+    let dropped = |index: usize| {
+        if index + 1 == plans.len() {
+            system_end_clef(plans)
+        } else {
+            0.0
+        }
+    };
     let naturals: Vec<f32> = plans
         .iter()
         .enumerate()
-        .map(|(index, plan)| natural_width(plan, spacing, index == 0))
+        .map(|(index, plan)| natural_width(plan, spacing, index == 0) - dropped(index))
         .collect();
     let targets = equal_targets(&naturals, width);
     let least = least_stretch(options);
@@ -5950,7 +6022,9 @@ fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) 
         .iter()
         .zip(&targets)
         .enumerate()
-        .map(|(index, (plan, &target))| solve_stretch_one(plan, spacing, least, target, index == 0))
+        .map(|(index, (plan, &target))| {
+            solve_stretch_one(plan, spacing, least, target, index == 0, dropped(index))
+        })
         .collect()
 }
 
@@ -6017,6 +6091,9 @@ fn emit_system(
     edges.push(x);
     for (index, plan) in plans.iter().enumerate() {
         x += measure_width(plan, &options.spacing, stretches[index], index == 0);
+        if index + 1 == plans.len() {
+            x -= plan.end_clef;
+        }
         edges.push(x);
     }
     let right = *edges.last().unwrap_or(&left);
@@ -7792,7 +7869,7 @@ fn emit_measure(
         );
         x += barline_width(metrics, form);
     }
-    if at_system_start || attributes.clef_changed {
+    if at_system_start {
         let glyph = attributes.clef.shape.glyph_name();
         let line_position = (i32::from(attributes.clef.line) - 1) * 2;
         Marks::of(&mut layout.marks, furniture).push(GlyphMark {
@@ -7915,18 +7992,23 @@ fn emit_measure(
     // same form.
     let closing_barline =
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end);
+    // Where the music ends: the room kept for the next measure's clef (see
+    // `end_clef_reserve`) is past it, so notes, rests and the marks anchored
+    // to the barline behave as they would without the clef. A measure that
+    // ends its system keeps none, since the next one opens with its own clef.
+    let music_right = right - if at_system_end { 0.0 } else { plan.end_clef };
     let columns_layout = ColumnLayout {
         columns: &plan.columns,
         offsets: &offsets,
         content_start,
-        right,
+        right: music_right,
         // A measure written without a metre, or fuller than it, runs past the
         // metre's length: its closing column is where the music really ends.
         length: plan
             .columns
             .last()
             .map_or(layout.length, |column| column.onset.max(layout.length)),
-        barline_left: right - barline_width(metrics, closing_barline),
+        barline_left: music_right - barline_width(metrics, closing_barline),
     };
 
     if plan.span > 1 {
@@ -7936,7 +8018,7 @@ fn emit_measure(
             &options.rests,
             plan.span,
             content_start,
-            right - MEASURE_START_PADDING,
+            music_right - MEASURE_START_PADDING,
             staff_top,
         );
     } else if let Some(measure) = measure_of(score, key, score_index) {
@@ -8152,7 +8234,7 @@ fn emit_measure(
                             positions[index],
                             staff_top,
                             content_start,
-                            right,
+                            music_right,
                             fills,
                             rest_shift(rank, voice_count),
                         );
@@ -8232,6 +8314,30 @@ fn emit_measure(
                 }
             }
         }
+    }
+
+    // The next measure's clef, drawn at change size against this measure's
+    // closing barline. Its source is the measure it opens, which is where the
+    // clef is written.
+    let next_index = score_index + plan.span;
+    if !at_system_end
+        && let Some(next) = context.attributes[staff_index]
+            .get(next_index)
+            .filter(|next| next.clef_changed)
+    {
+        let (_, ink_right) = clef_change_ink(metrics, &next.clef);
+        let owner = measure_of(score, key, next_index).map_or(furniture, |m| Source::new(m.id));
+        let line_position = (i32::from(next.clef.line) - 1) * 2;
+        Marks::of(&mut layout.marks, owner).push(GlyphMark {
+            role: MarkRole::Clef,
+            glyph: next.clef.shape.change_glyph_name(),
+            position: Point::new(
+                right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
+                staff_top + staffpos::offset(line_position),
+            ),
+            scale: clef_change_scale(next.clef.shape),
+            rotation: 0,
+        });
     }
 
     emit_barline(
@@ -13093,10 +13199,11 @@ struct ColumnLayout<'a> {
     content_start: f32,
     right: f32,
     length: Beats,
-    /// Left ink edge of the barline drawn at `right`: where a trill line's
-    /// stop runs up to when its chord is the last of its voice, and where a
-    /// hairpin end past the last column is measured to, rather than `right`
-    /// itself, which is past the barline's own ink.
+    /// Where the measure's music ends: the left ink edge of the barline, or,
+    /// where a clef change for the next measure stands before the barline, of
+    /// that clef. A trill line's stop runs up to it when its chord is the last
+    /// of its voice, and a hairpin end past the last column is measured to it,
+    /// so neither runs through the barline or the clef.
     barline_left: f32,
 }
 
@@ -13197,8 +13304,9 @@ fn clamped_moment(layout: &ColumnLayout, target: Beats) -> Beats {
 /// Where a hairpin end at `t` stands when no column of the measure follows
 /// `t`, or `None` when one does.
 ///
-/// Such a moment is interpolated from the last column before it to the
-/// barline's ink, not to the barline's position: the source's engraving gives
+/// Such a moment is interpolated from the last column before it to where the
+/// music ends (`barline_left`: the barline's ink, or a clef change standing
+/// before it), not to the barline's position: the source's engraving gives
 /// the last note the space of its own duration up to the barline it prints
 /// and puts the end at the same fraction of that space, while here the
 /// barline stands [`MEASURE_END_PADDING`] past that space. Reading the source's
@@ -15090,6 +15198,7 @@ mod tests {
             prefix_inline: 0.0,
             prefix_at_system_start: 0.0,
             suffix: 0.0,
+            end_clef: 0.0,
         }
     }
 
@@ -15113,6 +15222,7 @@ mod tests {
             prefix_inline: prefix,
             prefix_at_system_start: prefix,
             suffix: 0.0,
+            end_clef: 0.0,
         }
     }
 
@@ -15295,6 +15405,7 @@ mod tests {
             prefix_inline: 0.0,
             prefix_at_system_start: 0.0,
             suffix: 0.0,
+            end_clef: 0.0,
         };
         let (natural, _) = column_positions(&plan, &spacing, 1.0);
         let (compressed, _) = column_positions(&plan, &spacing, 0.5);
@@ -15673,6 +15784,175 @@ mod tests {
             "the clef change should stand clear of the room reserved for the arpeggio's wiggle: \
              clef right edge {}, arpeggio start {arpeggio_start}",
             clef.position.x + metrics.width(clef.glyph) * clef.scale
+        );
+    }
+
+    /// One staff, 4/4, a whole rest in each bar; `bars` gives each bar's clef
+    /// and whether the source starts a new system there.
+    fn clef_bars_score(bars: &[(Clef, bool)]) -> Score {
+        let measures = bars
+            .iter()
+            .enumerate()
+            .map(|(index, (clef, breaks))| {
+                let mut measure = Measure::new(index as u32 + 1);
+                measure.attributes.clef = Some(*clef);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.source_break = breaks.then_some(SourceBreak::System);
+                let mut voice = Voice::new(1);
+                voice
+                    .events
+                    .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    fn clef_glyphs(measure: &layout::MeasureLayout) -> Vec<&GlyphMark> {
+        measure
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Clef => Some(glyph),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_clef_change_inside_a_system_stands_before_the_previous_barline() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let score = clef_bars_score(&[
+            (Clef::TREBLE, false),
+            (Clef::BASS, false),
+            (Clef::BASS, false),
+        ]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let measures = &layout.pages[0].systems[0].staves[0].measures;
+        assert_eq!(measures.len(), 3, "the three bars should share a system");
+
+        let drawn = clef_glyphs(&measures[0]);
+        assert_eq!(
+            drawn.len(),
+            2,
+            "bar 1 holds its opening clef and the change"
+        );
+        let change = drawn
+            .iter()
+            .find(|glyph| glyph.glyph == Clef::BASS.shape.change_glyph_name())
+            .expect("the bass clef should be drawn in bar 1, before its barline");
+        assert_eq!(change.scale, clef_change_scale(Clef::BASS.shape));
+        let (_, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
+        let barline_left = measures[0].right - metrics.thin_barline;
+        assert!(
+            (barline_left - (change.position.x + ink_right) - END_CLEF_GAP).abs() < 1e-3,
+            "the clef's right ink should stand {END_CLEF_GAP} before the barline's ink: \
+             clef right {}, barline left {barline_left}",
+            change.position.x + ink_right
+        );
+
+        assert!(
+            clef_glyphs(&measures[1]).is_empty(),
+            "the bar the change opens prints no clef of its own"
+        );
+        assert!(clef_glyphs(&measures[2]).is_empty());
+    }
+
+    #[test]
+    fn a_clef_change_opening_a_system_keeps_its_full_size_clef() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+
+        let score = clef_bars_score(&[
+            (Clef::TREBLE, false),
+            (Clef::TREBLE, false),
+            (Clef::BASS, true),
+            (Clef::BASS, false),
+        ]);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                breaks: SystemBreaks::AsSource,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let systems = &layout.pages[0].systems;
+        assert_eq!(systems.len(), 2);
+
+        let ends_first = &systems[0].staves[0].measures;
+        let last = ends_first.last().expect("the first system has bars");
+        assert!(
+            clef_glyphs(last)
+                .iter()
+                .all(|glyph| glyph.glyph != Clef::BASS.shape.change_glyph_name()),
+            "no courtesy clef is drawn at the end of a system"
+        );
+
+        let opens_second = &systems[1].staves[0].measures[0];
+        let drawn = clef_glyphs(opens_second);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].glyph, Clef::BASS.shape.glyph_name());
+        assert_eq!(drawn[0].scale, 1.0);
+    }
+
+    #[test]
+    fn a_measure_reserves_room_for_the_clef_change_after_it_unless_it_ends_the_system() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let score = clef_bars_score(&[
+            (Clef::TREBLE, false),
+            (Clef::BASS, false),
+            (Clef::BASS, false),
+        ]);
+        let options = EngraveOptions::default();
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+        let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
+
+        let reserve = end_clef_reserve(&metrics, &Clef::BASS);
+        assert!((plans[0].end_clef - reserve).abs() < 1e-6);
+        assert_eq!(plans[1].end_clef, 0.0);
+        assert_eq!(plans[2].end_clef, 0.0);
+        assert_eq!(system_end_clef(&plans[..1]), reserve);
+        assert_eq!(
+            measure_width(&plans[0], &options.spacing, 1.0, true),
+            plans[0].prefix_at_system_start
+                + column_positions(&plans[0], &options.spacing, 1.0).1
+                + plans[0].suffix
+                + reserve
         );
     }
 
