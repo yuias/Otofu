@@ -17704,12 +17704,10 @@ mod tests {
 
     #[test]
     fn spacing_report_matches_the_engraved_systems_and_widths() {
-        let font =
-            otofu_font::SmuflFont::load_bravura(&otofu_font::assets_dir().unwrap_or_else(|| {
-                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
-                std::process::exit(0);
-            }))
-            .expect("Bravura should load from the found assets");
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
         let text = otofu_font::NominalText;
         let options = EngraveOptions::default();
 
@@ -20467,11 +20465,15 @@ mod tests {
     }
 
     /// How many glyphs and lines the tuplet of one engraved voice draws: three
-    /// unbeamed quarters or three beamed eighths, opened with `style`.
-    fn tuplet_glyphs_and_lines(style: otofu_model::TupletStyle, beamed: bool) -> (usize, usize) {
+    /// unbeamed quarters or three beamed eighths, opened with `style`. `None`
+    /// when the font assets are missing.
+    fn tuplet_glyphs_and_lines(
+        style: otofu_model::TupletStyle,
+        beamed: bool,
+    ) -> Option<(usize, usize)> {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
-            return (usize::MAX, usize::MAX);
+            return None;
         };
         let ratio = TupletRatio::new(3, 2);
         let (value, time) = if beamed {
@@ -20518,11 +20520,13 @@ mod tests {
             .iter()
             .flat_map(|measure| &measure.marks)
             .filter(|mark| mark.role() == MarkRole::Tuplet);
-        tuplet_marks.fold((0, 0), |(glyphs, lines), mark| match &mark.kind {
-            MarkKind::Glyph(_) => (glyphs + 1, lines),
-            MarkKind::Line(_) => (glyphs, lines + 1),
-            _ => (glyphs, lines),
-        })
+        Some(
+            tuplet_marks.fold((0, 0), |(glyphs, lines), mark| match &mark.kind {
+                MarkKind::Glyph(_) => (glyphs + 1, lines),
+                MarkKind::Line(_) => (glyphs, lines + 1),
+                _ => (glyphs, lines),
+            }),
+        )
     }
 
     fn tuplet_style(
@@ -20540,51 +20544,43 @@ mod tests {
     fn a_tuplet_with_its_number_hidden_draws_no_digits() {
         // Without the number there is no gap in the span: two hooks and one
         // unbroken line.
-        assert_eq!(
-            tuplet_glyphs_and_lines(
-                tuplet_style(TupletNumber::Hidden, TupletBracket::Auto),
-                false
-            ),
-            (0, 3)
-        );
+        let style = tuplet_style(TupletNumber::Hidden, TupletBracket::Auto);
+        let Some(counts) = tuplet_glyphs_and_lines(style, false) else {
+            return;
+        };
+        assert_eq!(counts, (0, 3));
     }
 
     #[test]
     fn a_tuplet_with_its_bracket_hidden_draws_only_its_number() {
-        assert_eq!(
-            tuplet_glyphs_and_lines(
-                tuplet_style(TupletNumber::Actual, TupletBracket::Hidden),
-                false
-            ),
-            (1, 0)
-        );
+        let style = tuplet_style(TupletNumber::Actual, TupletBracket::Hidden);
+        let Some(counts) = tuplet_glyphs_and_lines(style, false) else {
+            return;
+        };
+        assert_eq!(counts, (1, 0));
     }
 
     #[test]
     fn a_forced_bracket_is_drawn_over_a_beam() {
-        assert_eq!(
-            tuplet_glyphs_and_lines(
-                tuplet_style(TupletNumber::Actual, TupletBracket::Shown),
-                true
-            ),
-            (1, 4)
-        );
+        let style = tuplet_style(TupletNumber::Actual, TupletBracket::Shown);
+        let Some(counts) = tuplet_glyphs_and_lines(style, true) else {
+            return;
+        };
+        assert_eq!(counts, (1, 4));
         // Left to the engraver, the beam stands in for the bracket.
         assert_eq!(
             tuplet_glyphs_and_lines(otofu_model::TupletStyle::default(), true),
-            (1, 0)
+            Some((1, 0))
         );
     }
 
     #[test]
     fn a_tuplet_hiding_both_draws_nothing() {
-        assert_eq!(
-            tuplet_glyphs_and_lines(
-                tuplet_style(TupletNumber::Hidden, TupletBracket::Hidden),
-                false
-            ),
-            (0, 0)
-        );
+        let style = tuplet_style(TupletNumber::Hidden, TupletBracket::Hidden);
+        let Some(counts) = tuplet_glyphs_and_lines(style, false) else {
+            return;
+        };
+        assert_eq!(counts, (0, 0));
     }
 
     /// Engraves a beamed triplet of down-stemmed eighths (C5 D5 E5) whose
