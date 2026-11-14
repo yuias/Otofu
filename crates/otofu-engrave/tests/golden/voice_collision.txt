@@ -15,8 +15,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=24.551 y=11.929 scale=1.000
         glyph Accidental accidentalSharp x=22.335 y=11.929 scale=1.000
         line Stem x1=25.671 y1=11.761 x2=25.671 y2=8.429 w=0.120
-        glyph Notehead noteheadBlack x=46.271 y=12.929 scale=1.000
-        line Stem x1=47.391 y1=12.761 x2=47.391 y2=9.429 w=0.120
+        glyph Notehead noteheadBlack x=45.211 y=12.929 scale=1.000
+        line Stem x1=46.331 y1=12.761 x2=46.331 y2=9.429 w=0.120
         glyph Notehead noteheadBlack x=66.930 y=10.929 scale=1.000
         line Stem x1=68.050 y1=10.761 x2=68.050 y2=7.429 w=0.120
         glyph Notehead noteheadBlack x=88.649 y=10.929 scale=1.000

@@ -2138,8 +2138,9 @@ fn slur_score() -> Score {
     score
 }
 
-/// Two voices meeting at a second and at a unison, which is what forces the
-/// upper voice off the shared column.
+/// Two voices meeting at a second, which forces the upper voice off the shared
+/// column, and at a unison of equal heads, which they share as one notehead
+/// carrying both stems.
 fn colliding_voice_score() -> Score {
     let mut measure = Measure::new(1);
     measure.attributes.clef = Some(Clef::TREBLE);

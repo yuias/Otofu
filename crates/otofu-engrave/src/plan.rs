@@ -3941,7 +3941,7 @@ fn plan_measure(
             },
             measure,
         );
-        let accidentals = accidental_stacks(measure, metrics, time, &readings);
+        let accidentals = accidental_stacks(measure, metrics, time, &readings, &displaced);
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let mut onset = Beats::from_integer(0);
             for (event_index, event) in voice.events.iter().enumerate() {
@@ -4866,6 +4866,9 @@ struct Sounding {
     /// shifts every note by the same amount, so the distance between two
     /// noteheads is the same with or without it.
     positions: Vec<i32>,
+    /// The notehead glyph and sounding alteration of each note, in the order
+    /// of `positions`: two voices only share a head when these agree.
+    heads: Vec<(&'static str, Option<i8>)>,
 }
 
 /// The chords of one voice, with their onsets.
@@ -4885,11 +4888,23 @@ fn sounding(
             && !chord.notes.is_empty()
             && !chord.is_hidden()
         {
+            let stem_up = voice_stem_up(chord, voice_index, voice_count);
+            let positions: Vec<i32> = chord.notes.iter().map(staffpos::diatonic).collect();
             chords.push(Sounding {
                 event,
                 onset,
-                stem_up: voice_stem_up(chord, voice_index, voice_count),
-                positions: chord.notes.iter().map(staffpos::diatonic).collect(),
+                stem_up,
+                heads: chord
+                    .notes
+                    .iter()
+                    .map(|note| {
+                        (
+                            note_head(&chord.duration, note),
+                            note.pitch().map(|pitch| pitch.alter_quarters),
+                        )
+                    })
+                    .collect(),
+                positions,
             });
         }
         onset += item.whole_notes(time);
@@ -4913,10 +4928,17 @@ fn voice_stem_up(chord: &Chord, voice_index: usize, voice_count: usize) -> bool 
 /// Which chords have to step aside so that two voices do not print one
 /// notehead over another.
 ///
-/// Voices sounding a unison or a second at the same moment collide. The
-/// convention is that the upper — stem-up — voice moves to the right of the
-/// stem, exactly as the two notes of a second inside one chord do, and the
-/// whole chord moves with it, stem included.
+/// Voices sounding a second at the same moment collide. The convention is
+/// that the upper — stem-up — voice moves to the right of the stem, exactly as
+/// the two notes of a second inside one chord do, and the whole chord moves
+/// with it, stem included.
+///
+/// A unison does not collide when both voices draw the same notehead glyph
+/// and accidental: the two heads coincide and read as one head carrying both
+/// stems, whatever the dots, note values or beams. A unison with different
+/// heads (a quarter against a half) or different accidentals still parts. A
+/// head already moved aside by a second within its own chord needs no check of
+/// its own: that second's other note is a second from the unison too.
 ///
 /// Only a stem-up voice meeting a stem-down one is resolved. Two voices whose
 /// stems agree are left alone: moving either of them would be a guess about
@@ -4951,7 +4973,7 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>
             }
             for one in above.iter().filter(|chord| chord.stem_up) {
                 for other in below.iter().filter(|chord| !chord.stem_up) {
-                    if one.onset == other.onset && collides(&one.positions, &other.positions) {
+                    if one.onset == other.onset && collides(one, other) {
                         flags[upper][one.event] = true;
                     }
                 }
@@ -4961,9 +4983,20 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<bool>
     flags
 }
 
-/// Whether any notehead of one chord would touch one of another.
-fn collides(one: &[i32], other: &[i32]) -> bool {
-    one.iter().any(|a| other.iter().any(|b| (a - b).abs() <= 1))
+/// Whether any notehead of one chord would be printed over one of another,
+/// as opposed to coinciding with it exactly.
+fn collides(one: &Sounding, other: &Sounding) -> bool {
+    one.positions.iter().enumerate().any(|(i, a)| {
+        other
+            .positions
+            .iter()
+            .enumerate()
+            .any(|(j, b)| match (a - b).abs() {
+                0 => one.heads[i] != other.heads[j],
+                1 => true,
+                _ => false,
+            })
+    })
 }
 
 /// How far a chord steps aside to clear another voice.
@@ -5124,11 +5157,15 @@ fn accidental_extent(
 /// column, which is what had them writing over each other. This is a
 /// deliberately simple rule; refining it is part of the collision work still
 /// to come.
+///
+/// Two voices sharing one notehead (see `voice_displacements`) draw its
+/// accidental once, for the first of them: the other gets no column.
 fn accidental_stacks(
     measure: &Measure,
     metrics: &Metrics,
     time: &TimeSignature,
     readings: &[Vec<Reading>],
+    displaced: &[Vec<bool>],
 ) -> AccidentalStacks {
     let beamed = beamed_stems(measure, time, readings);
     let mut stacks = AccidentalStacks {
@@ -5205,7 +5242,27 @@ fn accidental_stacks(
 
         let mut occupied: Vec<i32> = Vec::new();
         let mut step = 0.0f32;
-        for (_, voice, event, note, position) in group {
+        for (item, (_, voice, event, note, position)) in group.iter().enumerate() {
+            let accidental = |voice: &usize, event: &usize, note: &usize| {
+                if let Event::Chord(chord) = &measure.voices[*voice].events[*event] {
+                    chord.notes[*note].accidental
+                } else {
+                    None
+                }
+            };
+            let shared = group[..item]
+                .iter()
+                .any(|(_, other, other_event, other_note, at)| {
+                    at == position
+                        && other != voice
+                        && !displaced[*other][*other_event]
+                        && !displaced[*voice][*event]
+                        && accidental(other, other_event, other_note)
+                            == accidental(voice, event, note)
+                });
+            if shared {
+                continue;
+            }
             let column = occupied
                 .iter()
                 .position(|last| (last - position).abs() >= 6)
@@ -8034,7 +8091,8 @@ fn emit_measure(
             octaves: context.octaves,
         };
         let readings = event_readings(&reading_context, measure);
-        let accidentals = accidental_stacks(measure, metrics, &attributes.time, &readings);
+        let accidentals =
+            accidental_stacks(measure, metrics, &attributes.time, &readings, &displaced);
 
         // Every voice is placed before any is drawn: a chord that steps aside
         // for another voice has to do so before its beam is planned, or the
@@ -8042,6 +8100,9 @@ fn emit_measure(
         // The clef of a mid-measure change is drawn against the column
         // position, before voice displacement is added to it, so that column
         // is kept alongside the position the note is actually drawn at.
+        // Voices sharing a unison head are placed on the same x and drawn over
+        // one another; a click there selects the voice drawn first, and the
+        // other is reached through its stem or tie.
         let (placements, column_positions): (Vec<Vec<f32>>, Vec<Vec<f32>>) = measure
             .voices
             .iter()
@@ -15090,8 +15151,47 @@ mod tests {
     }
 
     #[test]
-    fn a_unison_between_voices_also_parts() {
+    fn a_unison_between_voices_with_the_same_head_is_shared() {
         let measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![false], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_unison_between_different_heads_still_parts() {
+        let mut measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
+        measure.voices[1].events[0] = Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Half),
+        ));
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![true], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_unison_between_different_alterations_still_parts() {
+        let mut measure = two_voice_measure(&[(Step::F, 5)], &[(Step::F, 5)]);
+        measure.voices[1].events[0] = Event::Chord(Chord::single(
+            Pitch::new(Step::F, 1, 5),
+            Duration::new(NoteValue::Quarter),
+        ));
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![true], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_unison_beside_a_second_in_the_same_chord_still_parts() {
+        let mut measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
+        let Event::Chord(chord) = &mut measure.voices[0].events[0] else {
+            unreachable!("two_voice_measure builds chords");
+        };
+        chord.notes.push(Note::new(Pitch::new(Step::D, 0, 5)));
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![true], vec![false]]
@@ -20129,6 +20229,63 @@ mod tests {
         voice.events.push(Event::Chord(chord));
         measure.voices.push(voice);
         score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// A 4/4 bar on one treble staff: two voices on a quarter C#5 at the
+    /// first beat, each carrying a sharp.
+    fn shared_unison_score() -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        for number in [1, 2] {
+            let mut voice = Voice::new(number);
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 1, 5), Duration::new(NoteValue::Quarter));
+            chord.notes[0].accidental = Some(Accidental::Sharp);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+        }
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    #[test]
+    fn a_shared_unison_draws_its_accidental_once() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = shared_unison_score();
+        let voices = &score.parts[0].staves[0].measures[0].voices;
+        let ids: Vec<Id> = voices
+            .iter()
+            .map(|voice| {
+                let Event::Chord(chord) = &voice.events[0] else {
+                    unreachable!("each voice holds one chord");
+                };
+                chord.notes[0].id
+            })
+            .collect();
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let glyphs = |role: MarkRole| -> Vec<Point> {
+            marks_sourced_by(staff, &ids)
+                .into_iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == role => Some(glyph.position),
+                    _ => None,
+                })
+                .collect()
+        };
+        let heads = glyphs(MarkRole::Notehead);
+        assert_eq!(heads.len(), 2);
+        assert_eq!(heads[0], heads[1], "the heads should coincide");
+        assert_eq!(glyphs(MarkRole::Accidental).len(), 1);
     }
 
     #[test]
