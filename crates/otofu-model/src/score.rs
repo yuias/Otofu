@@ -844,6 +844,13 @@ pub struct Direction {
     /// the staff and words above it.
     #[serde(default)]
     pub placement: Option<Placement>,
+    /// Where the source drew this direction's baseline, in tenths of a staff
+    /// space above the top line of its staff (MusicXML `default-y`; negative
+    /// below the top line). `None` where the source did not say. The engraver
+    /// reads it as the order directions at one spot stack in, and places
+    /// words by it only where it lies inside the staff.
+    #[serde(default)]
+    pub source_height: Option<i32>,
 }
 
 /// What a note is, and so where it goes on a staff.
@@ -3175,6 +3182,7 @@ mod tests {
                 offset: Beats::new(-1, 4),
             }),
             placement: None,
+            source_height: None,
         };
         let json = serde_json::to_string(&direction).expect("a direction serialises");
         let read: Direction = serde_json::from_str(&json).expect("a direction reads back");

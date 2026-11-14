@@ -763,6 +763,7 @@ fn reads_spellings_the_reader_used_to_skip() {
         vec![Direction {
             kind: DirectionKind::Dynamic("sfz".to_owned()),
             placement: Some(Placement::Below),
+            source_height: None,
         }]
     );
 
@@ -776,6 +777,7 @@ fn reads_spellings_the_reader_used_to_skip() {
         vec![Direction {
             kind: DirectionKind::PedalDown { line: true },
             placement: Some(Placement::Below),
+            source_height: None,
         }]
     );
 }
@@ -847,10 +849,12 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
                     bold: false,
                 },
                 placement: Some(Placement::Above),
+                source_height: None,
             },
             Direction {
                 kind: DirectionKind::Dynamic("pp".into()),
                 placement: Some(Placement::Below),
+                source_height: None,
             },
         ]
     );
@@ -868,10 +872,12 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
                     shape: Hairpin::Crescendo,
                 },
                 placement: None,
+                source_height: None,
             },
             Direction {
                 kind: DirectionKind::Dynamic("sffz".into()),
                 placement: None,
+                source_height: None,
             },
             Direction {
                 kind: DirectionKind::Words {
@@ -880,6 +886,7 @@ fn reads_directions_onto_the_note_they_stand_in_front_of() {
                     bold: false,
                 },
                 placement: None,
+                source_height: None,
             },
         ]
     );
@@ -901,6 +908,7 @@ fn a_direction_written_after_the_last_note_lands_on_it() {
                 shape: Hairpin::Crescendo,
             },
             placement: None,
+            source_height: None,
         }]
     );
 
@@ -915,6 +923,7 @@ fn a_direction_written_after_the_last_note_lands_on_it() {
             Direction {
                 kind: DirectionKind::Dynamic("mf".into()),
                 placement: None,
+                source_height: None,
             },
             Direction {
                 kind: DirectionKind::Words {
@@ -923,10 +932,12 @@ fn a_direction_written_after_the_last_note_lands_on_it() {
                     bold: false,
                 },
                 placement: None,
+                source_height: None,
             },
             Direction {
                 kind: DirectionKind::HairpinStop { number: 1 },
                 placement: None,
+                source_height: None,
             },
         ]
     );
@@ -959,6 +970,7 @@ fn a_direction_on_a_staff_with_nothing_to_mark_waits_for_the_next_bar() {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         }]
     );
 }
@@ -992,6 +1004,7 @@ fn a_negative_offset_past_the_bar_start_clamps_to_the_cursor() {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         }]
     );
 }
@@ -1019,6 +1032,7 @@ fn an_offset_read_before_divisions_is_known_reads_as_zero() {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         }]
     );
     assert_eq!(chord(&voice.events[1]).directions, Vec::new());
@@ -1055,6 +1069,7 @@ fn a_direction_carried_across_two_empty_bars_waits_for_the_staffs_first_note() {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         }]
     );
 }
@@ -2310,6 +2325,7 @@ fn a_direction_left_after_a_crossed_head_lands_on_it_at_the_end_of_the_bar() {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         }]
     );
 }
@@ -2491,6 +2507,7 @@ fn joins_text_runs_and_ignores_later_pages() {
                 bold: true,
             },
             placement: None,
+            source_height: None,
         }]
     );
 }

@@ -124,7 +124,12 @@ export type Harmony = {
   offset?: [number, number];
 };
 
-export type Direction = { kind: DirectionKind; placement?: Placement | null };
+export type Direction = {
+  kind: DirectionKind;
+  placement?: Placement | null;
+  /// Tenths of a staff space above the top line where the source drew it.
+  source_height?: number | null;
+};
 
 /// Where in the music a point fell, with nothing drawn there. Only the fields
 /// this front end passes straight back are spelled out.

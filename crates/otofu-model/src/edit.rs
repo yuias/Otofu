@@ -1195,6 +1195,7 @@ mod tests {
                     bold: false,
                 },
                 placement: None,
+                source_height: None,
             }];
             Event::Rest(rest)
         };
@@ -1435,6 +1436,7 @@ mod tests {
                     directions: vec![Direction {
                         kind: DirectionKind::Dynamic("mf".to_owned()),
                         placement: None,
+                        source_height: None,
                     }],
                 },
             ),

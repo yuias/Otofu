@@ -4,7 +4,9 @@ use otofu_document::{
     Document, DocumentError, Done, Problem, Trouble, VERSION, lint, pointer, repair,
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
-use otofu_model::{Event, Located, PartGroup, Score, SourceBreak, SpannerKind};
+use otofu_model::{
+    Direction, DirectionKind, Event, Located, PartGroup, Score, SourceBreak, SpannerKind,
+};
 
 /// A real score, read from the importer's own fixture rather than built by
 /// hand, so that what is saved is the shape the rest of the program produces.
@@ -712,4 +714,44 @@ fn a_file_written_before_staves_could_hide_still_opens() {
 
     let read = Document::from_json(&json).expect("a file silent about hiding empty staves");
     assert_eq!(read.options.system.hide_empty, HideEmptyStaves::AsSource);
+}
+
+#[test]
+fn a_file_written_before_directions_kept_their_height_still_opens() {
+    let mut score = imported();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Dynamic("pp".into()),
+        placement: None,
+        source_height: Some(12),
+    });
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score.clone())).expect("what was just written");
+    let direction = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions/0")
+        .expect("the direction should be in the file")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        direction.remove("source_height").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the height");
+    let Event::Chord(read_chord) = &read.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert_eq!(
+        read_chord.directions,
+        vec![Direction {
+            kind: DirectionKind::Dynamic("pp".into()),
+            placement: None,
+            source_height: None,
+        }]
+    );
 }

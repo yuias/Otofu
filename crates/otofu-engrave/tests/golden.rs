@@ -455,10 +455,12 @@ fn direction_score() -> Score {
                         bold: false,
                     },
                     placement: None,
+                    source_height: None,
                 },
                 Direction {
                     kind: DirectionKind::Dynamic("pp".into()),
                     placement: None,
+                    source_height: None,
                 },
                 Direction {
                     kind: DirectionKind::HairpinStart {
@@ -466,10 +468,12 @@ fn direction_score() -> Score {
                         shape: Hairpin::Crescendo,
                     },
                     placement: None,
+                    source_height: None,
                 },
                 Direction {
                     kind: DirectionKind::PedalDown { line: true },
                     placement: None,
+                    source_height: None,
                 },
             ],
         ),
@@ -482,10 +486,12 @@ fn direction_score() -> Score {
                 Direction {
                     kind: DirectionKind::HairpinStop { number: 1 },
                     placement: None,
+                    source_height: None,
                 },
                 Direction {
                     kind: DirectionKind::PedalChange,
                     placement: None,
+                    source_height: None,
                 },
             ],
         ),
@@ -497,12 +503,14 @@ fn direction_score() -> Score {
                 Direction {
                     kind: DirectionKind::Dynamic("sfz".into()),
                     placement: Some(Placement::Above),
+                    source_height: None,
                 },
                 // Comes up here, having gone down on the first note and been
                 // retaken on the third.
                 Direction {
                     kind: DirectionKind::PedalUp,
                     placement: None,
+                    source_height: None,
                 },
                 // Opens here and is never closed, so it runs to the edge.
                 Direction {
@@ -511,6 +519,7 @@ fn direction_score() -> Score {
                         shape: Hairpin::Diminuendo,
                     },
                     placement: Some(Placement::Above),
+                    source_height: None,
                 },
             ],
         ),
@@ -567,6 +576,7 @@ fn pedal_above_score() -> Score {
     let above = |kind: DirectionKind| Direction {
         kind,
         placement: Some(Placement::Above),
+        source_height: None,
     };
     let mut voice = Voice::new(1);
     for (step, directions) in [
@@ -619,6 +629,7 @@ fn crossed_hairpin_score() -> Score {
                         bold: false,
                     },
                     placement: Some(Placement::Above),
+                    source_height: None,
                 },
                 // Opens below, where a hairpin goes unless it is told
                 // otherwise.
@@ -628,6 +639,7 @@ fn crossed_hairpin_score() -> Score {
                         shape: Hairpin::Crescendo,
                     },
                     placement: None,
+                    source_height: None,
                 },
             ],
         ),
@@ -638,6 +650,7 @@ fn crossed_hairpin_score() -> Score {
             vec![Direction {
                 kind: DirectionKind::HairpinStop { number: 1 },
                 placement: Some(Placement::Above),
+                source_height: None,
             }],
         ),
     ] {
@@ -887,6 +900,7 @@ fn hide_empty_score(hidden_until: Option<u32>) -> Score {
                 directions: vec![Direction {
                     kind: DirectionKind::Dynamic("mp".into()),
                     placement: None,
+                    source_height: None,
                 }],
                 ..Rest::new(Duration::Measure)
             }
@@ -1485,6 +1499,7 @@ fn tacet_score() -> Score {
                 bold: false,
             },
             placement: Some(Placement::Above),
+            source_height: None,
         }],
         ..Rest::new(Duration::Measure)
     });
@@ -2306,6 +2321,7 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
         chord.directions = vec![Direction {
             kind: DirectionKind::Dynamic("pp".into()),
             placement: Some(Placement::Above),
+            source_height: None,
         }];
         voice.events.push(Event::Chord(chord));
         voice
@@ -2347,6 +2363,7 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
         chord.directions = vec![Direction {
             kind: DirectionKind::Dynamic("pp".into()),
             placement: Some(Placement::Above),
+            source_height: None,
         }];
         voice.events.push(Event::Chord(chord));
         voice
@@ -2377,6 +2394,7 @@ fn dynamic_dodges_a_cross_staff_beam_score() -> Score {
             chord.directions = vec![Direction {
                 kind: DirectionKind::Dynamic("pp".into()),
                 placement: None,
+                source_height: None,
             }];
         }
         voice.events.push(Event::Chord(chord));
@@ -2662,10 +2680,12 @@ fn a_hairpin_opening_and_closing_on_one_note_spans_it() {
                 shape: Hairpin::Diminuendo,
             },
             placement: Some(Placement::Below),
+            source_height: None,
         },
         Direction {
             kind: DirectionKind::HairpinStop { number: 1 },
             placement: None,
+            source_height: None,
         },
     ];
     let mut voice = Voice::new(1);
@@ -4041,6 +4061,7 @@ fn tall_system_score() -> Score {
                     bold: false,
                 },
                 placement: None,
+                source_height: None,
             });
         }
         let mut voice = Voice::new(1);
@@ -4160,6 +4181,7 @@ fn wide_system_score() -> Score {
                 bold: false,
             },
             placement: None,
+            source_height: None,
         });
     }
 
@@ -5675,6 +5697,7 @@ fn octave_line_score() -> Score {
             bold: false,
         },
         placement: None,
+        source_height: None,
     }];
     voice.events.push(Event::Chord(e6));
     voice.events.push(note(Step::F, 6, NoteValue::Quarter));
@@ -8151,6 +8174,7 @@ fn chord_names_score() -> Score {
                 None,
             )),
             placement: None,
+            source_height: None,
         },
         Direction {
             kind: DirectionKind::Words {
@@ -8159,6 +8183,7 @@ fn chord_names_score() -> Score {
                 bold: false,
             },
             placement: Some(Placement::Above),
+            source_height: None,
         },
     ];
     voice.events.push(Event::Chord(c5));
@@ -8183,6 +8208,7 @@ fn chord_names_score() -> Score {
     g5.directions = vec![Direction {
         kind: DirectionKind::Harmony(g7_flat9),
         placement: None,
+        source_height: None,
     }];
     voice.events.push(Event::Chord(g5));
 
@@ -8206,6 +8232,7 @@ fn chord_names_score() -> Score {
             }),
         )),
         placement: None,
+        source_height: None,
     }];
     voice.events.push(Event::Chord(c5_whole));
     bar2.voices.push(voice);
@@ -8356,6 +8383,7 @@ fn chord_names_between_notes_score() -> Score {
                 None,
             )),
             placement: None,
+            source_height: None,
         },
         Direction {
             kind: DirectionKind::Harmony(Harmony {
@@ -8370,6 +8398,7 @@ fn chord_names_between_notes_score() -> Score {
                 )
             }),
             placement: None,
+            source_height: None,
         },
         Direction {
             kind: DirectionKind::Harmony(Harmony {
@@ -8384,6 +8413,7 @@ fn chord_names_between_notes_score() -> Score {
                 )
             }),
             placement: None,
+            source_height: None,
         },
     ];
     upper_voice.events.push(Event::Chord(c5));

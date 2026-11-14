@@ -691,6 +691,7 @@ impl<'a> PartReader<'a> {
                             direction: Direction {
                                 kind: DirectionKind::Harmony(harmony),
                                 placement,
+                                source_height: None,
                             },
                         });
                     }
@@ -2391,6 +2392,7 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         directions.push(Direction {
                             kind: DirectionKind::Dynamic(text),
                             placement,
+                            source_height: None,
                         });
                     }
                 }
@@ -2413,7 +2415,11 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         Some("stop") => DirectionKind::HairpinStop { number },
                         _ => continue,
                     };
-                    directions.push(Direction { kind, placement });
+                    directions.push(Direction {
+                        kind,
+                        placement,
+                        source_height: None,
+                    });
                 }
                 "pedal" => {
                     // `continue` says the pedal is still down, which the
@@ -2431,7 +2437,11 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                         Some("change") => DirectionKind::PedalChange,
                         _ => continue,
                     };
-                    directions.push(Direction { kind, placement });
+                    directions.push(Direction {
+                        kind,
+                        placement,
+                        source_height: None,
+                    });
                 }
                 "words" => words.push(item),
                 _ => {}
@@ -2450,6 +2460,7 @@ fn read_directions(element: &Element) -> Vec<Direction> {
                     bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
                 },
                 placement,
+                source_height: None,
             });
         }
     }
@@ -2486,6 +2497,7 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
                         Some("below") => Some(Placement::Below),
                         _ => None,
                     },
+                    source_height: None,
                 });
             }
         }
