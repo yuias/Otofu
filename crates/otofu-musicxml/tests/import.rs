@@ -950,6 +950,59 @@ fn a_default_x_between_notes_is_read_against_the_interpolated_x() {
     assert_eq!(direction.shift, 6);
 }
 
+/// A quarter chord of two notes in the fifth octave, written in the order
+/// given as (step, `default-x`) with `stem` between them, under a dynamic
+/// written at `dynamic_x`.
+fn second_chord(stem: &str, first: (&str, u32), member: (&str, u32), dynamic_x: u32) -> Score {
+    let note = |(step, x): (&str, u32), chord: &str| {
+        format!(
+            "<note default-x=\"{x}\">{chord}<pitch><step>{step}</step><octave>{octave}</octave></pitch>\
+            <duration>8</duration>{stem}<type>quarter</type></note>",
+            octave = 5
+        )
+    };
+    parse(&bar(&format!(
+        "<direction><direction-type><dynamics default-x=\"{dynamic_x}\" halign=\"left\"><p/></dynamics></direction-type></direction>{}{}",
+        note(first, ""),
+        note(member, "<chord/>")
+    )))
+}
+
+fn first_shift(score: &Score) -> i32 {
+    score.parts[0].staves[0].measures[0].voices[0].events[0].directions()[0].shift
+}
+
+#[test]
+fn a_direction_over_a_second_is_read_from_the_head_on_the_stems_side() {
+    // A stem down moves the lower head left, and the source wrote it first.
+    // The direction stands 9 tenths past the head the stem hangs from.
+    let down = second_chord("<stem>down</stem>", ("C", 25), ("D", 41), 50);
+    assert_eq!(first_shift(&down), 9);
+
+    // A stem up moves the upper head right, and the source wrote it last.
+    let up = second_chord("<stem>up</stem>", ("C", 25), ("D", 41), 34);
+    assert_eq!(first_shift(&up), 9);
+
+    // Written upper head first, the stem down leaves the first note regular.
+    let down_upper_first = second_chord("<stem>down</stem>", ("D", 41), ("C", 25), 50);
+    assert_eq!(first_shift(&down_upper_first), 9);
+}
+
+#[test]
+fn a_chord_with_no_stem_written_is_read_from_the_stem_it_would_have() {
+    // C5 and D5 stand above the treble staff's middle line, so the stem
+    // would point down and the lower head would be the displaced one.
+    let above = second_chord("", ("C", 25), ("D", 41), 50);
+    assert_eq!(first_shift(&above), 9);
+}
+
+#[test]
+fn heads_not_a_second_apart_keep_the_smallest_x() {
+    // A third apart, so neither head is displaced whatever the stem.
+    let third = second_chord("<stem>down</stem>", ("C", 25), ("E", 27), 34);
+    assert_eq!(first_shift(&third), 9);
+}
+
 #[test]
 fn right_aligned_words_keep_their_alignment() {
     let score = parse(&bar(&format!(

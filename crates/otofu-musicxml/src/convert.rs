@@ -546,8 +546,12 @@ struct BarState {
 /// columns of the whole system.
 #[derive(Default)]
 struct SourceColumns {
-    /// Each onset's smallest `default-x`: a displaced head or a second voice
-    /// can stand right of the column the others share.
+    /// Each onset's smallest `default-x` among its chords' regular heads: a
+    /// second voice can stand right of the column the others share. A head
+    /// the source moved across the stem to clear a second does not count —
+    /// it stands a head's width off the column, and Otofu anchors a direction
+    /// on the regular head, so a shift measured from the displaced one would
+    /// come out that much too large.
     xs: BTreeMap<Beats, f64>,
     /// The furthest any note or `<forward>` reaches, which is the bar's length
     /// even for a pickup or an unmetered bar, where the time signature does
@@ -558,6 +562,81 @@ struct SourceColumns {
 }
 
 impl SourceColumns {
+    /// Records the column of one chord, as the smallest `default-x` of its
+    /// heads that stand on the stem's own side.
+    ///
+    /// Two heads a second apart cannot share a side of the stem, so the source
+    /// moves one across: the upper one with a stem up, the lower one with a
+    /// stem down. The head the stem grows from never moves, and each head
+    /// beside a settled one is moved in turn. A chord with no stem written
+    /// takes the direction the staff position gives, away from whichever
+    /// outer head is further from the middle line.
+    fn settle(&mut self, chord: Option<(Beats, Vec<&Element>)>, bottoms: &BTreeMap<usize, i32>) {
+        let Some((at, notes)) = chord else {
+            return;
+        };
+        let positions: Vec<Option<i32>> = notes
+            .iter()
+            .map(|note| {
+                read_pitched_note(note)
+                    .and_then(|note| note.pitch())
+                    .map(Pitch::diatonic_position)
+            })
+            .collect();
+        let pitched = || positions.iter().flatten().copied();
+        let stem_up = notes
+            .iter()
+            .find_map(|note| match note.child_text("stem") {
+                Some("up") => Some(true),
+                Some("down") => Some(false),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                let staff = staff_index(notes[0].child_text("staff"));
+                let bottom = bottoms
+                    .get(&staff)
+                    .copied()
+                    .unwrap_or_else(|| Clef::TREBLE.bottom_line_position());
+                // The middle line is four steps above the bottom one.
+                let middle = bottom + 4;
+                let lowest = pitched().min().unwrap_or(middle);
+                let highest = pitched().max().unwrap_or(middle);
+                middle - lowest > highest - middle
+            });
+
+        let mut order: Vec<usize> = (0..notes.len())
+            .filter(|&i| positions[i].is_some())
+            .collect();
+        order.sort_by_key(|&i| {
+            positions[i].map(|position| if stem_up { position } else { -position })
+        });
+        let mut displaced = vec![false; notes.len()];
+        let mut previous: Option<usize> = None;
+        for index in order {
+            if let (Some(before), Some(here)) = (previous, positions[index])
+                && !displaced[before]
+                && positions[before].is_some_and(|there| (here - there).abs() == 1)
+            {
+                displaced[index] = true;
+            }
+            previous = Some(index);
+        }
+
+        let Some(x) = notes
+            .iter()
+            .zip(&displaced)
+            .filter(|&(_, &moved)| !moved)
+            .filter_map(|(note, _)| read_tenths(note, "default-x"))
+            .reduce(f64::min)
+        else {
+            return;
+        };
+        self.xs
+            .entry(at)
+            .and_modify(|known| *known = known.min(x))
+            .or_insert(x);
+    }
+
     /// The source's x at `at`: a note's own, else interpolated between the
     /// notes on either side, running toward the barline past the last one.
     fn x_at(&self, at: Beats) -> Option<f64> {
@@ -1044,8 +1123,29 @@ impl<'a> PartReader<'a> {
             width: read_tenths(element, "width"),
             ..SourceColumns::default()
         };
+        // Where each staff's bottom line stands under the clef in force, which
+        // tells the stem direction of a chord the source gave no stem.
+        let mut bottoms: BTreeMap<usize, i32> = self
+            .staves
+            .iter()
+            .enumerate()
+            .filter_map(|(staff, earlier)| {
+                let clef = earlier
+                    .measures
+                    .iter()
+                    .rev()
+                    .find_map(|measure| measure.attributes.clef)?;
+                Some((staff, clef.bottom_line_position()))
+            })
+            .collect();
+        for (&staff, clef) in &self.next_clef {
+            bottoms.insert(staff, clef.bottom_line_position());
+        }
         let mut at = Beats::from_integer(0);
         let mut divisions = self.divisions;
+        // The chord being read: a `<chord/>` member only shows up after the
+        // note that opens it, so it is settled once the next one starts.
+        let mut chord: Option<(Beats, Vec<&Element>)> = None;
         for child in &element.children {
             match child.name.as_str() {
                 "attributes" => {
@@ -1056,8 +1156,15 @@ impl<'a> PartReader<'a> {
                     {
                         divisions = Some(read);
                     }
+                    for declaration in child.children("clef") {
+                        if let Some(clef) = read_clef(declaration) {
+                            let staff = staff_index(declaration.attribute("number"));
+                            bottoms.insert(staff, clef.bottom_line_position());
+                        }
+                    }
                 }
                 "backup" | "forward" => {
+                    columns.settle(chord.take(), &bottoms);
                     let ticks = duration_in_whole_notes(child, divisions);
                     if child.name == "backup" {
                         at = (at - ticks).max(Beats::from_integer(0));
@@ -1067,22 +1174,24 @@ impl<'a> PartReader<'a> {
                     }
                 }
                 "note" => {
-                    if child.child("grace").is_some() || child.child("chord").is_some() {
+                    if child.child("grace").is_some() {
                         continue;
                     }
-                    if let Some(x) = read_tenths(child, "default-x") {
-                        columns
-                            .xs
-                            .entry(at)
-                            .and_modify(|known| *known = known.min(x))
-                            .or_insert(x);
+                    if child.child("chord").is_some() {
+                        if let Some((_, notes)) = chord.as_mut() {
+                            notes.push(child);
+                        }
+                        continue;
                     }
+                    columns.settle(chord.take(), &bottoms);
+                    chord = Some((at, vec![child]));
                     at += duration_in_whole_notes(child, divisions);
                     columns.length = columns.length.max(at);
                 }
                 _ => {}
             }
         }
+        columns.settle(chord.take(), &bottoms);
         columns
     }
 
