@@ -662,6 +662,11 @@ const TIE_STUB: f32 = 1.5;
 
 /// Distance from a notehead to the end of a slur.
 const SLUR_GAP: f32 = 0.5;
+/// How far above a grace's stem tip the slur to a note on another staff starts,
+/// as Finale sets it.
+const GRACE_SLUR_LIFT: f32 = 1.0;
+/// How far left of the notehead it leads into that slur ends.
+const GRACE_SLUR_END_GAP: f32 = 0.4;
 
 /// How far a slur reaches when its partner is on another system.
 const SLUR_STUB: f32 = 2.5;
@@ -5945,6 +5950,7 @@ fn emit_system(
     // moved to their target staff once every staff exists to move them into.
     let mut shifted: Vec<Vec<Shifted>> = Vec::with_capacity(staves.len());
     let mut cross_staff_tuplets: HashSet<Id> = HashSet::new();
+    let mut grace_slurs: HashSet<Id> = HashSet::new();
     let mut tuplet_sides: Vec<Vec<(Id, bool)>> = Vec::new();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
@@ -6050,6 +6056,7 @@ fn emit_system(
         in_staff.push(std::mem::take(&mut spans.in_staff));
         shifted.push(std::mem::take(&mut spans.shifted));
         cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
+        grace_slurs.extend(std::mem::take(&mut spans.grace_slurs));
         tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
         octaves_by_staff.push(std::mem::take(&mut spans.octaves));
         trills_by_staff.push(std::mem::take(&mut spans.trills));
@@ -6204,8 +6211,10 @@ fn emit_system(
     // curves rather than through them: `place_directions` reads every staff's
     // ink once, up front. The boundary needs are taken just before it for the
     // same reason: the staves hold no rows yet, only what the rows must clear.
+    let mut cross_curves = cross_staff_curve_ids(&ties, &slurs);
+    cross_curves.extend(grace_slurs);
     let cross = CrossStaff {
-        curves: cross_staff_curve_ids(&ties, &slurs),
+        curves: cross_curves,
         tuplets: cross_staff_tuplets,
     };
     let curves = match early_curves {
@@ -8615,7 +8624,10 @@ fn emit_chord(
         accidental_left.unwrap_or(ledger_left) - ARPEGGIO_GAP,
     );
 
-    emit_graces(marks, metrics, chord, reading, graces, x);
+    curves
+        .spans
+        .grace_slurs
+        .extend(emit_graces(marks, metrics, chord, reading, graces, x));
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         let centre = x + head_width * 0.5;
@@ -8814,6 +8826,9 @@ fn collect_trill_anchors(
 ///
 /// `graces` reads each one: a grace written on another staff than its chord is
 /// placed against that staff's clef and top.
+///
+/// Returns the grace note the slur is sourced by when it crosses to a chord on
+/// another staff.
 fn emit_graces(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
@@ -8821,9 +8836,9 @@ fn emit_graces(
     reading: Reading,
     graces: &[Reading],
     x: f32,
-) {
+) -> Option<Id> {
     if chord.graces.is_empty() {
-        return;
+        return None;
     }
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
@@ -8969,12 +8984,6 @@ fn emit_graces(
         }
     }
 
-    // The first grace stands on another staff than the chord: the small slur
-    // does not reach across.
-    if graces[0].shift != reading.shift {
-        return;
-    }
-
     // The small slur, from the first grace to the note it leads into. It is
     // the ornament's own mark rather than the principal's, so the first grace
     // names it as the beam over the run does.
@@ -8983,6 +8992,45 @@ fn emit_graces(
         .first()
         .and_then(|grace| grace.notes.first())
         .map_or(chord.id, |note| note.id);
+
+    // The first grace stands on another staff than the chord: the slur
+    // crosses between them, leaning away from the note it leads into.
+    if graces[0].shift != reading.shift {
+        let note_y = |position: i32| reading.staff_top + staffpos::offset(position);
+        let positions = chord.notes.iter().map(|note| reading.position(note));
+        let head_x = first + metrics.width(grace_head(&chord.graces[0])) * GRACE_SCALE * 0.5;
+        let (from_y, to_y) = if graces[0].staff_top > reading.staff_top {
+            // The grace is below: the slur leaves above its stem tip and lands
+            // on the chord's lowest note.
+            (
+                tips[0].y - GRACE_SLUR_LIFT,
+                note_y(positions.min().unwrap_or(0)),
+            )
+        } else {
+            // The grace is above, its stems up: the slur leaves under its
+            // lowest head and lands on the chord's highest note.
+            let lowest = chord.graces[0]
+                .notes
+                .iter()
+                .map(|note| graces[0].position(note))
+                .min()
+                .unwrap_or(0);
+            (
+                graces[0].staff_top + staffpos::offset(lowest) + 0.5 * GRACE_SCALE + SLUR_GAP,
+                note_y(positions.max().unwrap_or(0)),
+            )
+        };
+        push_leaning_curve(
+            &mut marks.on(Source::new(leader)),
+            metrics,
+            MarkRole::Slur,
+            Point::new(head_x, from_y),
+            Point::new(x - GRACE_SLUR_END_GAP, to_y),
+            SLUR_SHAPE,
+        );
+        return Some(leader);
+    }
+
     let from = Point::new(
         first,
         graces[0].staff_top + staffpos::offset(grace_top(chord, graces)) - SLUR_GAP,
@@ -8997,6 +9045,7 @@ fn emit_graces(
         false,
         SLUR_SHAPE,
     );
+    None
 }
 
 /// The highest note any of a chord's graces reaches on the staff the first of
@@ -10075,6 +10124,10 @@ struct Spans {
     /// staff. Its number stays on this staff but is set against that beam, so
     /// where it lies relative to this staff depends on the gap between them.
     cross_staff_tuplets: Vec<Id>,
+    /// The grace note every slur from a grace to a chord on another staff
+    /// leaves from. Like a slur between staves it reaches across the gap on
+    /// purpose, so where it lies depends on the gap between them.
+    grace_slurs: Vec<Id>,
     /// The first event of every drawn tuplet, and whether it went above.
     tuplet_sides: Vec<(Id, bool)>,
     octaves: Vec<OctaveAnchor>,
@@ -10277,8 +10330,11 @@ fn place_directions(
         let rows = footprints.get(index)?;
         if below { &rows.below } else { &rows.above }.as_ref()
     };
-    // What the rows next to a staff are fitted against: everything that
-    // `staff_ink` counts, as a skyline, read before any row is placed.
+    // What the rows next to a staff are fitted against: its ink as a
+    // skyline, read before any row is placed. A curve that reaches across the
+    // gap on purpose is left out, as in the gap's needs: the row it crosses
+    // would otherwise be squeezed against the end that lands on the other
+    // staff.
     let columns = columns_to(system.right);
     let fit: Vec<Option<Skyline>> = (0..system.staves.len())
         .map(|staff| {
@@ -10293,7 +10349,13 @@ fn place_directions(
                     columns,
                     left,
                     right,
-                    |mark| mark.role() != MarkRole::Barline,
+                    |mark| {
+                        mark.role() != MarkRole::Barline
+                            && !(matches!(mark.role(), MarkRole::Tie | MarkRole::Slur)
+                                && mark
+                                    .source
+                                    .is_some_and(|source| cross.curves.contains(&source.id)))
+                    },
                 )
             })
         })
@@ -11009,7 +11071,9 @@ impl RowSize {
 /// gap the system was drawn at.
 #[derive(Debug, Clone, Default)]
 struct CrossStaff {
-    /// Spanners of ties and slurs whose two ends sit on different staves.
+    /// Spanners of ties and slurs whose two ends sit on different staves, and
+    /// grace slurs reaching another staff, by the id of the grace note they
+    /// leave.
     curves: HashSet<Id>,
     /// Tuplets whose number is set against a beam reaching another staff.
     tuplets: HashSet<Id>,
@@ -13305,6 +13369,51 @@ const SLUR_SHAPE: CurveShape = CurveShape {
 
 fn push_tie(marks: &mut Marks<'_>, metrics: &Metrics, from: Point, to: Point, below: bool) {
     push_curve(marks, metrics, MarkRole::Tie, from, to, below, TIE_SHAPE);
+}
+
+/// Draws a slur between two points at any slope, bulging away from the note
+/// it leads into: towards smaller x (upwards when the ends are level), by the
+/// depth `shape` gives a curve of the ends' straight-line distance.
+///
+/// [`push_curve`] offsets its controls in y only, which a slur that rises
+/// several staff spaces over one or two would turn into a hairline.
+fn push_leaning_curve(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    role: MarkRole,
+    from: Point,
+    to: Point,
+    shape: CurveShape,
+) {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return;
+    }
+    let (mut nx, mut ny) = (dy / len, -dx / len);
+    if nx > 0.0 || (nx == 0.0 && ny > 0.0) {
+        (nx, ny) = (-nx, -ny);
+    }
+    let height = (shape.least + shape.rate * len).clamp(shape.least, shape.most);
+    // A cubic reaches three quarters of its control offset at the midpoint.
+    let outer = height / 0.75;
+    let inner = (height - metrics.tie_thickness).max(0.0) / 0.75;
+    let at = |t: f32, offset: f32| {
+        Point::new(from.x + dx * t + nx * offset, from.y + dy * t + ny * offset)
+    };
+
+    let (c1, c2) = (at(1.0 / 3.0, outer), at(2.0 / 3.0, outer));
+    let (d1, d2) = (at(1.0 / 3.0, inner), at(2.0 / 3.0, inner));
+    let mut path = otofu_drawlist::Path::new();
+    path.move_to(from.x, from.y);
+    path.cubic_to(c1.x, c1.y, c2.x, c2.y, to.x, to.y);
+    path.cubic_to(d2.x, d2.y, d1.x, d1.y, from.x, from.y);
+    path.close();
+    marks.push(PathMark {
+        role,
+        path,
+        stroke: None,
+    });
 }
 
 /// Builds one tie or slur as a filled crescent.
@@ -19266,6 +19375,216 @@ mod tests {
         assert!(
             extent.lead >= graces_width(&metrics, chord),
             "the grace's room is missing on the lower staff: {extent:?}"
+        );
+    }
+
+    /// The outline of the slur sourced by `note` on `staff`: where it starts,
+    /// where it ends, and the control points of its outer curve.
+    fn slur_of(staff: &StaffLayout, note: Id) -> (Point, Point, Vec<Point>) {
+        let slurs: Vec<&Mark> = marks_sourced_by(staff, &[note])
+            .into_iter()
+            .filter(|mark| mark.role() == MarkRole::Slur)
+            .collect();
+        assert_eq!(slurs.len(), 1, "exactly one slur should leave the grace");
+        let MarkKind::Path(shape) = &slurs[0].kind else {
+            unreachable!("a slur is a path");
+        };
+        let (
+            otofu_drawlist::PathCommand::MoveTo(from),
+            otofu_drawlist::PathCommand::CubicTo {
+                control1,
+                control2,
+                to,
+            },
+        ) = (shape.path.commands[0], shape.path.commands[1])
+        else {
+            unreachable!("a slur starts with its outer curve");
+        };
+        (from, to, vec![control1, control2])
+    }
+
+    #[test]
+    fn a_grace_slur_rises_from_the_grace_to_the_left_of_its_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = grace_on_the_lower_staff_score(1);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the upper staff holds a chord");
+        };
+        let grace = &chord.graces[0];
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        let (from, to, controls) = slur_of(&staves[1], grace.notes[0].id);
+
+        let head = marks_sourced_by(&staves[1], &[grace.notes[0].id])
+            .into_iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.clone()),
+                _ => None,
+            })
+            .expect("the grace's notehead");
+        let head_width = metrics.width(head.glyph) * GRACE_SCALE;
+        assert!(
+            (head.position.x..=head.position.x + head_width).contains(&from.x),
+            "the slur should start over the grace head: {from:?} against {:?}",
+            head.position
+        );
+        let tip = marks_sourced_by(&staves[1], &[grace.id])
+            .into_iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Stem => Some(line.to.y),
+                _ => None,
+            })
+            .expect("the grace's stem");
+        assert!(
+            (from.y - (tip - GRACE_SLUR_LIFT)).abs() < 1e-3,
+            "the slur should start above the stem tip {tip}: {from:?}"
+        );
+
+        let principal = notehead_at(&staves[0], chord.notes[0].id).expect("the chord's notehead");
+        assert!(
+            (to.x - (principal.x - GRACE_SLUR_END_GAP)).abs() < 1e-3
+                && (to.y - principal.y).abs() < 1e-3,
+            "the slur should end left of the note at its height: {to:?} against {principal:?}"
+        );
+        assert!(
+            controls.iter().any(|control| control.x < from.x.min(to.x)),
+            "the slur should bulge away from its note: {controls:?}"
+        );
+    }
+
+    #[test]
+    fn a_grace_slur_falls_from_the_grace_to_the_top_of_its_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(4, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        upper.voices.push(voice);
+
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(4, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Whole));
+        chord.notes.push(Note::new(Pitch::new(Step::E, 0, 3)));
+        let mut grace = Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth);
+        grace.staff_shift = -1;
+        chord.graces.push(grace);
+        voice.events.push(Event::Chord(chord));
+        lower.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+        let Event::Chord(chord) = &score.parts[0].staves[1].measures[0].voices[0].events[0] else {
+            unreachable!("the lower staff holds a chord");
+        };
+        let grace_note = chord.graces[0].notes[0].id;
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        let (from, to, _) = slur_of(&staves[0], grace_note);
+
+        let grace_head = notehead_at(&staves[0], grace_note).expect("the grace's notehead");
+        assert!(
+            from.y > grace_head.y,
+            "the slur should start below the grace head: {from:?} against {grace_head:?}"
+        );
+        let e3 = notehead_at(&staves[1], chord.notes[1].id).expect("E3's notehead");
+        assert!(
+            (to.x - (e3.x - GRACE_SLUR_END_GAP)).abs() < 1e-3 && (to.y - e3.y).abs() < 1e-3,
+            "the slur should end left of the chord's top note: {to:?} against {e3:?}"
+        );
+    }
+
+    #[test]
+    fn a_grace_slur_to_the_other_staff_does_not_open_the_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut options = EngraveOptions::default();
+        // Short of what it would take to clear the slur, which rises almost
+        // to the upper staff.
+        options.system.staff_gap = 8.0;
+        let score_with = |grace: bool| {
+            let mut score = grace_on_the_lower_staff_score(1);
+            let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0]
+            else {
+                unreachable!("the upper staff holds a chord");
+            };
+            chord.directions.push(direction(
+                DirectionKind::Dynamic("p".into()),
+                Placement::Below,
+            ));
+            if !grace {
+                chord.graces.clear();
+            }
+            score
+        };
+        let baseline = |layout: &Layout| {
+            let staff = &layout.pages[0].systems[0].staves[0];
+            staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .chain(staff.marks.iter())
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if mark.role() == MarkRole::Direction => {
+                        Some(glyph.position.y)
+                    }
+                    MarkKind::Text(text) if mark.role() == MarkRole::Direction => {
+                        Some(text.position.y)
+                    }
+                    _ => None,
+                })
+                .expect("the dynamic should be drawn")
+        };
+
+        let score = score_with(true);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the upper staff holds a chord");
+        };
+        let staves = &layout.pages[0].systems[0].staves;
+        let _ = slur_of(&staves[1], chord.graces[0].notes[0].id);
+        assert_eq!(
+            boundary_gap(&layout, 1),
+            STAFF_SPAN + 8.0,
+            "a slur that crosses the gap on purpose should not widen it"
+        );
+        assert_needs_settled(&score, &options);
+
+        let bare = engrave(
+            &score_with(false),
+            &font,
+            &otofu_font::NominalText,
+            &options,
+        );
+        assert!(
+            (baseline(&layout) - baseline(&bare)).abs() < 1e-4,
+            "the dynamic should stand where it does without the grace"
         );
     }
 
