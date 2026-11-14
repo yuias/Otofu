@@ -10,34 +10,34 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=24.147 y=11.429 scale=1.000
-        glyph Accidental accidentalSharp x=22.991 y=11.429 scale=1.000
-        line Stem x1=25.267 y1=11.261 x2=25.267 y2=7.929 w=0.120
-        glyph Notehead noteheadBlack x=45.703 y=11.929 scale=1.000
-        glyph Accidental accidentalSharp x=44.547 y=11.929 scale=1.000
-        line Stem x1=46.823 y1=11.761 x2=46.823 y2=8.429 w=0.120
-        glyph Notehead noteheadBlack x=67.258 y=10.429 scale=1.000
-        line LedgerLine x1=66.858 y1=10.429 x2=68.838 y2=10.429 w=0.160
-        glyph Accidental accidentalSharp x=65.042 y=10.429 scale=1.000
-        line Stem x1=68.378 y1=10.261 x2=68.378 y2=6.929 w=0.120
-        glyph Notehead noteheadBlack x=88.813 y=12.429 scale=1.000
-        glyph Accidental accidentalSharp x=85.441 y=12.429 scale=1.000
-        line Stem x1=89.933 y1=12.261 x2=89.933 y2=8.929 w=0.120
-        glyph Notehead noteheadBlack x=24.147 y=13.929 scale=1.000
-        glyph Accidental accidentalSharp x=21.835 y=13.929 scale=1.000
-        line Stem x1=24.207 y1=14.097 x2=24.207 y2=17.429 w=0.120
-        glyph Notehead noteheadBlack x=45.703 y=16.929 scale=1.000
-        line LedgerLine x1=45.303 y1=16.429 x2=47.283 y2=16.429 w=0.160
-        glyph Accidental accidentalSharp x=44.547 y=16.929 scale=1.000
-        line Stem x1=45.763 y1=17.097 x2=45.763 y2=20.429 w=0.120
-        glyph Notehead noteheadBlack x=66.198 y=12.929 scale=1.000
-        glyph Notehead noteheadBlack x=67.258 y=12.429 scale=1.000
-        glyph Accidental accidentalSharp x=63.886 y=12.929 scale=1.000
-        line Stem x1=67.318 y1=12.597 x2=67.318 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=87.753 y=10.929 scale=1.000
-        glyph Notehead noteheadBlack x=88.813 y=10.429 scale=1.000
-        line LedgerLine x1=87.353 y1=10.429 x2=90.393 y2=10.429 w=0.160
-        glyph Accidental accidentalSharp x=86.597 y=10.929 scale=1.000
-        line Stem x1=88.873 y1=10.597 x2=88.873 y2=14.429 w=0.120
+        glyph Notehead noteheadBlack x=24.647 y=11.429 scale=1.000
+        glyph Accidental accidentalSharp x=23.491 y=11.429 scale=1.000
+        line Stem x1=25.767 y1=11.261 x2=25.767 y2=7.929 w=0.120
+        glyph Notehead noteheadBlack x=46.078 y=11.929 scale=1.000
+        glyph Accidental accidentalSharp x=44.922 y=11.929 scale=1.000
+        line Stem x1=47.198 y1=11.761 x2=47.198 y2=8.429 w=0.120
+        glyph Notehead noteheadBlack x=67.508 y=10.429 scale=1.000
+        line LedgerLine x1=67.108 y1=10.429 x2=69.088 y2=10.429 w=0.160
+        glyph Accidental accidentalSharp x=65.292 y=10.429 scale=1.000
+        line Stem x1=68.628 y1=10.261 x2=68.628 y2=6.929 w=0.120
+        glyph Notehead noteheadBlack x=88.938 y=12.429 scale=1.000
+        glyph Accidental accidentalSharp x=85.566 y=12.429 scale=1.000
+        line Stem x1=90.058 y1=12.261 x2=90.058 y2=8.929 w=0.120
+        glyph Notehead noteheadBlack x=24.647 y=13.929 scale=1.000
+        glyph Accidental accidentalSharp x=22.335 y=13.929 scale=1.000
+        line Stem x1=24.707 y1=14.097 x2=24.707 y2=17.429 w=0.120
+        glyph Notehead noteheadBlack x=46.078 y=16.929 scale=1.000
+        line LedgerLine x1=45.678 y1=16.429 x2=47.658 y2=16.429 w=0.160
+        glyph Accidental accidentalSharp x=44.922 y=16.929 scale=1.000
+        line Stem x1=46.138 y1=17.097 x2=46.138 y2=20.429 w=0.120
+        glyph Notehead noteheadBlack x=66.448 y=12.929 scale=1.000
+        glyph Notehead noteheadBlack x=67.508 y=12.429 scale=1.000
+        glyph Accidental accidentalSharp x=64.136 y=12.929 scale=1.000
+        line Stem x1=67.568 y1=12.597 x2=67.568 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=87.878 y=10.929 scale=1.000
+        glyph Notehead noteheadBlack x=88.938 y=10.429 scale=1.000
+        line LedgerLine x1=87.478 y1=10.429 x2=90.518 y2=10.429 w=0.160
+        glyph Accidental accidentalSharp x=86.722 y=10.929 scale=1.000
+        line Stem x1=88.998 y1=10.597 x2=88.998 y2=14.429 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

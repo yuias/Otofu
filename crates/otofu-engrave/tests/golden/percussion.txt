@@ -10,13 +10,13 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef unpitchedPercussionClef1 x=15.271 y=13.429 scale=1.000
         glyph TimeSignature timeSig4 x=17.799 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=17.799 y=14.429 scale=1.000
-        glyph Notehead noteheadXBlack x=20.679 y=12.929 scale=1.000
-        line Stem x1=20.739 y1=13.369 x2=20.739 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=43.102 y=13.429 scale=1.000
-        line Stem x1=43.162 y1=13.597 x2=43.162 y2=16.929 w=0.120
-        glyph Notehead noteheadDiamondBlack x=65.524 y=14.429 scale=1.000
-        line Stem x1=66.442 y1=14.429 x2=66.442 y2=10.929 w=0.120
-        glyph Notehead noteheadPlusBlack x=87.946 y=15.429 scale=1.000
-        line Stem x1=88.882 y1=15.429 x2=88.882 y2=11.929 w=0.120
+        glyph Notehead noteheadXBlack x=21.179 y=12.929 scale=1.000
+        line Stem x1=21.239 y1=13.369 x2=21.239 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=43.477 y=13.429 scale=1.000
+        line Stem x1=43.537 y1=13.597 x2=43.537 y2=16.929 w=0.120
+        glyph Notehead noteheadDiamondBlack x=65.774 y=14.429 scale=1.000
+        line Stem x1=66.692 y1=14.429 x2=66.692 y2=10.929 w=0.120
+        glyph Notehead noteheadPlusBlack x=88.071 y=15.429 scale=1.000
+        line Stem x1=89.007 y1=15.429 x2=89.007 y2=11.929 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

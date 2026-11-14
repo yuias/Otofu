@@ -28,8 +28,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=40.031 y=14.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.763 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.715 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=14.429 scale=1.000
-        line Stem x1=47.767 y1=14.261 x2=47.767 y2=10.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=14.429 scale=1.000
+        line Stem x1=48.267 y1=14.261 x2=48.267 y2=10.929 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=27.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=27.429 w=0.500
     staff part=1 index=0 top=27.429
@@ -42,8 +42,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=40.031 y=30.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.763 y=28.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.715 y=30.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=30.429 scale=1.000
-        line Stem x1=47.767 y1=30.261 x2=47.767 y2=26.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=30.429 scale=1.000
+        line Stem x1=48.267 y1=30.261 x2=48.267 y2=26.929 w=0.120
         line Barline x1=110.449 y1=27.429 x2=110.449 y2=31.429 w=0.160
         line Barline x1=111.179 y1=27.429 x2=111.179 y2=31.429 w=0.500
     staff part=2 index=0 top=46.429
@@ -56,8 +56,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=40.031 y=49.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.763 y=47.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.715 y=49.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=49.429 scale=1.000
-        line Stem x1=47.767 y1=49.261 x2=47.767 y2=45.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=49.429 scale=1.000
+        line Stem x1=48.267 y1=49.261 x2=48.267 y2=45.929 w=0.120
         line Barline x1=110.449 y1=46.429 x2=110.449 y2=50.429 w=0.160
         line Barline x1=111.179 y1=46.429 x2=111.179 y2=50.429 w=0.500
     staff part=3 index=0 top=62.429
@@ -70,8 +70,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=40.031 y=65.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.763 y=63.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.715 y=65.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=65.429 scale=1.000
-        line Stem x1=47.767 y1=65.261 x2=47.767 y2=61.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=65.429 scale=1.000
+        line Stem x1=48.267 y1=65.261 x2=48.267 y2=61.929 w=0.120
         line Barline x1=110.449 y1=62.429 x2=110.449 y2=66.429 w=0.160
         line Barline x1=111.179 y1=62.429 x2=111.179 y2=66.429 w=0.500
     staff part=4 index=0 top=78.429
@@ -84,11 +84,11 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef fClef x=40.031 y=79.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.815 y=79.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.767 y=81.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=75.429 scale=1.000
-        line LedgerLine x1=46.247 y1=77.429 x2=48.227 y2=77.429 w=0.160
-        line LedgerLine x1=46.247 y1=76.429 x2=48.227 y2=76.429 w=0.160
-        line LedgerLine x1=46.247 y1=75.429 x2=48.227 y2=75.429 w=0.160
-        line Stem x1=46.707 y1=75.597 x2=46.707 y2=80.429 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=75.429 scale=1.000
+        line LedgerLine x1=46.747 y1=77.429 x2=48.727 y2=77.429 w=0.160
+        line LedgerLine x1=46.747 y1=76.429 x2=48.727 y2=76.429 w=0.160
+        line LedgerLine x1=46.747 y1=75.429 x2=48.727 y2=75.429 w=0.160
+        line Stem x1=47.207 y1=75.597 x2=47.207 y2=80.429 w=0.120
         line Barline x1=110.449 y1=78.429 x2=110.449 y2=82.429 w=0.160
         line Barline x1=111.179 y1=78.429 x2=111.179 y2=82.429 w=0.500
     staff part=5 index=0 top=97.429
@@ -101,8 +101,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=40.031 y=100.429 scale=1.000
         glyph TimeSignature timeSig2 x=43.763 y=98.429 scale=1.000
         glyph TimeSignature timeSig4 x=43.715 y=100.429 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=100.429 scale=1.000
-        line Stem x1=47.767 y1=100.261 x2=47.767 y2=96.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=100.429 scale=1.000
+        line Stem x1=48.267 y1=100.261 x2=48.267 y2=96.929 w=0.120
         line Barline x1=110.449 y1=97.429 x2=110.449 y2=110.929 w=0.160
         line Barline x1=111.179 y1=97.429 x2=111.179 y2=110.929 w=0.500
     staff part=5 index=1 top=110.929
@@ -115,10 +115,10 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef fClef x=40.031 y=111.929 scale=1.000
         glyph TimeSignature timeSig2 x=43.815 y=111.929 scale=1.000
         glyph TimeSignature timeSig4 x=43.767 y=113.929 scale=1.000
-        glyph Notehead noteheadHalf x=46.647 y=107.929 scale=1.000
-        line LedgerLine x1=46.247 y1=109.929 x2=48.227 y2=109.929 w=0.160
-        line LedgerLine x1=46.247 y1=108.929 x2=48.227 y2=108.929 w=0.160
-        line LedgerLine x1=46.247 y1=107.929 x2=48.227 y2=107.929 w=0.160
-        line Stem x1=46.707 y1=108.097 x2=46.707 y2=112.929 w=0.120
+        glyph Notehead noteheadHalf x=47.147 y=107.929 scale=1.000
+        line LedgerLine x1=46.747 y1=109.929 x2=48.727 y2=109.929 w=0.160
+        line LedgerLine x1=46.747 y1=108.929 x2=48.727 y2=108.929 w=0.160
+        line LedgerLine x1=46.747 y1=107.929 x2=48.727 y2=107.929 w=0.160
+        line Stem x1=47.207 y1=108.097 x2=47.207 y2=112.929 w=0.120
         line Barline x1=110.449 y1=110.929 x2=110.449 y2=114.929 w=0.160
         line Barline x1=111.179 y1=110.929 x2=111.179 y2=114.929 w=0.500

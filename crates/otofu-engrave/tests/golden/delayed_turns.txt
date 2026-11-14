@@ -10,21 +10,21 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=21.835 y=14.429 scale=1.000
-        line Stem x1=22.955 y1=14.261 x2=22.955 y2=10.929 w=0.120
-        glyph Ornament ornamentTurn x=32.969 y=10.429 scale=1.000
-        glyph Notehead noteheadBlack x=44.762 y=13.929 scale=1.000
-        glyph AugmentationDot augmentationDot x=46.242 y=13.929 scale=1.000
-        line Stem x1=45.882 y1=13.761 x2=45.882 y2=10.429 w=0.120
-        glyph Ornament accidentalSharp x=59.101 y=9.093 scale=0.600
-        glyph Ornament ornamentTurnInverted x=58.486 y=8.053 scale=1.000
-        glyph Notehead noteheadBlack x=72.158 y=13.429 scale=1.000
-        line Stem x1=72.218 y1=13.597 x2=72.218 y2=16.929 w=0.120
-        glyph Flag flag8thDown x=72.158 y=17.061 scale=1.000
-        glyph Ornament ornamentTurnSlash x=71.828 y=10.569 scale=1.000
-        glyph Notehead noteheadBlack x=87.442 y=12.929 scale=1.000
-        line Stem x1=87.502 y1=13.097 x2=87.502 y2=16.429 w=0.120
-        glyph Ornament ornamentTurn x=98.575 y=10.929 scale=1.000
-        glyph Fermata fermataAbove x=86.822 y=10.917 scale=1.000
+        glyph Notehead noteheadBlack x=22.335 y=14.429 scale=1.000
+        line Stem x1=23.455 y1=14.261 x2=23.455 y2=10.929 w=0.120
+        glyph Ornament ornamentTurn x=33.404 y=10.429 scale=1.000
+        glyph Notehead noteheadBlack x=45.132 y=13.929 scale=1.000
+        glyph AugmentationDot augmentationDot x=46.612 y=13.929 scale=1.000
+        line Stem x1=46.252 y1=13.761 x2=46.252 y2=10.429 w=0.120
+        glyph Ornament accidentalSharp x=59.394 y=9.093 scale=0.600
+        glyph Ornament ornamentTurnInverted x=58.779 y=8.053 scale=1.000
+        glyph Notehead noteheadBlack x=72.374 y=13.429 scale=1.000
+        line Stem x1=72.434 y1=13.597 x2=72.434 y2=16.929 w=0.120
+        glyph Flag flag8thDown x=72.374 y=17.061 scale=1.000
+        glyph Ornament ornamentTurnSlash x=72.044 y=10.569 scale=1.000
+        glyph Notehead noteheadBlack x=87.572 y=12.929 scale=1.000
+        line Stem x1=87.632 y1=13.097 x2=87.632 y2=16.429 w=0.120
+        glyph Ornament ornamentTurn x=98.640 y=10.929 scale=1.000
+        glyph Fermata fermataAbove x=86.952 y=10.917 scale=1.000
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

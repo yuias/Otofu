@@ -615,8 +615,18 @@ const LYRIC_START_PADDING: f32 = 0.6;
 /// reference engraver puts the barline that duration's space plus about a
 /// fifth of a space after the last note, so little more is needed here.
 const MEASURE_END_PADDING: f32 = 0.3;
-/// Space between two symbols of a measure prefix.
+/// Space between a measure prefix's clef and the symbol after it.
 const PREFIX_GAP: f32 = 1.0;
+/// Space after a key signature that a time signature follows, and after the
+/// last symbol of a prefix before the music.
+///
+/// The reference engraver leaves about 1.6 spaces of ink from the last prefix
+/// glyph to the first note (1.5 to 1.9 after a time signature, 1.9 after a
+/// key, medium confidence) and about 1.7 from a key to a time signature. The
+/// glyphs' own side bearings and the first column's lead account for the
+/// rest, so the gap itself is a little less. A clef followed by a key or time
+/// signature stays at [`PREFIX_GAP`], which already matches.
+const PREFIX_END_GAP: f32 = 1.5;
 
 /// Space kept between an ending's bracket and whatever it clears.
 const ENDING_GAP: f32 = 1.0;
@@ -3325,6 +3335,19 @@ fn key_block_drawn(metrics: &Metrics, attributes: &StaffAttributes) -> bool {
         || (attributes.key_changed && cancellation_width(metrics, attributes) > 0.0)
 }
 
+/// The gap after a prefix's clef: [`PREFIX_GAP`] when a key or time signature
+/// follows it, [`PREFIX_END_GAP`] when the music does.
+fn clef_gap(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
+    let key_drawn = ((at_system_start && !attributes.key.is_open()) || attributes.key_changed)
+        && key_block_drawn(metrics, attributes);
+    let time_drawn = attributes.time_changed && attributes.time.is_printed();
+    if key_drawn || time_drawn {
+        PREFIX_GAP
+    } else {
+        PREFIX_END_GAP
+    }
+}
+
 fn cancellation_width(metrics: &Metrics, attributes: &StaffAttributes) -> f32 {
     let count =
         key::cancellations(&attributes.clef, &attributes.previous_key, &attributes.key).len();
@@ -3393,7 +3416,8 @@ fn prefix_width(metrics: &Metrics, attributes: &StaffAttributes, at_system_start
 fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
     let mut reach = 0.0;
     if at_system_start || attributes.clef_changed {
-        reach += clef_width(metrics, &attributes.clef) + PREFIX_GAP;
+        reach +=
+            clef_width(metrics, &attributes.clef) + clef_gap(metrics, attributes, at_system_start);
     }
     if attributes.key_changed {
         reach += cancellation_width(metrics, attributes);
@@ -3401,11 +3425,11 @@ fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_s
     if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
         reach += key_width(metrics, &attributes.clef, &attributes.key);
         if key_block_drawn(metrics, attributes) {
-            reach += PREFIX_GAP;
+            reach += PREFIX_END_GAP;
         }
     }
     if attributes.time_changed && attributes.time.is_printed() {
-        reach += time_width(metrics, &attributes.time) + PREFIX_GAP;
+        reach += time_width(metrics, &attributes.time) + PREFIX_END_GAP;
     }
     reach
 }
@@ -7778,7 +7802,7 @@ fn emit_measure(
             scale: 1.0,
             rotation: 0,
         });
-        x += metrics.width(glyph) + PREFIX_GAP;
+        x += metrics.width(glyph) + clef_gap(metrics, attributes, at_system_start);
     }
     if attributes.key_changed {
         // Naturals for whatever the old signature had and the new one does not,
@@ -7813,7 +7837,7 @@ fn emit_measure(
             x += metrics.width(glyph) + 0.1;
         }
         if key_block_drawn(metrics, attributes) {
-            x += PREFIX_GAP;
+            x += PREFIX_END_GAP;
         }
     }
     // Nothing is drawn for *senza misura*: the absence of a signature is how
@@ -7826,7 +7850,7 @@ fn emit_measure(
             x,
             staff_top,
         );
-        x += time_width(metrics, &attributes.time) + PREFIX_GAP;
+        x += time_width(metrics, &attributes.time) + PREFIX_END_GAP;
     }
 
     if let Some(form) = opening.filter(|_| !at_edge) {

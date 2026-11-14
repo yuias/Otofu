@@ -7600,7 +7600,7 @@ fn trill_line_crosses_systems() {
         .expect("system 2 should open with a clef");
     assert!(
         bounds(second_first, &metrics).left >= second_clef_right
-            && bounds(second_first, &metrics).left < second_clef_right + 1.5,
+            && bounds(second_first, &metrics).left < second_clef_right + 2.0,
         "system 2's line should start right after its own clef, with no note of its own to anchor on"
     );
     assert!(
@@ -7630,7 +7630,7 @@ fn trill_line_crosses_systems() {
     let d5_left = notehead_position(staff, d5.notes[0].id).x;
     assert!(
         bounds(third_first, &metrics).left >= third_clef_right
-            && bounds(third_first, &metrics).left < third_clef_right + 1.5,
+            && bounds(third_first, &metrics).left < third_clef_right + 2.0,
         "system 3's line should start right after its own clef, well before the C5 it stops on"
     );
     assert!(

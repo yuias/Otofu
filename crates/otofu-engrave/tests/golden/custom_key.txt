@@ -6,21 +6,21 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=65.784
+      measure 1 left=14.271 right=66.034
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph KeySignature accidentalFlat x=18.955 y=13.429 scale=1.000
         glyph KeySignature accidentalFlat x=19.959 y=11.929 scale=1.000
         glyph KeySignature accidentalSharp x=20.963 y=11.429 scale=1.000
-        glyph TimeSignature timeSig2 x=23.107 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=23.059 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=25.939 y=13.429 scale=1.000
-        line Stem x1=25.999 y1=13.597 x2=25.999 y2=16.929 w=0.120
-        line Barline x1=65.704 y1=11.429 x2=65.704 y2=15.429 w=0.160
-      measure 2 left=65.784 right=111.429
-        glyph KeySignature accidentalNatural x=66.784 y=13.429 scale=1.000
-        glyph KeySignature accidentalNatural x=67.556 y=11.929 scale=1.000
-        glyph KeySignature accidentalSharp x=68.728 y=11.429 scale=1.000
-        glyph Notehead noteheadHalf x=70.824 y=13.429 scale=1.000
-        line Stem x1=70.884 y1=13.597 x2=70.884 y2=16.929 w=0.120
+        glyph TimeSignature timeSig2 x=23.607 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.559 y=14.429 scale=1.000
+        glyph Notehead noteheadHalf x=26.939 y=13.429 scale=1.000
+        line Stem x1=26.999 y1=13.597 x2=26.999 y2=16.929 w=0.120
+        line Barline x1=65.954 y1=11.429 x2=65.954 y2=15.429 w=0.160
+      measure 2 left=66.034 right=111.429
+        glyph KeySignature accidentalNatural x=67.034 y=13.429 scale=1.000
+        glyph KeySignature accidentalNatural x=67.806 y=11.929 scale=1.000
+        glyph KeySignature accidentalSharp x=68.978 y=11.429 scale=1.000
+        glyph Notehead noteheadHalf x=71.574 y=13.429 scale=1.000
+        line Stem x1=71.634 y1=13.597 x2=71.634 y2=16.929 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
