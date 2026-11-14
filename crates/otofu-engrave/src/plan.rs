@@ -6160,6 +6160,7 @@ fn emit_system(
         top,
         &footprints,
         &obstacle_free,
+        &cross,
     );
     emit_system_furniture(
         &mut system,
@@ -10055,8 +10056,11 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// elsewhere on the line does not push it. Both extremes are the very
 /// quantities [`boundary_ink_needs`] sizes the gap by, so a gap opened exactly
 /// that far leaves the row uncentred. A row above the first staff or below the
-/// last, or on a gap holding a cross-staff beam, stands clear of its staff's
-/// whole ink.
+/// last stands clear of its staff's whole ink. On a gap holding a cross-staff
+/// beam it clears both staves' whole ink less what spans that gap on purpose
+/// (cross-staff curves, beams and their stems, as [`need_ink`] drops them):
+/// such ink stands on both sides of the gap at once, and counting it would
+/// cross the two extremes and centre the row inside its own staff.
 ///
 /// Every row also clears ink stored on another staff that crosses its own
 /// staff's line on the row's side (a cross-staff slur stored on the staff it
@@ -10064,6 +10068,7 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// a whole-staff extreme otherwise. Only placement reads it; the gap's needs
 /// do not, since that ink moves with another boundary, so a row can centre
 /// there where such a curve stands higher than the staff's own ink.
+#[allow(clippy::too_many_arguments)]
 fn place_directions(
     system: &mut SystemLayout,
     metrics: &Metrics,
@@ -10072,6 +10077,7 @@ fn place_directions(
     top: f32,
     footprints: &[RowFootprints],
     obstacle_free: &[bool],
+    cross: &CrossStaff,
 ) {
     let (left, right) = (system.left, system.right);
     let ink: Vec<(f32, f32)> = system
@@ -10161,6 +10167,19 @@ fn place_directions(
         })
         .collect();
 
+    let gap_ink: Vec<(f32, f32)> = (1..gap_marks.len())
+        .map(|below_staff| {
+            let obstacles = cross_staff_beam_obstacles(
+                metrics,
+                &gap_marks[below_staff - 1],
+                &gap_marks[below_staff],
+            );
+            (
+                need_ink(&system.staves[below_staff - 1], metrics, cross, &obstacles).1,
+                need_ink(&system.staves[below_staff], metrics, cross, &obstacles).0,
+            )
+        })
+        .collect();
     for (index, staff_anchors) in anchors.iter().enumerate() {
         if staff_anchors.is_empty() {
             continue;
@@ -10176,7 +10195,10 @@ fn place_directions(
                 &reaching[index].1,
                 rows,
             ),
-            _ => ink[index].1.max(reaching[index].3),
+            _ => gap_ink
+                .get(index)
+                .map_or(ink[index].1, |g| g.0)
+                .max(reaching[index].3),
         };
         let highest = match (
             index
@@ -10187,7 +10209,11 @@ fn place_directions(
             (Some(rows), Some(own)) => {
                 own_high_over(&system.staves[index], own, &reaching[index].0, rows)
             }
-            _ => ink[index].0.min(reaching[index].2),
+            _ => index
+                .checked_sub(1)
+                .and_then(|g| gap_ink.get(g))
+                .map_or(ink[index].0, |g| g.1)
+                .min(reaching[index].2),
         };
         // Over the row's columns only, but never short of the far staff's
         // lines, as the whole-staff `ink` is not.
@@ -10202,7 +10228,7 @@ fn place_directions(
                         .map_or(next_top, |y| y.min(next_top)),
                 )
             }
-            _ => ink.get(index + 1).map(|(above, _)| *above),
+            _ => gap_ink.get(index).map(|g| g.1),
         };
         let previous_lowest = index.checked_sub(1).map(|before| {
             match (footprint(index, false, before), fit[before].as_ref()) {
@@ -10212,7 +10238,7 @@ fn place_directions(
                         .lowest_where(rows)
                         .map_or(previous_bottom, |y| y.max(previous_bottom))
                 }
-                _ => ink[before].1,
+                _ => gap_ink[before].0,
             }
         });
         let under = row_below(metrics, staff_anchors, lowest, next_highest);
@@ -10619,8 +10645,8 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// [`settle_needs`]). Only a system of three staves or more has such ink.
 ///
 /// A gap holding a cross-staff beam has no row term: `place_directions` places
-/// a row there against ink that includes the beam, which moves with the gap, so
-/// opening the gap would not uncentre the row; `dodge_directions` handles it.
+/// a row there against whole-staff ink rather than the row's columns, and the
+/// beam itself, which moves with the gap, is left to `dodge_directions`.
 /// The intrusion term still applies there, with the beam and its stems left
 /// out, so the notes and brackets around the beam keep clear of the other staff.
 fn boundary_ink_needs(
@@ -11795,12 +11821,14 @@ fn push_trill_line(
 /// touches it touches equally.
 ///
 /// `lowest` is the ink the row starts below: the staff's whole ink for a row
-/// under the last staff or across a gap with a cross-staff beam, else only
-/// what lies within the row's columns (see [`own_low_under`]).
+/// under the last staff, the same less the ink spanning the gap for a gap with
+/// a cross-staff beam, else only what lies within the row's columns (see
+/// [`own_low_under`]).
 ///
-/// `next_highest` is the next staff's topmost ink: whole-staff, or, on a gap
-/// with no cross-staff beam, only within the columns the row occupies, so a
-/// high note elsewhere on the line does not squeeze it.
+/// `next_highest` is the next staff's topmost ink: whole-staff less the ink
+/// spanning the gap, or, on a gap with no cross-staff beam, only within the
+/// columns the row occupies, so a high note elsewhere on the line does not
+/// squeeze it.
 fn row_below(
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
@@ -14857,6 +14885,7 @@ mod tests {
             top,
             &footprints,
             &[true],
+            &CrossStaff::default(),
         );
         let staff = &system.staves[0];
         let (mut below, mut above) = (Vec::new(), Vec::new());
