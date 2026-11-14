@@ -115,7 +115,6 @@ impl Skyline {
             MarkKind::Text(text) => {
                 let rect = crate::hit::bounds(mark, metrics);
                 let low = match depth {
-                    TextDepth::Baseline => text.position.y,
                     TextDepth::Descent => rect.bottom,
                     TextDepth::Ink => {
                         let family = text.family.as_deref();
@@ -168,16 +167,14 @@ impl Skyline {
 /// How far a line of text reaches below its baseline in a skyline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextDepth {
-    /// To the baseline: stacking systems, where a skyline must never ask for
-    /// more than `system_extent` does.
-    Baseline,
     /// To the descenders, as `hit::bounds` and so `mark_extent` measure it:
     /// needs between the staves of one system, which must agree with row
     /// placement.
     Descent,
     /// To the lowest ink of the glyphs actually set, as the clearance a
-    /// lyric needs from the staff beneath it: a syllable with no descender
-    /// reaches no lower than its baseline. Never deeper than `Descent`.
+    /// lyric needs from the staff beneath it, and as stacking systems reads
+    /// it (agreeing with `system_extent`): a line with no descender reaches
+    /// no lower than its baseline. Never deeper than `Descent`.
     Ink,
 }
 
@@ -189,7 +186,7 @@ pub(crate) enum TextDepth {
 /// does: glyphs use their rotated box, text its line box without descent, and
 /// curves the points they pass through, which lie inside their control points.
 pub(crate) fn system_skyline(system: &SystemLayout, metrics: &Metrics, columns: usize) -> Skyline {
-    marks_skyline(system.marks(), metrics, columns, TextDepth::Baseline)
+    marks_skyline(system.marks(), metrics, columns, TextDepth::Ink)
 }
 
 /// The skyline of `marks` over `columns` columns, with text reaching as far
@@ -504,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_covered_down_to_its_baseline_only() {
+    fn a_systems_text_is_covered_down_to_its_ink() {
         let font_marks = {
             let mark: Mark = crate::layout::TextMark {
                 role: MarkRole::Lyric,
@@ -522,7 +519,10 @@ mod tests {
             return;
         };
         let column = (20.5 / SKYLINE_COLUMN) as usize;
-        assert!((skyline.bottom[column] - 3.0).abs() < 1e-4);
+        // Nominal metrics see no glyphs, so they answer the face's reserve.
+        use otofu_font::TextMetrics;
+        let ink = 3.0 + 1.5 * otofu_font::NominalText.descent();
+        assert!((skyline.bottom[column] - ink).abs() < 1e-4);
         assert!((skyline.top[column] - 1.5).abs() < 1e-4);
     }
 
@@ -544,7 +544,6 @@ mod tests {
         let deepest = |depth| marks_skyline([&mark], &metrics, 260, depth).bottom[column];
         let expected = 3.0 + 1.5 * metrics.text.descent();
         assert!((deepest(TextDepth::Descent) - expected).abs() < 1e-4);
-        assert!((deepest(TextDepth::Baseline) - 3.0).abs() < 1e-4);
     }
 
     /// Two stems, at x 10 reaching up to y -8 and at x 50 reaching up to y -2,
@@ -568,7 +567,7 @@ mod tests {
     fn highest_where_reads_only_the_footprints_columns() {
         let Some(font) = bravura() else { return };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let skyline = marks_skyline(&two_stems(), &metrics, 260, TextDepth::Baseline);
+        let skyline = marks_skyline(&two_stems(), &metrics, 260, TextDepth::Ink);
         let near = skyline
             .highest_where(&footprint(48.0, 52.0))
             .expect("the footprint stands over the second stem");
@@ -584,7 +583,7 @@ mod tests {
             line((10.0, 0.0), (10.0, 8.0), 0.0),
             line((50.0, 0.0), (50.0, 2.0), 0.0),
         ];
-        let skyline = marks_skyline(&marks, &metrics, 260, TextDepth::Baseline);
+        let skyline = marks_skyline(&marks, &metrics, 260, TextDepth::Ink);
         let near = skyline
             .lowest_where(&footprint(48.0, 52.0))
             .expect("the footprint stands over the second stem");

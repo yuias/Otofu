@@ -2227,7 +2227,21 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
                     }
                 }
             }
-            MarkKind::Text(text) => cover(text.position.y - text.size, text.position.y),
+            // Down to the ink its glyphs set, as `system_skyline` reads it: a
+            // descender or a bracket under a line of words reaches the system
+            // below.
+            MarkKind::Text(text) => {
+                let hang = metrics.text.ink_descent_in(
+                    text.family.as_deref(),
+                    &text.content,
+                    text.style.italic,
+                    text.style.bold,
+                );
+                cover(
+                    text.position.y - text.size,
+                    text.position.y + text.size * hang,
+                )
+            }
         }
     }
     (min, max)
