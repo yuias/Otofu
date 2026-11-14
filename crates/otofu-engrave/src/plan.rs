@@ -10046,10 +10046,13 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// quantities [`boundary_ink_needs`] sizes the gap by, so a gap opened exactly
 /// that far leaves the row uncentred. A row above the first staff or below the
 /// last stands clear of its staff's whole ink. On a gap holding a cross-staff
-/// beam it clears both staves' whole ink less what spans that gap on purpose
+/// beam, a row clears its own staff's whole ink and the far staff's ink over
+/// the columns of the row's items, both less what spans that gap on purpose
 /// (cross-staff curves, beams and their stems, as [`need_ink`] drops them):
 /// such ink stands on both sides of the gap at once, and counting it would
-/// cross the two extremes and centre the row inside its own staff.
+/// cross the two extremes and centre the row inside its own staff. The far
+/// staff is not read whole because the beam's slant leaves the dodge no room
+/// to move a row squeezed by ink in unrelated columns, such as a key signature.
 ///
 /// Every row also clears ink stored on another staff that crosses its own
 /// staff's line on the row's side (a cross-staff slur stored on the staff it
@@ -10153,6 +10156,43 @@ fn place_directions(
             )
         })
         .collect();
+    // What a row on a cross-staff-beam gap is tested against on the far staff:
+    // its ink over the columns of the row's own items rather than the whole
+    // staff, which would let ink far from the row (a key signature, a note
+    // elsewhere on the line) squeeze a row that the beam's dodge cannot then
+    // move. Read before any row is placed, as `gap_ink` is. The beam, its
+    // stems and what else spans the gap are left out, as in `gap_ink`.
+    let far_ink = |index: usize, below: bool| -> Option<f32> {
+        let gap = if below { index } else { index.checked_sub(1)? };
+        let far = if below { index + 1 } else { gap };
+        let obstacles = gap_obstacles
+            .get(gap)
+            .filter(|obstacles| !obstacles.is_empty())?;
+        let span = anchors[index]
+            .iter()
+            .filter(|anchor| anchor.below == below)
+            .map(|anchor| match direction_reference(anchor) {
+                Some(reference) => {
+                    let bounds = direction_bounds(metrics, anchor, reference, 0.0);
+                    (bounds.left, bounds.right)
+                }
+                // A hairpin or a pedal is taken at its anchors, as its start
+                // and its stop are both anchors of the row.
+                None => (anchor.x, anchor.x),
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let (highest, lowest) = staff_ink_in_x_range(
+            &system.staves[far],
+            metrics,
+            top + offsets[far],
+            span,
+            |mark| spans_the_gap(mark, metrics, cross, obstacles),
+        );
+        Some(if below { highest } else { lowest })
+    };
+    let beside_beams: Vec<(Option<f32>, Option<f32>)> = (0..anchors.len())
+        .map(|index| (far_ink(index, true), far_ink(index, false)))
+        .collect();
     for (index, staff_anchors) in anchors.iter().enumerate() {
         if staff_anchors.is_empty() {
             continue;
@@ -10189,7 +10229,9 @@ fn place_directions(
                 .min(reaching[index].2),
         };
         // Over the row's columns only, but never short of the far staff's
-        // lines, as the whole-staff `ink` is not.
+        // lines, as the whole-staff `ink` is not. On a cross-staff-beam gap the
+        // columns are the row's items' (`far_ink`), and the whole staff only
+        // where the row has no items on that side.
         let next_highest = match (
             footprint(index, true, index),
             fit.get(index + 1).and_then(Option::as_ref),
@@ -10201,7 +10243,9 @@ fn place_directions(
                         .map_or(next_top, |y| y.min(next_top)),
                 )
             }
-            _ => gap_ink.get(index).map(|g| g.1),
+            _ => beside_beams[index]
+                .0
+                .or_else(|| gap_ink.get(index).map(|g| g.1)),
         };
         let previous_lowest = index.checked_sub(1).map(|before| {
             match (footprint(index, false, before), fit[before].as_ref()) {
@@ -10211,7 +10255,7 @@ fn place_directions(
                         .lowest_where(rows)
                         .map_or(previous_bottom, |y| y.max(previous_bottom))
                 }
-                _ => gap_ink[before].0,
+                _ => beside_beams[index].1.unwrap_or(gap_ink[before].0),
             }
         });
         let under = row_below(metrics, staff_anchors, lowest, next_highest);
@@ -10628,8 +10672,9 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// [`settle_needs`]). Only a system of three staves or more has such ink.
 ///
 /// A gap holding a cross-staff beam has no row term: `place_directions` places
-/// a row there against whole-staff ink rather than the row's columns, and the
-/// beam itself, which moves with the gap, is left to `dodge_directions`.
+/// a row there against its own staff's whole ink and the far staff's ink over
+/// the row's columns, and the beam itself, which moves with the gap, is left to
+/// `dodge_directions`.
 /// The intrusion term still applies there, with the beam and its stems left
 /// out, so the notes and brackets around the beam keep clear of the other staff.
 fn boundary_ink_needs(
@@ -11908,10 +11953,10 @@ fn push_trill_line(
 /// a cross-staff beam, else only what lies within the row's columns (see
 /// [`own_low_under`]).
 ///
-/// `next_highest` is the next staff's topmost ink: whole-staff less the ink
-/// spanning the gap, or, on a gap with no cross-staff beam, only within the
-/// columns the row occupies, so a high note elsewhere on the line does not
-/// squeeze it.
+/// `next_highest` is the next staff's topmost ink, only within the columns the
+/// row occupies, so a high note elsewhere on the line does not squeeze it. On a
+/// gap with a cross-staff beam the ink spanning the gap is left out; a row
+/// with no items on that side reads the whole staff.
 fn row_below(
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
@@ -21379,6 +21424,105 @@ mod tests {
             );
             assert_needs_settled(&score, &options);
         }
+    }
+
+    /// A row under the upper staff of a pair whose gap holds a cross-staff
+    /// beam is read against the lower staff only in its own columns: a high
+    /// note of the lower staff elsewhere on the line, which opens the gap and
+    /// leaves the row no room to dodge the slanted beam, must not squeeze it.
+    #[test]
+    fn a_row_beside_a_cross_staff_beam_ignores_far_ink_outside_its_columns() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 6.0;
+        // The row's top from its staff, and the lower staff's whole-staff top
+        // from its own line.
+        let measured = |high_note: bool| -> (f32, f32) {
+            let mut upper = Measure::new(1);
+            upper.attributes.clef = Some(Clef::TREBLE);
+            upper.attributes.time = Some(TimeSignature::new(2, 4));
+            upper.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            let pitches = [
+                (Step::E, 4, NoteValue::Eighth),
+                (Step::C, 3, NoteValue::Sixteenth),
+                (Step::D, 3, NoteValue::Sixteenth),
+                (Step::E, 3, NoteValue::Sixteenth),
+                (Step::F, 3, NoteValue::Sixteenth),
+                (Step::E, 4, NoteValue::Eighth),
+            ];
+            for (index, &(step, octave, value)) in pitches.iter().enumerate() {
+                let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+                if (1..5).contains(&index) {
+                    let action = match index {
+                        1 => BeamAction::Begin,
+                        4 => BeamAction::End,
+                        _ => BeamAction::Continue,
+                    };
+                    chord.beams = vec![action, action];
+                    chord.staff_shift = 1;
+                }
+                // After the beam, so that the row is not dodged along it.
+                if index == 5 {
+                    chord.directions = vec![direction(words("dolce"), Placement::Below)];
+                }
+                voice.events.push(Event::Chord(chord));
+            }
+            upper.voices.push(voice);
+            let mut lower = Measure::new(1);
+            lower.attributes.clef = Some(Clef::BASS);
+            lower.attributes.time = Some(TimeSignature::new(2, 4));
+            lower.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            if high_note {
+                // Ledger lines above the bass staff, in the first column.
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::C, 0, 5),
+                    Duration::new(NoteValue::Eighth),
+                )));
+                voice
+                    .events
+                    .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+                voice
+                    .events
+                    .push(Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))));
+            } else {
+                voice
+                    .events
+                    .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+            }
+            lower.voices.push(voice);
+            let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            let staves = &layout.pages[0].systems[0].staves;
+            let gap_marks: Vec<GapMarks> = staves.iter().map(gap_marks_of).collect();
+            assert!(
+                !cross_staff_beam_obstacles(&metrics, &gap_marks[0], &gap_marks[1]).is_empty(),
+                "premise: the gap holds a cross-staff beam"
+            );
+            let (_, row_top, _, _) = direction_box(&staves[0], &metrics);
+            (
+                row_top - staves[0].top,
+                staff_ink(&staves[1], &metrics, staves[1].top).0 - staves[1].top,
+            )
+        };
+
+        let (bare_row, bare_high) = measured(false);
+        let (row, high) = measured(true);
+        assert!(
+            high < bare_high - 2.0,
+            "premise: the high note reaches well above what the lower staff holds \
+             without it ({high} against {bare_high})"
+        );
+        assert!(
+            (row - bare_row).abs() < 1e-3,
+            "far ink outside the row's columns moved the row: {row} against {bare_row} without it"
+        );
     }
 
     #[test]
