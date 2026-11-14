@@ -1,0 +1,5 @@
+[env]
+# Tests run from their crate's directory and their binaries sit too deep under
+# target/ for the font lookup to reach the workspace root, so point it there.
+# An OTOFU_ASSETS_DIR already set in the environment takes precedence.
+OTOFU_ASSETS_DIR = { value = "assets/fonts", relative = true }
