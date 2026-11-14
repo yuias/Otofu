@@ -13006,8 +13006,26 @@ fn event_end_x(layout: &ColumnLayout, next_onset: Beats, last_in_measure: bool) 
 /// sharing a displaced note's column shifts with it.
 fn moment_x(layout: &ColumnLayout, onset: Beats, offset: Beats, own_x: f32) -> f32 {
     let t = clamped_moment(layout, onset + offset);
-    let adjustment = own_x - column_x_at(layout, onset);
+    let adjustment = own_x - placed_column_x(layout, onset);
     column_x_at(layout, t) + adjustment
+}
+
+/// The x an event starting at `onset` is placed from before any voice
+/// displacement: its column, or `content_start` where it has none.
+///
+/// An event can start where no column does, such as a hidden untyped note
+/// whose written length differs from its sounding one. Placement puts it at
+/// `content_start`, so measuring its displacement from the interpolated
+/// `column_x_at` would read the gap between the two as a displacement and
+/// shift every direction hung on it.
+fn placed_column_x(layout: &ColumnLayout, onset: Beats) -> f32 {
+    layout
+        .columns
+        .iter()
+        .position(|column| column.onset == onset)
+        .map_or(layout.content_start, |index| {
+            layout.content_start + layout.offsets[index]
+        })
 }
 
 /// `target` held inside the measure.
@@ -13087,7 +13105,7 @@ fn collect_directions(
                 })
                 .flatten();
             match bar_end {
-                Some(bar_end) => bar_end + (x - column_x_at(columns, onset)),
+                Some(bar_end) => bar_end + (x - placed_column_x(columns, onset)),
                 None => moment_x(columns, onset, direction.offset, x),
             }
         };
@@ -21764,6 +21782,53 @@ mod tests {
         assert!(
             (open - heads[1]).abs() < 1e-3,
             "the open end should stand at the second note, open={open} note={}",
+            heads[1]
+        );
+    }
+
+    #[test]
+    fn a_direction_on_an_event_without_a_column_is_not_shifted_by_the_gap_to_content_start() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            if index == 1 {
+                // Hidden and asking for no column, so it starts where none
+                // does and is placed from the content start.
+                chord.notes[0].visible = false;
+                chord.spaced_when_hidden = false;
+                chord.directions = vec![written_at(crescendo_start(), Beats::new(1, 4), 0)];
+            }
+            if index == 3 {
+                chord.directions = vec![direction(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Placement::Below,
+                )];
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        assert_eq!(heads.len(), 3, "premise: the hidden note draws no head");
+        let (point, _) = wedge_ends(&layout);
+        assert!(
+            (point - heads[1]).abs() < 1e-3,
+            "the point should stand at the third note it is written at, point={point} note={}",
             heads[1]
         );
     }

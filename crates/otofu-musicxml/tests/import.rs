@@ -1268,6 +1268,30 @@ fn a_negative_offset_past_the_bar_start_clamps_to_the_cursor() {
 }
 
 #[test]
+fn a_direction_after_an_untyped_hidden_note_keeps_its_source_moment() {
+    // 5 ticks of 24 per quarter fit no written value, so the note is read as
+    // a shorter one: the voice's model onsets then lag the source's ticks.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>24</divisions></attributes>\
+        <note print-object=\"no\"><pitch><step>C</step><octave>4</octave></pitch><duration>5</duration><voice>1</voice></note>\
+        <direction><direction-type><words>mid</words></direction-type></direction>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>24</duration><voice>1</voice><type>quarter</type></note>\
+        <direction><direction-type><words>end</words></direction-type></direction>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let hidden = events[0].whole_notes(&common());
+    assert_ne!(hidden, Beats::new(5, 96), "the hidden note must be drifted");
+
+    // The first direction lands on the next note as it is read, the second on
+    // the last event at the bar's end; both must stand at their source moment.
+    let directions = &chord(&events[1]).directions;
+    assert_eq!(directions.len(), 2);
+    assert_eq!(hidden + directions[0].offset, Beats::new(5, 96));
+    assert_eq!(hidden + directions[1].offset, Beats::new(29, 96));
+}
+
+#[test]
 fn an_offset_read_before_divisions_is_known_reads_as_zero() {
     let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
         <direction><direction-type><words>early</words></direction-type><offset>4</offset></direction>\

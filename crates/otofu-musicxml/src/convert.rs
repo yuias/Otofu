@@ -860,13 +860,16 @@ impl<'a> PartReader<'a> {
         // after a `<backup>` can sit earlier than the voice before it — or,
         // the staff having produced nothing this bar, waits at that staff's
         // start for the next one.
+        let time = self
+            .time
+            .clone()
+            .unwrap_or_else(|| TimeSignature::new(4, 4));
         let carried = std::mem::take(&mut self.pending);
         self.pending = carried
             .into_iter()
             .filter_map(|mut entry| match bar.latest.get(&entry.staff) {
-                Some(&(voice, event, onset)) => {
-                    land(&mut entry.direction, entry.at, onset);
-                    if let Some(directions) = measures
+                Some(&(voice, event, _)) => {
+                    if let Some(events) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
                             measure
@@ -874,10 +877,12 @@ impl<'a> PartReader<'a> {
                                 .iter_mut()
                                 .find(|voice_ref| voice_ref.number == voice)
                         })
-                        .and_then(|voice_ref| voice_ref.events.get_mut(event))
-                        .map(event_directions_mut)
+                        .map(|voice_ref| &mut voice_ref.events)
+                        && event < events.len()
                     {
-                        directions.push(entry.direction);
+                        let onset = model_onset(&events[..event], &time);
+                        land(&mut entry.direction, entry.at, onset);
+                        event_directions_mut(&mut events[event]).push(entry.direction);
                     }
                     None
                 }
@@ -1461,6 +1466,7 @@ impl<'a> PartReader<'a> {
                 // rather than through `push_chord`, which only ever creates
                 // `Event::Chord`.
                 let directions = self.take_pending(staff, onset);
+                let landed = directions.len();
                 let clef_change = self.take_pending_clef(staff, onset);
                 let duration = self.read_duration(element, ticks)?;
                 let (tuplet_start, tuplet_stop, tuplet_style) = read_tuplet_marks(element);
@@ -1488,6 +1494,7 @@ impl<'a> PartReader<'a> {
                     fermata: read_fermata(element),
                 }));
                 let event = target.events.len() - 1;
+                self.align_landed(&mut target.events, event, onset, landed);
                 bar.starts.entry((staff, voice)).or_default().push((
                     onset,
                     ticks.unwrap_or_default(),
@@ -1561,6 +1568,7 @@ impl<'a> PartReader<'a> {
     ) -> Result<(), MusicXmlError> {
         let measure = self.numbers.len();
         let mut directions = self.take_pending(staff, onset);
+        let landed = directions.len();
         directions.extend(read_notation_dynamics(element));
         let clef_change = self.take_pending_clef(staff, onset);
         let duration = self.read_duration(element, ticks)?;
@@ -1603,6 +1611,7 @@ impl<'a> PartReader<'a> {
             spaced_when_hidden: element.attribute("print-spacing") != Some("no"),
         }));
         let event = target.events.len() - 1;
+        self.align_landed(&mut target.events, event, onset, landed);
         bar.starts.entry((staff, voice)).or_default().push((
             onset,
             ticks.unwrap_or_default(),
@@ -1774,6 +1783,27 @@ impl<'a> PartReader<'a> {
         let bound = Beats::new(bound_numer, *divisions.denom());
         let ticks = ticks.clamp(-bound, bound);
         ticks_to_whole_notes(ticks, divisions).unwrap_or_else(|| Beats::from_integer(0))
+    }
+
+    /// Moves the first `landed` directions of `events[event]` — the ones
+    /// `take_pending` landed against the source's `onset` — onto the event's
+    /// onset in the model.
+    ///
+    /// A hidden note without a `<type>` is read as a written value that need
+    /// not last as long as its ticks, so the model's onsets (the sum of the
+    /// written durations) drift from the source's. An offset measured from
+    /// the source's onset would then put the direction at the wrong moment.
+    fn align_landed(&self, events: &mut [Event], event: usize, onset: Beats, landed: usize) {
+        let time = self
+            .time
+            .clone()
+            .unwrap_or_else(|| TimeSignature::new(4, 4));
+        let drift = onset - model_onset(&events[..event], &time);
+        if drift != Beats::from_integer(0) {
+            for direction in &mut event_directions_mut(&mut events[event])[..landed] {
+                direction.offset += drift;
+            }
+        }
     }
 
     /// Removes and returns the directions pending on `staff` that a note or
@@ -2531,9 +2561,17 @@ fn duration_in_whole_notes(element: &Element, divisions: Option<Beats>) -> Beats
         .unwrap_or_default()
 }
 
+/// Where an event following `earlier` starts in the model: the sum of their
+/// durations, which is not the source's tick count where a hidden note without
+/// a `<type>` was read as a written value.
+fn model_onset(earlier: &[Event], time: &TimeSignature) -> Beats {
+    earlier.iter().map(|event| event.whole_notes(time)).sum()
+}
+
 /// Sets a landed direction's offset to the distance between where it was
 /// written (`at`) and the onset it landed on, both measured from the same bar
-/// start, so that it still stands at the moment the source wrote.
+/// start, so that it still stands at the moment the source wrote. Where the
+/// event's model onset is not known yet, `align_landed` corrects the result.
 fn land(direction: &mut Direction, at: Beats, onset: Beats) {
     direction.offset = at - onset;
 }
