@@ -2885,6 +2885,96 @@ fn a_grace_before_a_crossed_note_waits_under_the_homes_staff() {
     assert_eq!(pitched(&second.notes[0]).step, Step::D);
     assert_eq!(second.graces.len(), 1);
     assert_eq!(pitched(&second.graces[0].notes[0]).step, Step::G);
+    assert_eq!(second.graces[0].staff_shift, 0);
+}
+
+#[test]
+fn a_grace_on_the_home_staff_of_a_beam_crossed_note_stays_there() {
+    // Same group as above, but the grace is written on staff 2, the staff
+    // the group is homed on while its note is drawn on staff 1: the chord is
+    // shifted up, and the grace is drawn one staff below it.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>2</staff><beam number=\"1\">begin</beam></note>\
+        <note><grace/><pitch><step>G</step><octave>3</octave></pitch><type>eighth</type><voice>1</voice><staff>2</staff></note>\
+        <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number=\"1\">end</beam></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 2);
+    let second = chord(&lower.events[1]);
+    assert_eq!(second.staff_shift, -1);
+    assert_eq!(second.graces.len(), 1);
+    assert_eq!(second.graces[0].staff_shift, 1);
+}
+
+#[test]
+fn a_grace_on_the_other_staff_ornaments_the_next_note_of_its_voice() {
+    // A slashed grace written on the lower staff leads into a note on the
+    // upper one, in the same voice; the lower staff keeps only its own rest.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>8</divisions><time><beats>6</beats><beat-type>8</beat-type></time><staves>2</staves></attributes>\
+        <note><grace slash=\"yes\"/><pitch><step>G</step><octave>3</octave></pitch><voice>1</voice><type>eighth</type><staff>2</staff><notations><slur type=\"start\" number=\"1\"/></notations></note>\
+        <note><pitch><step>G</step><octave>4</octave></pitch><duration>36</duration><voice>1</voice><type>half</type><dot/><staff>1</staff><notations><slur type=\"stop\" number=\"1\"/><fermata/></notations></note>\
+        <backup><duration>36</duration></backup>\
+        <note><rest measure=\"yes\"/><duration>36</duration><voice>2</voice><staff>2</staff><notations><fermata/></notations></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let upper = &part.staves[0].measures[0].voices[0];
+    assert_eq!(upper.events.len(), 1);
+    let note = chord(&upper.events[0]);
+    assert_eq!(pitched(&note.notes[0]).step, Step::G);
+    assert_eq!(note.graces.len(), 1);
+    let grace = &note.graces[0];
+    assert_eq!(pitched(&grace.notes[0]).step, Step::G);
+    assert_eq!(pitched(&grace.notes[0]).octave, 3);
+    assert!(grace.slash);
+    assert_eq!(grace.staff_shift, 1);
+
+    let lower = &part.staves[1].measures[0];
+    assert_eq!(lower.voices.len(), 1);
+    assert_eq!(lower.voices[0].number, 2);
+    assert_eq!(lower.voices[0].events.len(), 1);
+    rest(&lower.voices[0].events[0]);
+    assert!(part.spanners.is_empty());
+}
+
+#[test]
+fn a_grace_above_the_note_it_ornaments_carries_a_negative_shift() {
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><grace/><pitch><step>E</step><octave>5</octave></pitch><type>eighth</type><voice>1</voice><staff>1</staff></note>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    let note = chord(&lower.events[0]);
+    assert_eq!(note.graces.len(), 1);
+    assert_eq!(note.graces[0].staff_shift, -1);
+}
+
+#[test]
+fn a_grace_does_not_reach_past_a_backup() {
+    // The grace ends the upper staff's voice 1; the lower staff's voice 1,
+    // written after the `<backup>`, is another line and takes nothing.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>1</staff></note>\
+        <note><grace/><pitch><step>E</step><octave>5</octave></pitch><type>eighth</type><voice>1</voice><staff>1</staff></note>\
+        <backup><duration>2</duration></backup>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><staff>2</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert!(chord(&lower.events[0]).graces.is_empty());
 }
 
 /// The octave line among a part's spanners whose `from` is `from`, if any.

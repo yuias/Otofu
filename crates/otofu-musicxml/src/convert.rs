@@ -520,6 +520,9 @@ struct BarState {
     /// `crossed_notes` run once at the top of `read_measure`, keyed by the
     /// `<note>` ordinal `note_ordinal` counts. See `staff_of`.
     crossed: BTreeMap<usize, (usize, i8)>,
+    /// Where each grace waits this bar, from `grace_places` run once at the
+    /// top of `read_measure`, keyed by the same `<note>` ordinal.
+    grace_places: BTreeMap<usize, (usize, i8)>,
     /// The ordinal `read_note` will give the next `<note>` child it sees,
     /// counting graces — the same count `crossed_notes` and `own_spans` key
     /// their answers on.
@@ -608,6 +611,7 @@ impl<'a> PartReader<'a> {
         let crossed = crossed_notes(element);
         let mut bar = BarState {
             own: self.own_spans(element, &crossed),
+            grace_places: grace_places(element, &crossed),
             crossed,
             ..BarState::default()
         };
@@ -1010,6 +1014,11 @@ impl<'a> PartReader<'a> {
         // note it ornaments instead, which folds it in.
         if let Some(grace) = element.child("grace") {
             if let Some(note) = read_note(element) {
+                let (staff, staff_shift) = bar
+                    .grace_places
+                    .get(&ordinal)
+                    .copied()
+                    .unwrap_or((staff, 0));
                 let waiting = bar.graces.entry((staff, voice)).or_default();
                 let chord_note = element.child("chord").is_some();
                 let last = waiting.len().saturating_sub(1);
@@ -1028,7 +1037,7 @@ impl<'a> PartReader<'a> {
                                 .and_then(NoteValue::parse)
                                 .unwrap_or(NoteValue::Eighth),
                             slash: grace.attribute("slash") == Some("yes"),
-                            staff_shift: 0,
+                            staff_shift,
                         });
                         (waiting.len() - 1, 0)
                     }
@@ -3117,11 +3126,8 @@ fn voice_number(text: Option<&str>) -> u8 {
 /// base's — the previous non-`<chord/>` note of that voice — mapping only if
 /// the base itself crossed; a chord head that merely happens to name a
 /// different staff from an uncrossed base is left out, so `read_note`'s own
-/// crossed-head placement rule still handles it. A grace note takes the
-/// mapping of the next non-grace note of its voice, if that note has one, so
-/// it waits under the same `(staff, voice)` key `push_chord` drains once that
-/// note lands; a grace whose note never crosses gets none, exactly as if it
-/// were not looked up here at all.
+/// crossed-head placement rule still handles it. A grace note is never mapped
+/// here: `grace_places` decides where it waits.
 fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
     // A group's non-`<chord/>` members as (ordinal, staff), and its chord
     // heads as (ordinal, base ordinal) — resolved against the base's own
@@ -3131,10 +3137,6 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
     let mut current: BTreeMap<u8, usize> = BTreeMap::new();
     let mut last_base: BTreeMap<u8, usize> = BTreeMap::new();
     let mut groups: Vec<Group> = Vec::new();
-    // Graces waiting on the next non-grace note of their voice, resolved the
-    // same way once that note's own mapping is known.
-    let mut pending_graces: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
-    let mut grace_targets: Vec<(usize, usize)> = Vec::new();
     let mut ordinal = 0usize;
     for child in &element.children {
         if child.name != "note" {
@@ -3143,15 +3145,10 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
         let this_ordinal = ordinal;
         ordinal += 1;
         if child.child("grace").is_some() {
-            let voice = voice_number(child.child_text("voice"));
-            pending_graces.entry(voice).or_default().push(this_ordinal);
             continue;
         }
         let voice = voice_number(child.child_text("voice"));
         let staff = staff_index(child.child_text("staff"));
-        if let Some(waiting) = pending_graces.remove(&voice) {
-            grace_targets.extend(waiting.into_iter().map(|grace| (grace, this_ordinal)));
-        }
         if child.child("chord").is_some() {
             if let (Some(&index), Some(&base)) = (current.get(&voice), last_base.get(&voice)) {
                 groups[index].1.push((this_ordinal, base));
@@ -3201,12 +3198,55 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
             }
         }
     }
-    for (grace, target) in grace_targets {
-        if let Some(&mapping) = crossed.get(&target) {
-            crossed.insert(grace, mapping);
+    crossed
+}
+
+/// Where each grace of the bar waits, by its `<note>` ordinal (graces
+/// counted, as `crossed_notes` counts them): the staff its principal is read
+/// into, and how many staves below the staff that principal is drawn on the
+/// grace is written. The principal is the next non-grace note of the grace's
+/// voice, on any staff, with no `<backup>` between them; the staff it is read
+/// into is `staff_of` that note (its home staff if a beam carried it across),
+/// and the shift is the grace's `<staff>` minus the principal's `<staff>`. A
+/// grace with no such principal is absent and waits on its own staff.
+///
+/// A `<backup>` ends the link because several voices, numbered alike on
+/// different staves, are written one after another: a grace closing one
+/// staff's voice would otherwise land in front of the next staff's first
+/// note.
+fn grace_places(
+    element: &Element,
+    crossed: &BTreeMap<usize, (usize, i8)>,
+) -> BTreeMap<usize, (usize, i8)> {
+    let mut places = BTreeMap::new();
+    // Graces waiting on the next non-grace note of their voice, as
+    // (ordinal, own staff).
+    let mut pending: BTreeMap<u8, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut ordinal = 0usize;
+    for child in &element.children {
+        match child.name.as_str() {
+            "backup" => pending.clear(),
+            "note" => {
+                let this_ordinal = ordinal;
+                ordinal += 1;
+                let voice = voice_number(child.child_text("voice"));
+                let staff = staff_index(child.child_text("staff"));
+                if child.child("grace").is_some() {
+                    pending
+                        .entry(voice)
+                        .or_default()
+                        .push((this_ordinal, staff));
+                } else if let Some(waiting) = pending.remove(&voice) {
+                    let (read_into, _) = staff_of(crossed, this_ordinal, child);
+                    for (grace, grace_staff) in waiting {
+                        places.insert(grace, (read_into, grace_staff as i8 - staff as i8));
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    crossed
+    places
 }
 
 /// The staff `read_note`, `own_spans` and the `consumed` count key the note
