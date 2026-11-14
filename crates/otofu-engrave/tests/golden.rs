@@ -2861,6 +2861,86 @@ fn a_hairpin_opening_and_closing_on_one_note_spans_it() {
     );
 }
 
+/// Words written under a diminuendo stand beyond it rather than on it, on the
+/// upper staff of a piano part, where the row below holds the gap to the staff
+/// beneath.
+#[test]
+fn words_under_a_hairpin_stand_beyond_it() {
+    let font = font_or_skip!();
+
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    upper.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for (step, directions) in [
+        (
+            Step::A,
+            vec![
+                Direction {
+                    kind: DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Diminuendo,
+                    },
+                    placement: Some(Placement::Below),
+                    source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
+                },
+                Direction {
+                    kind: DirectionKind::Words {
+                        text: "espressivo".into(),
+                        italic: true,
+                        bold: false,
+                    },
+                    placement: Some(Placement::Below),
+                    source_height: None,
+                    offset: Beats::new(1, 8),
+                    shift: 0,
+                    align: None,
+                },
+            ],
+        ),
+        (
+            Step::G,
+            vec![Direction {
+                kind: DirectionKind::HairpinStop { number: 1 },
+                placement: Some(Placement::Below),
+                source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
+            }],
+        ),
+    ] {
+        let mut chord = Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Half));
+        chord.directions = directions;
+        voice.events.push(Event::Chord(chord));
+    }
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(5);
+    voice.events.push(note(Step::C, 3, NoteValue::Whole));
+    lower.voices.push(voice);
+
+    let score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            abbreviation: None,
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    check("words_beneath_a_hairpin", &score, &font);
+}
+
 /// A pedal above a staff hooks downwards, towards the music it holds. Hooking
 /// it upwards points the bracket away from everything it is about.
 #[test]

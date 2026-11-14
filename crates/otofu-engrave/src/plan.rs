@@ -11272,6 +11272,14 @@ const TIER_EPSILON: f32 = 1e-3;
 /// that overlap nothing keep the row's baseline. Of a chain of items each
 /// overlapping only its neighbours, those two places apart share a tier.
 ///
+/// Words are also kept off a hairpin: a line of words whose box falls over the
+/// span of a hairpin on its side, whatever moment it was written at, stands
+/// beyond the wedge as if the wedge were an item already placed on the row.
+/// Dynamics do not: a hairpin trims itself around the dynamic on its own end,
+/// and lifting that dynamic would break the one line of instruction they read
+/// as. A hairpin whose partner is on another system runs to the system's edge
+/// as a stub and is not an obstacle.
+///
 /// The order is the height the source drew each at (the nearer the staff
 /// first), when every item of an overlap cluster has one. Heights from
 /// different sources are not comparable, so a cluster missing one falls back
@@ -11286,7 +11294,28 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
             && a.1.left < b.1.right - TIER_EPSILON
             && b.1.left < a.1.right - TIER_EPSILON
     };
+    let pairs = pair_hairpins(anchors);
+    // The wedge's lines stand about the centre `emit_hairpins` puts them on.
+    let (above, beneath) = metrics.vertical_extent("dynamicPiano");
+    let (wedge_centre, wedge_half) = (
+        (above + beneath) * 0.5,
+        HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5,
+    );
     for below in [true, false] {
+        // The horizontal span of each wedge on this side, as it is drawn
+        // before a dynamic beside an end trims it.
+        let wedges: Vec<(f32, f32)> = pairs
+            .iter()
+            .filter_map(|&(start, stop)| {
+                let (start, stop) = (&anchors[start], &anchors[stop?]);
+                let end = if stop.position() <= start.position() {
+                    stop.end
+                } else {
+                    stop.position()
+                };
+                (start.below == below).then_some((start.position(), end))
+            })
+            .collect();
         let members: Vec<(usize, Rect)> = anchors
             .iter()
             .enumerate()
@@ -11298,14 +11327,36 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
             .collect();
         // The extent of each box toward and away from the staff, measured
         // from the row's baseline.
-        let extents: Vec<(f32, f32)> = members
+        let extent = |top: f32, bottom: f32| {
+            if below {
+                (-top, bottom)
+            } else {
+                (bottom, -top)
+            }
+        };
+        let mut extents: Vec<(f32, f32)> = members
             .iter()
-            .map(|(_, rect)| {
-                if below {
-                    (-rect.top, rect.bottom)
-                } else {
-                    (rect.bottom, -rect.top)
+            .map(|(_, rect)| extent(rect.top, rect.bottom))
+            .collect();
+        // The wedges follow the members, so that a constraint can name either
+        // by its index in `extents`. They stand on the row, at lift 0.
+        let wedge_extent = extent(wedge_centre - wedge_half, wedge_centre + wedge_half);
+        extents.extend(wedges.iter().map(|_| wedge_extent));
+        // The wedges each member of words falls over, by index in `extents`.
+        let wedges_under: Vec<Vec<usize>> = members
+            .iter()
+            .map(|(index, rect)| {
+                if !matches!(anchors[*index].kind, DirectionKind::Words { .. }) {
+                    return Vec::new();
                 }
+                wedges
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &(from, to))| {
+                        rect.left < to - TIER_EPSILON && from < rect.right - TIER_EPSILON
+                    })
+                    .map(|(wedge, _)| members.len() + wedge)
+                    .collect()
             })
             .collect();
         let mut seen = vec![false; members.len()];
@@ -11326,7 +11377,7 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
                     }
                 }
             }
-            if cluster.len() == 1 {
+            if cluster.len() == 1 && wedges_under[cluster[0]].is_empty() {
                 continue;
             }
             let by_height = cluster
@@ -11357,6 +11408,7 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
                     .iter()
                     .copied()
                     .filter(|&(other, _)| overlap(&members[member], &members[other]))
+                    .chain(wedges_under[member].iter().map(|&wedge| (wedge, 0.0)))
                     .collect();
                 // The lowest lift that clears is the row itself or just
                 // beyond one of the items it overlaps.
@@ -12056,36 +12108,27 @@ fn emit_hairpins(
                 }
             })
     };
+    let pairs = pair_hairpins(anchors);
     let mut used = vec![false; anchors.len()];
+    for &(_, stop) in &pairs {
+        if let Some(stop) = stop {
+            used[stop] = true;
+        }
+    }
 
-    for (index, anchor) in anchors.iter().enumerate() {
-        let DirectionKind::HairpinStart { number, shape } = anchor.kind else {
-            continue;
+    for (index, stop) in pairs {
+        let anchor = &anchors[index];
+        let DirectionKind::HairpinStart { shape, .. } = anchor.kind else {
+            unreachable!("a pair starts at a hairpin start");
         };
-        let stop = anchors
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            // Paired by number alone: a source may put a placement on the
-            // closing mark that it did not put on the opening one, and which
-            // side the hairpin belongs on is settled where it opens.
-            .find(|(other, candidate)| {
-                !used[*other]
-                    && matches!(candidate.kind, DirectionKind::HairpinStop { number: n } if n == number)
-            });
+        let stop = stop.map(|other| &anchors[other]);
         let start = edge(anchor, true);
         let end = match stop {
             // Closed where it opened, which an import does where the source
             // put both ends inside one long note: it spans that note rather
             // than nothing.
-            Some((other, candidate)) if candidate.position() <= anchor.position() => {
-                used[other] = true;
-                candidate.end
-            }
-            Some((other, candidate)) => {
-                used[other] = true;
-                edge(candidate, false)
-            }
+            Some(candidate) if candidate.position() <= anchor.position() => candidate.end,
+            Some(candidate) => edge(candidate, false),
             None => (start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
         };
         push_hairpin(
@@ -12119,6 +12162,33 @@ fn emit_hairpins(
             centre(anchor.below, start, stop),
         );
     }
+}
+
+/// Pairs each hairpin start of one staff with the stop that closes it: the
+/// first unused stop of its number after it, or `None` where the partner is on
+/// another system. Pairs come in the order of the starts.
+///
+/// Paired by number alone: a source may put a placement on the closing mark
+/// that it did not put on the opening one, and which side the hairpin belongs
+/// on is settled where it opens. [`emit_hairpins`] draws these pairs and
+/// [`assign_tiers`] keeps words off them, so the two must read the same ones.
+fn pair_hairpins(anchors: &[DirectionAnchor]) -> Vec<(usize, Option<usize>)> {
+    let mut used = vec![false; anchors.len()];
+    let mut pairs = Vec::new();
+    for (index, anchor) in anchors.iter().enumerate() {
+        let DirectionKind::HairpinStart { number, .. } = anchor.kind else {
+            continue;
+        };
+        let stop = (index + 1..anchors.len()).find(|&other| {
+            !used[other]
+                && matches!(anchors[other].kind, DirectionKind::HairpinStop { number: n } if n == number)
+        });
+        if let Some(stop) = stop {
+            used[stop] = true;
+        }
+        pairs.push((index, stop));
+    }
+    pairs
 }
 
 /// Draws one wedge as its two lines.
@@ -21638,6 +21708,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn words_under_a_hairpin_stand_beyond_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = two_notes_with(
+            TimeSignature::new(4, 4),
+            NoteValue::Half,
+            vec![
+                direction(
+                    DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Diminuendo,
+                    },
+                    Placement::Below,
+                ),
+                written_at(
+                    DirectionKind::Words {
+                        text: "espressivo".into(),
+                        italic: true,
+                        bold: false,
+                    },
+                    Beats::new(1, 8),
+                    0,
+                ),
+            ],
+            vec![direction(
+                DirectionKind::HairpinStop { number: 1 },
+                Placement::Below,
+            )],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let words_top = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, &metrics).top)
+            .fold(f32::MAX, f32::min);
+        let wedge_bottom = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Hairpin)
+            .map(|mark| mark_extent(mark, &metrics).1)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            words_top >= wedge_bottom + TIER_GAP - 1e-3,
+            "the words stand beyond the wedge: top={words_top} wedge_bottom={wedge_bottom}"
+        );
+    }
+
     /// The left ink edge of the closing barline of the first staff's only
     /// measure.
     fn closing_barline_left(layout: &Layout, metrics: &Metrics) -> f32 {
@@ -23778,6 +23904,77 @@ mod tests {
             overlapping[0] > 0.0,
             "the words are lifted: {overlapping:?}"
         );
+    }
+
+    fn hairpin_anchor(kind: DirectionKind, x: f32) -> DirectionAnchor {
+        DirectionAnchor {
+            kind,
+            x,
+            moment: x,
+            end: x,
+            ..words_anchor(false)
+        }
+    }
+
+    /// A crescendo from `from` to `to` on the row above the staff.
+    fn crescendo_between(from: f32, to: f32) -> [DirectionAnchor; 2] {
+        [
+            hairpin_anchor(crescendo_start(), from),
+            hairpin_anchor(DirectionKind::HairpinStop { number: 1 }, to),
+        ]
+    }
+
+    #[test]
+    fn words_after_a_hairpin_keep_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let [start, stop] = crescendo_between(0.0, 12.0);
+        let mut over = words_anchor(false);
+        over.x = 4.0;
+        let mut after = words_anchor(false);
+        after.x = 12.0 + TIER_EPSILON * 2.0;
+        let mut anchors = [start, stop, over, after];
+        assign_tiers(&metrics, &mut anchors);
+        assert!(
+            anchors[2].lift > 0.0,
+            "premise: words over the hairpin lift"
+        );
+        assert_eq!(anchors[3].lift, 0.0);
+    }
+
+    #[test]
+    fn words_over_a_hairpin_stub_keep_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let [start, _] = crescendo_between(0.0, 12.0);
+        let mut words = words_anchor(false);
+        words.x = 1.0;
+        let mut anchors = [start, words];
+        assign_tiers(&metrics, &mut anchors);
+        assert_eq!(anchors[1].lift, 0.0, "the partner is on another system");
+    }
+
+    #[test]
+    fn a_dynamic_at_a_hairpin_end_is_not_lifted() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let [start, stop] = crescendo_between(0.0, 12.0);
+        let mut dynamic = dynamic_anchor(false);
+        dynamic.kind = DirectionKind::Dynamic("p".into());
+        dynamic.x = 0.0;
+        dynamic.middle = 0.5;
+        let mut anchors = [start, stop, dynamic];
+        assign_tiers(&metrics, &mut anchors);
+        assert_eq!(anchors[2].lift, 0.0);
     }
 
     #[test]
