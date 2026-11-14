@@ -5844,6 +5844,7 @@ fn emit_system(
     // goes depends on a staff that has not been engraved yet.
     let ends = Ends::of(score, octave_spans, trill_spans);
     let mut directions: Vec<Vec<DirectionAnchor>> = Vec::with_capacity(staves.len());
+    let mut in_staff: Vec<Vec<(DirectionAnchor, f32)>> = Vec::with_capacity(staves.len());
     // Curves wait for the same reason and one of its own: a tie or a slur may
     // leave one staff of a part and land on another, so neither end can be
     // joined until both staves have been placed.
@@ -5955,6 +5956,7 @@ fn emit_system(
         ties.push(std::mem::take(&mut spans.ties));
         slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
+        in_staff.push(std::mem::take(&mut spans.in_staff));
         shifted.push(std::mem::take(&mut spans.shifted));
         cross_staff_tuplets.extend(std::mem::take(&mut spans.cross_staff_tuplets));
         tuplet_sides.push(std::mem::take(&mut spans.tuplet_sides));
@@ -6121,6 +6123,21 @@ fn emit_system(
     };
     clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
     attach_curves(&mut system, curves);
+    // Words set inside a staff are plain ink of that staff from here on, so the
+    // rows, boundary needs and skylines below clear whatever of them rises
+    // above the top line.
+    for (staff, words) in system.staves.iter_mut().zip(&in_staff) {
+        let top = staff.top;
+        let mut marks = Marks::new(&mut staff.marks);
+        for (anchor, depth) in words {
+            for mark in direction_marks(metrics, anchor, anchor.x, top + depth)
+                .into_iter()
+                .flatten()
+            {
+                marks.on(anchor.source).push(mark);
+            }
+        }
+    }
     // The needs and the fit tests of the rows read the same footprints, so
     // that a row opens its gap for the ink beneath it and no more, and still
     // fits when the gap is that wide.
@@ -9835,6 +9852,8 @@ struct DirectionAnchor {
     /// and closes on one event runs this far.
     end: f32,
     below: bool,
+    /// The direction's `source_height`, copied from the model.
+    source_height: Option<i32>,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
     /// text direction dodging beam ink in the gap (see
@@ -9880,6 +9899,10 @@ struct Spans {
     ties: Vec<TieAnchor>,
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
+    /// Words the source set inside the staff, with how far below the top line
+    /// their baseline lies, in staff spaces. They take no row (see
+    /// [`in_staff_depth`]).
+    in_staff: Vec<(DirectionAnchor, f32)>,
     shifted: Vec<Shifted>,
     /// The first event of every tuplet with a beamed chord drawn on another
     /// staff. Its number stays on this staff but is set against that beam, so
@@ -12460,16 +12483,38 @@ fn collect_directions(
             }
             _ => asked,
         };
-        curves.spans.directions.push(DirectionAnchor {
+        let anchor = DirectionAnchor {
             source: Source::nth(event, index as u16),
             kind: direction.kind.clone(),
             x,
             middle,
             end,
             below,
+            source_height: direction.source_height,
             floor: columns.content_start,
-        });
+        };
+        match in_staff_depth(&anchor) {
+            Some(depth) => curves.spans.in_staff.push((anchor, depth)),
+            None => curves.spans.directions.push(anchor),
+        }
     }
+}
+
+/// How far below the top line, in staff spaces, a line of words is drawn when
+/// its source put the baseline on or between the staff's outer lines.
+///
+/// Such text is not a row's business: a row always starts outside the staff's
+/// ink, so it could never produce it, and what it stands for (a tick barline
+/// written as text, a mark set across the lines) only reads at that height.
+/// Text set above or below the staff keeps its row, because the heights there
+/// come from the source's own spacing and note positions, which a row
+/// replaces. Dynamics are never taken this way: set inside a staff they have
+/// no reading.
+fn in_staff_depth(anchor: &DirectionAnchor) -> Option<f32> {
+    let height = anchor.source_height?;
+    let inside = -(STAFF_SPAN as i32 * 10)..=0;
+    (matches!(anchor.kind, DirectionKind::Words { .. }) && inside.contains(&height))
+        .then(|| -height as f32 / 10.0)
 }
 
 /// Which side the hairpin of that number opened on, if one is still open.
@@ -14894,6 +14939,7 @@ mod tests {
             middle: 0.0,
             end: 0.0,
             below,
+            source_height: None,
             floor: f32::MIN,
         }
     }
@@ -14910,6 +14956,7 @@ mod tests {
             middle: 0.0,
             end: 0.0,
             below,
+            source_height: None,
             floor: f32::MIN,
         }
     }
@@ -14922,6 +14969,7 @@ mod tests {
             middle: 0.0,
             end: 0.0,
             below,
+            source_height: None,
             floor: f32::MIN,
         }
     }
@@ -14949,6 +14997,7 @@ mod tests {
             middle: x,
             end: x,
             below,
+            source_height: None,
             floor: f32::MIN,
         };
         let staff_anchors = vec![
@@ -21646,6 +21695,165 @@ mod tests {
             names(&layout.pages[0].systems[0]).len(),
             2,
             "a hidden abbreviation does not hide the full name"
+        );
+    }
+
+    /// One staff of four sung quarter notes, with `directions` set on the
+    /// note at each index.
+    fn sung_quarters_with(directions: Vec<(usize, Direction)>) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for index in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: "la".into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+                align: LyricAlign::Center,
+            });
+            chord.directions = directions
+                .iter()
+                .filter(|(at, _)| *at == index)
+                .map(|(_, direction)| direction.clone())
+                .collect();
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// Every mark drawn on the first system's first staff, whether the staff
+    /// or one of its measures holds it.
+    fn first_staff_marks(layout: &Layout) -> (f32, Vec<&Mark>) {
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let marks = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .collect();
+        (staff.top, marks)
+    }
+
+    fn words_at(text: &str, placement: Placement, height: i32) -> Direction {
+        Direction {
+            source_height: Some(height),
+            ..direction(words(text), placement)
+        }
+    }
+
+    #[test]
+    fn words_written_inside_the_staff_are_drawn_there() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = sung_quarters_with(vec![(1, words_at("|", Placement::Below, -6))]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+
+        let (top, marks) = first_staff_marks(&layout);
+        let tick = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Direction => Some(text),
+                _ => None,
+            })
+            .expect("the tick is drawn");
+        assert!(
+            (tick.position.y - (top + 0.6)).abs() < 1e-4,
+            "the baseline stands 0.6 sp below the top line, top={top} y={}",
+            tick.position.y
+        );
+        let lyrics_top = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Lyric)
+            .map(|mark| hit::bounds(mark, &metrics).top)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            tick.position.y < lyrics_top,
+            "the tick is above the lyrics, baseline={} lyrics_top={lyrics_top}",
+            tick.position.y
+        );
+    }
+
+    #[test]
+    fn words_inside_the_staff_take_no_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let soft = (
+            3,
+            direction(DirectionKind::Dynamic("p".into()), Placement::Below),
+        );
+        let glyph_ys = |directions: Vec<(usize, Direction)>| -> Vec<f32> {
+            let score = sung_quarters_with(directions);
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            first_staff_marks(&layout)
+                .1
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => {
+                        Some(glyph.position.y)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let alone = glyph_ys(vec![soft.clone()]);
+        let with_tick = glyph_ys(vec![(1, words_at("|", Placement::Below, -6)), soft]);
+        assert!(!alone.is_empty(), "the dynamic is drawn");
+        assert_eq!(alone.len(), with_tick.len());
+        for (alone, with_tick) in alone.iter().zip(&with_tick) {
+            assert!(
+                (alone - with_tick).abs() < 1e-4,
+                "the dynamic stays on its row, alone={alone} with the tick={with_tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_below_the_staff_by_height_stay_on_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = sung_quarters_with(vec![(1, words_at("dim.", Placement::Below, -60))]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+
+        let (top, marks) = first_staff_marks(&layout);
+        let baseline = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Direction => Some(text.position.y),
+                _ => None,
+            })
+            .expect("the words are drawn");
+        assert!(
+            baseline > top + STAFF_SPAN,
+            "the words hang below the bottom line, top={top} baseline={baseline}"
         );
     }
 }
