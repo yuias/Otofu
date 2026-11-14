@@ -6608,14 +6608,25 @@ fn verses_present(anchors: &[LyricAnchor], carried: &[(u8, Carried, Source)]) ->
     seen
 }
 
+/// How much clear space a verse set at the source's place keeps between the
+/// tops of its letters and the ink above before it is lowered. Finale keeps
+/// such a verse where it was given whatever the ink above it, so this is a
+/// tolerance rather than the `LyricStyle::gap` a stacked verse is placed by: a
+/// verse is lowered by 6 of Finale's 38 lines at this value, against 11 at
+/// that gap. It is kept above the letters rather than the baseline so that an
+/// ascender, which rises past the cap height, still clears a note directly
+/// over it.
+const FIXED_VERSE_CLEARANCE: f32 = 0.3;
+
 /// Writes the words sung under one staff with the verses fixed `depth` staff
 /// spaces below the staff's top line (`LyricStyle::first_baseline`), lowered
 /// together on this system by however far the staff's own ink under a verse
 /// needs.
 ///
 /// A verse is lowered only for the ink of its own staff inside that verse's
-/// columns (syllables, hyphens and extenders), so it keeps `LyricStyle::gap`
-/// from it; ink elsewhere on the line does not move it. All verses move
+/// columns (syllables, hyphens and extenders), so it keeps a floor from it
+/// (narrower than `LyricStyle::gap`, see below); ink elsewhere on the line does
+/// not move it. All verses move
 /// together, which keeps the spacing between them. `curves` are the staff's
 /// ties and slurs, which are drawn after the lyrics but stand under the notes
 /// all the same.
@@ -6623,7 +6634,7 @@ fn verses_present(anchors: &[LyricAnchor], carried: &[(u8, Carried, Source)]) ->
 /// The verses are drawn once, at their fixed places, and moved down by the
 /// shift afterwards: this runs for every drawing of every system, and drawing
 /// them twice (once to measure) doubles the text measuring. For the same reason
-/// only marks lying within `gap` of the first verse's place go into the
+/// only marks lying within that floor of the first verse's place go into the
 /// skyline, and a staff with none draws its verses and is done.
 #[allow(clippy::too_many_arguments)]
 fn emit_fixed_lyrics(
@@ -6642,12 +6653,13 @@ fn emit_fixed_lyrics(
     // `mark_extent` measures (a line's end, a sloping curve's thickness).
     const REACH_MARGIN: f32 = 0.5;
     let style = &options.lyrics;
+    let floor = style.size + FIXED_VERSE_CLEARANCE;
     let first = staff.top + depth;
     let bottom_line = staff.top + STAFF_SPAN;
     let columns = columns_to(right);
 
     let mut own = Skyline::new(columns);
-    let mut reaching = bottom_line + style.gap + REACH_MARGIN > first;
+    let mut reaching = bottom_line + floor + REACH_MARGIN > first;
     let ink = staff
         .measures
         .iter()
@@ -6656,7 +6668,7 @@ fn emit_fixed_lyrics(
         .chain(curves);
     for mark in ink {
         if mark.role() != MarkRole::Barline
-            && mark_extent(mark, metrics).1 + style.gap + REACH_MARGIN > first
+            && mark_extent(mark, metrics).1 + floor + REACH_MARGIN > first
         {
             own.add_mark(mark, metrics, TextDepth::Descent);
             reaching = true;
@@ -6690,7 +6702,7 @@ fn emit_fixed_lyrics(
     let mut shift = 0.0f32;
     for (baseline, footprint) in &drawn {
         if let Some(low) = own.lowest_where(footprint) {
-            shift = shift.max(low + style.gap - baseline);
+            shift = shift.max(low + floor - baseline);
         }
     }
     for mark in &mut staff.marks[start..] {
@@ -19283,11 +19295,11 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let a3 = Pitch::new(Step::A, 0, 3);
-        let layout = fixed_verses_engraved(&font, [a3, a3], [2, 2], 8.0, 2.25, None);
+        let e3 = Pitch::new(Step::E, 0, 3);
+        let layout = fixed_verses_engraved(&font, [e3, e3], [2, 2], 8.0, 2.25, None);
         let staff = &layout.pages[0].systems[0].staves[0];
         let ink = ink_above_the_verses(staff, &metrics) - staff.top;
-        let gap = EngraveOptions::default().lyrics.gap;
+        let gap = EngraveOptions::default().lyrics.size + FIXED_VERSE_CLEARANCE;
         assert!(
             ink + gap > 8.0 + 0.5,
             "premise: the note's ink at {ink} must push the verse below 8.0"
@@ -19396,7 +19408,7 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let gap = EngraveOptions::default().lyrics.gap;
+        let gap = EngraveOptions::default().lyrics.size + FIXED_VERSE_CLEARANCE;
         // Deep enough for the notes alone, whose ink needs less than 8.2,
         // and too shallow for the slur arching under them.
         let depth = 8.2;
