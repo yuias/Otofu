@@ -10103,6 +10103,18 @@ impl LyricAnchor {
     }
 }
 
+/// The box a dynamic is drawn in, with the event and moment it was written
+/// at, as `emit_hairpins` keeps the wedges off it.
+struct DynamicBox {
+    id: Id,
+    below: bool,
+    /// Left edge of the dynamic's event.
+    x: f32,
+    /// [`DirectionAnchor::moment`].
+    moment: f32,
+    drawn: Rect,
+}
+
 /// A direction waiting for the row its staff will put it on.
 #[derive(Debug, Clone, PartialEq)]
 struct DirectionAnchor {
@@ -10659,10 +10671,9 @@ fn emit_rows(
         top,
         index,
     );
-    // What `emit_hairpins` reads to keep a hairpin that shares its event
-    // and side with a dynamic off the dynamic's box, wherever a dodge
-    // left it.
-    let dynamic_boxes: HashMap<(Id, bool), (f32, f32, Rect)> = staff_anchors
+    // What `emit_hairpins` reads to keep a hairpin off the boxes of the
+    // dynamics beside its ends, wherever a dodge left them.
+    let dynamic_boxes: Vec<DynamicBox> = staff_anchors
         .iter()
         .zip(&dodged)
         .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
@@ -10676,10 +10687,13 @@ fn emit_rows(
                 },
                 |(_, _, dodged_box)| dodged_box,
             );
-            (
-                (anchor.source.id, anchor.below),
-                (anchor.x, anchor.moment, drawn),
-            )
+            DynamicBox {
+                id: anchor.source.id,
+                below: anchor.below,
+                x: anchor.x,
+                moment: anchor.moment,
+                drawn,
+            }
         })
         .collect();
 
@@ -12032,7 +12046,7 @@ fn emit_hairpins(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
-    dynamic_boxes: &HashMap<(Id, bool), (f32, f32, Rect)>,
+    dynamic_boxes: &[DynamicBox],
     under: f32,
     over: f32,
     obstacles_below: &[&Mark],
@@ -12045,9 +12059,13 @@ fn emit_hairpins(
     right: f32,
     cross: &CrossStaff,
 ) {
-    let centre = |below: bool, from: f32, to: f32| {
+    let row_of = |below: bool| {
         let (above, beneath) = metrics.vertical_extent("dynamicPiano");
-        let row = (if below { under } else { over }) + (above + beneath) * 0.5;
+        (if below { under } else { over }) + (above + beneath) * 0.5
+    };
+    let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
+    let centre = |below: bool, from: f32, to: f32| {
+        let row = row_of(below);
         let beams = if below {
             obstacles_below
         } else {
@@ -12065,7 +12083,6 @@ fn emit_hairpins(
         };
         // The span `push_hairpin` draws, and the box it fills.
         let x_range = (from, to);
-        let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
         let (own_top, far_top) = (top + offsets[index], top + offsets[far]);
         let spans = |mark: &Mark| spans_the_gap(mark, metrics, cross, beams);
         let own_ink = staff_ink_in_x_range(&staves[index], metrics, own_top, x_range, spans);
@@ -12141,20 +12158,37 @@ fn emit_hairpins(
     // inside one long note against a dynamic at the note's start would put it
     // left of its start. The event's id alone can be unassigned and shared,
     // so the event's x is compared too.
-    let edge = |anchor: &DirectionAnchor, start: bool| {
+    let own_edge = |anchor: &DirectionAnchor, start: bool| {
         let position = anchor.position();
         dynamic_boxes
-            .get(&(anchor.source.id, anchor.below))
-            .filter(|(x, _, _)| *x == anchor.x)
-            .map_or(position, |(_, moment, drawn)| {
-                if start && *moment <= anchor.moment {
-                    position.max(drawn.right + HAIRPIN_GAP)
-                } else if !start && *moment >= anchor.moment {
-                    position.min(drawn.left - HAIRPIN_GAP)
+            .iter()
+            .rev()
+            .find(|dynamic| dynamic.id == anchor.source.id && dynamic.below == anchor.below)
+            .filter(|dynamic| dynamic.x == anchor.x)
+            .map_or(position, |dynamic| {
+                if start && dynamic.moment <= anchor.moment {
+                    position.max(dynamic.drawn.right + HAIRPIN_GAP)
+                } else if !start && dynamic.moment >= anchor.moment {
+                    position.min(dynamic.drawn.left - HAIRPIN_GAP)
                 } else {
                     position
                 }
             })
+    };
+    // The same clearance from the dynamics of other events, which a letter
+    // that overhangs its event reaches: a stop at a barline, say, against
+    // the next bar's `ff`. Only boxes on the wedge's row count; a dynamic
+    // lifted to another tier is off its line.
+    let clear_of_neighbours = |anchor: &DirectionAnchor, position: f32, start: bool| {
+        let row = row_of(anchor.below);
+        trim_to_dynamics(
+            dynamic_boxes,
+            anchor.below,
+            (row - half, row + half),
+            anchor.moment,
+            position,
+            start,
+        )
     };
     let pairs = pair_hairpins(anchors);
     let mut used = vec![false; anchors.len()];
@@ -12170,14 +12204,33 @@ fn emit_hairpins(
             unreachable!("a pair starts at a hairpin start");
         };
         let stop = stop.map(|other| &anchors[other]);
-        let start = edge(anchor, true);
-        let end = match stop {
+        let own_start = own_edge(anchor, true);
+        let trimmed_start = clear_of_neighbours(anchor, own_start, true);
+        // A neighbour's trim that would leave the stop at or before the start
+        // turns the wedge round, so it is dropped: the stop's first, then the
+        // start's.
+        let (start, end) = match stop {
             // Closed where it opened, which an import does where the source
             // put both ends inside one long note: it spans that note rather
             // than nothing.
-            Some(candidate) if candidate.position() <= anchor.position() => candidate.end,
-            Some(candidate) => edge(candidate, false),
-            None => (start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
+            Some(candidate) if candidate.position() <= anchor.position() => {
+                (trimmed_start, candidate.end)
+            }
+            Some(candidate) => {
+                let own_stop = own_edge(candidate, false);
+                let trimmed_stop = clear_of_neighbours(candidate, own_stop, false);
+                if trimmed_stop > trimmed_start {
+                    (trimmed_start, trimmed_stop)
+                } else if own_stop > trimmed_start {
+                    (trimmed_start, own_stop)
+                } else {
+                    (own_start, own_stop)
+                }
+            }
+            None => (
+                trimmed_start,
+                (trimmed_start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
+            ),
         };
         push_hairpin(
             &mut marks.on(anchor.source),
@@ -12195,7 +12248,13 @@ fn emit_hairpins(
             continue;
         }
         let start = (anchor.position() - HAIRPIN_STUB).max(left + HAIRPIN_GAP);
-        let stop = edge(anchor, false);
+        let own_stop = own_edge(anchor, false);
+        let trimmed_stop = clear_of_neighbours(anchor, own_stop, false);
+        let stop = if trimmed_stop > start {
+            trimmed_stop
+        } else {
+            own_stop
+        };
         // Which way it opened is only known where it opened, and that is on
         // another system; a hairpin arriving from off the page is read as
         // still doing whatever it was doing, so it keeps widening.
@@ -12210,6 +12269,35 @@ fn emit_hairpins(
             centre(anchor.below, start, stop),
         );
     }
+}
+
+/// Moves a hairpin end at `position` clear of the boxes in `dynamics` on its
+/// outer side: a start right of every dynamic at or before `moment`, a stop
+/// left of every one at or after it, `HAIRPIN_GAP` from the letters. Only the
+/// boxes that reach into `rows`, the wedge's vertical span, are met; one
+/// lifted to another tier does not touch the wedge.
+fn trim_to_dynamics(
+    dynamics: &[DynamicBox],
+    below: bool,
+    rows: (f32, f32),
+    moment: f32,
+    position: f32,
+    start: bool,
+) -> f32 {
+    dynamics
+        .iter()
+        .filter(|dynamic| {
+            dynamic.below == below && dynamic.drawn.bottom > rows.0 && dynamic.drawn.top < rows.1
+        })
+        .fold(position, |position, dynamic| {
+            if start && dynamic.moment <= moment {
+                position.max(dynamic.drawn.right + HAIRPIN_GAP)
+            } else if !start && dynamic.moment >= moment {
+                position.min(dynamic.drawn.left - HAIRPIN_GAP)
+            } else {
+                position
+            }
+        })
 }
 
 /// Pairs each hairpin start of one staff with the stop that closes it: the
@@ -21730,6 +21818,68 @@ mod tests {
             (open - (boxes[1].left - HAIRPIN_GAP)).abs() < 1e-4,
             "the wedge should stop {HAIRPIN_GAP} before the f, open={open} f_left={}",
             boxes[1].left
+        );
+    }
+
+    /// A dynamic of the first event at moment `moment`, drawn in `drawn`.
+    fn dynamic_box(moment: f32, drawn: Rect) -> DynamicBox {
+        DynamicBox {
+            id: Id::UNASSIGNED,
+            below: true,
+            x: moment,
+            moment,
+            drawn,
+        }
+    }
+
+    #[test]
+    fn a_stop_keeps_clear_of_a_dynamic_that_overhangs_it() {
+        // The next event's dynamic starts left of the barline the stop is
+        // placed at.
+        let next = dynamic_box(10.0, Rect::new(9.5, 1.0, 12.0, 3.0));
+        let stop = trim_to_dynamics(&[next], true, (1.5, 2.5), 10.0, 10.0, false);
+        assert!((stop - (9.5 - HAIRPIN_GAP)).abs() < 1e-4, "stop={stop}");
+        // A dynamic clear of the stop leaves it alone.
+        let far = dynamic_box(10.0, Rect::new(11.0, 1.0, 13.0, 3.0));
+        assert_eq!(
+            trim_to_dynamics(&[far], true, (1.5, 2.5), 10.0, 10.0, false),
+            10.0
+        );
+        // One at an earlier moment is on the stop's inner side.
+        let before = dynamic_box(5.0, Rect::new(9.5, 1.0, 12.0, 3.0));
+        assert_eq!(
+            trim_to_dynamics(&[before], true, (1.5, 2.5), 10.0, 10.0, false),
+            10.0
+        );
+    }
+
+    #[test]
+    fn a_start_keeps_clear_of_a_dynamic_that_overhangs_it() {
+        let previous = dynamic_box(2.0, Rect::new(1.0, 1.0, 5.5, 3.0));
+        let start = trim_to_dynamics(&[previous], true, (1.5, 2.5), 5.0, 5.0, true);
+        assert!((start - (5.5 + HAIRPIN_GAP)).abs() < 1e-4, "start={start}");
+        // One at a later moment is on the start's inner side.
+        let after = dynamic_box(8.0, Rect::new(4.0, 1.0, 9.0, 3.0));
+        assert_eq!(
+            trim_to_dynamics(&[after], true, (1.5, 2.5), 5.0, 5.0, true),
+            5.0
+        );
+    }
+
+    #[test]
+    fn a_lifted_dynamic_does_not_trim_a_hairpin_end() {
+        let lifted = dynamic_box(10.0, Rect::new(9.5, 4.0, 12.0, 6.0));
+        assert_eq!(
+            trim_to_dynamics(&[lifted], true, (1.5, 2.5), 10.0, 10.0, false),
+            10.0
+        );
+        let other_side = DynamicBox {
+            below: false,
+            ..dynamic_box(10.0, Rect::new(9.5, 1.0, 12.0, 3.0))
+        };
+        assert_eq!(
+            trim_to_dynamics(&[other_side], true, (1.5, 2.5), 10.0, 10.0, false),
+            10.0
         );
     }
 
