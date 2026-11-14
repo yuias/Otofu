@@ -640,9 +640,14 @@ const ACCIDENTAL_GAP: f32 = 0.16;
 /// hand carries a grace note to measure against.
 const GRACE_SCALE: f32 = 0.6;
 
-/// Gap between one grace note and the next, and between the last and the note
-/// it ornaments.
-const GRACE_GAP: f32 = 0.3;
+/// Gap between the right ink edge of one grace head and the left edge of the
+/// next. Finale leaves 0.55 to 0.57 sp across its references (median 0.567).
+const GRACE_STEP_GAP: f32 = 0.55;
+
+/// Gap from the right ink edge of the last grace head to the leftmost ink of
+/// the note it ornaments, which is its arpeggio, accidental or notehead.
+/// Finale leaves about 0.90 sp across its references (median 0.904).
+const GRACE_PRINCIPAL_GAP: f32 = 0.9;
 
 /// How far the acciaccatura's stroke reaches either side of the stem it cuts.
 const GRACE_SLASH_REACH: f32 = 0.55;
@@ -4581,23 +4586,38 @@ fn event_extent(
     }
 }
 
-/// How much room a chord's graces need to the left of it.
+/// How much room a chord's graces need to the left of its own leftmost ink,
+/// counting the accidental the first of them carries left of its head.
 fn graces_width(metrics: &Metrics, chord: &Chord) -> f32 {
     if chord.graces.is_empty() {
         return 0.0;
     }
-    let step = grace_step(metrics, chord);
-    chord.graces.len() as f32 * step + GRACE_GAP
+    let count = chord.graces.len() as f32;
+    let accidental = chord.graces[0]
+        .notes
+        .iter()
+        .filter_map(|note| note.accidental)
+        .map(|accidental| metrics.width(accidental.glyph_name()) * GRACE_SCALE + ACCIDENTAL_GAP)
+        .fold(0.0f32, f32::max);
+    count * widest_grace_head(metrics, chord)
+        + (count - 1.0) * GRACE_STEP_GAP
+        + GRACE_PRINCIPAL_GAP
+        + accidental
+}
+
+/// The width of the widest grace head, which every grace is spaced by.
+fn widest_grace_head(metrics: &Metrics, chord: &Chord) -> f32 {
+    chord
+        .graces
+        .iter()
+        .map(|grace| metrics.width(grace_head(grace)))
+        .fold(0.0f32, f32::max)
+        * GRACE_SCALE
 }
 
 /// From one grace note's head to the next.
 fn grace_step(metrics: &Metrics, chord: &Chord) -> f32 {
-    let widest = chord
-        .graces
-        .iter()
-        .map(|grace| metrics.width(grace_head(grace)))
-        .fold(0.0f32, f32::max);
-    widest * GRACE_SCALE + GRACE_GAP
+    widest_grace_head(metrics, chord) + GRACE_STEP_GAP
 }
 
 /// The note value an event is drawn with.
@@ -8624,10 +8644,15 @@ fn emit_chord(
         accidental_left.unwrap_or(ledger_left) - ARPEGGIO_GAP,
     );
 
-    curves
-        .spans
-        .grace_slurs
-        .extend(emit_graces(marks, metrics, chord, reading, graces, x));
+    // The leftmost ink in the order `chord_ink_lead` sums its lead, which is
+    // what the graces' room was reserved against.
+    let ink_left = match chord.arpeggio {
+        Some(arpeggio) => accidental_left.unwrap_or(ledger_left) - arpeggio_lead(metrics, arpeggio),
+        None => accidental_left.unwrap_or(ledger_left),
+    };
+    curves.spans.grace_slurs.extend(emit_graces(
+        marks, metrics, chord, reading, graces, x, ink_left,
+    ));
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
         let centre = x + head_width * 0.5;
@@ -8827,6 +8852,9 @@ fn collect_trill_anchors(
 /// `graces` reads each one: a grace written on another staff than its chord is
 /// placed against that staff's clef and top.
 ///
+/// `x` is the principal's notehead, where the slur lands; `ink_left` is its
+/// leftmost ink, which the run keeps `GRACE_PRINCIPAL_GAP` clear of.
+///
 /// Returns the grace note the slur is sourced by when it crosses to a chord on
 /// another staff.
 fn emit_graces(
@@ -8836,6 +8864,7 @@ fn emit_graces(
     reading: Reading,
     graces: &[Reading],
     x: f32,
+    ink_left: f32,
 ) -> Option<Id> {
     if chord.graces.is_empty() {
         return None;
@@ -8843,7 +8872,12 @@ fn emit_graces(
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
-    let first = x - GRACE_GAP - chord.graces.len() as f32 * step;
+    let last_width = chord
+        .graces
+        .last()
+        .map_or(0.0, |grace| metrics.width(grace_head(grace)) * GRACE_SCALE);
+    let first =
+        ink_left - GRACE_PRINCIPAL_GAP - last_width - (chord.graces.len() - 1) as f32 * step;
     let stem_length = STEM_LENGTH * GRACE_SCALE;
     // A run of graces is beamed, and a beam settles where every stem in the
     // group ends: the highest of them, so none is left poking through it.
@@ -19376,6 +19410,99 @@ mod tests {
             extent.lead >= graces_width(&metrics, chord),
             "the grace's room is missing on the lower staff: {extent:?}"
         );
+    }
+
+    /// A 4/4 bar on one treble staff: a 32nd C5, then a quarter G4 led into
+    /// by one eighth grace E4 and carrying a sharp when `chord_sharp`, the
+    /// grace carrying one when `grace_sharp`.
+    fn grace_before_a_chord_score(chord_sharp: bool, grace_sharp: bool) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::ThirtySecond),
+        )));
+        let mut chord = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+        if chord_sharp {
+            chord.notes[0].accidental = Some(Accidental::Sharp);
+        }
+        let mut grace = Grace::single(Pitch::new(Step::E, 0, 4), NoteValue::Eighth);
+        if grace_sharp {
+            grace.notes[0].accidental = Some(Accidental::Sharp);
+        }
+        chord.graces.push(grace);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    #[test]
+    fn a_grace_stands_clear_of_the_accidental_of_its_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = grace_before_a_chord_score(true, false);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+            unreachable!("the second event is the chord with the grace");
+        };
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let box_of = |id: Id, role: MarkRole| {
+            let mark = marks_sourced_by(staff, &[id])
+                .into_iter()
+                .find(|mark| mark.role() == role)
+                .expect("the mark should be drawn");
+            hit::bounds(mark, &metrics)
+        };
+        let grace_head = box_of(chord.graces[0].notes[0].id, MarkRole::Notehead);
+        let accidental = box_of(chord.notes[0].id, MarkRole::Accidental);
+        assert!(
+            (accidental.left - grace_head.right - GRACE_PRINCIPAL_GAP).abs() < 1e-3,
+            "the grace should stand {GRACE_PRINCIPAL_GAP} clear of the accidental: \
+             {grace_head:?} against {accidental:?}"
+        );
+        assert_no_overlap(&ink_boxes(&layout, &metrics, 0, 0), "the bar's ink");
+    }
+
+    #[test]
+    fn a_grace_accidental_clears_the_column_before_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = grace_before_a_chord_score(false, true);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[1] else {
+            unreachable!("the second event is the chord with the grace");
+        };
+        // Squeezed as tight as the spacing allows, so only the reserved lead
+        // keeps the grace's accidental off the first chord.
+        let mut options = unstretched_options();
+        options.spacing.clearance = Clearance::PerStaff;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let sharp = marks_sourced_by(staff, &[chord.graces[0].notes[0].id])
+            .into_iter()
+            .find(|mark| mark.role() == MarkRole::Accidental)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .expect("the grace's accidental should be drawn");
+        let boxes = ink_boxes(&layout, &metrics, 0, 0);
+        let first = boxes.first().expect("the first chord's notehead");
+        assert!(
+            sharp.left >= first.right - 1e-4,
+            "the grace's accidental should clear the chord before it: {first:?} against {sharp:?}"
+        );
+        assert_no_overlap(&boxes, "the bar's ink");
     }
 
     /// The outline of the slur sourced by `note` on `staff`: where it starts,
