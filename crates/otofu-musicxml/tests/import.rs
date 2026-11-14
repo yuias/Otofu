@@ -3273,9 +3273,9 @@ fn a_chord_name_is_read_onto_the_note_it_stands_before() {
                 alter: 0,
             }),
             degrees: Vec::new(),
-            offset: Beats::from_integer(0),
         }
     );
+    assert_eq!(whole_note.directions[0].offset, Beats::from_integer(0));
 }
 
 #[test]
@@ -3305,11 +3305,10 @@ fn a_chord_name_inside_a_held_note_keeps_its_position() {
                 kind: DegreeKind::Add,
                 printed: true,
             }],
-            offset: Beats::new(1, 2),
         }
     );
     let onset = Beats::from_integer(0);
-    assert_eq!(onset + name.offset, Beats::new(1, 2));
+    assert_eq!(onset + whole_note.directions[1].offset, Beats::new(1, 2));
 }
 
 #[test]
@@ -3332,7 +3331,10 @@ fn a_chord_name_follows_its_staff_and_offset() {
             alter: 0
         }
     );
-    assert_eq!(onset + name.offset, Beats::new(1, 4));
+    assert_eq!(
+        onset + second_quarter.directions[0].offset,
+        Beats::new(1, 4)
+    );
 }
 
 #[test]

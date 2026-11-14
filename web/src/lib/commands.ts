@@ -126,8 +126,6 @@ export type Harmony = {
   text?: string | null;
   bass?: HarmonyNote | null;
   degrees?: { value: number; alter?: number; kind: string; printed?: boolean }[];
-  /// Whole notes from the event it hangs on, as `[numerator, denominator]`.
-  offset?: [number, number];
 };
 
 export type Direction = {

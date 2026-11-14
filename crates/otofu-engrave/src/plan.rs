@@ -12875,8 +12875,8 @@ fn collect_directions(
 ) {
     for (index, direction) in directions.iter().enumerate() {
         let x = match &direction.kind {
-            DirectionKind::Harmony(harmony) if harmony.offset != Beats::from_integer(0) => {
-                harmony_anchor_x(columns, onset, harmony.offset, x)
+            DirectionKind::Harmony(_) if direction.offset != Beats::from_integer(0) => {
+                harmony_anchor_x(columns, onset, direction.offset, x)
             }
             _ => x,
         };
@@ -15401,7 +15401,6 @@ mod tests {
                 text: None,
                 bass: None,
                 degrees: Vec::new(),
-                offset: Beats::new(0, 1),
             }),
             x: 0.0,
             middle: 0.0,

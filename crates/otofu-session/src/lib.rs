@@ -2272,8 +2272,8 @@ fn rehomed(directions: Vec<Direction>, from: Beats, to: Beats) -> Vec<Direction>
     directions
         .into_iter()
         .map(|mut direction| {
-            if let DirectionKind::Harmony(harmony) = &mut direction.kind {
-                harmony.offset += from - to;
+            if matches!(direction.kind, DirectionKind::Harmony(_)) {
+                direction.offset += from - to;
             }
             direction
         })

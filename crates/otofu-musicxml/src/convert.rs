@@ -2309,12 +2309,12 @@ fn read_octave_shifts(element: &Element) -> Vec<OctaveShiftEvent> {
     shifts
 }
 
-/// Sets a landed `Harmony`'s offset to the distance between where it was
+/// Sets a landed chord name's offset to the distance between where it was
 /// written (`at`) and the onset it landed on, both measured from the same bar
 /// start; anything else is left untouched.
 fn land_harmony(direction: &mut Direction, at: Beats, onset: Beats) {
-    if let DirectionKind::Harmony(harmony) = &mut direction.kind {
-        harmony.offset = at - onset;
+    if matches!(direction.kind, DirectionKind::Harmony(_)) {
+        direction.offset = at - onset;
     }
 }
 
@@ -2340,7 +2340,6 @@ fn read_harmony(element: &Element) -> Option<Harmony> {
         text,
         bass,
         degrees,
-        offset: Beats::from_integer(0),
     })
 }
 

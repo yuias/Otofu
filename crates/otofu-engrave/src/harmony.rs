@@ -152,7 +152,7 @@ pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otofu_model::{Beats, HarmonyNote, Step};
+    use otofu_model::{HarmonyNote, Step};
 
     fn note(step: Step, alter: i8) -> HarmonyNote {
         HarmonyNote { step, alter }
@@ -165,7 +165,6 @@ mod tests {
             text: None,
             bass: None,
             degrees: Vec::new(),
-            offset: Beats::new(0, 1),
         }
     }
 

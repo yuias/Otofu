@@ -8293,7 +8293,6 @@ fn plain_harmony(root: HarmonyNote, kind: ChordKind, bass: Option<HarmonyNote>) 
         text: None,
         bass,
         degrees: Vec::new(),
-        offset: Beats::new(0, 1),
     }
 }
 
@@ -8547,38 +8546,32 @@ fn chord_names_between_notes_score() -> Score {
             align: None,
         },
         Direction {
-            kind: DirectionKind::Harmony(Harmony {
-                offset: Beats::new(3, 8),
-                ..plain_harmony(
-                    HarmonyNote {
-                        step: Step::G,
-                        alter: 0,
-                    },
-                    ChordKind::Major,
-                    None,
-                )
-            }),
+            kind: DirectionKind::Harmony(plain_harmony(
+                HarmonyNote {
+                    step: Step::G,
+                    alter: 0,
+                },
+                ChordKind::Major,
+                None,
+            )),
             placement: None,
             source_height: None,
-            offset: Beats::from_integer(0),
+            offset: Beats::new(3, 8),
             shift: 0,
             align: None,
         },
         Direction {
-            kind: DirectionKind::Harmony(Harmony {
-                offset: Beats::new(1, 2),
-                ..plain_harmony(
-                    HarmonyNote {
-                        step: Step::F,
-                        alter: 0,
-                    },
-                    ChordKind::Major,
-                    None,
-                )
-            }),
+            kind: DirectionKind::Harmony(plain_harmony(
+                HarmonyNote {
+                    step: Step::F,
+                    alter: 0,
+                },
+                ChordKind::Major,
+                None,
+            )),
             placement: None,
             source_height: None,
-            offset: Beats::from_integer(0),
+            offset: Beats::new(1, 2),
             shift: 0,
             align: None,
         },

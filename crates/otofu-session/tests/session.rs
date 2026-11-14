@@ -1642,11 +1642,10 @@ fn harmonized(mut event: Event, offset: Beats) -> Event {
             text: None,
             bass: None,
             degrees: Vec::new(),
-            offset,
         }),
         placement: None,
         source_height: None,
-        offset: Beats::from_integer(0),
+        offset,
         shift: 0,
         align: None,
     });
@@ -2125,13 +2124,14 @@ fn a_chord_name_moved_by_a_deletion_keeps_its_onset() {
         1,
         "the chord name moved onto the next survivor"
     );
-    let DirectionKind::Harmony(harmony) = &survivor.directions[0].kind else {
-        panic!("a Harmony direction moved")
-    };
+    assert!(matches!(
+        survivor.directions[0].kind,
+        DirectionKind::Harmony(_)
+    ));
     // E is now the voice's first event, onset zero, so its onset plus the
     // moved offset must equal D's onset before the deletion (one quarter).
     assert_eq!(
-        harmony.offset,
+        survivor.directions[0].offset,
         beats(1, 4),
         "onset (zero) plus offset must land on D's original onset"
     );
@@ -2142,11 +2142,12 @@ fn a_chord_name_moved_by_a_deletion_keeps_its_onset() {
         panic!("D is back")
     };
     assert_eq!(restored.directions.len(), 1, "the chord name is back on D");
-    let DirectionKind::Harmony(harmony) = &restored.directions[0].kind else {
-        panic!("still a Harmony direction")
-    };
+    assert!(matches!(
+        restored.directions[0].kind,
+        DirectionKind::Harmony(_)
+    ));
     assert_eq!(
-        harmony.offset,
+        restored.directions[0].offset,
         Beats::default(),
         "and its offset is undone too"
     );
@@ -2178,11 +2179,12 @@ fn a_chord_replaced_by_a_rest_keeps_its_chord_name() {
         1,
         "the chord name moved onto the rest that refills F's slot"
     );
-    let DirectionKind::Harmony(harmony) = &refill.directions[0].kind else {
-        panic!("a Harmony direction moved")
-    };
+    assert!(matches!(
+        refill.directions[0].kind,
+        DirectionKind::Harmony(_)
+    ));
     assert_eq!(
-        harmony.offset,
+        refill.directions[0].offset,
         Beats::default(),
         "nothing before F moved, so the rest lands exactly where F was"
     );

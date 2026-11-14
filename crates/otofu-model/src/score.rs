@@ -613,11 +613,6 @@ pub struct Harmony {
     /// Notes added to, altered in or left out of the chord `kind` names.
     #[serde(default)]
     pub degrees: Vec<Degree>,
-    /// Where the chord name falls, in whole notes from the onset of the
-    /// event it hangs on; negative when that event starts later. Zero unless
-    /// no event of the staff starts where the name was written.
-    #[serde(default)]
-    pub offset: Beats,
 }
 
 impl Harmony {
@@ -3240,11 +3235,10 @@ mod tests {
                         printed: false,
                     },
                 ],
-                offset: Beats::new(-1, 4),
             }),
             placement: None,
             source_height: None,
-            offset: Beats::from_integer(0),
+            offset: Beats::new(-1, 4),
             shift: 0,
             align: None,
         };
@@ -3271,7 +3265,7 @@ mod tests {
         assert_eq!(harmony.text, None);
         assert_eq!(harmony.bass, None);
         assert_eq!(harmony.degrees, vec![]);
-        assert_eq!(harmony.offset, Beats::from_integer(0));
+        assert_eq!(read.offset, Beats::from_integer(0));
     }
 
     #[test]
@@ -3306,7 +3300,6 @@ mod tests {
                 kind: DegreeKind::Add,
                 printed: true,
             }],
-            offset: Beats::from_integer(0),
         };
         let transposed = b_flat_maj7_over_d.transposed(major_second_up);
         assert_eq!(
