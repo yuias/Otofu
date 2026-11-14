@@ -2781,6 +2781,36 @@ fn unknown_spellings_fall_back_without_failing() {
 }
 
 #[test]
+fn a_notehead_fill_is_read_as_an_override_of_the_value() {
+    let note = |value: &str, notehead: &str| {
+        format!(
+            "<note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration>\
+             <type>{value}</type>{notehead}</note>"
+        )
+    };
+    let xml = format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+         <attributes><divisions>4</divisions></attributes>{}{}{}{}{}</measure></part></score-partwise>",
+        note("16th", "<notehead filled=\"no\">normal</notehead>"),
+        note("half", "<notehead filled=\"yes\">normal</notehead>"),
+        note("16th", "<notehead filled=\"no\">diamond</notehead>"),
+        note("16th", "<notehead filled=\"auto\">normal</notehead>"),
+        note("16th", "<notehead>normal</notehead>"),
+    );
+    let score = parse(&xml);
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let filled: Vec<Option<bool>> = events
+        .iter()
+        .map(|event| chord(event).notes[0].filled)
+        .collect();
+    assert_eq!(
+        filled,
+        vec![Some(false), Some(true), Some(false), None, None]
+    );
+    assert_eq!(chord(&events[2]).notes[0].head, NoteheadShape::Diamond);
+}
+
+#[test]
 fn joins_text_runs_and_ignores_later_pages() {
     let score = parse(include_str!("fixtures/text_runs.musicxml"));
 

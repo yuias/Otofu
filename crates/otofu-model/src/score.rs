@@ -917,6 +917,11 @@ pub struct Note {
     /// note and a harmonic both want one.
     #[serde(default)]
     pub head: NoteheadShape,
+    /// Whether the head is filled, where the source says so against what the
+    /// note value would choose: `Some(false)` draws a short note with an open
+    /// head, `Some(true)` a half or whole note with a black one.
+    #[serde(default)]
+    pub filled: Option<bool>,
     /// The accidental to draw, if any. Independent of the pitch's own
     /// alteration, which says what the note sounds like rather than what is
     /// printed.
@@ -943,6 +948,7 @@ impl Note {
             id: Id::UNASSIGNED,
             placement,
             head: NoteheadShape::Normal,
+            filled: None,
             accidental: None,
             visible: true,
         }
@@ -2054,6 +2060,7 @@ macro_rules! eq_ignoring_id {
 
 eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.head == b.head
+    && a.filled == b.filled
     && a.accidental == b.accidental
     && a.visible == b.visible);
 

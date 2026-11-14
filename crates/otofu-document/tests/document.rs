@@ -349,9 +349,20 @@ fn a_file_missing_a_field_that_can_stand_in_for_itself_still_loads() {
     // has since added one. A field added later is an absence, an emptiness, an
     // off, or a shape nobody asked for — never something that names or
     // measures, because those were there from the start.
-    for field in ["head", "accidental", "visible"] {
+    for field in ["head", "filled", "accidental", "visible"] {
         let document =
             Document::from_json(&without(field)).unwrap_or_else(|_| panic!("{field} was refused"));
+        if field == "filled" {
+            let Event::Chord(chord) =
+                &document.score.parts[0].staves[0].measures[0].voices[0].events[0]
+            else {
+                unreachable!("a chord opens the fixture")
+            };
+            assert_eq!(
+                chord.notes[0].filled, None,
+                "a note that recorded no fill leaves it to the value"
+            );
+        }
         if field == "visible" {
             let Event::Chord(chord) =
                 &document.score.parts[0].staves[0].measures[0].voices[0].events[0]

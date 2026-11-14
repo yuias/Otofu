@@ -189,11 +189,23 @@ pub enum NoteheadShape {
 impl NoteheadShape {
     /// The SMuFL notehead for this shape at this value.
     ///
+    /// `filled` overrides what the value would choose: `Some(false)` draws the
+    /// open head of a value shorter than a half note, `Some(true)` the black
+    /// head of a half or whole. A breve or longer has no black head and is left
+    /// alone.
+    ///
     /// The families are not laid out alike — the black circled X drops the
     /// suffix, and slash and square do not cover every value — so this is a
     /// table rather than a rule, checked against the font's own glyph names.
-    pub const fn glyph(self, value: NoteValue) -> &'static str {
-        use NoteValue::{Breve, Half, Longa, Maxima, Whole};
+    pub fn glyph(self, value: NoteValue, filled: Option<bool>) -> &'static str {
+        use NoteValue::{Breve, Half, Longa, Maxima, Quarter, Whole};
+        // Each family pairs its black and open heads by value, so asking for the
+        // other fill is asking for the value that draws it.
+        let value = match filled {
+            Some(false) if value > Half => Half,
+            Some(true) if value == Half || value == Whole => Quarter,
+            _ => value,
+        };
         match self {
             Self::Normal => value.notehead_glyph(),
             Self::X => match value {

@@ -2281,6 +2281,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Unpitched { display },
         head: read_head(element),
+        filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
     })
@@ -2304,6 +2305,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Pitched(Pitch::altered(step, alter_quarters, octave)),
         head: read_head(element),
+        filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
     })
@@ -2339,6 +2341,16 @@ fn read_head(element: &Element) -> NoteheadShape {
         .child_text("notehead")
         .and_then(NoteheadShape::parse)
         .unwrap_or_default()
+}
+
+/// The `filled` attribute of `<notehead>`, which overrides what the note value
+/// would choose; `auto` and anything else leave the value to decide.
+fn read_filled(element: &Element) -> Option<bool> {
+    match element.child("notehead")?.attribute("filled")? {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
 }
 
 fn read_accidental(element: &Element) -> Option<Accidental> {

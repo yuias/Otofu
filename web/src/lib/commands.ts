@@ -87,6 +87,10 @@ export type Note = {
   id: number;
   placement: NotePlacement;
   head: NoteheadShape;
+  /// Against what the note value would choose: `false` an open head on a short
+  /// note, `true` a black one on a half or whole. Absent in a note that never
+  /// had a say.
+  filled?: boolean | null;
   accidental: Accidental | null;
 };
 

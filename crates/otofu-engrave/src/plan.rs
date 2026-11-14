@@ -4767,7 +4767,7 @@ pub(crate) fn drawn_value(duration: &Duration) -> NoteValue {
 
 /// The glyph one notehead is drawn with.
 pub(crate) fn note_head(duration: &Duration, note: &Note) -> &'static str {
-    note.head.glyph(drawn_value(duration))
+    note.head.glyph(drawn_value(duration), note.filled)
 }
 
 /// The glyph a chord is measured and stemmed by.
@@ -4796,7 +4796,7 @@ pub(crate) fn chord_head(metrics: &Metrics, chord: &Chord) -> &'static str {
 /// shape is not something a source writes.
 pub(crate) fn grace_head(grace: &Grace) -> &'static str {
     match grace.notes.first() {
-        Some(note) => note.head.glyph(grace.value),
+        Some(note) => note.head.glyph(grace.value, note.filled),
         None => grace.value.notehead_glyph(),
     }
 }
@@ -14993,8 +14993,8 @@ fn footer_baseline(bottom: f32, lowest_ink: f32, size: f32, page_height: f32) ->
 mod tests {
     use super::*;
     use otofu_model::{
-        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, LyricAlign, Pitch,
-        SourceBreak, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
+        BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, LyricAlign, NoteheadShape,
+        Pitch, SourceBreak, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
     #[test]
@@ -15169,6 +15169,59 @@ mod tests {
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![true], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_fill_override_changes_the_head_a_value_would_draw() {
+        let mut sixteenth = Chord::single(
+            Pitch::new(Step::C, 1, 3),
+            Duration::new(NoteValue::Sixteenth),
+        );
+        assert_eq!(
+            note_head(&sixteenth.duration, &sixteenth.notes[0]),
+            "noteheadBlack"
+        );
+        sixteenth.notes[0].filled = Some(false);
+        assert_eq!(
+            note_head(&sixteenth.duration, &sixteenth.notes[0]),
+            "noteheadHalf"
+        );
+        sixteenth.notes[0].head = NoteheadShape::Diamond;
+        assert_eq!(
+            note_head(&sixteenth.duration, &sixteenth.notes[0]),
+            "noteheadDiamondHalf"
+        );
+
+        let mut half = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Half));
+        half.notes[0].filled = Some(true);
+        assert_eq!(note_head(&half.duration, &half.notes[0]), "noteheadBlack");
+        half.notes[0].filled = Some(false);
+        assert_eq!(note_head(&half.duration, &half.notes[0]), "noteheadHalf");
+    }
+
+    #[test]
+    fn a_unison_with_an_open_short_note_shares_the_head_of_a_half_note() {
+        let mut measure = two_voice_measure(&[(Step::C, 5)], &[(Step::C, 5)]);
+        let mut sixteenth = Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Sixteenth),
+        );
+        measure.voices[0].events[0] = Event::Chord(sixteenth.clone());
+        measure.voices[1].events[0] = Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Half),
+        ));
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![true], vec![false]],
+            "a black sixteenth parts from a half note"
+        );
+        sixteenth.notes[0].filled = Some(false);
+        measure.voices[0].events[0] = Event::Chord(sixteenth);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![false], vec![false]]
         );
     }
 
