@@ -12971,7 +12971,7 @@ fn column_x_at(layout: &ColumnLayout, t: Beats) -> f32 {
     let mut after = (layout.length, layout.right);
     for (column, &offset) in layout.columns.iter().zip(layout.offsets) {
         let x = layout.content_start + offset;
-        if column.onset < t && column.onset > before.0 {
+        if column.onset < t && column.onset >= before.0 {
             before = (column.onset, x);
         }
         if column.onset > t && column.onset < after.0 {
@@ -24180,6 +24180,32 @@ mod tests {
             "x={} expected={expected}",
             texts[0].position.x
         );
+    }
+
+    #[test]
+    fn a_moment_after_the_first_column_is_measured_from_that_column() {
+        // The first column stands right of the measure's content start, as it
+        // does when its note carries an accidental: a moment between it and
+        // the next column lies between their two x's, not between the content
+        // start and the next column.
+        let columns: Vec<Column> = [0, 1]
+            .into_iter()
+            .map(|quarter| Column {
+                onset: Beats::new(quarter, 4),
+                extents: Vec::new(),
+                sounding: None,
+            })
+            .collect();
+        let offsets = [2.0, 6.0];
+        let layout = ColumnLayout {
+            columns: &columns,
+            offsets: &offsets,
+            content_start: 10.0,
+            right: 30.0,
+            length: Beats::new(1, 2),
+            barline_left: 29.8,
+        };
+        assert!((column_x_at(&layout, Beats::new(1, 8)) - 14.0).abs() < 1e-4);
     }
 
     #[test]
