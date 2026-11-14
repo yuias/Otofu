@@ -1028,6 +1028,7 @@ impl<'a> PartReader<'a> {
                                 .and_then(NoteValue::parse)
                                 .unwrap_or(NoteValue::Eighth),
                             slash: grace.attribute("slash") == Some("yes"),
+                            staff_shift: 0,
                         });
                         (waiting.len() - 1, 0)
                     }

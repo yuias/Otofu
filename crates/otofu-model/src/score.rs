@@ -1711,6 +1711,14 @@ pub struct Grace {
     /// The stroke through the stem of an acciaccatura.
     #[serde(default)]
     pub slash: bool,
+    /// How many staves below the staff its chord is drawn on this grace is
+    /// drawn on (negative: above), within the same part: a grace written on
+    /// the other hand's staff of a keyboard part, leading into a note on
+    /// this one. Zero for nearly every grace, which is drawn with its chord
+    /// wherever the chord's own [`Chord::staff_shift`] puts it. A shift that
+    /// leaves the part is drawn as zero.
+    #[serde(default)]
+    pub staff_shift: i8,
 }
 
 impl Grace {
@@ -1720,6 +1728,7 @@ impl Grace {
             notes: vec![Note::new(pitch)],
             value,
             slash: false,
+            staff_shift: 0,
         }
     }
 }
@@ -2048,7 +2057,8 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
 
 eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
     && a.value == b.value
-    && a.slash == b.slash);
+    && a.slash == b.slash
+    && a.staff_shift == b.staff_shift);
 
 eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.visible == b.visible
@@ -2309,6 +2319,17 @@ mod identity_tests {
         };
         assert!(grace_id.is_assigned(), "a grace note was left without one");
         assert_eq!(plain, identified);
+    }
+
+    #[test]
+    fn a_grace_on_another_staff_is_different_music() {
+        let home = Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth);
+        let shifted = Grace {
+            staff_shift: 1,
+            ..home.clone()
+        };
+        assert_eq!(home, home.clone());
+        assert_ne!(home, shifted);
     }
 }
 

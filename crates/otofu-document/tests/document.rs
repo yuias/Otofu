@@ -5,7 +5,8 @@ use otofu_document::{
 };
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
 use otofu_model::{
-    Direction, DirectionKind, Event, Located, PartGroup, Score, SourceBreak, SpannerKind,
+    Direction, DirectionKind, Event, Grace, Located, NoteValue, PartGroup, Pitch, Score,
+    SourceBreak, SpannerKind, Step,
 };
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -753,5 +754,47 @@ fn a_file_written_before_directions_kept_their_height_still_opens() {
             placement: None,
             source_height: None,
         }]
+    );
+}
+
+#[test]
+fn a_grace_saved_before_its_staff_shift_opens_drawn_with_its_chord() {
+    let mut score = imported();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord.graces.push(Grace {
+        staff_shift: 1,
+        ..Grace::single(Pitch::new(Step::G, 0, 3), NoteValue::Eighth)
+    });
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score.clone())).expect("what was just written");
+    let grace = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/graces/0")
+        .expect("the grace should be in the file")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        grace.remove("staff_shift").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the grace's staff");
+    let Event::Chord(read_chord) = &read.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert_eq!(read_chord.graces[0].staff_shift, 0);
+    let Event::Chord(written) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("a chord opens the fixture")
+    };
+    assert_eq!(
+        read_chord.graces[0],
+        Grace {
+            staff_shift: 0,
+            ..written.graces[0].clone()
+        }
     );
 }

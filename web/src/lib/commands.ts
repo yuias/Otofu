@@ -91,7 +91,13 @@ export type Note = {
 };
 
 /// One or more grace notes sharing a stem, a flag and a value.
-export type Grace = { id: number; notes: Note[]; value: NoteValue; slash: boolean };
+export type Grace = {
+  id: number;
+  notes: Note[];
+  value: NoteValue;
+  slash: boolean;
+  staff_shift?: number;
+};
 
 /// Which side of the staff a direction sits on, where the source asked for
 /// one.
