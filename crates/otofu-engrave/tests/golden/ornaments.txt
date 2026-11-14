@@ -6,33 +6,33 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=68.023
-        glyph Clef gClef x=14.871 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=21.435 y=12.429 scale=1.000
-        glyph Articulation articStaccatoAbove x=21.857 y=11.679 scale=1.000
-        line Stem x1=21.495 y1=12.597 x2=21.495 y2=15.929 w=0.120
-        glyph Ornament ornamentTrill x=20.983 y=10.803 scale=1.000
-        glyph Notehead noteheadBlack x=32.782 y=14.429 scale=1.000
-        line Stem x1=33.902 y1=14.261 x2=33.902 y2=10.929 w=0.120
-        glyph Ornament ornamentMordent x=31.914 y=10.137 scale=1.000
-        glyph Notehead noteheadBlack x=44.129 y=14.929 scale=1.000
-        line Stem x1=45.249 y1=14.761 x2=45.249 y2=11.429 w=0.120
-        glyph Ornament ornamentShortTrill x=43.259 y=16.909 scale=1.000
-        glyph Notehead noteheadBlack x=55.476 y=12.929 scale=1.000
-        line Stem x1=55.536 y1=13.097 x2=55.536 y2=16.429 w=0.120
-        glyph Ornament ornamentTurn x=55.146 y=10.929 scale=1.000
-        glyph Fermata fermataAbove x=54.856 y=9.545 scale=1.000
-        line Barline x1=67.943 y1=11.429 x2=67.943 y2=15.429 w=0.160
-      measure 2 left=68.023 right=111.429
-        glyph Notehead noteheadBlack x=68.623 y=14.429 scale=1.000
-        line Stem x1=69.743 y1=14.261 x2=69.743 y2=10.929 w=0.120
-        glyph Ornament ornamentTurnInverted x=68.299 y=9.929 scale=1.000
-        glyph Notehead noteheadBlack x=76.188 y=13.929 scale=1.000
-        line Stem x1=77.308 y1=13.761 x2=77.308 y2=10.429 w=0.120
-        glyph Rest restQuarter x=83.752 y=13.429 scale=1.000
-        glyph Rest restHalf x=95.099 y=13.429 scale=1.000
-        path Beam fill M69.683,10.933 L77.368,10.425 L77.368,10.925 L69.683,11.433 Z
+      measure 1 left=14.271 right=67.648
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.835 y=12.429 scale=1.000
+        glyph Articulation articStaccatoAbove x=22.257 y=11.679 scale=1.000
+        line Stem x1=21.895 y1=12.597 x2=21.895 y2=15.929 w=0.120
+        glyph Ornament ornamentTrill x=21.383 y=10.803 scale=1.000
+        glyph Notehead noteheadBlack x=33.214 y=14.429 scale=1.000
+        line Stem x1=34.334 y1=14.261 x2=34.334 y2=10.929 w=0.120
+        glyph Ornament ornamentMordent x=32.346 y=10.137 scale=1.000
+        glyph Notehead noteheadBlack x=44.592 y=14.929 scale=1.000
+        line Stem x1=45.712 y1=14.761 x2=45.712 y2=11.429 w=0.120
+        glyph Ornament ornamentShortTrill x=43.722 y=16.909 scale=1.000
+        glyph Notehead noteheadBlack x=55.970 y=12.929 scale=1.000
+        line Stem x1=56.030 y1=13.097 x2=56.030 y2=16.429 w=0.120
+        glyph Ornament ornamentTurn x=55.640 y=10.929 scale=1.000
+        glyph Fermata fermataAbove x=55.350 y=9.545 scale=1.000
+        line Barline x1=67.568 y1=11.429 x2=67.568 y2=15.429 w=0.160
+      measure 2 left=67.648 right=111.429
+        glyph Notehead noteheadBlack x=68.648 y=14.429 scale=1.000
+        line Stem x1=69.768 y1=14.261 x2=69.768 y2=10.929 w=0.120
+        glyph Ornament ornamentTurnInverted x=68.324 y=9.929 scale=1.000
+        glyph Notehead noteheadBlack x=76.234 y=13.929 scale=1.000
+        line Stem x1=77.354 y1=13.761 x2=77.354 y2=10.429 w=0.120
+        glyph Rest restQuarter x=83.819 y=13.429 scale=1.000
+        glyph Rest restHalf x=95.198 y=13.429 scale=1.000
+        path Beam fill M69.708,10.933 L77.414,10.425 L77.414,10.925 L69.708,11.433 Z
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

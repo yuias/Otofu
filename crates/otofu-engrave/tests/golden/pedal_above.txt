@@ -6,25 +6,25 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      glyph Direction dynamicMezzo x=20.423 y=8.337 scale=1.000
-      glyph Direction dynamicForte x=22.171 y=8.337 scale=1.000
-      line Pedal x1=21.435 y1=4.761 x2=21.435 y2=3.961 w=0.160
-      line Pedal x1=88.030 y1=4.761 x2=88.030 y2=3.961 w=0.160
-      line Pedal x1=21.435 y1=3.961 x2=65.482 y2=3.961 w=0.160
-      line Pedal x1=65.482 y1=3.961 x2=65.832 y2=4.661 w=0.160
-      line Pedal x1=65.832 y1=4.661 x2=66.182 y2=3.961 w=0.160
-      line Pedal x1=66.182 y1=3.961 x2=88.030 y2=3.961 w=0.160
+      glyph Direction dynamicMezzo x=20.823 y=8.337 scale=1.000
+      glyph Direction dynamicForte x=22.571 y=8.337 scale=1.000
+      line Pedal x1=21.835 y1=4.761 x2=21.835 y2=3.961 w=0.160
+      line Pedal x1=88.235 y1=4.761 x2=88.235 y2=3.961 w=0.160
+      line Pedal x1=21.835 y1=3.961 x2=65.752 y2=3.961 w=0.160
+      line Pedal x1=65.752 y1=3.961 x2=66.102 y2=4.661 w=0.160
+      line Pedal x1=66.102 y1=4.661 x2=66.452 y2=3.961 w=0.160
+      line Pedal x1=66.452 y1=3.961 x2=88.235 y2=3.961 w=0.160
       measure 1 left=14.271 right=111.429
-        glyph Clef gClef x=14.871 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=21.435 y=12.929 scale=1.000
-        line Stem x1=21.495 y1=13.097 x2=21.495 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=43.634 y=11.929 scale=1.000
-        line Stem x1=43.694 y1=12.097 x2=43.694 y2=15.429 w=0.120
-        glyph Notehead noteheadBlack x=65.832 y=10.929 scale=1.000
-        line Stem x1=65.892 y1=11.097 x2=65.892 y2=14.429 w=0.120
-        glyph Notehead noteheadBlack x=88.030 y=11.929 scale=1.000
-        line Stem x1=88.090 y1=12.097 x2=88.090 y2=15.429 w=0.120
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.835 y=12.929 scale=1.000
+        line Stem x1=21.895 y1=13.097 x2=21.895 y2=16.429 w=0.120
+        glyph Notehead noteheadBlack x=43.969 y=11.929 scale=1.000
+        line Stem x1=44.029 y1=12.097 x2=44.029 y2=15.429 w=0.120
+        glyph Notehead noteheadBlack x=66.102 y=10.929 scale=1.000
+        line Stem x1=66.162 y1=11.097 x2=66.162 y2=14.429 w=0.120
+        glyph Notehead noteheadBlack x=88.235 y=11.929 scale=1.000
+        line Stem x1=88.295 y1=12.097 x2=88.295 y2=15.429 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

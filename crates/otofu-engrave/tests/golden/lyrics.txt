@@ -7,27 +7,27 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
       text Lyric "Sing" x=21.435 y=19.461 size=1.700 align=Start
-      text Lyric "-" x=34.308 y=19.461 size=1.700 align=Center
-      text Lyric "ing" x=43.781 y=19.461 size=1.700 align=Start
-      text Lyric "words" x=64.852 y=19.461 size=1.700 align=Start
-      text Lyric "held" x=87.198 y=19.461 size=1.700 align=Start
-      line Lyric x1=90.998 y1=19.461 x2=111.429 y2=19.461 w=0.160
+      text Lyric "-" x=34.326 y=19.461 size=1.700 align=Center
+      text Lyric "ing" x=43.816 y=19.461 size=1.700 align=Start
+      text Lyric "words" x=64.922 y=19.461 size=1.700 align=Start
+      text Lyric "held" x=87.303 y=19.461 size=1.700 align=Start
+      line Lyric x1=91.103 y1=19.461 x2=111.429 y2=19.461 w=0.160
       text Lyric "One" x=21.860 y=22.061 size=1.700 align=Start
-      text Lyric "Two" x=43.781 y=22.061 size=1.700 align=Start
-      text Lyric "Three" x=64.852 y=22.061 size=1.700 align=Start
-      text Lyric "Four" x=87.198 y=22.061 size=1.700 align=Start
+      text Lyric "Two" x=43.816 y=22.061 size=1.700 align=Start
+      text Lyric "Three" x=64.922 y=22.061 size=1.700 align=Start
+      text Lyric "Four" x=87.303 y=22.061 size=1.700 align=Start
       measure 1 left=14.271 right=111.429
-        glyph Clef gClef x=14.871 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=22.545 y=16.429 scale=1.000
         line LedgerLine x1=22.145 y1=16.429 x2=24.125 y2=16.429 w=0.160
         line Stem x1=23.665 y1=16.261 x2=23.665 y2=12.929 w=0.120
-        glyph Notehead noteheadBlack x=44.466 y=15.929 scale=1.000
-        line Stem x1=45.586 y1=15.761 x2=45.586 y2=12.429 w=0.120
-        glyph Notehead noteheadBlack x=66.387 y=15.429 scale=1.000
-        line Stem x1=67.507 y1=15.261 x2=67.507 y2=11.929 w=0.120
-        glyph Notehead noteheadBlack x=88.308 y=14.929 scale=1.000
-        line Stem x1=89.428 y1=14.761 x2=89.428 y2=11.429 w=0.120
+        glyph Notehead noteheadBlack x=44.501 y=15.929 scale=1.000
+        line Stem x1=45.621 y1=15.761 x2=45.621 y2=12.429 w=0.120
+        glyph Notehead noteheadBlack x=66.457 y=15.429 scale=1.000
+        line Stem x1=67.577 y1=15.261 x2=67.577 y2=11.929 w=0.120
+        glyph Notehead noteheadBlack x=88.413 y=14.929 scale=1.000
+        line Stem x1=89.533 y1=14.761 x2=89.533 y2=11.429 w=0.120
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

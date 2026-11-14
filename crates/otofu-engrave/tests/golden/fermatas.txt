@@ -9,31 +9,31 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
       measure 1 left=14.271 right=111.429
-        glyph Clef gClef x=14.871 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadBlack x=21.487 y=14.429 scale=1.000
-        glyph Articulation articStaccatoAbove x=21.909 y=13.679 scale=1.000
-        line Stem x1=22.607 y1=14.261 x2=22.607 y2=10.929 w=0.120
-        glyph Fermata fermataAbove x=20.867 y=10.417 scale=1.000
-        glyph Notehead noteheadBlack x=48.110 y=9.429 scale=1.000
-        line LedgerLine x1=47.710 y1=10.429 x2=49.690 y2=10.429 w=0.160
-        line LedgerLine x1=47.710 y1=9.429 x2=49.690 y2=9.429 w=0.160
-        line Stem x1=48.170 y1=9.597 x2=48.170 y2=13.429 w=0.120
-        glyph Fermata fermataAbove x=47.490 y=8.417 scale=1.000
-        glyph Notehead noteheadHalf x=74.732 y=11.929 scale=1.000
-        line Stem x1=75.852 y1=11.761 x2=75.852 y2=8.429 w=0.120
-        glyph Fermata fermataLongBelow x=74.112 y=15.933 scale=1.000
-        glyph Rest restHalf x=21.487 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=74.732 y=16.429 scale=1.000
-        line LedgerLine x1=74.332 y1=16.429 x2=76.312 y2=16.429 w=0.160
-        line Stem x1=74.792 y1=16.597 x2=74.792 y2=19.929 w=0.120
-        glyph Fermata fermataBelow x=74.112 y=20.429 scale=1.000
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=21.887 y=14.429 scale=1.000
+        glyph Articulation articStaccatoAbove x=22.309 y=13.679 scale=1.000
+        line Stem x1=23.007 y1=14.261 x2=23.007 y2=10.929 w=0.120
+        glyph Fermata fermataAbove x=21.267 y=10.417 scale=1.000
+        glyph Notehead noteheadBlack x=48.432 y=9.429 scale=1.000
+        line LedgerLine x1=48.032 y1=10.429 x2=50.012 y2=10.429 w=0.160
+        line LedgerLine x1=48.032 y1=9.429 x2=50.012 y2=9.429 w=0.160
+        line Stem x1=48.492 y1=9.597 x2=48.492 y2=13.429 w=0.120
+        glyph Fermata fermataAbove x=47.812 y=8.417 scale=1.000
+        glyph Notehead noteheadHalf x=74.976 y=11.929 scale=1.000
+        line Stem x1=76.096 y1=11.761 x2=76.096 y2=8.429 w=0.120
+        glyph Fermata fermataLongBelow x=74.356 y=15.933 scale=1.000
+        glyph Rest restHalf x=21.887 y=14.429 scale=1.000
+        glyph Notehead noteheadHalf x=74.976 y=16.429 scale=1.000
+        line LedgerLine x1=74.576 y1=16.429 x2=76.556 y2=16.429 w=0.160
+        line Stem x1=75.036 y1=16.597 x2=75.036 y2=19.929 w=0.120
+        glyph Fermata fermataBelow x=74.356 y=20.429 scale=1.000
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
-        glyph Notehead noteheadBlack x=21.487 y=15.429 scale=1.000
-        line Stem x1=22.607 y1=15.261 x2=22.607 y2=11.929 w=0.120
-        glyph Fermata fermataAbove x=20.867 y=10.917 scale=1.000
+        glyph Notehead noteheadBlack x=21.887 y=15.429 scale=1.000
+        line Stem x1=23.007 y1=15.261 x2=23.007 y2=11.929 w=0.120
+        glyph Fermata fermataAbove x=21.267 y=10.917 scale=1.000
     staff part=0 index=1 top=24.929
       line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.130
       line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.130
@@ -41,11 +41,11 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.130
       line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.130
       measure 1 left=14.271 right=111.429
-        glyph Clef fClef x=14.871 y=25.929 scale=1.000
-        glyph TimeSignature timeSig4 x=18.607 y=25.929 scale=1.000
-        glyph TimeSignature timeSig4 x=18.607 y=27.929 scale=1.000
-        glyph Notehead noteheadHalf x=48.110 y=27.429 scale=1.000
-        glyph AugmentationDot augmentationDot x=49.590 y=27.429 scale=1.000
-        line Stem x1=49.230 y1=27.261 x2=49.230 y2=23.929 w=0.120
+        glyph Clef fClef x=15.271 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=19.007 y=25.929 scale=1.000
+        glyph TimeSignature timeSig4 x=19.007 y=27.929 scale=1.000
+        glyph Notehead noteheadHalf x=48.432 y=27.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=49.912 y=27.429 scale=1.000
+        line Stem x1=49.552 y1=27.261 x2=49.552 y2=23.929 w=0.120
         line Barline x1=110.449 y1=24.929 x2=110.449 y2=28.929 w=0.160
         line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

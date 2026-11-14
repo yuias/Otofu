@@ -13,56 +13,60 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=18.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=18.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=14.429 scale=1.000
-        glyph Notehead noteheadWhole x=25.735 y=16.429 scale=1.000
-        line LedgerLine x1=25.335 y1=16.429 x2=27.823 y2=16.429 w=0.160
-        line Barline x1=32.247 y1=11.429 x2=32.247 y2=15.429 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Notehead noteheadWhole x=32.927 y=16.429 scale=1.000
-        line LedgerLine x1=32.527 y1=16.429 x2=35.015 y2=16.429 w=0.160
-        line Barline x1=39.438 y1=11.429 x2=39.438 y2=15.429 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Notehead noteheadWhole x=40.118 y=16.429 scale=1.000
-        line LedgerLine x1=39.718 y1=16.429 x2=42.206 y2=16.429 w=0.160
-        line Barline x1=46.629 y1=11.429 x2=46.629 y2=15.429 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Notehead noteheadWhole x=47.309 y=16.429 scale=1.000
-        line LedgerLine x1=46.909 y1=16.429 x2=49.397 y2=16.429 w=0.160
-        line Barline x1=53.820 y1=11.429 x2=53.820 y2=15.429 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Notehead noteheadWhole x=54.500 y=16.429 scale=1.000
-        line LedgerLine x1=54.100 y1=16.429 x2=56.588 y2=16.429 w=0.160
-        line Barline x1=61.011 y1=11.429 x2=61.011 y2=15.429 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Notehead noteheadWhole x=61.691 y=16.429 scale=1.000
-        line LedgerLine x1=61.291 y1=16.429 x2=63.779 y2=16.429 w=0.160
-        line Barline x1=68.202 y1=11.429 x2=68.202 y2=15.429 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Notehead noteheadWhole x=68.882 y=16.429 scale=1.000
-        line LedgerLine x1=68.482 y1=16.429 x2=70.970 y2=16.429 w=0.160
-        line Barline x1=75.393 y1=11.429 x2=75.393 y2=15.429 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Notehead noteheadWhole x=76.073 y=16.429 scale=1.000
-        line LedgerLine x1=75.673 y1=16.429 x2=78.161 y2=16.429 w=0.160
-        line Barline x1=82.584 y1=11.429 x2=82.584 y2=15.429 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Notehead noteheadWhole x=83.264 y=16.429 scale=1.000
-        line LedgerLine x1=82.864 y1=16.429 x2=85.352 y2=16.429 w=0.160
-        line Barline x1=89.775 y1=11.429 x2=89.775 y2=15.429 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Notehead noteheadWhole x=90.455 y=16.429 scale=1.000
-        line LedgerLine x1=90.055 y1=16.429 x2=92.543 y2=16.429 w=0.160
-        line Barline x1=96.966 y1=11.429 x2=96.966 y2=15.429 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Notehead noteheadWhole x=97.646 y=16.429 scale=1.000
-        line LedgerLine x1=97.246 y1=16.429 x2=99.734 y2=16.429 w=0.160
-        line Barline x1=104.157 y1=11.429 x2=104.157 y2=15.429 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Notehead noteheadWhole x=104.837 y=16.429 scale=1.000
-        line LedgerLine x1=104.437 y1=16.429 x2=106.925 y2=16.429 w=0.160
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=14.429 scale=1.000
+        glyph Notehead noteheadWhole x=26.135 y=16.429 scale=1.000
+        line LedgerLine x1=25.735 y1=16.429 x2=28.223 y2=16.429 w=0.160
+        line Barline x1=31.693 y1=11.429 x2=31.693 y2=15.429 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Notehead noteheadWhole x=32.773 y=16.429 scale=1.000
+        line LedgerLine x1=32.373 y1=16.429 x2=34.861 y2=16.429 w=0.160
+        line Barline x1=38.331 y1=11.429 x2=38.331 y2=15.429 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Notehead noteheadWhole x=39.411 y=16.429 scale=1.000
+        line LedgerLine x1=39.011 y1=16.429 x2=41.499 y2=16.429 w=0.160
+        line Barline x1=44.969 y1=11.429 x2=44.969 y2=15.429 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Notehead noteheadWhole x=46.049 y=16.429 scale=1.000
+        line LedgerLine x1=45.649 y1=16.429 x2=48.137 y2=16.429 w=0.160
+        line Barline x1=51.607 y1=11.429 x2=51.607 y2=15.429 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Notehead noteheadWhole x=52.687 y=16.429 scale=1.000
+        line LedgerLine x1=52.287 y1=16.429 x2=54.775 y2=16.429 w=0.160
+        line Barline x1=58.245 y1=11.429 x2=58.245 y2=15.429 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Notehead noteheadWhole x=59.325 y=16.429 scale=1.000
+        line LedgerLine x1=58.925 y1=16.429 x2=61.413 y2=16.429 w=0.160
+        line Barline x1=64.883 y1=11.429 x2=64.883 y2=15.429 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Notehead noteheadWhole x=65.963 y=16.429 scale=1.000
+        line LedgerLine x1=65.563 y1=16.429 x2=68.051 y2=16.429 w=0.160
+        line Barline x1=71.521 y1=11.429 x2=71.521 y2=15.429 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Notehead noteheadWhole x=72.601 y=16.429 scale=1.000
+        line LedgerLine x1=72.201 y1=16.429 x2=74.689 y2=16.429 w=0.160
+        line Barline x1=78.159 y1=11.429 x2=78.159 y2=15.429 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Notehead noteheadWhole x=79.239 y=16.429 scale=1.000
+        line LedgerLine x1=78.839 y1=16.429 x2=81.327 y2=16.429 w=0.160
+        line Barline x1=84.797 y1=11.429 x2=84.797 y2=15.429 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Notehead noteheadWhole x=85.877 y=16.429 scale=1.000
+        line LedgerLine x1=85.477 y1=16.429 x2=87.965 y2=16.429 w=0.160
+        line Barline x1=91.435 y1=11.429 x2=91.435 y2=15.429 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Notehead noteheadWhole x=92.515 y=16.429 scale=1.000
+        line LedgerLine x1=92.115 y1=16.429 x2=94.603 y2=16.429 w=0.160
+        line Barline x1=98.073 y1=11.429 x2=98.073 y2=15.429 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Notehead noteheadWhole x=99.153 y=16.429 scale=1.000
+        line LedgerLine x1=98.753 y1=16.429 x2=101.241 y2=16.429 w=0.160
+        line Barline x1=104.711 y1=11.429 x2=104.711 y2=15.429 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Notehead noteheadWhole x=105.791 y=16.429 scale=1.000
+        line LedgerLine x1=105.391 y1=16.429 x2=107.879 y2=16.429 w=0.160
         line Barline x1=111.349 y1=11.429 x2=111.349 y2=15.429 w=0.160
     staff part=1 index=0 top=27.429
       line StaffLine x1=18.571 y1=27.429 x2=111.429 y2=27.429 w=0.130
@@ -70,48 +74,51 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
       line StaffLine x1=18.571 y1=30.429 x2=111.429 y2=30.429 w=0.130
       line StaffLine x1=18.571 y1=31.429 x2=111.429 y2=31.429 w=0.130
-      glyph Direction dynamicMezzo x=60.653 y=33.490 scale=1.000
-      glyph Direction dynamicPiano x=62.401 y=33.490 scale=1.000
-      glyph Direction dynamicMezzo x=103.799 y=33.490 scale=1.000
-      glyph Direction dynamicPiano x=105.547 y=33.490 scale=1.000
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=30.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=28.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=30.429 scale=1.000
-        glyph Rest restWhole x=28.465 y=28.429 scale=1.000
-        line Barline x1=32.247 y1=27.429 x2=32.247 y2=31.429 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Rest restWhole x=35.656 y=28.429 scale=1.000
-        line Barline x1=39.438 y1=27.429 x2=39.438 y2=31.429 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Rest restWhole x=42.847 y=28.429 scale=1.000
-        line Barline x1=46.629 y1=27.429 x2=46.629 y2=31.429 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Rest restWhole x=50.038 y=28.429 scale=1.000
-        line Barline x1=53.820 y1=27.429 x2=53.820 y2=31.429 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Rest restWhole x=57.229 y=28.429 scale=1.000
-        line Barline x1=61.011 y1=27.429 x2=61.011 y2=31.429 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Rest restWhole x=64.420 y=28.429 scale=1.000
-        line Barline x1=68.202 y1=27.429 x2=68.202 y2=31.429 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Rest restWhole x=71.612 y=28.429 scale=1.000
-        line Barline x1=75.393 y1=27.429 x2=75.393 y2=31.429 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Rest restWhole x=78.803 y=28.429 scale=1.000
-        line Barline x1=82.584 y1=27.429 x2=82.584 y2=31.429 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Rest restWhole x=85.994 y=28.429 scale=1.000
-        line Barline x1=89.775 y1=27.429 x2=89.775 y2=31.429 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Rest restWhole x=93.185 y=28.429 scale=1.000
-        line Barline x1=96.966 y1=27.429 x2=96.966 y2=31.429 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Rest restWhole x=100.376 y=28.429 scale=1.000
-        line Barline x1=104.157 y1=27.429 x2=104.157 y2=31.429 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Rest restWhole x=107.567 y=28.429 scale=1.000
+      glyph Direction dynamicMezzo x=58.287 y=33.490 scale=1.000
+      glyph Direction dynamicPiano x=60.035 y=33.490 scale=1.000
+      glyph Direction dynamicMezzo x=98.115 y=33.490 scale=1.000
+      glyph Direction dynamicPiano x=99.863 y=33.490 scale=1.000
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=30.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=28.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=30.429 scale=1.000
+        glyph Rest restWhole x=28.388 y=28.429 scale=1.000
+        line Barline x1=31.693 y1=27.429 x2=31.693 y2=31.429 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Rest restWhole x=35.026 y=28.429 scale=1.000
+        line Barline x1=38.331 y1=27.429 x2=38.331 y2=31.429 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Rest restWhole x=41.664 y=28.429 scale=1.000
+        line Barline x1=44.969 y1=27.429 x2=44.969 y2=31.429 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Rest restWhole x=48.302 y=28.429 scale=1.000
+        line Barline x1=51.607 y1=27.429 x2=51.607 y2=31.429 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Rest restWhole x=54.940 y=28.429 scale=1.000
+        line Barline x1=58.245 y1=27.429 x2=58.245 y2=31.429 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Rest restWhole x=61.578 y=28.429 scale=1.000
+        line Barline x1=64.883 y1=27.429 x2=64.883 y2=31.429 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Rest restWhole x=68.216 y=28.429 scale=1.000
+        line Barline x1=71.521 y1=27.429 x2=71.521 y2=31.429 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Rest restWhole x=74.854 y=28.429 scale=1.000
+        line Barline x1=78.159 y1=27.429 x2=78.159 y2=31.429 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Rest restWhole x=81.492 y=28.429 scale=1.000
+        line Barline x1=84.797 y1=27.429 x2=84.797 y2=31.429 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Rest restWhole x=88.130 y=28.429 scale=1.000
+        line Barline x1=91.435 y1=27.429 x2=91.435 y2=31.429 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Rest restWhole x=94.768 y=28.429 scale=1.000
+        line Barline x1=98.073 y1=27.429 x2=98.073 y2=31.429 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Rest restWhole x=101.406 y=28.429 scale=1.000
+        line Barline x1=104.711 y1=27.429 x2=104.711 y2=31.429 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Rest restWhole x=108.044 y=28.429 scale=1.000
         line Barline x1=111.349 y1=27.429 x2=111.349 y2=31.429 w=0.160
     staff part=2 index=0 top=43.429
       line StaffLine x1=18.571 y1=43.429 x2=111.429 y2=43.429 w=0.130
@@ -119,56 +126,60 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=45.429 x2=111.429 y2=45.429 w=0.130
       line StaffLine x1=18.571 y1=46.429 x2=111.429 y2=46.429 w=0.130
       line StaffLine x1=18.571 y1=47.429 x2=111.429 y2=47.429 w=0.130
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=46.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=44.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=46.429 scale=1.000
-        glyph Notehead noteheadWhole x=25.735 y=48.429 scale=1.000
-        line LedgerLine x1=25.335 y1=48.429 x2=27.823 y2=48.429 w=0.160
-        line Barline x1=32.247 y1=43.429 x2=32.247 y2=47.429 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Notehead noteheadWhole x=32.927 y=48.429 scale=1.000
-        line LedgerLine x1=32.527 y1=48.429 x2=35.015 y2=48.429 w=0.160
-        line Barline x1=39.438 y1=43.429 x2=39.438 y2=47.429 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Notehead noteheadWhole x=40.118 y=48.429 scale=1.000
-        line LedgerLine x1=39.718 y1=48.429 x2=42.206 y2=48.429 w=0.160
-        line Barline x1=46.629 y1=43.429 x2=46.629 y2=47.429 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Notehead noteheadWhole x=47.309 y=48.429 scale=1.000
-        line LedgerLine x1=46.909 y1=48.429 x2=49.397 y2=48.429 w=0.160
-        line Barline x1=53.820 y1=43.429 x2=53.820 y2=47.429 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Notehead noteheadWhole x=54.500 y=48.429 scale=1.000
-        line LedgerLine x1=54.100 y1=48.429 x2=56.588 y2=48.429 w=0.160
-        line Barline x1=61.011 y1=43.429 x2=61.011 y2=47.429 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Notehead noteheadWhole x=61.691 y=48.429 scale=1.000
-        line LedgerLine x1=61.291 y1=48.429 x2=63.779 y2=48.429 w=0.160
-        line Barline x1=68.202 y1=43.429 x2=68.202 y2=47.429 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Notehead noteheadWhole x=68.882 y=48.429 scale=1.000
-        line LedgerLine x1=68.482 y1=48.429 x2=70.970 y2=48.429 w=0.160
-        line Barline x1=75.393 y1=43.429 x2=75.393 y2=47.429 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Notehead noteheadWhole x=76.073 y=48.429 scale=1.000
-        line LedgerLine x1=75.673 y1=48.429 x2=78.161 y2=48.429 w=0.160
-        line Barline x1=82.584 y1=43.429 x2=82.584 y2=47.429 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Notehead noteheadWhole x=83.264 y=48.429 scale=1.000
-        line LedgerLine x1=82.864 y1=48.429 x2=85.352 y2=48.429 w=0.160
-        line Barline x1=89.775 y1=43.429 x2=89.775 y2=47.429 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Notehead noteheadWhole x=90.455 y=48.429 scale=1.000
-        line LedgerLine x1=90.055 y1=48.429 x2=92.543 y2=48.429 w=0.160
-        line Barline x1=96.966 y1=43.429 x2=96.966 y2=47.429 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Notehead noteheadWhole x=97.646 y=48.429 scale=1.000
-        line LedgerLine x1=97.246 y1=48.429 x2=99.734 y2=48.429 w=0.160
-        line Barline x1=104.157 y1=43.429 x2=104.157 y2=47.429 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Notehead noteheadWhole x=104.837 y=48.429 scale=1.000
-        line LedgerLine x1=104.437 y1=48.429 x2=106.925 y2=48.429 w=0.160
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=46.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=44.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=46.429 scale=1.000
+        glyph Notehead noteheadWhole x=26.135 y=48.429 scale=1.000
+        line LedgerLine x1=25.735 y1=48.429 x2=28.223 y2=48.429 w=0.160
+        line Barline x1=31.693 y1=43.429 x2=31.693 y2=47.429 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Notehead noteheadWhole x=32.773 y=48.429 scale=1.000
+        line LedgerLine x1=32.373 y1=48.429 x2=34.861 y2=48.429 w=0.160
+        line Barline x1=38.331 y1=43.429 x2=38.331 y2=47.429 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Notehead noteheadWhole x=39.411 y=48.429 scale=1.000
+        line LedgerLine x1=39.011 y1=48.429 x2=41.499 y2=48.429 w=0.160
+        line Barline x1=44.969 y1=43.429 x2=44.969 y2=47.429 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Notehead noteheadWhole x=46.049 y=48.429 scale=1.000
+        line LedgerLine x1=45.649 y1=48.429 x2=48.137 y2=48.429 w=0.160
+        line Barline x1=51.607 y1=43.429 x2=51.607 y2=47.429 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Notehead noteheadWhole x=52.687 y=48.429 scale=1.000
+        line LedgerLine x1=52.287 y1=48.429 x2=54.775 y2=48.429 w=0.160
+        line Barline x1=58.245 y1=43.429 x2=58.245 y2=47.429 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Notehead noteheadWhole x=59.325 y=48.429 scale=1.000
+        line LedgerLine x1=58.925 y1=48.429 x2=61.413 y2=48.429 w=0.160
+        line Barline x1=64.883 y1=43.429 x2=64.883 y2=47.429 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Notehead noteheadWhole x=65.963 y=48.429 scale=1.000
+        line LedgerLine x1=65.563 y1=48.429 x2=68.051 y2=48.429 w=0.160
+        line Barline x1=71.521 y1=43.429 x2=71.521 y2=47.429 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Notehead noteheadWhole x=72.601 y=48.429 scale=1.000
+        line LedgerLine x1=72.201 y1=48.429 x2=74.689 y2=48.429 w=0.160
+        line Barline x1=78.159 y1=43.429 x2=78.159 y2=47.429 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Notehead noteheadWhole x=79.239 y=48.429 scale=1.000
+        line LedgerLine x1=78.839 y1=48.429 x2=81.327 y2=48.429 w=0.160
+        line Barline x1=84.797 y1=43.429 x2=84.797 y2=47.429 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Notehead noteheadWhole x=85.877 y=48.429 scale=1.000
+        line LedgerLine x1=85.477 y1=48.429 x2=87.965 y2=48.429 w=0.160
+        line Barline x1=91.435 y1=43.429 x2=91.435 y2=47.429 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Notehead noteheadWhole x=92.515 y=48.429 scale=1.000
+        line LedgerLine x1=92.115 y1=48.429 x2=94.603 y2=48.429 w=0.160
+        line Barline x1=98.073 y1=43.429 x2=98.073 y2=47.429 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Notehead noteheadWhole x=99.153 y=48.429 scale=1.000
+        line LedgerLine x1=98.753 y1=48.429 x2=101.241 y2=48.429 w=0.160
+        line Barline x1=104.711 y1=43.429 x2=104.711 y2=47.429 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Notehead noteheadWhole x=105.791 y=48.429 scale=1.000
+        line LedgerLine x1=105.391 y1=48.429 x2=107.879 y2=48.429 w=0.160
         line Barline x1=111.349 y1=43.429 x2=111.349 y2=47.429 w=0.160
     staff part=3 index=0 top=59.429
       line StaffLine x1=18.571 y1=59.429 x2=111.429 y2=59.429 w=0.130
@@ -176,56 +187,60 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=61.429 x2=111.429 y2=61.429 w=0.130
       line StaffLine x1=18.571 y1=62.429 x2=111.429 y2=62.429 w=0.130
       line StaffLine x1=18.571 y1=63.429 x2=111.429 y2=63.429 w=0.130
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=62.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=60.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=62.429 scale=1.000
-        glyph Notehead noteheadWhole x=25.735 y=64.429 scale=1.000
-        line LedgerLine x1=25.335 y1=64.429 x2=27.823 y2=64.429 w=0.160
-        line Barline x1=32.247 y1=59.429 x2=32.247 y2=63.429 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Notehead noteheadWhole x=32.927 y=64.429 scale=1.000
-        line LedgerLine x1=32.527 y1=64.429 x2=35.015 y2=64.429 w=0.160
-        line Barline x1=39.438 y1=59.429 x2=39.438 y2=63.429 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Notehead noteheadWhole x=40.118 y=64.429 scale=1.000
-        line LedgerLine x1=39.718 y1=64.429 x2=42.206 y2=64.429 w=0.160
-        line Barline x1=46.629 y1=59.429 x2=46.629 y2=63.429 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Notehead noteheadWhole x=47.309 y=64.429 scale=1.000
-        line LedgerLine x1=46.909 y1=64.429 x2=49.397 y2=64.429 w=0.160
-        line Barline x1=53.820 y1=59.429 x2=53.820 y2=63.429 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Notehead noteheadWhole x=54.500 y=64.429 scale=1.000
-        line LedgerLine x1=54.100 y1=64.429 x2=56.588 y2=64.429 w=0.160
-        line Barline x1=61.011 y1=59.429 x2=61.011 y2=63.429 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Notehead noteheadWhole x=61.691 y=64.429 scale=1.000
-        line LedgerLine x1=61.291 y1=64.429 x2=63.779 y2=64.429 w=0.160
-        line Barline x1=68.202 y1=59.429 x2=68.202 y2=63.429 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Notehead noteheadWhole x=68.882 y=64.429 scale=1.000
-        line LedgerLine x1=68.482 y1=64.429 x2=70.970 y2=64.429 w=0.160
-        line Barline x1=75.393 y1=59.429 x2=75.393 y2=63.429 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Notehead noteheadWhole x=76.073 y=64.429 scale=1.000
-        line LedgerLine x1=75.673 y1=64.429 x2=78.161 y2=64.429 w=0.160
-        line Barline x1=82.584 y1=59.429 x2=82.584 y2=63.429 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Notehead noteheadWhole x=83.264 y=64.429 scale=1.000
-        line LedgerLine x1=82.864 y1=64.429 x2=85.352 y2=64.429 w=0.160
-        line Barline x1=89.775 y1=59.429 x2=89.775 y2=63.429 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Notehead noteheadWhole x=90.455 y=64.429 scale=1.000
-        line LedgerLine x1=90.055 y1=64.429 x2=92.543 y2=64.429 w=0.160
-        line Barline x1=96.966 y1=59.429 x2=96.966 y2=63.429 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Notehead noteheadWhole x=97.646 y=64.429 scale=1.000
-        line LedgerLine x1=97.246 y1=64.429 x2=99.734 y2=64.429 w=0.160
-        line Barline x1=104.157 y1=59.429 x2=104.157 y2=63.429 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Notehead noteheadWhole x=104.837 y=64.429 scale=1.000
-        line LedgerLine x1=104.437 y1=64.429 x2=106.925 y2=64.429 w=0.160
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=62.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=60.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=62.429 scale=1.000
+        glyph Notehead noteheadWhole x=26.135 y=64.429 scale=1.000
+        line LedgerLine x1=25.735 y1=64.429 x2=28.223 y2=64.429 w=0.160
+        line Barline x1=31.693 y1=59.429 x2=31.693 y2=63.429 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Notehead noteheadWhole x=32.773 y=64.429 scale=1.000
+        line LedgerLine x1=32.373 y1=64.429 x2=34.861 y2=64.429 w=0.160
+        line Barline x1=38.331 y1=59.429 x2=38.331 y2=63.429 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Notehead noteheadWhole x=39.411 y=64.429 scale=1.000
+        line LedgerLine x1=39.011 y1=64.429 x2=41.499 y2=64.429 w=0.160
+        line Barline x1=44.969 y1=59.429 x2=44.969 y2=63.429 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Notehead noteheadWhole x=46.049 y=64.429 scale=1.000
+        line LedgerLine x1=45.649 y1=64.429 x2=48.137 y2=64.429 w=0.160
+        line Barline x1=51.607 y1=59.429 x2=51.607 y2=63.429 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Notehead noteheadWhole x=52.687 y=64.429 scale=1.000
+        line LedgerLine x1=52.287 y1=64.429 x2=54.775 y2=64.429 w=0.160
+        line Barline x1=58.245 y1=59.429 x2=58.245 y2=63.429 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Notehead noteheadWhole x=59.325 y=64.429 scale=1.000
+        line LedgerLine x1=58.925 y1=64.429 x2=61.413 y2=64.429 w=0.160
+        line Barline x1=64.883 y1=59.429 x2=64.883 y2=63.429 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Notehead noteheadWhole x=65.963 y=64.429 scale=1.000
+        line LedgerLine x1=65.563 y1=64.429 x2=68.051 y2=64.429 w=0.160
+        line Barline x1=71.521 y1=59.429 x2=71.521 y2=63.429 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Notehead noteheadWhole x=72.601 y=64.429 scale=1.000
+        line LedgerLine x1=72.201 y1=64.429 x2=74.689 y2=64.429 w=0.160
+        line Barline x1=78.159 y1=59.429 x2=78.159 y2=63.429 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Notehead noteheadWhole x=79.239 y=64.429 scale=1.000
+        line LedgerLine x1=78.839 y1=64.429 x2=81.327 y2=64.429 w=0.160
+        line Barline x1=84.797 y1=59.429 x2=84.797 y2=63.429 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Notehead noteheadWhole x=85.877 y=64.429 scale=1.000
+        line LedgerLine x1=85.477 y1=64.429 x2=87.965 y2=64.429 w=0.160
+        line Barline x1=91.435 y1=59.429 x2=91.435 y2=63.429 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Notehead noteheadWhole x=92.515 y=64.429 scale=1.000
+        line LedgerLine x1=92.115 y1=64.429 x2=94.603 y2=64.429 w=0.160
+        line Barline x1=98.073 y1=59.429 x2=98.073 y2=63.429 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Notehead noteheadWhole x=99.153 y=64.429 scale=1.000
+        line LedgerLine x1=98.753 y1=64.429 x2=101.241 y2=64.429 w=0.160
+        line Barline x1=104.711 y1=59.429 x2=104.711 y2=63.429 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Notehead noteheadWhole x=105.791 y=64.429 scale=1.000
+        line LedgerLine x1=105.391 y1=64.429 x2=107.879 y2=64.429 w=0.160
         line Barline x1=111.349 y1=59.429 x2=111.349 y2=63.429 w=0.160
     staff part=4 index=0 top=75.429
       line StaffLine x1=18.571 y1=75.429 x2=111.429 y2=75.429 w=0.130
@@ -233,56 +248,60 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=77.429 x2=111.429 y2=77.429 w=0.130
       line StaffLine x1=18.571 y1=78.429 x2=111.429 y2=78.429 w=0.130
       line StaffLine x1=18.571 y1=79.429 x2=111.429 y2=79.429 w=0.130
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=78.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=76.429 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=78.429 scale=1.000
-        glyph Notehead noteheadWhole x=25.735 y=80.429 scale=1.000
-        line LedgerLine x1=25.335 y1=80.429 x2=27.823 y2=80.429 w=0.160
-        line Barline x1=32.247 y1=75.429 x2=32.247 y2=88.929 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Notehead noteheadWhole x=32.927 y=80.429 scale=1.000
-        line LedgerLine x1=32.527 y1=80.429 x2=35.015 y2=80.429 w=0.160
-        line Barline x1=39.438 y1=75.429 x2=39.438 y2=88.929 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Notehead noteheadWhole x=40.118 y=80.429 scale=1.000
-        line LedgerLine x1=39.718 y1=80.429 x2=42.206 y2=80.429 w=0.160
-        line Barline x1=46.629 y1=75.429 x2=46.629 y2=88.929 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Notehead noteheadWhole x=47.309 y=80.429 scale=1.000
-        line LedgerLine x1=46.909 y1=80.429 x2=49.397 y2=80.429 w=0.160
-        line Barline x1=53.820 y1=75.429 x2=53.820 y2=88.929 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Notehead noteheadWhole x=54.500 y=80.429 scale=1.000
-        line LedgerLine x1=54.100 y1=80.429 x2=56.588 y2=80.429 w=0.160
-        line Barline x1=61.011 y1=75.429 x2=61.011 y2=88.929 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Notehead noteheadWhole x=61.691 y=80.429 scale=1.000
-        line LedgerLine x1=61.291 y1=80.429 x2=63.779 y2=80.429 w=0.160
-        line Barline x1=68.202 y1=75.429 x2=68.202 y2=88.929 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Notehead noteheadWhole x=68.882 y=80.429 scale=1.000
-        line LedgerLine x1=68.482 y1=80.429 x2=70.970 y2=80.429 w=0.160
-        line Barline x1=75.393 y1=75.429 x2=75.393 y2=88.929 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Notehead noteheadWhole x=76.073 y=80.429 scale=1.000
-        line LedgerLine x1=75.673 y1=80.429 x2=78.161 y2=80.429 w=0.160
-        line Barline x1=82.584 y1=75.429 x2=82.584 y2=88.929 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Notehead noteheadWhole x=83.264 y=80.429 scale=1.000
-        line LedgerLine x1=82.864 y1=80.429 x2=85.352 y2=80.429 w=0.160
-        line Barline x1=89.775 y1=75.429 x2=89.775 y2=88.929 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Notehead noteheadWhole x=90.455 y=80.429 scale=1.000
-        line LedgerLine x1=90.055 y1=80.429 x2=92.543 y2=80.429 w=0.160
-        line Barline x1=96.966 y1=75.429 x2=96.966 y2=88.929 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Notehead noteheadWhole x=97.646 y=80.429 scale=1.000
-        line LedgerLine x1=97.246 y1=80.429 x2=99.734 y2=80.429 w=0.160
-        line Barline x1=104.157 y1=75.429 x2=104.157 y2=88.929 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Notehead noteheadWhole x=104.837 y=80.429 scale=1.000
-        line LedgerLine x1=104.437 y1=80.429 x2=106.925 y2=80.429 w=0.160
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=78.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=76.429 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=78.429 scale=1.000
+        glyph Notehead noteheadWhole x=26.135 y=80.429 scale=1.000
+        line LedgerLine x1=25.735 y1=80.429 x2=28.223 y2=80.429 w=0.160
+        line Barline x1=31.693 y1=75.429 x2=31.693 y2=88.929 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Notehead noteheadWhole x=32.773 y=80.429 scale=1.000
+        line LedgerLine x1=32.373 y1=80.429 x2=34.861 y2=80.429 w=0.160
+        line Barline x1=38.331 y1=75.429 x2=38.331 y2=88.929 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Notehead noteheadWhole x=39.411 y=80.429 scale=1.000
+        line LedgerLine x1=39.011 y1=80.429 x2=41.499 y2=80.429 w=0.160
+        line Barline x1=44.969 y1=75.429 x2=44.969 y2=88.929 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Notehead noteheadWhole x=46.049 y=80.429 scale=1.000
+        line LedgerLine x1=45.649 y1=80.429 x2=48.137 y2=80.429 w=0.160
+        line Barline x1=51.607 y1=75.429 x2=51.607 y2=88.929 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Notehead noteheadWhole x=52.687 y=80.429 scale=1.000
+        line LedgerLine x1=52.287 y1=80.429 x2=54.775 y2=80.429 w=0.160
+        line Barline x1=58.245 y1=75.429 x2=58.245 y2=88.929 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Notehead noteheadWhole x=59.325 y=80.429 scale=1.000
+        line LedgerLine x1=58.925 y1=80.429 x2=61.413 y2=80.429 w=0.160
+        line Barline x1=64.883 y1=75.429 x2=64.883 y2=88.929 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Notehead noteheadWhole x=65.963 y=80.429 scale=1.000
+        line LedgerLine x1=65.563 y1=80.429 x2=68.051 y2=80.429 w=0.160
+        line Barline x1=71.521 y1=75.429 x2=71.521 y2=88.929 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Notehead noteheadWhole x=72.601 y=80.429 scale=1.000
+        line LedgerLine x1=72.201 y1=80.429 x2=74.689 y2=80.429 w=0.160
+        line Barline x1=78.159 y1=75.429 x2=78.159 y2=88.929 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Notehead noteheadWhole x=79.239 y=80.429 scale=1.000
+        line LedgerLine x1=78.839 y1=80.429 x2=81.327 y2=80.429 w=0.160
+        line Barline x1=84.797 y1=75.429 x2=84.797 y2=88.929 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Notehead noteheadWhole x=85.877 y=80.429 scale=1.000
+        line LedgerLine x1=85.477 y1=80.429 x2=87.965 y2=80.429 w=0.160
+        line Barline x1=91.435 y1=75.429 x2=91.435 y2=88.929 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Notehead noteheadWhole x=92.515 y=80.429 scale=1.000
+        line LedgerLine x1=92.115 y1=80.429 x2=94.603 y2=80.429 w=0.160
+        line Barline x1=98.073 y1=75.429 x2=98.073 y2=88.929 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Notehead noteheadWhole x=99.153 y=80.429 scale=1.000
+        line LedgerLine x1=98.753 y1=80.429 x2=101.241 y2=80.429 w=0.160
+        line Barline x1=104.711 y1=75.429 x2=104.711 y2=88.929 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Notehead noteheadWhole x=105.791 y=80.429 scale=1.000
+        line LedgerLine x1=105.391 y1=80.429 x2=107.879 y2=80.429 w=0.160
         line Barline x1=111.349 y1=75.429 x2=111.349 y2=88.929 w=0.160
     staff part=4 index=1 top=88.929
       line StaffLine x1=18.571 y1=88.929 x2=111.429 y2=88.929 w=0.130
@@ -290,105 +309,104 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=18.571 y1=90.929 x2=111.429 y2=90.929 w=0.130
       line StaffLine x1=18.571 y1=91.929 x2=111.429 y2=91.929 w=0.130
       line StaffLine x1=18.571 y1=92.929 x2=111.429 y2=92.929 w=0.130
-      measure 1 left=18.571 right=32.327
-        glyph Clef gClef x=19.171 y=91.929 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=89.929 scale=1.000
-        glyph TimeSignature timeSig4 x=22.855 y=91.929 scale=1.000
-        glyph Notehead noteheadWhole x=25.735 y=93.929 scale=1.000
-        line LedgerLine x1=25.335 y1=93.929 x2=27.823 y2=93.929 w=0.160
-        line Barline x1=32.247 y1=88.929 x2=32.247 y2=92.929 w=0.160
-      measure 2 left=32.327 right=39.518
-        glyph Rest restWhole x=35.656 y=89.929 scale=1.000
-        line Barline x1=39.438 y1=88.929 x2=39.438 y2=92.929 w=0.160
-      measure 3 left=39.518 right=46.709
-        glyph Rest restWhole x=42.847 y=89.929 scale=1.000
-        line Barline x1=46.629 y1=88.929 x2=46.629 y2=92.929 w=0.160
-      measure 4 left=46.709 right=53.900
-        glyph Rest restWhole x=50.038 y=89.929 scale=1.000
-        line Barline x1=53.820 y1=88.929 x2=53.820 y2=92.929 w=0.160
-      measure 5 left=53.900 right=61.091
-        glyph Rest restWhole x=57.229 y=89.929 scale=1.000
-        line Barline x1=61.011 y1=88.929 x2=61.011 y2=92.929 w=0.160
-      measure 6 left=61.091 right=68.282
-        glyph Rest restWhole x=64.420 y=89.929 scale=1.000
-        line Barline x1=68.202 y1=88.929 x2=68.202 y2=92.929 w=0.160
-      measure 7 left=68.282 right=75.473
-        glyph Rest restWhole x=71.612 y=89.929 scale=1.000
-        line Barline x1=75.393 y1=88.929 x2=75.393 y2=92.929 w=0.160
-      measure 8 left=75.473 right=82.664
-        glyph Rest restWhole x=78.803 y=89.929 scale=1.000
-        line Barline x1=82.584 y1=88.929 x2=82.584 y2=92.929 w=0.160
-      measure 9 left=82.664 right=89.855
-        glyph Rest restWhole x=85.994 y=89.929 scale=1.000
-        line Barline x1=89.775 y1=88.929 x2=89.775 y2=92.929 w=0.160
-      measure 10 left=89.855 right=97.046
-        glyph Rest restWhole x=93.185 y=89.929 scale=1.000
-        line Barline x1=96.966 y1=88.929 x2=96.966 y2=92.929 w=0.160
-      measure 11 left=97.046 right=104.237
-        glyph Rest restWhole x=100.376 y=89.929 scale=1.000
-        line Barline x1=104.157 y1=88.929 x2=104.157 y2=92.929 w=0.160
-      measure 12 left=104.237 right=111.429
-        glyph Rest restWhole x=107.567 y=89.929 scale=1.000
+      measure 1 left=18.571 right=31.773
+        glyph Clef gClef x=19.571 y=91.929 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=89.929 scale=1.000
+        glyph TimeSignature timeSig4 x=23.255 y=91.929 scale=1.000
+        glyph Notehead noteheadWhole x=26.135 y=93.929 scale=1.000
+        line LedgerLine x1=25.735 y1=93.929 x2=28.223 y2=93.929 w=0.160
+        line Barline x1=31.693 y1=88.929 x2=31.693 y2=92.929 w=0.160
+      measure 2 left=31.773 right=38.411
+        glyph Rest restWhole x=35.026 y=89.929 scale=1.000
+        line Barline x1=38.331 y1=88.929 x2=38.331 y2=92.929 w=0.160
+      measure 3 left=38.411 right=45.049
+        glyph Rest restWhole x=41.664 y=89.929 scale=1.000
+        line Barline x1=44.969 y1=88.929 x2=44.969 y2=92.929 w=0.160
+      measure 4 left=45.049 right=51.687
+        glyph Rest restWhole x=48.302 y=89.929 scale=1.000
+        line Barline x1=51.607 y1=88.929 x2=51.607 y2=92.929 w=0.160
+      measure 5 left=51.687 right=58.325
+        glyph Rest restWhole x=54.940 y=89.929 scale=1.000
+        line Barline x1=58.245 y1=88.929 x2=58.245 y2=92.929 w=0.160
+      measure 6 left=58.325 right=64.963
+        glyph Rest restWhole x=61.578 y=89.929 scale=1.000
+        line Barline x1=64.883 y1=88.929 x2=64.883 y2=92.929 w=0.160
+      measure 7 left=64.963 right=71.601
+        glyph Rest restWhole x=68.216 y=89.929 scale=1.000
+        line Barline x1=71.521 y1=88.929 x2=71.521 y2=92.929 w=0.160
+      measure 8 left=71.601 right=78.239
+        glyph Rest restWhole x=74.854 y=89.929 scale=1.000
+        line Barline x1=78.159 y1=88.929 x2=78.159 y2=92.929 w=0.160
+      measure 9 left=78.239 right=84.877
+        glyph Rest restWhole x=81.492 y=89.929 scale=1.000
+        line Barline x1=84.797 y1=88.929 x2=84.797 y2=92.929 w=0.160
+      measure 10 left=84.877 right=91.515
+        glyph Rest restWhole x=88.130 y=89.929 scale=1.000
+        line Barline x1=91.435 y1=88.929 x2=91.435 y2=92.929 w=0.160
+      measure 11 left=91.515 right=98.153
+        glyph Rest restWhole x=94.768 y=89.929 scale=1.000
+        line Barline x1=98.073 y1=88.929 x2=98.073 y2=92.929 w=0.160
+      measure 12 left=98.153 right=104.791
+        glyph Rest restWhole x=101.406 y=89.929 scale=1.000
+        line Barline x1=104.711 y1=88.929 x2=104.711 y2=92.929 w=0.160
+      measure 13 left=104.791 right=111.429
+        glyph Rest restWhole x=108.044 y=89.929 scale=1.000
         line Barline x1=111.349 y1=88.929 x2=111.349 y2=92.929 w=0.160
 page 1 210.0x297.0mm staff_space=1.750mm
   system 0 left=8.571 right=111.429
     line Barline x1=8.651 y1=11.429 x2=8.651 y2=76.929 w=0.160
     glyph Brace brace x=6.958 y=76.929 scale=4.375
-    text MeasureNumber "13" x=10.671 y=9.529 size=1.700 align=Start
+    text MeasureNumber "14" x=10.671 y=9.529 size=1.700 align=Start
     staff part=0 index=0 top=11.429
       line StaffLine x1=8.571 y1=11.429 x2=111.429 y2=11.429 w=0.130
       line StaffLine x1=8.571 y1=12.429 x2=111.429 y2=12.429 w=0.130
       line StaffLine x1=8.571 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=8.571 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=8.571 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 13 left=8.571 right=20.520
-        glyph Clef gClef x=9.171 y=14.429 scale=1.000
-        glyph Notehead noteheadWhole x=12.855 y=16.429 scale=1.000
-        line LedgerLine x1=12.455 y1=16.429 x2=14.943 y2=16.429 w=0.160
-        line Barline x1=20.440 y1=11.429 x2=20.440 y2=15.429 w=0.160
-      measure 14 left=20.520 right=28.784
-        glyph Notehead noteheadWhole x=21.120 y=16.429 scale=1.000
-        line LedgerLine x1=20.720 y1=16.429 x2=23.208 y2=16.429 w=0.160
-        line Barline x1=28.704 y1=11.429 x2=28.704 y2=15.429 w=0.160
-      measure 15 left=28.784 right=37.049
-        glyph Notehead noteheadWhole x=29.384 y=16.429 scale=1.000
-        line LedgerLine x1=28.984 y1=16.429 x2=31.472 y2=16.429 w=0.160
-        line Barline x1=36.969 y1=11.429 x2=36.969 y2=15.429 w=0.160
-      measure 16 left=37.049 right=45.313
-        glyph Notehead noteheadWhole x=37.649 y=16.429 scale=1.000
-        line LedgerLine x1=37.249 y1=16.429 x2=39.737 y2=16.429 w=0.160
-        line Barline x1=45.233 y1=11.429 x2=45.233 y2=15.429 w=0.160
-      measure 17 left=45.313 right=53.578
-        glyph Notehead noteheadWhole x=45.913 y=16.429 scale=1.000
-        line LedgerLine x1=45.513 y1=16.429 x2=48.001 y2=16.429 w=0.160
-        line Barline x1=53.498 y1=11.429 x2=53.498 y2=15.429 w=0.160
-      measure 18 left=53.578 right=61.842
-        glyph Notehead noteheadWhole x=54.178 y=16.429 scale=1.000
-        line LedgerLine x1=53.778 y1=16.429 x2=56.266 y2=16.429 w=0.160
-        line Barline x1=61.762 y1=11.429 x2=61.762 y2=15.429 w=0.160
-      measure 19 left=61.842 right=70.106
-        glyph Notehead noteheadWhole x=62.442 y=16.429 scale=1.000
-        line LedgerLine x1=62.042 y1=16.429 x2=64.530 y2=16.429 w=0.160
-        line Barline x1=70.026 y1=11.429 x2=70.026 y2=15.429 w=0.160
-      measure 20 left=70.106 right=78.371
-        glyph Notehead noteheadWhole x=70.706 y=16.429 scale=1.000
-        line LedgerLine x1=70.306 y1=16.429 x2=72.794 y2=16.429 w=0.160
-        line Barline x1=78.291 y1=11.429 x2=78.291 y2=15.429 w=0.160
-      measure 21 left=78.371 right=86.635
-        glyph Notehead noteheadWhole x=78.971 y=16.429 scale=1.000
-        line LedgerLine x1=78.571 y1=16.429 x2=81.059 y2=16.429 w=0.160
-        line Barline x1=86.555 y1=11.429 x2=86.555 y2=15.429 w=0.160
-      measure 22 left=86.635 right=94.900
-        glyph Notehead noteheadWhole x=87.235 y=16.429 scale=1.000
-        line LedgerLine x1=86.835 y1=16.429 x2=89.323 y2=16.429 w=0.160
-        line Barline x1=94.820 y1=11.429 x2=94.820 y2=15.429 w=0.160
-      measure 23 left=94.900 right=103.164
-        glyph Notehead noteheadWhole x=95.500 y=16.429 scale=1.000
-        line LedgerLine x1=95.100 y1=16.429 x2=97.588 y2=16.429 w=0.160
-        line Barline x1=103.084 y1=11.429 x2=103.084 y2=15.429 w=0.160
-      measure 24 left=103.164 right=111.429
-        glyph Notehead noteheadWhole x=103.764 y=16.429 scale=1.000
-        line LedgerLine x1=103.364 y1=16.429 x2=105.852 y2=16.429 w=0.160
+      measure 14 left=8.571 right=21.202
+        glyph Clef gClef x=9.571 y=14.429 scale=1.000
+        glyph Notehead noteheadWhole x=13.255 y=16.429 scale=1.000
+        line LedgerLine x1=12.855 y1=16.429 x2=15.343 y2=16.429 w=0.160
+        line Barline x1=21.122 y1=11.429 x2=21.122 y2=15.429 w=0.160
+      measure 15 left=21.202 right=30.149
+        glyph Notehead noteheadWhole x=22.202 y=16.429 scale=1.000
+        line LedgerLine x1=21.802 y1=16.429 x2=24.290 y2=16.429 w=0.160
+        line Barline x1=30.069 y1=11.429 x2=30.069 y2=15.429 w=0.160
+      measure 16 left=30.149 right=39.095
+        glyph Notehead noteheadWhole x=31.149 y=16.429 scale=1.000
+        line LedgerLine x1=30.749 y1=16.429 x2=33.237 y2=16.429 w=0.160
+        line Barline x1=39.015 y1=11.429 x2=39.015 y2=15.429 w=0.160
+      measure 17 left=39.095 right=48.042
+        glyph Notehead noteheadWhole x=40.095 y=16.429 scale=1.000
+        line LedgerLine x1=39.695 y1=16.429 x2=42.183 y2=16.429 w=0.160
+        line Barline x1=47.962 y1=11.429 x2=47.962 y2=15.429 w=0.160
+      measure 18 left=48.042 right=56.989
+        glyph Notehead noteheadWhole x=49.042 y=16.429 scale=1.000
+        line LedgerLine x1=48.642 y1=16.429 x2=51.130 y2=16.429 w=0.160
+        line Barline x1=56.909 y1=11.429 x2=56.909 y2=15.429 w=0.160
+      measure 19 left=56.989 right=65.935
+        glyph Notehead noteheadWhole x=57.989 y=16.429 scale=1.000
+        line LedgerLine x1=57.589 y1=16.429 x2=60.077 y2=16.429 w=0.160
+        line Barline x1=65.855 y1=11.429 x2=65.855 y2=15.429 w=0.160
+      measure 20 left=65.935 right=74.882
+        glyph Notehead noteheadWhole x=66.935 y=16.429 scale=1.000
+        line LedgerLine x1=66.535 y1=16.429 x2=69.023 y2=16.429 w=0.160
+        line Barline x1=74.802 y1=11.429 x2=74.802 y2=15.429 w=0.160
+      measure 21 left=74.882 right=83.829
+        glyph Notehead noteheadWhole x=75.882 y=16.429 scale=1.000
+        line LedgerLine x1=75.482 y1=16.429 x2=77.970 y2=16.429 w=0.160
+        line Barline x1=83.749 y1=11.429 x2=83.749 y2=15.429 w=0.160
+      measure 22 left=83.829 right=92.775
+        glyph Notehead noteheadWhole x=84.829 y=16.429 scale=1.000
+        line LedgerLine x1=84.429 y1=16.429 x2=86.917 y2=16.429 w=0.160
+        line Barline x1=92.695 y1=11.429 x2=92.695 y2=15.429 w=0.160
+      measure 23 left=92.775 right=101.722
+        glyph Notehead noteheadWhole x=93.775 y=16.429 scale=1.000
+        line LedgerLine x1=93.375 y1=16.429 x2=95.863 y2=16.429 w=0.160
+        line Barline x1=101.642 y1=11.429 x2=101.642 y2=15.429 w=0.160
+      measure 24 left=101.722 right=111.429
+        glyph Notehead noteheadWhole x=102.722 y=16.429 scale=1.000
+        line LedgerLine x1=102.322 y1=16.429 x2=104.810 y2=16.429 w=0.160
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
     staff part=2 index=0 top=27.429
@@ -397,54 +415,50 @@ page 1 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
       line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.130
       line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.130
-      measure 13 left=8.571 right=20.520
-        glyph Clef gClef x=9.171 y=30.429 scale=1.000
-        glyph Notehead noteheadWhole x=12.855 y=32.429 scale=1.000
-        line LedgerLine x1=12.455 y1=32.429 x2=14.943 y2=32.429 w=0.160
-        line Barline x1=20.440 y1=27.429 x2=20.440 y2=31.429 w=0.160
-      measure 14 left=20.520 right=28.784
-        glyph Notehead noteheadWhole x=21.120 y=32.429 scale=1.000
-        line LedgerLine x1=20.720 y1=32.429 x2=23.208 y2=32.429 w=0.160
-        line Barline x1=28.704 y1=27.429 x2=28.704 y2=31.429 w=0.160
-      measure 15 left=28.784 right=37.049
-        glyph Notehead noteheadWhole x=29.384 y=32.429 scale=1.000
-        line LedgerLine x1=28.984 y1=32.429 x2=31.472 y2=32.429 w=0.160
-        line Barline x1=36.969 y1=27.429 x2=36.969 y2=31.429 w=0.160
-      measure 16 left=37.049 right=45.313
-        glyph Notehead noteheadWhole x=37.649 y=32.429 scale=1.000
-        line LedgerLine x1=37.249 y1=32.429 x2=39.737 y2=32.429 w=0.160
-        line Barline x1=45.233 y1=27.429 x2=45.233 y2=31.429 w=0.160
-      measure 17 left=45.313 right=53.578
-        glyph Notehead noteheadWhole x=45.913 y=32.429 scale=1.000
-        line LedgerLine x1=45.513 y1=32.429 x2=48.001 y2=32.429 w=0.160
-        line Barline x1=53.498 y1=27.429 x2=53.498 y2=31.429 w=0.160
-      measure 18 left=53.578 right=61.842
-        glyph Notehead noteheadWhole x=54.178 y=32.429 scale=1.000
-        line LedgerLine x1=53.778 y1=32.429 x2=56.266 y2=32.429 w=0.160
-        line Barline x1=61.762 y1=27.429 x2=61.762 y2=31.429 w=0.160
-      measure 19 left=61.842 right=70.106
-        glyph Notehead noteheadWhole x=62.442 y=32.429 scale=1.000
-        line LedgerLine x1=62.042 y1=32.429 x2=64.530 y2=32.429 w=0.160
-        line Barline x1=70.026 y1=27.429 x2=70.026 y2=31.429 w=0.160
-      measure 20 left=70.106 right=78.371
-        glyph Notehead noteheadWhole x=70.706 y=32.429 scale=1.000
-        line LedgerLine x1=70.306 y1=32.429 x2=72.794 y2=32.429 w=0.160
-        line Barline x1=78.291 y1=27.429 x2=78.291 y2=31.429 w=0.160
-      measure 21 left=78.371 right=86.635
-        glyph Notehead noteheadWhole x=78.971 y=32.429 scale=1.000
-        line LedgerLine x1=78.571 y1=32.429 x2=81.059 y2=32.429 w=0.160
-        line Barline x1=86.555 y1=27.429 x2=86.555 y2=31.429 w=0.160
-      measure 22 left=86.635 right=94.900
-        glyph Notehead noteheadWhole x=87.235 y=32.429 scale=1.000
-        line LedgerLine x1=86.835 y1=32.429 x2=89.323 y2=32.429 w=0.160
-        line Barline x1=94.820 y1=27.429 x2=94.820 y2=31.429 w=0.160
-      measure 23 left=94.900 right=103.164
-        glyph Notehead noteheadWhole x=95.500 y=32.429 scale=1.000
-        line LedgerLine x1=95.100 y1=32.429 x2=97.588 y2=32.429 w=0.160
-        line Barline x1=103.084 y1=27.429 x2=103.084 y2=31.429 w=0.160
-      measure 24 left=103.164 right=111.429
-        glyph Notehead noteheadWhole x=103.764 y=32.429 scale=1.000
-        line LedgerLine x1=103.364 y1=32.429 x2=105.852 y2=32.429 w=0.160
+      measure 14 left=8.571 right=21.202
+        glyph Clef gClef x=9.571 y=30.429 scale=1.000
+        glyph Notehead noteheadWhole x=13.255 y=32.429 scale=1.000
+        line LedgerLine x1=12.855 y1=32.429 x2=15.343 y2=32.429 w=0.160
+        line Barline x1=21.122 y1=27.429 x2=21.122 y2=31.429 w=0.160
+      measure 15 left=21.202 right=30.149
+        glyph Notehead noteheadWhole x=22.202 y=32.429 scale=1.000
+        line LedgerLine x1=21.802 y1=32.429 x2=24.290 y2=32.429 w=0.160
+        line Barline x1=30.069 y1=27.429 x2=30.069 y2=31.429 w=0.160
+      measure 16 left=30.149 right=39.095
+        glyph Notehead noteheadWhole x=31.149 y=32.429 scale=1.000
+        line LedgerLine x1=30.749 y1=32.429 x2=33.237 y2=32.429 w=0.160
+        line Barline x1=39.015 y1=27.429 x2=39.015 y2=31.429 w=0.160
+      measure 17 left=39.095 right=48.042
+        glyph Notehead noteheadWhole x=40.095 y=32.429 scale=1.000
+        line LedgerLine x1=39.695 y1=32.429 x2=42.183 y2=32.429 w=0.160
+        line Barline x1=47.962 y1=27.429 x2=47.962 y2=31.429 w=0.160
+      measure 18 left=48.042 right=56.989
+        glyph Notehead noteheadWhole x=49.042 y=32.429 scale=1.000
+        line LedgerLine x1=48.642 y1=32.429 x2=51.130 y2=32.429 w=0.160
+        line Barline x1=56.909 y1=27.429 x2=56.909 y2=31.429 w=0.160
+      measure 19 left=56.989 right=65.935
+        glyph Notehead noteheadWhole x=57.989 y=32.429 scale=1.000
+        line LedgerLine x1=57.589 y1=32.429 x2=60.077 y2=32.429 w=0.160
+        line Barline x1=65.855 y1=27.429 x2=65.855 y2=31.429 w=0.160
+      measure 20 left=65.935 right=74.882
+        glyph Notehead noteheadWhole x=66.935 y=32.429 scale=1.000
+        line LedgerLine x1=66.535 y1=32.429 x2=69.023 y2=32.429 w=0.160
+        line Barline x1=74.802 y1=27.429 x2=74.802 y2=31.429 w=0.160
+      measure 21 left=74.882 right=83.829
+        glyph Notehead noteheadWhole x=75.882 y=32.429 scale=1.000
+        line LedgerLine x1=75.482 y1=32.429 x2=77.970 y2=32.429 w=0.160
+        line Barline x1=83.749 y1=27.429 x2=83.749 y2=31.429 w=0.160
+      measure 22 left=83.829 right=92.775
+        glyph Notehead noteheadWhole x=84.829 y=32.429 scale=1.000
+        line LedgerLine x1=84.429 y1=32.429 x2=86.917 y2=32.429 w=0.160
+        line Barline x1=92.695 y1=27.429 x2=92.695 y2=31.429 w=0.160
+      measure 23 left=92.775 right=101.722
+        glyph Notehead noteheadWhole x=93.775 y=32.429 scale=1.000
+        line LedgerLine x1=93.375 y1=32.429 x2=95.863 y2=32.429 w=0.160
+        line Barline x1=101.642 y1=27.429 x2=101.642 y2=31.429 w=0.160
+      measure 24 left=101.722 right=111.429
+        glyph Notehead noteheadWhole x=102.722 y=32.429 scale=1.000
+        line LedgerLine x1=102.322 y1=32.429 x2=104.810 y2=32.429 w=0.160
         line Barline x1=110.449 y1=27.429 x2=110.449 y2=31.429 w=0.160
         line Barline x1=111.179 y1=27.429 x2=111.179 y2=31.429 w=0.500
     staff part=3 index=0 top=43.429
@@ -453,54 +467,50 @@ page 1 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=45.429 x2=111.429 y2=45.429 w=0.130
       line StaffLine x1=8.571 y1=46.429 x2=111.429 y2=46.429 w=0.130
       line StaffLine x1=8.571 y1=47.429 x2=111.429 y2=47.429 w=0.130
-      measure 13 left=8.571 right=20.520
-        glyph Clef gClef x=9.171 y=46.429 scale=1.000
-        glyph Notehead noteheadWhole x=12.855 y=48.429 scale=1.000
-        line LedgerLine x1=12.455 y1=48.429 x2=14.943 y2=48.429 w=0.160
-        line Barline x1=20.440 y1=43.429 x2=20.440 y2=47.429 w=0.160
-      measure 14 left=20.520 right=28.784
-        glyph Notehead noteheadWhole x=21.120 y=48.429 scale=1.000
-        line LedgerLine x1=20.720 y1=48.429 x2=23.208 y2=48.429 w=0.160
-        line Barline x1=28.704 y1=43.429 x2=28.704 y2=47.429 w=0.160
-      measure 15 left=28.784 right=37.049
-        glyph Notehead noteheadWhole x=29.384 y=48.429 scale=1.000
-        line LedgerLine x1=28.984 y1=48.429 x2=31.472 y2=48.429 w=0.160
-        line Barline x1=36.969 y1=43.429 x2=36.969 y2=47.429 w=0.160
-      measure 16 left=37.049 right=45.313
-        glyph Notehead noteheadWhole x=37.649 y=48.429 scale=1.000
-        line LedgerLine x1=37.249 y1=48.429 x2=39.737 y2=48.429 w=0.160
-        line Barline x1=45.233 y1=43.429 x2=45.233 y2=47.429 w=0.160
-      measure 17 left=45.313 right=53.578
-        glyph Notehead noteheadWhole x=45.913 y=48.429 scale=1.000
-        line LedgerLine x1=45.513 y1=48.429 x2=48.001 y2=48.429 w=0.160
-        line Barline x1=53.498 y1=43.429 x2=53.498 y2=47.429 w=0.160
-      measure 18 left=53.578 right=61.842
-        glyph Notehead noteheadWhole x=54.178 y=48.429 scale=1.000
-        line LedgerLine x1=53.778 y1=48.429 x2=56.266 y2=48.429 w=0.160
-        line Barline x1=61.762 y1=43.429 x2=61.762 y2=47.429 w=0.160
-      measure 19 left=61.842 right=70.106
-        glyph Notehead noteheadWhole x=62.442 y=48.429 scale=1.000
-        line LedgerLine x1=62.042 y1=48.429 x2=64.530 y2=48.429 w=0.160
-        line Barline x1=70.026 y1=43.429 x2=70.026 y2=47.429 w=0.160
-      measure 20 left=70.106 right=78.371
-        glyph Notehead noteheadWhole x=70.706 y=48.429 scale=1.000
-        line LedgerLine x1=70.306 y1=48.429 x2=72.794 y2=48.429 w=0.160
-        line Barline x1=78.291 y1=43.429 x2=78.291 y2=47.429 w=0.160
-      measure 21 left=78.371 right=86.635
-        glyph Notehead noteheadWhole x=78.971 y=48.429 scale=1.000
-        line LedgerLine x1=78.571 y1=48.429 x2=81.059 y2=48.429 w=0.160
-        line Barline x1=86.555 y1=43.429 x2=86.555 y2=47.429 w=0.160
-      measure 22 left=86.635 right=94.900
-        glyph Notehead noteheadWhole x=87.235 y=48.429 scale=1.000
-        line LedgerLine x1=86.835 y1=48.429 x2=89.323 y2=48.429 w=0.160
-        line Barline x1=94.820 y1=43.429 x2=94.820 y2=47.429 w=0.160
-      measure 23 left=94.900 right=103.164
-        glyph Notehead noteheadWhole x=95.500 y=48.429 scale=1.000
-        line LedgerLine x1=95.100 y1=48.429 x2=97.588 y2=48.429 w=0.160
-        line Barline x1=103.084 y1=43.429 x2=103.084 y2=47.429 w=0.160
-      measure 24 left=103.164 right=111.429
-        glyph Notehead noteheadWhole x=103.764 y=48.429 scale=1.000
-        line LedgerLine x1=103.364 y1=48.429 x2=105.852 y2=48.429 w=0.160
+      measure 14 left=8.571 right=21.202
+        glyph Clef gClef x=9.571 y=46.429 scale=1.000
+        glyph Notehead noteheadWhole x=13.255 y=48.429 scale=1.000
+        line LedgerLine x1=12.855 y1=48.429 x2=15.343 y2=48.429 w=0.160
+        line Barline x1=21.122 y1=43.429 x2=21.122 y2=47.429 w=0.160
+      measure 15 left=21.202 right=30.149
+        glyph Notehead noteheadWhole x=22.202 y=48.429 scale=1.000
+        line LedgerLine x1=21.802 y1=48.429 x2=24.290 y2=48.429 w=0.160
+        line Barline x1=30.069 y1=43.429 x2=30.069 y2=47.429 w=0.160
+      measure 16 left=30.149 right=39.095
+        glyph Notehead noteheadWhole x=31.149 y=48.429 scale=1.000
+        line LedgerLine x1=30.749 y1=48.429 x2=33.237 y2=48.429 w=0.160
+        line Barline x1=39.015 y1=43.429 x2=39.015 y2=47.429 w=0.160
+      measure 17 left=39.095 right=48.042
+        glyph Notehead noteheadWhole x=40.095 y=48.429 scale=1.000
+        line LedgerLine x1=39.695 y1=48.429 x2=42.183 y2=48.429 w=0.160
+        line Barline x1=47.962 y1=43.429 x2=47.962 y2=47.429 w=0.160
+      measure 18 left=48.042 right=56.989
+        glyph Notehead noteheadWhole x=49.042 y=48.429 scale=1.000
+        line LedgerLine x1=48.642 y1=48.429 x2=51.130 y2=48.429 w=0.160
+        line Barline x1=56.909 y1=43.429 x2=56.909 y2=47.429 w=0.160
+      measure 19 left=56.989 right=65.935
+        glyph Notehead noteheadWhole x=57.989 y=48.429 scale=1.000
+        line LedgerLine x1=57.589 y1=48.429 x2=60.077 y2=48.429 w=0.160
+        line Barline x1=65.855 y1=43.429 x2=65.855 y2=47.429 w=0.160
+      measure 20 left=65.935 right=74.882
+        glyph Notehead noteheadWhole x=66.935 y=48.429 scale=1.000
+        line LedgerLine x1=66.535 y1=48.429 x2=69.023 y2=48.429 w=0.160
+        line Barline x1=74.802 y1=43.429 x2=74.802 y2=47.429 w=0.160
+      measure 21 left=74.882 right=83.829
+        glyph Notehead noteheadWhole x=75.882 y=48.429 scale=1.000
+        line LedgerLine x1=75.482 y1=48.429 x2=77.970 y2=48.429 w=0.160
+        line Barline x1=83.749 y1=43.429 x2=83.749 y2=47.429 w=0.160
+      measure 22 left=83.829 right=92.775
+        glyph Notehead noteheadWhole x=84.829 y=48.429 scale=1.000
+        line LedgerLine x1=84.429 y1=48.429 x2=86.917 y2=48.429 w=0.160
+        line Barline x1=92.695 y1=43.429 x2=92.695 y2=47.429 w=0.160
+      measure 23 left=92.775 right=101.722
+        glyph Notehead noteheadWhole x=93.775 y=48.429 scale=1.000
+        line LedgerLine x1=93.375 y1=48.429 x2=95.863 y2=48.429 w=0.160
+        line Barline x1=101.642 y1=43.429 x2=101.642 y2=47.429 w=0.160
+      measure 24 left=101.722 right=111.429
+        glyph Notehead noteheadWhole x=102.722 y=48.429 scale=1.000
+        line LedgerLine x1=102.322 y1=48.429 x2=104.810 y2=48.429 w=0.160
         line Barline x1=110.449 y1=43.429 x2=110.449 y2=47.429 w=0.160
         line Barline x1=111.179 y1=43.429 x2=111.179 y2=47.429 w=0.500
     staff part=4 index=0 top=59.429
@@ -509,54 +519,50 @@ page 1 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=61.429 x2=111.429 y2=61.429 w=0.130
       line StaffLine x1=8.571 y1=62.429 x2=111.429 y2=62.429 w=0.130
       line StaffLine x1=8.571 y1=63.429 x2=111.429 y2=63.429 w=0.130
-      measure 13 left=8.571 right=20.520
-        glyph Clef gClef x=9.171 y=62.429 scale=1.000
-        glyph Notehead noteheadWhole x=12.855 y=64.429 scale=1.000
-        line LedgerLine x1=12.455 y1=64.429 x2=14.943 y2=64.429 w=0.160
-        line Barline x1=20.440 y1=59.429 x2=20.440 y2=72.929 w=0.160
-      measure 14 left=20.520 right=28.784
-        glyph Notehead noteheadWhole x=21.120 y=64.429 scale=1.000
-        line LedgerLine x1=20.720 y1=64.429 x2=23.208 y2=64.429 w=0.160
-        line Barline x1=28.704 y1=59.429 x2=28.704 y2=72.929 w=0.160
-      measure 15 left=28.784 right=37.049
-        glyph Notehead noteheadWhole x=29.384 y=64.429 scale=1.000
-        line LedgerLine x1=28.984 y1=64.429 x2=31.472 y2=64.429 w=0.160
-        line Barline x1=36.969 y1=59.429 x2=36.969 y2=72.929 w=0.160
-      measure 16 left=37.049 right=45.313
-        glyph Notehead noteheadWhole x=37.649 y=64.429 scale=1.000
-        line LedgerLine x1=37.249 y1=64.429 x2=39.737 y2=64.429 w=0.160
-        line Barline x1=45.233 y1=59.429 x2=45.233 y2=72.929 w=0.160
-      measure 17 left=45.313 right=53.578
-        glyph Notehead noteheadWhole x=45.913 y=64.429 scale=1.000
-        line LedgerLine x1=45.513 y1=64.429 x2=48.001 y2=64.429 w=0.160
-        line Barline x1=53.498 y1=59.429 x2=53.498 y2=72.929 w=0.160
-      measure 18 left=53.578 right=61.842
-        glyph Notehead noteheadWhole x=54.178 y=64.429 scale=1.000
-        line LedgerLine x1=53.778 y1=64.429 x2=56.266 y2=64.429 w=0.160
-        line Barline x1=61.762 y1=59.429 x2=61.762 y2=72.929 w=0.160
-      measure 19 left=61.842 right=70.106
-        glyph Notehead noteheadWhole x=62.442 y=64.429 scale=1.000
-        line LedgerLine x1=62.042 y1=64.429 x2=64.530 y2=64.429 w=0.160
-        line Barline x1=70.026 y1=59.429 x2=70.026 y2=72.929 w=0.160
-      measure 20 left=70.106 right=78.371
-        glyph Notehead noteheadWhole x=70.706 y=64.429 scale=1.000
-        line LedgerLine x1=70.306 y1=64.429 x2=72.794 y2=64.429 w=0.160
-        line Barline x1=78.291 y1=59.429 x2=78.291 y2=72.929 w=0.160
-      measure 21 left=78.371 right=86.635
-        glyph Notehead noteheadWhole x=78.971 y=64.429 scale=1.000
-        line LedgerLine x1=78.571 y1=64.429 x2=81.059 y2=64.429 w=0.160
-        line Barline x1=86.555 y1=59.429 x2=86.555 y2=72.929 w=0.160
-      measure 22 left=86.635 right=94.900
-        glyph Notehead noteheadWhole x=87.235 y=64.429 scale=1.000
-        line LedgerLine x1=86.835 y1=64.429 x2=89.323 y2=64.429 w=0.160
-        line Barline x1=94.820 y1=59.429 x2=94.820 y2=72.929 w=0.160
-      measure 23 left=94.900 right=103.164
-        glyph Notehead noteheadWhole x=95.500 y=64.429 scale=1.000
-        line LedgerLine x1=95.100 y1=64.429 x2=97.588 y2=64.429 w=0.160
-        line Barline x1=103.084 y1=59.429 x2=103.084 y2=72.929 w=0.160
-      measure 24 left=103.164 right=111.429
-        glyph Notehead noteheadWhole x=103.764 y=64.429 scale=1.000
-        line LedgerLine x1=103.364 y1=64.429 x2=105.852 y2=64.429 w=0.160
+      measure 14 left=8.571 right=21.202
+        glyph Clef gClef x=9.571 y=62.429 scale=1.000
+        glyph Notehead noteheadWhole x=13.255 y=64.429 scale=1.000
+        line LedgerLine x1=12.855 y1=64.429 x2=15.343 y2=64.429 w=0.160
+        line Barline x1=21.122 y1=59.429 x2=21.122 y2=72.929 w=0.160
+      measure 15 left=21.202 right=30.149
+        glyph Notehead noteheadWhole x=22.202 y=64.429 scale=1.000
+        line LedgerLine x1=21.802 y1=64.429 x2=24.290 y2=64.429 w=0.160
+        line Barline x1=30.069 y1=59.429 x2=30.069 y2=72.929 w=0.160
+      measure 16 left=30.149 right=39.095
+        glyph Notehead noteheadWhole x=31.149 y=64.429 scale=1.000
+        line LedgerLine x1=30.749 y1=64.429 x2=33.237 y2=64.429 w=0.160
+        line Barline x1=39.015 y1=59.429 x2=39.015 y2=72.929 w=0.160
+      measure 17 left=39.095 right=48.042
+        glyph Notehead noteheadWhole x=40.095 y=64.429 scale=1.000
+        line LedgerLine x1=39.695 y1=64.429 x2=42.183 y2=64.429 w=0.160
+        line Barline x1=47.962 y1=59.429 x2=47.962 y2=72.929 w=0.160
+      measure 18 left=48.042 right=56.989
+        glyph Notehead noteheadWhole x=49.042 y=64.429 scale=1.000
+        line LedgerLine x1=48.642 y1=64.429 x2=51.130 y2=64.429 w=0.160
+        line Barline x1=56.909 y1=59.429 x2=56.909 y2=72.929 w=0.160
+      measure 19 left=56.989 right=65.935
+        glyph Notehead noteheadWhole x=57.989 y=64.429 scale=1.000
+        line LedgerLine x1=57.589 y1=64.429 x2=60.077 y2=64.429 w=0.160
+        line Barline x1=65.855 y1=59.429 x2=65.855 y2=72.929 w=0.160
+      measure 20 left=65.935 right=74.882
+        glyph Notehead noteheadWhole x=66.935 y=64.429 scale=1.000
+        line LedgerLine x1=66.535 y1=64.429 x2=69.023 y2=64.429 w=0.160
+        line Barline x1=74.802 y1=59.429 x2=74.802 y2=72.929 w=0.160
+      measure 21 left=74.882 right=83.829
+        glyph Notehead noteheadWhole x=75.882 y=64.429 scale=1.000
+        line LedgerLine x1=75.482 y1=64.429 x2=77.970 y2=64.429 w=0.160
+        line Barline x1=83.749 y1=59.429 x2=83.749 y2=72.929 w=0.160
+      measure 22 left=83.829 right=92.775
+        glyph Notehead noteheadWhole x=84.829 y=64.429 scale=1.000
+        line LedgerLine x1=84.429 y1=64.429 x2=86.917 y2=64.429 w=0.160
+        line Barline x1=92.695 y1=59.429 x2=92.695 y2=72.929 w=0.160
+      measure 23 left=92.775 right=101.722
+        glyph Notehead noteheadWhole x=93.775 y=64.429 scale=1.000
+        line LedgerLine x1=93.375 y1=64.429 x2=95.863 y2=64.429 w=0.160
+        line Barline x1=101.642 y1=59.429 x2=101.642 y2=72.929 w=0.160
+      measure 24 left=101.722 right=111.429
+        glyph Notehead noteheadWhole x=102.722 y=64.429 scale=1.000
+        line LedgerLine x1=102.322 y1=64.429 x2=104.810 y2=64.429 w=0.160
         line Barline x1=110.449 y1=59.429 x2=110.449 y2=72.929 w=0.160
         line Barline x1=111.179 y1=59.429 x2=111.179 y2=72.929 w=0.500
     staff part=4 index=1 top=72.929
@@ -565,41 +571,38 @@ page 1 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=8.571 y1=74.929 x2=111.429 y2=74.929 w=0.130
       line StaffLine x1=8.571 y1=75.929 x2=111.429 y2=75.929 w=0.130
       line StaffLine x1=8.571 y1=76.929 x2=111.429 y2=76.929 w=0.130
-      measure 13 left=8.571 right=20.520
-        glyph Clef gClef x=9.171 y=75.929 scale=1.000
-        glyph Rest restWhole x=16.122 y=73.929 scale=1.000
-        line Barline x1=20.440 y1=72.929 x2=20.440 y2=76.929 w=0.160
-      measure 14 left=20.520 right=28.784
-        glyph Rest restWhole x=24.386 y=73.929 scale=1.000
-        line Barline x1=28.704 y1=72.929 x2=28.704 y2=76.929 w=0.160
-      measure 15 left=28.784 right=37.049
-        glyph Rest restWhole x=32.651 y=73.929 scale=1.000
-        line Barline x1=36.969 y1=72.929 x2=36.969 y2=76.929 w=0.160
-      measure 16 left=37.049 right=45.313
-        glyph Rest restWhole x=40.915 y=73.929 scale=1.000
-        line Barline x1=45.233 y1=72.929 x2=45.233 y2=76.929 w=0.160
-      measure 17 left=45.313 right=53.578
-        glyph Rest restWhole x=49.179 y=73.929 scale=1.000
-        line Barline x1=53.498 y1=72.929 x2=53.498 y2=76.929 w=0.160
-      measure 18 left=53.578 right=61.842
-        glyph Rest restWhole x=57.444 y=73.929 scale=1.000
-        line Barline x1=61.762 y1=72.929 x2=61.762 y2=76.929 w=0.160
-      measure 19 left=61.842 right=70.106
-        glyph Rest restWhole x=65.708 y=73.929 scale=1.000
-        line Barline x1=70.026 y1=72.929 x2=70.026 y2=76.929 w=0.160
-      measure 20 left=70.106 right=78.371
-        glyph Rest restWhole x=73.973 y=73.929 scale=1.000
-        line Barline x1=78.291 y1=72.929 x2=78.291 y2=76.929 w=0.160
-      measure 21 left=78.371 right=86.635
-        glyph Rest restWhole x=82.237 y=73.929 scale=1.000
-        line Barline x1=86.555 y1=72.929 x2=86.555 y2=76.929 w=0.160
-      measure 22 left=86.635 right=94.900
-        glyph Rest restWhole x=90.502 y=73.929 scale=1.000
-        line Barline x1=94.820 y1=72.929 x2=94.820 y2=76.929 w=0.160
-      measure 23 left=94.900 right=103.164
-        glyph Rest restWhole x=98.766 y=73.929 scale=1.000
-        line Barline x1=103.084 y1=72.929 x2=103.084 y2=76.929 w=0.160
-      measure 24 left=103.164 right=111.429
-        glyph Rest restWhole x=107.030 y=73.929 scale=1.000
+      measure 14 left=8.571 right=21.202
+        glyph Clef gClef x=9.571 y=75.929 scale=1.000
+        glyph Rest restWhole x=16.663 y=73.929 scale=1.000
+        line Barline x1=21.122 y1=72.929 x2=21.122 y2=76.929 w=0.160
+      measure 15 left=21.202 right=30.149
+        glyph Rest restWhole x=25.609 y=73.929 scale=1.000
+        line Barline x1=30.069 y1=72.929 x2=30.069 y2=76.929 w=0.160
+      measure 16 left=30.149 right=39.095
+        glyph Rest restWhole x=34.556 y=73.929 scale=1.000
+        line Barline x1=39.015 y1=72.929 x2=39.015 y2=76.929 w=0.160
+      measure 17 left=39.095 right=48.042
+        glyph Rest restWhole x=43.503 y=73.929 scale=1.000
+        line Barline x1=47.962 y1=72.929 x2=47.962 y2=76.929 w=0.160
+      measure 18 left=48.042 right=56.989
+        glyph Rest restWhole x=52.449 y=73.929 scale=1.000
+        line Barline x1=56.909 y1=72.929 x2=56.909 y2=76.929 w=0.160
+      measure 19 left=56.989 right=65.935
+        glyph Rest restWhole x=61.396 y=73.929 scale=1.000
+        line Barline x1=65.855 y1=72.929 x2=65.855 y2=76.929 w=0.160
+      measure 20 left=65.935 right=74.882
+        glyph Rest restWhole x=70.343 y=73.929 scale=1.000
+        line Barline x1=74.802 y1=72.929 x2=74.802 y2=76.929 w=0.160
+      measure 21 left=74.882 right=83.829
+        glyph Rest restWhole x=79.289 y=73.929 scale=1.000
+        line Barline x1=83.749 y1=72.929 x2=83.749 y2=76.929 w=0.160
+      measure 22 left=83.829 right=92.775
+        glyph Rest restWhole x=88.236 y=73.929 scale=1.000
+        line Barline x1=92.695 y1=72.929 x2=92.695 y2=76.929 w=0.160
+      measure 23 left=92.775 right=101.722
+        glyph Rest restWhole x=97.183 y=73.929 scale=1.000
+        line Barline x1=101.642 y1=72.929 x2=101.642 y2=76.929 w=0.160
+      measure 24 left=101.722 right=111.429
+        glyph Rest restWhole x=106.509 y=73.929 scale=1.000
         line Barline x1=110.449 y1=72.929 x2=110.449 y2=76.929 w=0.160
         line Barline x1=111.179 y1=72.929 x2=111.179 y2=76.929 w=0.500

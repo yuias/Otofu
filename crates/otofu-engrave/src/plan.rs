@@ -598,9 +598,23 @@ impl Default for HeadingStyle {
 }
 
 /// Space kept between a measure's left edge and its first symbol.
-const MEASURE_START_PADDING: f32 = 0.6;
+///
+/// The reference engraver leaves about one space from a barline's ink to the
+/// first music ink of the next measure, whatever the stretch and whether the
+/// measure opens on a note, a rest, an accidental or a new time signature;
+/// the same holds at a system's start, from the opening line to the clef.
+const MEASURE_START_PADDING: f32 = 1.0;
+/// The start padding a syllable-led first column was tuned against. The
+/// column's lyric lead already includes the gap the reference keeps before a
+/// syllable, so it is reduced by the padding gained since (see
+/// [`Column::first_lead`]).
+const LYRIC_START_PADDING: f32 = 0.6;
 /// Space kept after the last symbol of a measure, before the barline.
-const MEASURE_END_PADDING: f32 = 1.2;
+///
+/// Added on top of the room the last note's duration already takes: the
+/// reference engraver puts the barline that duration's space plus about a
+/// fifth of a space after the last note, so little more is needed here.
+const MEASURE_END_PADDING: f32 = 0.3;
 /// Space between two symbols of a measure prefix.
 const PREFIX_GAP: f32 = 1.0;
 
@@ -1034,6 +1048,9 @@ struct Extent {
     track: Track,
     /// Space needed to the left of the column position, for accidentals.
     lead: f32,
+    /// The part of `lead` that is notation rather than a lyric syllable's
+    /// overhang; see [`Column::first_lead`].
+    ink_lead: f32,
     /// Space needed to the right of it, for noteheads and dots.
     body: f32,
     /// Gap kept between this track's ink and the next column's lead.
@@ -1059,11 +1076,15 @@ struct Column {
 }
 
 impl Column {
-    /// Widest `lead` any track needs at this column.
-    fn lead(&self) -> f32 {
+    /// Where the measure's first column stands from its content start: the
+    /// widest ink lead, or a lyric's lead less the start padding that grew
+    /// after syllable-led columns were tuned, so a column led by a syllable
+    /// keeps its place while one led by ink gets the full padding.
+    fn first_lead(&self) -> f32 {
+        let slack = MEASURE_START_PADDING - LYRIC_START_PADDING;
         self.extents
             .iter()
-            .map(|extent| extent.lead)
+            .map(|extent| extent.ink_lead.max(extent.lead - slack))
             .fold(0.0, f32::max)
     }
 
@@ -3902,13 +3923,15 @@ fn plan_measure(
                     accidentals.lead(voice_index, event_index),
                     clearance == Clearance::AllStaves,
                 );
-                let (mut lead, mut body) = (extent.lead, extent.body);
+                let (mut lead, mut ink_lead, mut body) =
+                    (extent.lead, extent.ink_lead, extent.body);
                 if let Event::Chord(chord) = event
                     && displaced[voice_index][event_index]
                 {
                     body += voice_displacement(metrics, chord);
                 }
                 lead += tremolo_pair_lead(voice, event_index);
+                ink_lead += tremolo_pair_lead(voice, event_index);
                 if let Some(clef) = event.clef_change() {
                     // Reserved against every voice sounding at this onset, not
                     // only this event's own ink (see `onset_ink_lead`); the
@@ -3917,6 +3940,7 @@ fn plan_measure(
                     // replacing the other.
                     let staff_ink = onset_ink_lead(metrics, measure, time, &accidentals, onset);
                     lead = lead.max(staff_ink) + clef_change_lead(metrics, &clef);
+                    ink_lead = ink_lead.max(staff_ink) + clef_change_lead(metrics, &clef);
                 }
                 match clearance {
                     Clearance::AllStaves => {
@@ -3938,6 +3962,7 @@ fn plan_measure(
                             onset,
                             Track::Pooled,
                             lead,
+                            ink_lead,
                             body,
                             COLUMN_GAP,
                             staff_source(extent.lead_is_lyric),
@@ -3990,6 +4015,7 @@ fn plan_measure(
                                     staff: target.staff,
                                 },
                                 lead,
+                                ink_lead,
                                 body,
                                 COLUMN_GAP,
                                 Some(FloorSource::Staff {
@@ -4041,6 +4067,7 @@ fn plan_measure(
                                         verse: lyric.number,
                                     },
                                     reach.lead,
+                                    0.0,
                                     reach.body + hyphen_room,
                                     options.lyrics.separation,
                                     source,
@@ -4066,6 +4093,7 @@ fn plan_measure(
                             &mut columns,
                             onset,
                             Track::Pooled,
+                            0.0,
                             0.0,
                             0.0,
                             COLUMN_GAP,
@@ -4107,6 +4135,7 @@ fn plan_measure(
                     Track::Pooled,
                     0.0,
                     0.0,
+                    0.0,
                     COLUMN_GAP,
                     None,
                     None,
@@ -4115,6 +4144,7 @@ fn plan_measure(
                     &mut columns,
                     time.measure_length(),
                     Track::Pooled,
+                    0.0,
                     0.0,
                     0.0,
                     COLUMN_GAP,
@@ -4157,6 +4187,7 @@ fn plan_measure(
                 extents: vec![Extent {
                     track: Track::Pooled,
                     lead: 0.0,
+                    ink_lead: 0.0,
                     body: options.rests.h_bar_width,
                     gap: COLUMN_GAP,
                     lead_source: None,
@@ -4169,6 +4200,7 @@ fn plan_measure(
                 extents: vec![Extent {
                     track: Track::Pooled,
                     lead: 0.0,
+                    ink_lead: 0.0,
                     body: 0.0,
                     gap: COLUMN_GAP,
                     lead_source: None,
@@ -4258,6 +4290,7 @@ fn merge_extent(
     onset: Beats,
     track: Track,
     lead: f32,
+    ink_lead: f32,
     body: f32,
     gap: f32,
     lead_source: Option<FloorSource>,
@@ -4278,6 +4311,7 @@ fn merge_extent(
                 extent.lead = lead;
                 extent.lead_source = lead_source;
             }
+            extent.ink_lead = extent.ink_lead.max(ink_lead);
             if body > extent.body {
                 extent.body = body;
                 extent.body_source = body_source;
@@ -4286,6 +4320,7 @@ fn merge_extent(
         None => column.extents.push(Extent {
             track,
             lead,
+            ink_lead,
             body,
             gap,
             lead_source,
@@ -4512,6 +4547,9 @@ fn onset_ink_lead(
 /// How much room an event needs on each side of its column position.
 struct EventExtent {
     lead: f32,
+    /// `lead` without the lyric overhang; equal to it unless
+    /// `lead_is_lyric`.
+    ink_lead: f32,
     body: f32,
     /// Whether the lyric overhang, not the ink, was what set `lead`; see
     /// [`FloorSource`].
@@ -4556,6 +4594,7 @@ fn event_extent(
                 }
                 (chord_ink_lead(metrics, chord, accidental_lead), body)
             };
+            let ink_lead = lead;
             let (mut lead_is_lyric, mut body_is_lyric) = (false, false);
             if fold_lyrics {
                 // A syllable is usually wider than its notehead, so the column
@@ -4577,6 +4616,7 @@ fn event_extent(
             }
             EventExtent {
                 lead,
+                ink_lead,
                 body,
                 lead_is_lyric,
                 body_is_lyric,
@@ -4586,6 +4626,7 @@ fn event_extent(
             let glyph = rest_glyph(rest, fills_measure);
             EventExtent {
                 lead: 0.0,
+                ink_lead: 0.0,
                 body: metrics.width(glyph) + dots_width(metrics, rest.duration.dots()),
                 lead_is_lyric: false,
                 body_is_lyric: false,
@@ -4595,6 +4636,7 @@ fn event_extent(
         // voices, but asks for no room of its own.
         Event::Rest(_) => EventExtent {
             lead: 0.0,
+            ink_lead: 0.0,
             body: 0.0,
             lead_is_lyric: false,
             body_is_lyric: false,
@@ -5149,7 +5191,7 @@ fn place_columns(
     let mut last: HashMap<Track, (f32, f32, Option<FloorSource>)> = HashMap::new();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
-            x = column.lead();
+            x = column.first_lead();
         } else {
             let previous = &plan.columns[index - 1];
             let duration = column.onset - previous.onset;
@@ -7870,7 +7912,7 @@ fn emit_measure(
             &options.rests,
             plan.span,
             content_start,
-            right - MEASURE_END_PADDING,
+            right - MEASURE_START_PADDING,
             staff_top,
         );
     } else if let Some(measure) = measure_of(score, key, score_index) {
@@ -13135,7 +13177,7 @@ fn clamped_moment(layout: &ColumnLayout, target: Beats) -> Beats {
 /// barline's ink, not to the barline's position: the source's engraving gives
 /// the last note the space of its own duration up to the barline it prints
 /// and puts the end at the same fraction of that space, while here the
-/// barline stands [`MEASURE_END_PADDING`] further on. Reading the source's
+/// barline stands [`MEASURE_END_PADDING`] past that space. Reading the source's
 /// own measure width instead would include a courtesy signature that is not
 /// drawn here.
 fn hairpin_bar_end_x(layout: &ColumnLayout, t: Beats) -> Option<f32> {
@@ -15003,6 +15045,7 @@ mod tests {
         let extent = || Extent {
             track: Track::Pooled,
             lead: 0.2,
+            ink_lead: 0.2,
             body: 0.2,
             gap: 0.3,
             lead_source: None,
@@ -15200,6 +15243,7 @@ mod tests {
                     extents: vec![Extent {
                         track: Track::Pooled,
                         lead: 0.0,
+                        ink_lead: 0.0,
                         body: 1.0,
                         gap: 1.0,
                         lead_source: None,
@@ -15215,6 +15259,7 @@ mod tests {
                     extents: vec![Extent {
                         track: Track::Pooled,
                         lead: 20.0,
+                        ink_lead: 20.0,
                         body: 1.0,
                         gap: 1.0,
                         lead_source: None,
@@ -15527,7 +15572,7 @@ mod tests {
         let attributes = resolve_attributes(&score, &staves);
         let (octaves, _) = octave_displacements(&score, &staves, &attributes);
         let plans = plan_measures(&score, &staves, &attributes, &octaves, metrics, &options);
-        plans[0].columns[0].lead()
+        plans[0].columns[0].first_lead()
     }
 
     #[test]

@@ -6,31 +6,31 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=48.295
-        glyph Clef gClef x=14.871 y=14.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=12.429 scale=1.000
-        glyph TimeSignature timeSig4 x=18.555 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=21.435 y=14.429 scale=1.000
-        line Stem x1=22.555 y1=14.261 x2=22.555 y2=10.929 w=0.120
-        glyph Tremolo tremolo3 x=22.555 y=12.679 scale=1.000
-        glyph Notehead noteheadHalf x=34.265 y=12.429 scale=1.000
-        line Stem x1=34.325 y1=12.597 x2=34.325 y2=15.929 w=0.120
-        glyph Tremolo tremolo1 x=34.325 y=14.179 scale=1.000
-        line Barline x1=48.215 y1=11.429 x2=48.215 y2=15.429 w=0.160
-      measure 2 left=48.295 right=66.132
-        glyph Notehead noteheadWhole x=48.895 y=12.929 scale=1.000
-        glyph Tremolo tremolo3 x=49.739 y=14.791 scale=1.000
-        line Barline x1=66.052 y1=11.429 x2=66.052 y2=15.429 w=0.160
-      measure 3 left=66.132 right=83.969
-        glyph Notehead noteheadWhole x=66.732 y=15.429 scale=1.000
-        glyph Tremolo tremolo2 x=67.576 y=13.931 scale=1.000
-        line Barline x1=83.889 y1=11.429 x2=83.889 y2=15.429 w=0.160
-      measure 4 left=83.969 right=111.429
-        glyph Notehead noteheadHalf x=84.569 y=16.429 scale=1.000
-        glyph Notehead noteheadHalf x=84.569 y=15.429 scale=1.000
-        line LedgerLine x1=84.169 y1=16.429 x2=86.149 y2=16.429 w=0.160
-        line Stem x1=85.689 y1=16.261 x2=85.689 y2=11.929 w=0.120
-        glyph Tremolo tremolo5 x=85.689 y=13.679 scale=1.000
-        glyph Rest restHalf x=97.399 y=13.429 scale=1.000
+      measure 1 left=14.271 right=48.176
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadHalf x=21.835 y=14.429 scale=1.000
+        line Stem x1=22.955 y1=14.261 x2=22.955 y2=10.929 w=0.120
+        glyph Tremolo tremolo3 x=22.955 y=12.679 scale=1.000
+        glyph Notehead noteheadHalf x=34.856 y=12.429 scale=1.000
+        line Stem x1=34.916 y1=12.597 x2=34.916 y2=15.929 w=0.120
+        glyph Tremolo tremolo1 x=34.916 y=14.179 scale=1.000
+        line Barline x1=48.096 y1=11.429 x2=48.096 y2=15.429 w=0.160
+      measure 2 left=48.176 right=65.752
+        glyph Notehead noteheadWhole x=49.176 y=12.929 scale=1.000
+        glyph Tremolo tremolo3 x=50.020 y=14.791 scale=1.000
+        line Barline x1=65.672 y1=11.429 x2=65.672 y2=15.429 w=0.160
+      measure 3 left=65.752 right=83.328
+        glyph Notehead noteheadWhole x=66.752 y=15.429 scale=1.000
+        glyph Tremolo tremolo2 x=67.596 y=13.931 scale=1.000
+        line Barline x1=83.248 y1=11.429 x2=83.248 y2=15.429 w=0.160
+      measure 4 left=83.328 right=111.429
+        glyph Notehead noteheadHalf x=84.328 y=16.429 scale=1.000
+        glyph Notehead noteheadHalf x=84.328 y=15.429 scale=1.000
+        line LedgerLine x1=83.928 y1=16.429 x2=85.908 y2=16.429 w=0.160
+        line Stem x1=85.448 y1=16.261 x2=85.448 y2=11.929 w=0.120
+        glyph Tremolo tremolo5 x=85.448 y=13.679 scale=1.000
+        glyph Rest restHalf x=97.348 y=13.429 scale=1.000
         line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

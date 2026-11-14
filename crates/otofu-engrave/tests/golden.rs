@@ -1647,7 +1647,7 @@ fn tacet_score() -> Score {
 fn broken_song_score() -> Score {
     /// The measure the word starts on, chosen so that the first break falls
     /// inside it.
-    const FIRST_SUNG_MEASURE: usize = 5;
+    const FIRST_SUNG_MEASURE: usize = 6;
 
     let syllables = [
         ("in", Syllabic::Begin, false),
@@ -3062,7 +3062,7 @@ fn a_measure_holding_nothing_is_still_a_measure_wide() {
     let font = font_or_skip!();
     let mut score = Score::blank(&Blank {
         clefs: vec![Clef::TREBLE],
-        measures: 4,
+        measures: 5,
         ..Blank::default()
     });
     for measure in &mut score.parts[0].staves[0].measures {
@@ -3074,7 +3074,9 @@ fn a_measure_holding_nothing_is_still_a_measure_wide() {
     // what says an empty bar is a bar wide.
     let width = bars[1].right - bars[1].left;
     assert!(width > 8.0, "an empty bar came out {width}mm wide");
-    for bar in &bars[2..] {
+    // The last one closes on the final barline, which is wider than a plain
+    // one, so it is left out.
+    for bar in &bars[2..bars.len() - 1] {
         assert!((bar.right - bar.left - width).abs() < 0.01);
     }
 }
@@ -3113,9 +3115,9 @@ fn a_last_system_holding_one_short_bar_does_not_stretch() {
     // uncompressed measure widths.
     opts.system.least_stretch = 1.0;
     // Calibrated against this crate's own measure widths (see
-    // `measure_numbers.txt`): the first system holds 9 of these bars and
-    // every later one 10, so 20 bars leave a single bar on a third system.
-    let score = narrow_measure_score(20);
+    // `measure_numbers.txt`): the first system holds 10 of these bars and
+    // every later one 11, so 22 bars leave a single bar on a third system.
+    let score = narrow_measure_score(22);
     let layout = engrave(&score, &font, &NominalText, &opts);
     let systems = &layout.pages[0].systems;
     assert_eq!(systems.len(), 3, "premise: three systems");
@@ -3143,17 +3145,17 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     // Pinned to factor 1: the premise below is calibrated against
     // uncompressed measure widths.
     opts.system.least_stretch = 1.0;
-    // 9 bars on the first system, 10 on the second, leaving 7 of 10 — 70%,
+    // 10 bars on the first system, 11 on the second, leaving 8 of 11 — 73%,
     // above the 60% default — on the third.
-    let score = narrow_measure_score(26);
+    let score = narrow_measure_score(29);
     let layout = engrave(&score, &font, &NominalText, &opts);
     let systems = &layout.pages[0].systems;
     assert_eq!(systems.len(), 3, "premise: three systems");
     let last = systems.last().unwrap();
     assert_eq!(
         last.staves[0].measures.len(),
-        7,
-        "premise: the last system holds seven bars"
+        8,
+        "premise: the last system holds eight bars"
     );
     let expected = page_right_edge(&opts);
     assert!(
@@ -3163,8 +3165,8 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     );
 }
 
-/// The 20-bar score of `a_last_system_holding_one_short_bar_does_not_stretch`
-/// takes three systems (9, 10, 1) at factor 1; compressing lets the last
+/// The 22-bar score of `a_last_system_holding_one_short_bar_does_not_stretch`
+/// takes three systems (10, 11, 1) at factor 1; compressing lets the last
 /// bar's system merge into the one before it instead of standing alone.
 #[test]
 fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
@@ -3174,7 +3176,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
     // The "factor 1" premise below needs pinning explicitly now that the
     // default itself compresses.
     opts.system.least_stretch = 1.0;
-    let score = narrow_measure_score(20);
+    let score = narrow_measure_score(22);
 
     let default_layout = engrave(&score, &font, &NominalText, &opts);
     let default_spans: Vec<usize> = default_layout.pages[0]
@@ -3184,7 +3186,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
         .collect();
     assert_eq!(
         default_spans,
-        vec![9, 10, 1],
+        vec![10, 11, 1],
         "premise: three systems at factor 1"
     );
 
@@ -3197,7 +3199,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
         .collect();
     assert_eq!(
         compressed_spans,
-        vec![10, 10],
+        vec![11, 11],
         "least_stretch should let the score fit two systems instead of three"
     );
 
@@ -3236,15 +3238,15 @@ fn as_source_breaks_start_a_system_where_the_source_marked_one() {
     }
 }
 
-/// A source system too wide for the line — bar 15 of 24 is where the source
-/// marked its next system, but only 9 or 10 of these narrow bars fit a line —
+/// A source system too wide for the line — bar 19 of 24 is where the source
+/// marked its next system, but only 10 or 11 of these narrow bars fit a line —
 /// still breaks early inside it, and no system this yields runs past the
 /// line.
 #[test]
 fn a_source_system_too_wide_for_the_line_still_breaks_inside_it() {
     let font = font_or_skip!();
     let mut score = narrow_measure_score(24);
-    score.parts[0].staves[0].measures[14].source_break = Some(SourceBreak::System);
+    score.parts[0].staves[0].measures[18].source_break = Some(SourceBreak::System);
     let mut opts = options();
     opts.system.breaks = SystemBreaks::AsSource;
     opts.system.justify_last = false;
@@ -3252,13 +3254,13 @@ fn a_source_system_too_wide_for_the_line_still_breaks_inside_it() {
     let systems = &layout.pages[0].systems;
     assert!(
         systems.len() > 2,
-        "the 15-bar source system should not fit one line, found {} systems",
+        "the 18-bar source system should not fit one line, found {} systems",
         systems.len()
     );
     assert!(
         systems
             .iter()
-            .any(|system| system.staves[0].measures[0].number == 15),
+            .any(|system| system.staves[0].measures[0].number == 19),
         "a system should still open on the source's own break"
     );
     let expected = page_right_edge(&opts);

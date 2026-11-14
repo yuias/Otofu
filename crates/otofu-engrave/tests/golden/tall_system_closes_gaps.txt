@@ -10,13 +10,13 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=30.592 x2=97.500 y2=30.592 w=0.130
       line StaffLine x1=13.200 y1=31.592 x2=97.500 y2=31.592 w=0.130
       line StaffLine x1=13.200 y1=32.592 x2=97.500 y2=32.592 w=0.130
-      text Direction "Andante" x=20.364 y=26.000 size=1.700 align=Start italic
+      text Direction "Andante" x=20.764 y=26.000 size=1.700 align=Start italic
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=31.592 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=29.592 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=31.592 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=33.592 scale=1.000
-        line LedgerLine x1=19.964 y1=33.592 x2=22.452 y2=33.592 w=0.160
+        glyph Clef gClef x=14.200 y=31.592 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=29.592 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=31.592 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=33.592 scale=1.000
+        line LedgerLine x1=20.364 y1=33.592 x2=22.852 y2=33.592 w=0.160
         line Barline x1=96.520 y1=28.592 x2=96.520 y2=32.592 w=0.160
         line Barline x1=97.250 y1=28.592 x2=97.250 y2=32.592 w=0.500
     staff part=1 index=0 top=40.360
@@ -26,11 +26,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=43.360 x2=97.500 y2=43.360 w=0.130
       line StaffLine x1=13.200 y1=44.360 x2=97.500 y2=44.360 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=43.360 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=41.360 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=43.360 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=45.360 scale=1.000
-        line LedgerLine x1=19.964 y1=45.360 x2=22.452 y2=45.360 w=0.160
+        glyph Clef gClef x=14.200 y=43.360 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=41.360 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=43.360 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=45.360 scale=1.000
+        line LedgerLine x1=20.364 y1=45.360 x2=22.852 y2=45.360 w=0.160
         line Barline x1=96.520 y1=40.360 x2=96.520 y2=44.360 w=0.160
         line Barline x1=97.250 y1=40.360 x2=97.250 y2=44.360 w=0.500
     staff part=2 index=0 top=52.127
@@ -40,11 +40,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=55.127 x2=97.500 y2=55.127 w=0.130
       line StaffLine x1=13.200 y1=56.127 x2=97.500 y2=56.127 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=55.127 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=53.127 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=55.127 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=57.127 scale=1.000
-        line LedgerLine x1=19.964 y1=57.127 x2=22.452 y2=57.127 w=0.160
+        glyph Clef gClef x=14.200 y=55.127 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=53.127 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=55.127 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=57.127 scale=1.000
+        line LedgerLine x1=20.364 y1=57.127 x2=22.852 y2=57.127 w=0.160
         line Barline x1=96.520 y1=52.127 x2=96.520 y2=56.127 w=0.160
         line Barline x1=97.250 y1=52.127 x2=97.250 y2=56.127 w=0.500
     staff part=3 index=0 top=63.895
@@ -54,11 +54,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=66.895 x2=97.500 y2=66.895 w=0.130
       line StaffLine x1=13.200 y1=67.895 x2=97.500 y2=67.895 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=66.895 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=64.895 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=66.895 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=68.895 scale=1.000
-        line LedgerLine x1=19.964 y1=68.895 x2=22.452 y2=68.895 w=0.160
+        glyph Clef gClef x=14.200 y=66.895 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=64.895 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=66.895 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=68.895 scale=1.000
+        line LedgerLine x1=20.364 y1=68.895 x2=22.852 y2=68.895 w=0.160
         line Barline x1=96.520 y1=63.895 x2=96.520 y2=67.895 w=0.160
         line Barline x1=97.250 y1=63.895 x2=97.250 y2=67.895 w=0.500
     staff part=4 index=0 top=75.662
@@ -68,11 +68,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=78.662 x2=97.500 y2=78.662 w=0.130
       line StaffLine x1=13.200 y1=79.662 x2=97.500 y2=79.662 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=78.662 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=76.662 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=78.662 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=80.662 scale=1.000
-        line LedgerLine x1=19.964 y1=80.662 x2=22.452 y2=80.662 w=0.160
+        glyph Clef gClef x=14.200 y=78.662 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=76.662 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=78.662 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=80.662 scale=1.000
+        line LedgerLine x1=20.364 y1=80.662 x2=22.852 y2=80.662 w=0.160
         line Barline x1=96.520 y1=75.662 x2=96.520 y2=79.662 w=0.160
         line Barline x1=97.250 y1=75.662 x2=97.250 y2=79.662 w=0.500
     staff part=5 index=0 top=87.430
@@ -82,11 +82,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=90.430 x2=97.500 y2=90.430 w=0.130
       line StaffLine x1=13.200 y1=91.430 x2=97.500 y2=91.430 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=90.430 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=88.430 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=90.430 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=92.430 scale=1.000
-        line LedgerLine x1=19.964 y1=92.430 x2=22.452 y2=92.430 w=0.160
+        glyph Clef gClef x=14.200 y=90.430 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=88.430 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=90.430 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=92.430 scale=1.000
+        line LedgerLine x1=20.364 y1=92.430 x2=22.852 y2=92.430 w=0.160
         line Barline x1=96.520 y1=87.430 x2=96.520 y2=91.430 w=0.160
         line Barline x1=97.250 y1=87.430 x2=97.250 y2=91.430 w=0.500
     staff part=6 index=0 top=99.197
@@ -96,11 +96,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=102.197 x2=97.500 y2=102.197 w=0.130
       line StaffLine x1=13.200 y1=103.197 x2=97.500 y2=103.197 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=102.197 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=100.197 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=102.197 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=104.197 scale=1.000
-        line LedgerLine x1=19.964 y1=104.197 x2=22.452 y2=104.197 w=0.160
+        glyph Clef gClef x=14.200 y=102.197 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=100.197 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=102.197 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=104.197 scale=1.000
+        line LedgerLine x1=20.364 y1=104.197 x2=22.852 y2=104.197 w=0.160
         line Barline x1=96.520 y1=99.197 x2=96.520 y2=103.197 w=0.160
         line Barline x1=97.250 y1=99.197 x2=97.250 y2=103.197 w=0.500
     staff part=7 index=0 top=110.965
@@ -110,11 +110,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=113.965 x2=97.500 y2=113.965 w=0.130
       line StaffLine x1=13.200 y1=114.965 x2=97.500 y2=114.965 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=113.965 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=111.965 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=113.965 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=115.965 scale=1.000
-        line LedgerLine x1=19.964 y1=115.965 x2=22.452 y2=115.965 w=0.160
+        glyph Clef gClef x=14.200 y=113.965 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=111.965 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=113.965 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=115.965 scale=1.000
+        line LedgerLine x1=20.364 y1=115.965 x2=22.852 y2=115.965 w=0.160
         line Barline x1=96.520 y1=110.965 x2=96.520 y2=114.965 w=0.160
         line Barline x1=97.250 y1=110.965 x2=97.250 y2=114.965 w=0.500
     staff part=8 index=0 top=122.732
@@ -124,11 +124,11 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=125.732 x2=97.500 y2=125.732 w=0.130
       line StaffLine x1=13.200 y1=126.732 x2=97.500 y2=126.732 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=125.732 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=123.732 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=125.732 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=127.732 scale=1.000
-        line LedgerLine x1=19.964 y1=127.732 x2=22.452 y2=127.732 w=0.160
+        glyph Clef gClef x=14.200 y=125.732 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=123.732 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=125.732 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=127.732 scale=1.000
+        line LedgerLine x1=20.364 y1=127.732 x2=22.852 y2=127.732 w=0.160
         line Barline x1=96.520 y1=122.732 x2=96.520 y2=126.732 w=0.160
         line Barline x1=97.250 y1=122.732 x2=97.250 y2=126.732 w=0.500
     staff part=9 index=0 top=134.500
@@ -138,10 +138,10 @@ page 0 210.0x297.0mm staff_space=2.000mm
       line StaffLine x1=13.200 y1=137.500 x2=97.500 y2=137.500 w=0.130
       line StaffLine x1=13.200 y1=138.500 x2=97.500 y2=138.500 w=0.130
       measure 1 left=13.200 right=97.500
-        glyph Clef gClef x=13.800 y=137.500 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=135.500 scale=1.000
-        glyph TimeSignature timeSig4 x=17.484 y=137.500 scale=1.000
-        glyph Notehead noteheadWhole x=20.364 y=139.500 scale=1.000
-        line LedgerLine x1=19.964 y1=139.500 x2=22.452 y2=139.500 w=0.160
+        glyph Clef gClef x=14.200 y=137.500 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=135.500 scale=1.000
+        glyph TimeSignature timeSig4 x=17.884 y=137.500 scale=1.000
+        glyph Notehead noteheadWhole x=20.764 y=139.500 scale=1.000
+        line LedgerLine x1=20.364 y1=139.500 x2=22.852 y2=139.500 w=0.160
         line Barline x1=96.520 y1=134.500 x2=96.520 y2=138.500 w=0.160
         line Barline x1=97.250 y1=134.500 x2=97.250 y2=138.500 w=0.500
