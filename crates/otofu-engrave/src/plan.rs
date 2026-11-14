@@ -10142,41 +10142,25 @@ fn place_directions(
     // Each staff's own beam and stem marks, read once before any staff's
     // marks are mutably borrowed below, and the cross-staff beam obstacles of
     // each gap between two consecutive staves, computed once per gap rather
-    // than once per side of it — and only where some staff bordering that gap
-    // actually places a dynamic or a line of words there, since most gaps
-    // carry neither a cross-staff beam nor a direction that could meet one.
+    // than once per side of it.
     let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
-    let wants_dodge = |staff: usize, below: bool| {
-        anchors.get(staff).is_some_and(|staff_anchors| {
-            staff_anchors
-                .iter()
-                .any(|anchor| anchor.below == below && direction_reference(anchor).is_some())
-        })
-    };
     let gap_obstacles: Vec<Vec<&Mark>> = (1..gap_marks.len())
         .map(|below_staff| {
-            if wants_dodge(below_staff - 1, true) || wants_dodge(below_staff, false) {
-                cross_staff_beam_obstacles(
-                    metrics,
-                    &gap_marks[below_staff - 1],
-                    &gap_marks[below_staff],
-                )
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-
-    let gap_ink: Vec<(f32, f32)> = (1..gap_marks.len())
-        .map(|below_staff| {
-            let obstacles = cross_staff_beam_obstacles(
+            cross_staff_beam_obstacles(
                 metrics,
                 &gap_marks[below_staff - 1],
                 &gap_marks[below_staff],
-            );
+            )
+        })
+        .collect();
+
+    let gap_ink: Vec<(f32, f32)> = gap_obstacles
+        .iter()
+        .enumerate()
+        .map(|(gap, obstacles)| {
             (
-                need_ink(&system.staves[below_staff - 1], metrics, cross, &obstacles).1,
-                need_ink(&system.staves[below_staff], metrics, cross, &obstacles).0,
+                need_ink(&system.staves[gap], metrics, cross, obstacles).1,
+                need_ink(&system.staves[gap + 1], metrics, cross, obstacles).0,
             )
         })
         .collect();
@@ -10267,6 +10251,7 @@ fn place_directions(
             index,
             left,
             right,
+            cross,
         );
         // Appended before the next staff is placed, so the order of marks and
         // what a later staff's dodges read stay as if pushed one by one.
@@ -10294,6 +10279,7 @@ fn emit_rows(
     index: usize,
     left: f32,
     right: f32,
+    cross: &CrossStaff,
 ) {
     // Chord names sit on `over` itself, the row nearest the staff; every
     // other above-placed direction is pushed further out to clear them.
@@ -10403,8 +10389,15 @@ fn emit_rows(
         &dynamic_boxes,
         under,
         raised_over,
+        obstacles_below,
+        obstacles_above,
+        staves,
+        offsets,
+        top,
+        index,
         left,
         right,
+        cross,
     );
     for below in [true, false] {
         let row = if below { under } else { raised_over };
@@ -10466,6 +10459,7 @@ fn row_footprint(
         index,
         system.left,
         system.right,
+        &CrossStaff::default(),
     );
     if placed.is_empty() {
         return None;
@@ -11117,8 +11111,14 @@ fn dodge_vertically(
             Some(acc.map_or((top, bottom), |(t, b)| (t.min(top), b.max(bottom))))
         })?;
     let skip_beams: HashSet<Source> = obstacles.iter().filter_map(|mark| mark.source).collect();
-    let own_ink = staff_ink_in_x_range(own_staff, metrics, own_top, x_range, &skip_beams);
-    let far_ink = staff_ink_in_x_range(far_staff, metrics, far_top, x_range, &skip_beams);
+    let skip = |mark: &Mark| {
+        mark.role() == MarkRole::Beam
+            && mark
+                .source
+                .is_some_and(|source| skip_beams.contains(&source))
+    };
+    let own_ink = staff_ink_in_x_range(own_staff, metrics, own_top, x_range, skip);
+    let far_ink = staff_ink_in_x_range(far_staff, metrics, far_top, x_range, skip);
     let height = own.bottom - own.top;
     let needed = height + 2.0 * DODGE_CLEARANCE;
     // The band nearer the direction's own staff, then the one nearer the
@@ -11144,29 +11144,24 @@ fn dodge_vertically(
 /// [`ink_in_x_range`] restricts one mark's own — what [`dodge_vertically`]
 /// reads as the room a staff's own ink leaves it, rather than the whole
 /// staff's extent, which would count ink far outside the direction's own x
-/// as if it stood in its way. `skip_beams` leaves out the very beam
-/// [`dodge_vertically`] is dodging around, wherever it happens to be drawn on
-/// this staff's own measures as its home (see `is_cross_staff_beam`): reading
-/// it here as well as in the beam's own y-extent would count it twice, and
-/// close a band that is in fact open.
+/// as if it stood in its way. `skip` leaves out what the caller is dodging
+/// around itself: the very beam [`dodge_vertically`] moves clear of, wherever
+/// it happens to be drawn on this staff's own measures as its home (see
+/// `is_cross_staff_beam`), since reading it here as well as in the beam's own
+/// y-extent would count it twice and close a band that is in fact open; or
+/// the ink that spans the gap on purpose (see [`spans_the_gap`]), for a
+/// hairpin.
 fn staff_ink_in_x_range(
     staff: &StaffLayout,
     metrics: &Metrics,
     staff_top: f32,
     x_range: (f32, f32),
-    skip_beams: &HashSet<Source>,
+    skip: impl Fn(&Mark) -> bool,
 ) -> (f32, f32) {
     let (mut highest, mut lowest) = (staff_top, staff_top + STAFF_SPAN);
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
     for mark in measures.chain(staff.marks.iter()) {
-        if mark.role() == MarkRole::Barline {
-            continue;
-        }
-        if mark.role() == MarkRole::Beam
-            && mark
-                .source
-                .is_some_and(|source| skip_beams.contains(&source))
-        {
+        if mark.role() == MarkRole::Barline || skip(mark) {
             continue;
         }
         if let Some((above, below)) = ink_in_x_range(mark, metrics, x_range) {
@@ -11428,6 +11423,13 @@ fn push_pedal(
 /// letters, so that a `p` opening into an `f` reads as one line of instruction
 /// rather than three. One whose partner is on another system runs to the edge,
 /// as a tie does.
+///
+/// [`dodge_directions`] leaves a wedge alone: it names a span of beats, not a
+/// box that may slide. In a gap that holds a cross-staff beam
+/// (`obstacles_below` and `obstacles_above`, as for the dodge) it is instead
+/// moved vertically, and only where its row puts it on that beam, on a stem
+/// ending on it, or on ink of either staff. It spans more than a dynamic
+/// does, so it meets more.
 #[allow(clippy::too_many_arguments)]
 fn emit_hairpins(
     marks: &mut Marks<'_>,
@@ -11436,12 +11438,103 @@ fn emit_hairpins(
     dynamic_boxes: &HashMap<(Id, bool), (f32, Rect)>,
     under: f32,
     over: f32,
+    obstacles_below: &[&Mark],
+    obstacles_above: &[&Mark],
+    staves: &[StaffLayout],
+    offsets: &[f32],
+    top: f32,
+    index: usize,
     left: f32,
     right: f32,
+    cross: &CrossStaff,
 ) {
-    let centre = |below: bool| {
+    let centre = |below: bool, from: f32, to: f32| {
         let (above, beneath) = metrics.vertical_extent("dynamicPiano");
-        (if below { under } else { over }) + (above + beneath) * 0.5
+        let row = (if below { under } else { over }) + (above + beneath) * 0.5;
+        let beams = if below {
+            obstacles_below
+        } else {
+            obstacles_above
+        };
+        // The staff across the gap; a row outside the staves has none, and no
+        // beam to meet.
+        let far = if below {
+            index + 1
+        } else {
+            index.wrapping_sub(1)
+        };
+        let Some(far_staff) = staves.get(far).filter(|_| !beams.is_empty()) else {
+            return row;
+        };
+        // The span `push_hairpin` draws, and the box it fills.
+        let x_range = (from + HAIRPIN_GAP, to - HAIRPIN_GAP);
+        let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
+        let (own_top, far_top) = (top + offsets[index], top + offsets[far]);
+        let spans = |mark: &Mark| spans_the_gap(mark, metrics, cross, beams);
+        let own_ink = staff_ink_in_x_range(&staves[index], metrics, own_top, x_range, spans);
+        let far_ink = staff_ink_in_x_range(far_staff, metrics, far_top, x_range, spans);
+        let beam_ink: Vec<(f32, f32)> = beams
+            .iter()
+            .filter_map(|beam| ink_in_x_range(beam, metrics, x_range))
+            .collect();
+        // The stems of either staff that end on the beams: with the beams,
+        // what `spans_the_gap` leaves out of the two staves' ink above. The x
+        // test comes first, as it is far cheaper than `stem_ends_on`.
+        let stem_ink: Vec<(f32, f32)> = [&staves[index], far_staff]
+            .into_iter()
+            .flat_map(|staff| staff.measures.iter().flat_map(|measure| &measure.marks))
+            .filter(|mark| mark.role() == MarkRole::Stem)
+            .filter_map(|mark| {
+                let ink = ink_in_x_range(mark, metrics, x_range)?;
+                beams
+                    .iter()
+                    .any(|beam| stem_ends_on(metrics, beam, mark))
+                    .then_some(ink)
+            })
+            .collect();
+        let (box_top, box_bottom) = (row - half, row + half);
+        let (own_edge, far_edge) = if below {
+            (own_ink.1, far_ink.0)
+        } else {
+            (own_ink.0, far_ink.1)
+        };
+        let collides = beam_ink
+            .iter()
+            .chain(&stem_ink)
+            .any(|&(ink_top, ink_bottom)| ink_bottom > box_top && ink_top < box_bottom)
+            || if below {
+                box_top < own_edge || box_bottom > far_edge
+            } else {
+                box_bottom > own_edge || box_top < far_edge
+            };
+        if !collides {
+            return row;
+        }
+        // The band on its own staff's side of the beams: from that staff's ink
+        // to the nearer of the first beam and the far staff's ink. Stems do
+        // not bound it: a far-staff stem starts at its beam, and an own-staff
+        // stem crosses the whole band, so no place avoids it.
+        let (zone_top, zone_bottom) = if below {
+            let edge = beam_ink
+                .iter()
+                .map(|&(ink_top, _)| ink_top)
+                .fold(far_edge, f32::min);
+            (own_edge, edge)
+        } else {
+            let edge = beam_ink
+                .iter()
+                .map(|&(_, ink_bottom)| ink_bottom)
+                .fold(far_edge, f32::max);
+            (edge, own_edge)
+        };
+        if zone_bottom - zone_top < 2.0 * (half + DODGE_CLEARANCE) {
+            // Squeezed: centred, as `row_above` and `row_below` do.
+            (zone_top + zone_bottom) * 0.5
+        } else if below {
+            zone_top + DODGE_CLEARANCE + half
+        } else {
+            zone_bottom - DODGE_CLEARANCE - half
+        }
     };
     // A hairpin end that shares its event and side with a dynamic runs from
     // or up to the dynamic's box rather than the event's own onset, so the
@@ -11497,7 +11590,7 @@ fn emit_hairpins(
             shape,
             start,
             end,
-            centre(anchor.below),
+            centre(anchor.below, start, end),
         );
     }
 
@@ -11507,6 +11600,7 @@ fn emit_hairpins(
             continue;
         }
         let start = (anchor.x - HAIRPIN_STUB).max(left);
+        let stop = edge(anchor, false);
         // Which way it opened is only known where it opened, and that is on
         // another system; a hairpin arriving from off the page is read as
         // still doing whatever it was doing, so it keeps widening.
@@ -11517,8 +11611,8 @@ fn emit_hairpins(
             metrics,
             Hairpin::Crescendo,
             start,
-            edge(anchor, false),
-            centre(anchor.below),
+            stop,
+            centre(anchor.below, start, stop),
         );
     }
 }
@@ -21144,6 +21238,148 @@ mod tests {
             "a beam that crosses the gap on purpose should not widen it"
         );
         assert_needs_settled(&score, &options);
+    }
+
+    /// A hairpin under the upper staff of a pair whose gap holds a beam that
+    /// runs between them: a row at the gap's usual position puts the wedge on
+    /// that beam and on the stems that end on it, so it must be set clear of
+    /// both, on its own staff's side. With one of the group's notes left on
+    /// the upper staff, its stem runs from that staff down to the beam: no
+    /// place avoids it, and it must not shut the wedge into the staff.
+    #[test]
+    fn a_hairpin_clears_a_cross_staff_beam_and_the_stems_ending_on_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut options = EngraveOptions::default();
+        options.system.staff_gap = 6.0;
+        for kept_up in [None, Some(2)] {
+            let mut upper = Measure::new(1);
+            upper.attributes.clef = Some(Clef::TREBLE);
+            upper.attributes.time = Some(TimeSignature::new(2, 4));
+            upper.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            // An eighth at each end, stems up so that none reaches the beam,
+            // holding a hairpin over four sixteenths beamed from the lower staff.
+            let pitches = [
+                (Step::E, 4, NoteValue::Eighth),
+                (Step::C, 3, NoteValue::Sixteenth),
+                (
+                    if kept_up.is_some() { Step::A } else { Step::D },
+                    if kept_up.is_some() { 4 } else { 3 },
+                    NoteValue::Sixteenth,
+                ),
+                (Step::E, 3, NoteValue::Sixteenth),
+                (Step::F, 3, NoteValue::Sixteenth),
+                (Step::E, 4, NoteValue::Eighth),
+            ];
+            for (index, &(step, octave, value)) in pitches.iter().enumerate() {
+                let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+                if (1..5).contains(&index) {
+                    let action = match index {
+                        1 => BeamAction::Begin,
+                        4 => BeamAction::End,
+                        _ => BeamAction::Continue,
+                    };
+                    // A primary and a secondary beam, as sixteenths take.
+                    chord.beams = vec![action, action];
+                    if kept_up != Some(index) {
+                        chord.staff_shift = 1;
+                    }
+                }
+                match index {
+                    0 => {
+                        chord.directions = vec![direction(
+                            DirectionKind::HairpinStart {
+                                number: 1,
+                                shape: Hairpin::Crescendo,
+                            },
+                            Placement::Below,
+                        )]
+                    }
+                    5 => {
+                        chord.directions = vec![direction(
+                            DirectionKind::HairpinStop { number: 1 },
+                            Placement::Below,
+                        )]
+                    }
+                    _ => {}
+                }
+                voice.events.push(Event::Chord(chord));
+            }
+            upper.voices.push(voice);
+            let mut lower = Measure::new(1);
+            lower.attributes.clef = Some(Clef::BASS);
+            lower.attributes.time = Some(TimeSignature::new(2, 4));
+            lower.right_barline = Barline::Final;
+            let mut voice = Voice::new(1);
+            voice
+                .events
+                .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+            lower.voices.push(voice);
+            let score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            let staves = &layout.pages[0].systems[0].staves;
+            let gap_marks: Vec<GapMarks> = staves.iter().map(gap_marks_of).collect();
+            let beams = cross_staff_beam_obstacles(&metrics, &gap_marks[0], &gap_marks[1]);
+            assert!(
+                !beams.is_empty(),
+                "premise: the gap holds a cross-staff beam"
+            );
+            // The lower staff's stems only: an upper-staff stem down to the beam
+            // crosses every place the wedge could take.
+            let stems: Vec<&Mark> = gap_marks[1]
+                .stems
+                .iter()
+                .filter(|stem| beams.iter().any(|beam| stem_ends_on(&metrics, beam, stem)))
+                .collect();
+            assert!(!stems.is_empty(), "premise: stems end on that beam");
+
+            let wedge: Vec<&Mark> = staves[0]
+                .marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Hairpin)
+                .collect();
+            assert!(!wedge.is_empty(), "premise: a hairpin is drawn");
+            let (left, right, top, bottom) = wedge.iter().fold(
+                (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+                |(l, r, t, b), mark| {
+                    let rect = hit::bounds(mark, &metrics);
+                    (
+                        l.min(rect.left),
+                        r.max(rect.right),
+                        t.min(rect.top),
+                        b.max(rect.bottom),
+                    )
+                },
+            );
+            for obstacle in beams.iter().copied().chain(stems.iter().copied()) {
+                if let Some((ink_top, ink_bottom)) =
+                    ink_in_x_range(obstacle, &metrics, (left, right))
+                {
+                    assert!(
+                        bottom <= ink_top || top >= ink_bottom,
+                        "the hairpin ({top}..{bottom}) overlaps a {:?} ({ink_top}..{ink_bottom})",
+                        obstacle.role()
+                    );
+                }
+            }
+            // On the upper staff's side of the beam, not past it.
+            let beam_top = beams
+                .iter()
+                .filter_map(|beam| ink_in_x_range(beam, &metrics, (left, right)))
+                .map(|(ink_top, _)| ink_top)
+                .fold(f32::MAX, f32::min);
+            assert!(
+                top >= staves[0].top + STAFF_SPAN && bottom <= beam_top,
+                "the hairpin ({top}..{bottom}) should stand between the upper staff \
+             and the beam ({beam_top})"
+            );
+            assert_needs_settled(&score, &options);
+        }
     }
 
     #[test]
