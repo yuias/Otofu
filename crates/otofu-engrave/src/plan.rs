@@ -710,7 +710,9 @@ const HAIRPIN_SPREAD: f32 = 1.5;
 /// How far a hairpin reaches when its partner is on another system.
 const HAIRPIN_STUB: f32 = 4.0;
 
-/// Space kept between a hairpin and a dynamic mark beside it.
+/// Space kept between a hairpin and a dynamic mark beside it, and between a
+/// stub and the system's edges. Elsewhere a hairpin end stands at its moment,
+/// as the source's engraving draws it.
 const HAIRPIN_GAP: f32 = 0.6;
 
 /// How far below the dynamics the pedal marks run.
@@ -11940,7 +11942,7 @@ fn emit_hairpins(
             return row;
         };
         // The span `push_hairpin` draws, and the box it fills.
-        let x_range = (from + HAIRPIN_GAP, to - HAIRPIN_GAP);
+        let x_range = (from, to);
         let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
         let (own_top, far_top) = (top + offsets[index], top + offsets[far]);
         let spans = |mark: &Mark| spans_the_gap(mark, metrics, cross, beams);
@@ -12012,18 +12014,19 @@ fn emit_hairpins(
     // A hairpin end that shares its event and side with a dynamic runs from
     // or up to the dynamic's box rather than the event's own onset, so the
     // wedge neither crosses the letters nor parts from them where a dodge off
-    // a cross-staff beam moved them. The onset is compared too: an event's
-    // id alone can be unassigned and shared.
+    // a cross-staff beam moved them, and keeps `HAIRPIN_GAP` clear of them. The
+    // onset is compared too: an event's id alone can be unassigned and shared.
     let edge = |anchor: &DirectionAnchor, right_edge: bool| {
         dynamic_boxes
             .get(&(anchor.source.id, anchor.below))
             .filter(|(x, _)| *x == anchor.x)
-            .map_or(
-                anchor.x,
-                |(_, drawn)| {
-                    if right_edge { drawn.right } else { drawn.left }
-                },
-            )
+            .map_or(anchor.x, |(_, drawn)| {
+                if right_edge {
+                    drawn.right + HAIRPIN_GAP
+                } else {
+                    drawn.left - HAIRPIN_GAP
+                }
+            })
     };
     let mut used = vec![false; anchors.len()];
 
@@ -12055,7 +12058,7 @@ fn emit_hairpins(
                 used[other] = true;
                 edge(candidate, false)
             }
-            None => (start + HAIRPIN_STUB).min(right),
+            None => (start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
         };
         push_hairpin(
             &mut marks.on(anchor.source),
@@ -12072,7 +12075,7 @@ fn emit_hairpins(
         if used[index] || !matches!(anchor.kind, DirectionKind::HairpinStop { .. }) {
             continue;
         }
-        let start = (anchor.x - HAIRPIN_STUB).max(left);
+        let start = (anchor.x - HAIRPIN_STUB).max(left + HAIRPIN_GAP);
         let stop = edge(anchor, false);
         // Which way it opened is only known where it opened, and that is on
         // another system; a hairpin arriving from off the page is read as
@@ -12099,15 +12102,14 @@ fn push_hairpin(
     to: f32,
     centre: f32,
 ) {
-    let (start, end) = (from + HAIRPIN_GAP, to - HAIRPIN_GAP);
-    if end - start <= 0.0 {
+    if to <= from {
         return;
     }
     let half = HAIRPIN_SPREAD * 0.5;
     // The point is at the quiet end and the opening at the loud one.
     let (point, open) = match shape {
-        Hairpin::Crescendo => (start, end),
-        Hairpin::Diminuendo => (end, start),
+        Hairpin::Crescendo => (from, to),
+        Hairpin::Diminuendo => (to, from),
     };
     for side in [-1.0, 1.0] {
         marks.push(LineMark {
@@ -21341,6 +21343,142 @@ mod tests {
             far_top - bottom
         );
         assert_needs_settled(&score, &options);
+    }
+
+    /// Two quarters in 2/4, the first carrying `first` and the second `second`.
+    fn two_quarters_with(first: Vec<Direction>, second: Vec<Direction>) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(2, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for directions in [first, second] {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            chord.directions = directions;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// The x of the heads of the first staff's notes, left to right.
+    fn head_xs(layout: &Layout) -> Vec<f32> {
+        let (_, marks) = first_staff_marks(layout);
+        let mut xs: Vec<f32> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                    Some(glyph.position.x)
+                }
+                _ => None,
+            })
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        xs
+    }
+
+    /// The x of the point and of the open end of the first staff's wedge.
+    fn wedge_ends(layout: &Layout) -> (f32, f32) {
+        let (_, marks) = first_staff_marks(layout);
+        let lines: Vec<&LineMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Hairpin => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "premise: one wedge is drawn");
+        (lines[0].from.x, lines[0].to.x)
+    }
+
+    #[test]
+    fn a_hairpin_between_notes_has_no_end_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = two_quarters_with(
+            vec![direction(
+                DirectionKind::HairpinStart {
+                    number: 1,
+                    shape: Hairpin::Crescendo,
+                },
+                Placement::Below,
+            )],
+            vec![direction(
+                DirectionKind::HairpinStop { number: 1 },
+                Placement::Below,
+            )],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        let (point, open) = wedge_ends(&layout);
+        assert!(
+            (point - heads[0]).abs() < 1e-4,
+            "the point should stand at the first note, point={point} note={}",
+            heads[0]
+        );
+        assert!(
+            (open - heads[1]).abs() < 1e-4,
+            "the open end should stand at the second note, open={open} note={}",
+            heads[1]
+        );
+    }
+
+    #[test]
+    fn a_hairpin_keeps_clear_of_its_dynamics() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = two_quarters_with(
+            vec![
+                direction(DirectionKind::Dynamic("p".into()), Placement::Below),
+                direction(
+                    DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Crescendo,
+                    },
+                    Placement::Below,
+                ),
+            ],
+            vec![
+                direction(DirectionKind::Dynamic("f".into()), Placement::Below),
+                direction(DirectionKind::HairpinStop { number: 1 }, Placement::Below),
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let mut boxes: Vec<Rect> = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .collect();
+        boxes.sort_by(|a, b| a.left.total_cmp(&b.left));
+        assert_eq!(boxes.len(), 2, "premise: the two dynamics are drawn");
+        let (point, open) = wedge_ends(&layout);
+        assert!(
+            (point - (boxes[0].right + HAIRPIN_GAP)).abs() < 1e-4,
+            "the wedge should start {HAIRPIN_GAP} after the p, point={point} p_right={}",
+            boxes[0].right
+        );
+        assert!(
+            (open - (boxes[1].left - HAIRPIN_GAP)).abs() < 1e-4,
+            "the wedge should stop {HAIRPIN_GAP} before the f, open={open} f_left={}",
+            boxes[1].left
+        );
     }
 
     #[test]
