@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionKind,
-    Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
-    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
-    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection,
-    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    Accidental, Arpeggio, Barline, Beats, Chord, Clef, ClefShape, Direction, DirectionAlign,
+    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id,
+    Key, Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part,
+    PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
+    StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -10088,9 +10088,20 @@ struct DirectionAnchor {
     /// The event this direction was written on, and which of its directions.
     source: Source,
     kind: DirectionKind,
-    /// Left edge of the event the direction marks, which is where a hairpin or
-    /// a pedal line starts from.
+    /// Left edge of the event the direction hangs on.
     x: f32,
+    /// Where the direction's own moment falls: `x` itself when it was written
+    /// on the event's onset, else the system's columns interpolated at the
+    /// written moment, with the event's displacement from its column kept. A
+    /// hairpin end past the measure's last column follows
+    /// [`hairpin_bar_end_x`] instead. Hairpins, pedals and chord names are
+    /// drawn from here.
+    moment: f32,
+    /// The source's sideways shift from `moment`, in staff spaces.
+    shift: f32,
+    /// Which part of the direction stands at its position, copied from the
+    /// model.
+    align: Option<DirectionAlign>,
     /// Middle of that event's head, which is what a dynamic is centred on: a
     /// mark that reads as belonging to a note belongs over the note, not over
     /// the column the note happens to start at.
@@ -10111,6 +10122,14 @@ struct DirectionAnchor {
     /// text direction dodging beam ink in the gap (see
     /// [`dodge_directions`]) may be pushed left, but never past this.
     floor: f32,
+}
+
+impl DirectionAnchor {
+    /// Where the direction stands along the staff: its moment moved by the
+    /// source's sideways shift.
+    fn position(&self) -> f32 {
+        self.moment + self.shift
+    }
 }
 
 /// A shifted chord's marks, waiting to move from the home staff they were
@@ -10466,7 +10485,7 @@ fn place_directions(
                 }
                 // A hairpin or a pedal is taken at its anchors, as its start
                 // and its stop are both anchors of the row.
-                None => (anchor.x, anchor.x),
+                None => (anchor.position(), anchor.position()),
             })
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
         let (highest, lowest) = staff_ink_in_x_range(
@@ -10622,7 +10641,7 @@ fn emit_rows(
     // What `emit_hairpins` reads to keep a hairpin that shares its event
     // and side with a dynamic off the dynamic's box, wherever a dodge
     // left it.
-    let dynamic_boxes: HashMap<(Id, bool), (f32, Rect)> = staff_anchors
+    let dynamic_boxes: HashMap<(Id, bool), (f32, f32, Rect)> = staff_anchors
         .iter()
         .zip(&dodged)
         .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
@@ -10634,7 +10653,10 @@ fn emit_rows(
                 },
                 |(_, _, dodged_box)| dodged_box,
             );
-            ((anchor.source.id, anchor.below), (anchor.x, drawn))
+            (
+                (anchor.source.id, anchor.below),
+                (anchor.x, anchor.moment, drawn),
+            )
         })
         .collect();
 
@@ -10665,7 +10687,7 @@ fn emit_rows(
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
             DirectionKind::Harmony(harmony) => {
-                let mut cursor = anchor.x;
+                let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
                     match run {
                         crate::harmony::SymbolRun::Text(content) => {
@@ -11171,8 +11193,8 @@ fn need_ink(
 /// The on-page position a direction's own box is measured from, for the kinds
 /// [`dodge_directions`] may move: `middle` for a dynamic, centred on it;
 /// `x` for a line of words, which starts there. Everything else — a hairpin
-/// or a pedal line's `x`, a chord name's cursor — names a beat rather than a
-/// box, and moving it would misname what it marks.
+/// or a pedal line's position, a chord name's cursor — names a beat rather
+/// than a box, and moving it would misname what it marks.
 fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
     match &anchor.kind {
         DirectionKind::Dynamic(_) => Some(anchor.middle),
@@ -11797,11 +11819,11 @@ fn emit_pedals(
     for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
         match anchor.kind {
             DirectionKind::PedalDown { line } => {
-                close(marks, &mut open, anchor.x, &mut notches);
-                open = Some((anchor.x, line, anchor.source));
+                close(marks, &mut open, anchor.position(), &mut notches);
+                open = Some((anchor.position(), line, anchor.source));
             }
-            DirectionKind::PedalChange => notches.push(anchor.x),
-            DirectionKind::PedalUp => close(marks, &mut open, anchor.x, &mut notches),
+            DirectionKind::PedalChange => notches.push(anchor.position()),
+            DirectionKind::PedalUp => close(marks, &mut open, anchor.position(), &mut notches),
             _ => {}
         }
     }
@@ -11910,7 +11932,7 @@ fn emit_hairpins(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
-    dynamic_boxes: &HashMap<(Id, bool), (f32, Rect)>,
+    dynamic_boxes: &HashMap<(Id, bool), (f32, f32, Rect)>,
     under: f32,
     over: f32,
     obstacles_below: &[&Mark],
@@ -12011,20 +12033,26 @@ fn emit_hairpins(
             zone_bottom - DODGE_CLEARANCE - half
         }
     };
-    // A hairpin end that shares its event and side with a dynamic runs from
-    // or up to the dynamic's box rather than the event's own onset, so the
-    // wedge neither crosses the letters nor parts from them where a dodge off
-    // a cross-staff beam moved them, and keeps `HAIRPIN_GAP` clear of them. The
-    // onset is compared too: an event's id alone can be unassigned and shared.
-    let edge = |anchor: &DirectionAnchor, right_edge: bool| {
+    // A hairpin end that shares its event and side with a dynamic stays
+    // clear of the dynamic's box wherever a dodge left it, `HAIRPIN_GAP` from
+    // the letters, but only when the dynamic stands on the end's outer side:
+    // a start written after the letters, or a stop written before them, is at
+    // its own moment. Trimming the stop of a hairpin that opens and closes
+    // inside one long note against a dynamic at the note's start would put it
+    // left of its start. The event's id alone can be unassigned and shared,
+    // so the event's x is compared too.
+    let edge = |anchor: &DirectionAnchor, start: bool| {
+        let position = anchor.position();
         dynamic_boxes
             .get(&(anchor.source.id, anchor.below))
-            .filter(|(x, _)| *x == anchor.x)
-            .map_or(anchor.x, |(_, drawn)| {
-                if right_edge {
-                    drawn.right + HAIRPIN_GAP
+            .filter(|(x, _, _)| *x == anchor.x)
+            .map_or(position, |(_, moment, drawn)| {
+                if start && *moment <= anchor.moment {
+                    position.max(drawn.right + HAIRPIN_GAP)
+                } else if !start && *moment >= anchor.moment {
+                    position.min(drawn.left - HAIRPIN_GAP)
                 } else {
-                    drawn.left - HAIRPIN_GAP
+                    position
                 }
             })
     };
@@ -12050,7 +12078,7 @@ fn emit_hairpins(
             // Closed where it opened, which an import does where the source
             // put both ends inside one long note: it spans that note rather
             // than nothing.
-            Some((other, candidate)) if candidate.x <= anchor.x => {
+            Some((other, candidate)) if candidate.position() <= anchor.position() => {
                 used[other] = true;
                 candidate.end
             }
@@ -12075,7 +12103,7 @@ fn emit_hairpins(
         if used[index] || !matches!(anchor.kind, DirectionKind::HairpinStop { .. }) {
             continue;
         }
-        let start = (anchor.x - HAIRPIN_STUB).max(left + HAIRPIN_GAP);
+        let start = (anchor.position() - HAIRPIN_STUB).max(left + HAIRPIN_GAP);
         let stop = edge(anchor, false);
         // Which way it opened is only known where it opened, and that is on
         // another system; a hairpin arriving from off the page is read as
@@ -12779,7 +12807,7 @@ fn row_extent(
 }
 
 /// Every column any staff of the system created in this measure, and the
-/// measure's own bounds — enough to place a chord name that falls at an
+/// measure's own bounds — enough to place a direction that falls at an
 /// onset no column starts at.
 #[derive(Debug)]
 struct ColumnLayout<'a> {
@@ -12789,8 +12817,9 @@ struct ColumnLayout<'a> {
     right: f32,
     length: Beats,
     /// Left ink edge of the barline drawn at `right`: where a trill line's
-    /// stop runs up to when its chord is the last of its voice, rather than
-    /// `right` itself, which is past the barline's own ink.
+    /// stop runs up to when its chord is the last of its voice, and where a
+    /// hairpin end past the last column is measured to, rather than `right`
+    /// itself, which is past the barline's own ink.
     barline_left: f32,
 }
 
@@ -12838,25 +12867,64 @@ fn event_end_x(layout: &ColumnLayout, next_onset: Beats, last_in_measure: bool) 
     }
 }
 
-/// Where a chord name lands when its offset carries it away from the onset
-/// of the event it hangs on.
+/// Where a direction lands when its offset carries it away from the onset of
+/// the event it hangs on.
 ///
 /// `own_x` is what the offset-zero anchor for this same event gets, which
 /// may already differ from its column (a voice stepped aside for another
-/// one): that same difference is kept at the target position, so a chord
-/// name sharing a displaced note's column shifts with it.
-fn harmony_anchor_x(layout: &ColumnLayout, onset: Beats, offset: Beats, own_x: f32) -> f32 {
+/// one): that same difference is kept at the target position, so a direction
+/// sharing a displaced note's column shifts with it.
+fn moment_x(layout: &ColumnLayout, onset: Beats, offset: Beats, own_x: f32) -> f32 {
+    let t = clamped_moment(layout, onset + offset);
+    let adjustment = own_x - column_x_at(layout, onset);
+    column_x_at(layout, t) + adjustment
+}
+
+/// `target` held inside the measure.
+fn clamped_moment(layout: &ColumnLayout, target: Beats) -> Beats {
     let zero = Beats::from_integer(0);
-    let target = onset + offset;
-    let t = if target < zero {
+    if target < zero {
         zero
     } else if target > layout.length {
         layout.length
     } else {
         target
-    };
-    let adjustment = own_x - column_x_at(layout, onset);
-    column_x_at(layout, t) + adjustment
+    }
+}
+
+/// Where a hairpin end at `t` stands when no column of the measure follows
+/// `t`, or `None` when one does.
+///
+/// Such a moment is interpolated from the last column before it to the
+/// barline's ink, not to the barline's position: the source's engraving gives
+/// the last note the space of its own duration up to the barline it prints
+/// and puts the end at the same fraction of that space, while here the
+/// barline stands [`MEASURE_END_PADDING`] further on. Reading the source's
+/// own measure width instead would include a courtesy signature that is not
+/// drawn here.
+fn hairpin_bar_end_x(layout: &ColumnLayout, t: Beats) -> Option<f32> {
+    if layout
+        .columns
+        .iter()
+        .any(|column| column.onset >= t && column.onset < layout.length)
+    {
+        return None;
+    }
+    let (onset0, x0) = layout
+        .columns
+        .iter()
+        .zip(layout.offsets)
+        .filter(|(column, _)| column.onset < t)
+        .max_by_key(|(column, _)| column.onset)
+        .map_or(
+            (Beats::from_integer(0), layout.content_start),
+            |(column, &offset)| (column.onset, layout.content_start + offset),
+        );
+    if layout.length <= onset0 {
+        return Some(x0);
+    }
+    let fraction = beats_to_f32(t - onset0) / beats_to_f32(layout.length - onset0);
+    Some(x0 + (layout.barline_left - x0) * fraction)
 }
 
 /// Remembers where a direction goes until its staff settles the row.
@@ -12876,11 +12944,22 @@ fn collect_directions(
     columns: &ColumnLayout,
 ) {
     for (index, direction) in directions.iter().enumerate() {
-        let x = match &direction.kind {
-            DirectionKind::Harmony(_) if direction.offset != Beats::from_integer(0) => {
-                harmony_anchor_x(columns, onset, direction.offset, x)
+        let moment = if direction.offset == Beats::from_integer(0) {
+            x
+        } else {
+            let hairpin_end = matches!(
+                direction.kind,
+                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. }
+            );
+            let bar_end = hairpin_end
+                .then(|| {
+                    hairpin_bar_end_x(columns, clamped_moment(columns, onset + direction.offset))
+                })
+                .flatten();
+            match bar_end {
+                Some(bar_end) => bar_end + (x - column_x_at(columns, onset)),
+                None => moment_x(columns, onset, direction.offset, x),
             }
-            _ => x,
         };
         let asked = match direction.placement {
             Some(placement) => placement == Placement::Below,
@@ -12911,6 +12990,9 @@ fn collect_directions(
             source: Source::nth(event, index as u16),
             kind: direction.kind.clone(),
             x,
+            moment,
+            shift: direction.shift as f32 / 10.0,
+            align: direction.align,
             middle,
             end,
             below,
@@ -15405,6 +15487,9 @@ mod tests {
                 degrees: Vec::new(),
             }),
             x: 0.0,
+            moment: 0.0,
+            shift: 0.0,
+            align: None,
             middle: 0.0,
             end: 0.0,
             below,
@@ -15423,6 +15508,9 @@ mod tests {
                 bold: false,
             },
             x: 0.0,
+            moment: 0.0,
+            shift: 0.0,
+            align: None,
             middle: 0.0,
             end: 0.0,
             below,
@@ -15437,6 +15525,9 @@ mod tests {
             source: Source::new(Id::UNASSIGNED),
             kind: DirectionKind::Dynamic("mf".to_string()),
             x: 0.0,
+            moment: 0.0,
+            shift: 0.0,
+            align: None,
             middle: 0.0,
             end: 0.0,
             below,
@@ -15466,6 +15557,9 @@ mod tests {
             source: Source::new(Id::UNASSIGNED),
             kind,
             x,
+            moment: x,
+            shift: 0.0,
+            align: None,
             middle: x,
             end: x,
             below,
@@ -21345,21 +21439,31 @@ mod tests {
         assert_needs_settled(&score, &options);
     }
 
-    /// Two quarters in 2/4, the first carrying `first` and the second `second`.
-    fn two_quarters_with(first: Vec<Direction>, second: Vec<Direction>) -> Score {
+    /// Two notes of `value` filling a measure of `time`, the first carrying
+    /// `first` and the second `second`.
+    fn two_notes_with(
+        time: TimeSignature,
+        value: NoteValue,
+        first: Vec<Direction>,
+        second: Vec<Direction>,
+    ) -> Score {
         let mut measure = Measure::new(1);
         measure.attributes.clef = Some(Clef::TREBLE);
-        measure.attributes.time = Some(TimeSignature::new(2, 4));
+        measure.attributes.time = Some(time);
         measure.right_barline = Barline::Final;
         let mut voice = Voice::new(1);
         for directions in [first, second] {
-            let mut chord =
-                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(value));
             chord.directions = directions;
             voice.events.push(Event::Chord(chord));
         }
         measure.voices.push(voice);
         score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// Two quarters in 2/4, the first carrying `first` and the second `second`.
+    fn two_quarters_with(first: Vec<Direction>, second: Vec<Direction>) -> Score {
+        two_notes_with(TimeSignature::new(2, 4), NoteValue::Quarter, first, second)
     }
 
     /// The x of the heads of the first staff's notes, left to right.
@@ -21478,6 +21582,324 @@ mod tests {
             (open - (boxes[1].left - HAIRPIN_GAP)).abs() < 1e-4,
             "the wedge should stop {HAIRPIN_GAP} before the f, open={open} f_left={}",
             boxes[1].left
+        );
+    }
+
+    /// `kind` written `offset` whole notes from its event, `shift` tenths of a
+    /// staff space to the right of that moment.
+    fn written_at(kind: DirectionKind, offset: Beats, shift: i32) -> Direction {
+        Direction {
+            offset,
+            shift,
+            ..direction(kind, Placement::Below)
+        }
+    }
+
+    fn crescendo_start() -> DirectionKind {
+        DirectionKind::HairpinStart {
+            number: 1,
+            shape: Hairpin::Crescendo,
+        }
+    }
+
+    #[test]
+    fn a_hairpin_starts_at_its_written_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = two_notes_with(
+            TimeSignature::new(4, 4),
+            NoteValue::Half,
+            vec![written_at(crescendo_start(), Beats::new(1, 8), 0)],
+            vec![direction(
+                DirectionKind::HairpinStop { number: 1 },
+                Placement::Below,
+            )],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        // A quarter of the way from the first half note to the second.
+        let expected = heads[0] + (heads[1] - heads[0]) * 0.25;
+        let (point, open) = wedge_ends(&layout);
+        assert!(
+            (point - expected).abs() < 1e-3,
+            "the point should stand at the written moment, point={point} expected={expected}"
+        );
+        assert!(
+            (open - heads[1]).abs() < 1e-3,
+            "the open end should stand at the second note, open={open} note={}",
+            heads[1]
+        );
+    }
+
+    /// The left ink edge of the closing barline of the first staff's only
+    /// measure.
+    fn closing_barline_left(layout: &Layout, metrics: &Metrics) -> f32 {
+        let (_, marks) = first_staff_marks(layout);
+        let first_head = head_xs(layout)[0];
+        marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Barline)
+            .map(|mark| hit::bounds(mark, metrics).left)
+            .filter(|&left| left > first_head)
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn a_hairpin_closing_before_the_barline_follows_the_bar_end_rule() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut measure = measure_with_chord(
+            Clef::TREBLE,
+            TimeSignature::new(4, 4),
+            Pitch::new(Step::C, 0, 5),
+            NoteValue::Whole,
+            vec![
+                direction(
+                    DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Diminuendo,
+                    },
+                    Placement::Below,
+                ),
+                written_at(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Beats::new(63, 64),
+                    0,
+                ),
+            ],
+        );
+        measure.right_barline = Barline::Final;
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let note = head_xs(&layout)[0];
+        let barline = closing_barline_left(&layout, &metrics);
+        // From the note's column towards the barline's ink, 63/64 of the way.
+        let expected = note + (barline - note) * (63.0 / 64.0);
+        let (point, open) = wedge_ends(&layout);
+        assert!(
+            (point - expected).abs() < 1e-3,
+            "the point should stand 63/64 of the way to the barline, point={point} \
+             expected={expected}"
+        );
+        assert!(
+            (barline - point).abs() > 1e-2,
+            "the stop is before the note's end, point={point} barline={barline}"
+        );
+        assert!(
+            (open - note).abs() < 1e-3,
+            "the open end should stand at the note, open={open} note={note}"
+        );
+    }
+
+    #[test]
+    fn a_shifted_hairpin_moves_by_its_shift() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let engraved = |shift: i32| {
+            let score = two_quarters_with(
+                vec![written_at(crescendo_start(), Beats::from_integer(0), shift)],
+                vec![direction(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Placement::Below,
+                )],
+            );
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) if line.role == MarkRole::Hairpin => {
+                        Some((line.from.x, line.to.x))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (plain, shifted) = (engraved(0), engraved(10));
+        assert_eq!(plain.len(), 2, "premise: one wedge is drawn");
+        assert_eq!(shifted.len(), 2, "premise: one wedge is drawn");
+        for (plain, shifted) in plain.iter().zip(&shifted) {
+            assert!(
+                (shifted.0 - plain.0 - 1.0).abs() < 1e-4,
+                "the start should move right by one space: {plain:?} -> {shifted:?}"
+            );
+            assert!(
+                (shifted.1 - plain.1).abs() < 1e-4,
+                "the other end should stay: {plain:?} -> {shifted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hairpin_from_a_dynamic_starts_after_its_letters() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let engraved = |offset: Beats| {
+            let score = two_quarters_with(
+                vec![
+                    direction(DirectionKind::Dynamic("p".into()), Placement::Below),
+                    written_at(crescendo_start(), offset, 0),
+                ],
+                vec![direction(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Placement::Below,
+                )],
+            );
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            let letters = marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Direction)
+                .map(|mark| hit::bounds(mark, &metrics).right)
+                .fold(f32::MIN, f32::max);
+            let heads = head_xs(&layout);
+            (wedge_ends(&layout).0, letters, heads)
+        };
+
+        let (point, letters, _) = engraved(Beats::from_integer(0));
+        assert!(
+            (point - (letters + HAIRPIN_GAP)).abs() < 1e-4,
+            "at the note the wedge starts after the p, point={point} p_right={letters}"
+        );
+
+        let (point, letters, heads) = engraved(Beats::new(3, 16));
+        let moment = heads[0] + (heads[1] - heads[0]) * 0.75;
+        assert!(
+            moment > letters + HAIRPIN_GAP,
+            "premise: the moment is past the letters, moment={moment} p_right={letters}"
+        );
+        assert!(
+            (point - moment).abs() < 1e-3,
+            "past the letters the wedge starts at its own moment, point={point} \
+             moment={moment}"
+        );
+    }
+
+    #[test]
+    fn a_hairpin_inside_one_note_after_its_dynamic_is_drawn() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let measure = measure_with_chord(
+            Clef::TREBLE,
+            TimeSignature::new(4, 4),
+            Pitch::new(Step::C, 0, 5),
+            NoteValue::Whole,
+            vec![
+                direction(DirectionKind::Dynamic("sfp".into()), Placement::Below),
+                written_at(
+                    DirectionKind::HairpinStart {
+                        number: 1,
+                        shape: Hairpin::Diminuendo,
+                    },
+                    Beats::new(1, 8),
+                    0,
+                ),
+                written_at(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Beats::new(7, 8),
+                    0,
+                ),
+            ],
+        );
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let note = head_xs(&layout)[0];
+        let barline = closing_barline_left(&layout, &metrics);
+        let (_, marks) = first_staff_marks(&layout);
+        let letters = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, &metrics).right)
+            .fold(f32::MIN, f32::max);
+        let at = |fraction: f32| note + (barline - note) * fraction;
+        // Both moments are past the note's only column, so both follow the
+        // bar-end rule.
+        let (point, open) = wedge_ends(&layout);
+        assert!(
+            (point - at(7.0 / 8.0)).abs() < 1e-3,
+            "the point should stand at its moment, point={point} expected={}",
+            at(7.0 / 8.0)
+        );
+        let expected = at(1.0 / 8.0).max(letters + HAIRPIN_GAP);
+        assert!(
+            (open - expected).abs() < 1e-3,
+            "the open end should start at its moment or after the letters, \
+             open={open} expected={expected}"
+        );
+    }
+
+    #[test]
+    fn a_pedal_goes_down_at_its_written_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = two_quarters_with(
+            vec![written_at(
+                DirectionKind::PedalDown { line: true },
+                Beats::new(1, 8),
+                0,
+            )],
+            vec![direction(DirectionKind::PedalUp, Placement::Below)],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        let (_, marks) = first_staff_marks(&layout);
+        let left = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Pedal => Some(line.from.x),
+                _ => None,
+            })
+            .fold(f32::MAX, f32::min);
+        let expected = heads[0] + (heads[1] - heads[0]) * 0.5;
+        assert!(
+            (left - expected).abs() < 1e-3,
+            "the pedal should go down half way between the notes, left={left} \
+             expected={expected}"
         );
     }
 
