@@ -677,11 +677,14 @@ const DIRECTION_GAP: f32 = 1.2;
 /// Space between the ink beside a row and a dynamic, a hairpin or a pedal mark
 /// on it.
 ///
-/// Finale's median for dynamics, measured on its own engravings; hairpins and
-/// pedal lines are held to the same clearance as the dynamics they share a row
-/// with. A row of several kinds stands where each of its items clears the ink
-/// by its own clearance (see [`direction_clearance`]).
+/// Finale's median for dynamics, measured on its own engravings; pedal lines
+/// are held to the same clearance. A row of several kinds stands where each of
+/// its items clears the ink by its own clearance (see [`direction_clearance`]).
 const DYNAMIC_CLEARANCE: f32 = 0.9;
+
+/// How far a hairpin's ink stands from the ink beside its row: Finale's median
+/// for rows holding a hairpin, which it sets nearer the staff than a dynamic.
+const HAIRPIN_CLEARANCE: f32 = 0.55;
 
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
@@ -12427,9 +12430,8 @@ impl Reach {
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
         DirectionKind::Words { .. } | DirectionKind::Harmony(_) => DIRECTION_GAP,
+        DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => HAIRPIN_CLEARANCE,
         DirectionKind::Dynamic(_)
-        | DirectionKind::HairpinStart { .. }
-        | DirectionKind::HairpinStop { .. }
         | DirectionKind::PedalDown { .. }
         | DirectionKind::PedalUp
         | DirectionKind::PedalChange => DYNAMIC_CLEARANCE,
@@ -12475,11 +12477,9 @@ fn row_extent(
                 DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
                     let (above, beneath) = metrics.vertical_extent("dynamicPiano");
                     let centre = (above + beneath) * 0.5;
-                    vec![if rising {
-                        HAIRPIN_SPREAD * 0.5 - centre
-                    } else {
-                        HAIRPIN_SPREAD * 0.5 + centre
-                    }]
+                    // The stroke's own half-width is ink too.
+                    let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
+                    vec![if rising { half - centre } else { half + centre }]
                 }
                 // Where a pedal shares this row its line is the baseline
                 // itself, with the hooks turning off it towards the staff —
@@ -20435,7 +20435,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hairpin_stands_the_dynamic_clearance_from_the_ink_beside_it() {
+    fn a_hairpin_stands_its_clearance_from_the_ink_beside_it() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -20479,9 +20479,8 @@ mod tests {
             .fold((f32::MAX, f32::MIN), |(t, b), (above, below)| {
                 (t.min(above), b.max(below))
             });
-        // The row is sized by the wedge's centre lines, so the strokes' own
-        // half thickness reaches past the clearance.
-        let expected = DYNAMIC_CLEARANCE - metrics.hairpin * 0.5;
+        // The strokes' own half thickness counts as the wedge's ink.
+        let expected = HAIRPIN_CLEARANCE;
         assert!(
             (top - own_bottom - expected).abs() < 1e-3,
             "the hairpin should stand {expected} from the ink above it, got {}",
