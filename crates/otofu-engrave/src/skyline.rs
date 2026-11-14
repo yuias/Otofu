@@ -16,10 +16,11 @@ use crate::metrics::Metrics;
 pub(crate) const SKYLINE_COLUMN: f32 = 0.5;
 
 /// How far every piece of ink is widened sideways before it is mapped to
-/// columns. Half the clearance two systems keep, so that ink less than about a
-/// staff space apart sideways still has to clear vertically, while ink further
-/// apart may interleave.
-const SIDE_PADDING: f32 = 0.5;
+/// columns, so that ink a little apart sideways still has to clear vertically
+/// while ink further apart may interleave. Finale lets a stem stand 0.44
+/// spaces beside a beam it rises past; with two paddings and a column's width
+/// that only fits at this value.
+const SIDE_PADDING: f32 = 0.2;
 
 /// Steps a curve is cut into. Eight chords follow a note's slur closely enough
 /// that the skyline never reaches above or below the curve by more than the
@@ -385,7 +386,7 @@ mod tests {
 
     #[test]
     fn ink_closer_sideways_than_the_clearance_still_counts() {
-        let Some(clearance) = clearance_with_lower_stem_at(10.8) else {
+        let Some(clearance) = clearance_with_lower_stem_at(10.4) else {
             return;
         };
         assert!((clearance - 21.0).abs() < 1e-4, "got {clearance}");
@@ -592,9 +593,9 @@ mod tests {
     }
 
     #[test]
-    fn footprints_a_staff_space_apart_share_a_column() {
+    fn footprints_close_sideways_share_a_column() {
         let first = footprint(10.0, 12.0);
-        assert!(first.shares_a_column(&footprint(12.8, 14.0)));
+        assert!(first.shares_a_column(&footprint(12.3, 14.0)));
         assert!(!first.shares_a_column(&footprint(14.0, 16.0)));
     }
 
