@@ -22,7 +22,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Barline x1=54.764 y1=11.429 x2=54.764 y2=24.929 w=0.188
       measure 4 left=54.858 right=66.014
         glyph Rest restWhole x=60.370 y=12.429 scale=1.000
-        line Barline x1=65.920 y1=11.429 x2=65.920 y2=24.929 w=0.188
+        line Barline x1=65.921 y1=11.429 x2=65.921 y2=24.929 w=0.188
       measure 5 left=66.014 right=77.171
         glyph Rest restWhole x=71.527 y=12.429 scale=1.000
         line Barline x1=77.077 y1=11.429 x2=77.077 y2=24.929 w=0.188
@@ -56,7 +56,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Barline x1=54.764 y1=24.929 x2=54.764 y2=28.929 w=0.188
       measure 4 left=54.858 right=66.014
         glyph Rest restWhole x=60.370 y=25.929 scale=1.000
-        line Barline x1=65.920 y1=24.929 x2=65.920 y2=28.929 w=0.188
+        line Barline x1=65.921 y1=24.929 x2=65.921 y2=28.929 w=0.188
       measure 5 left=66.014 right=77.171
         glyph Rest restWhole x=71.527 y=25.929 scale=1.000
         line Barline x1=77.077 y1=24.929 x2=77.077 y2=28.929 w=0.188

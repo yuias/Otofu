@@ -1,10 +1,12 @@
 //! Horizontal spacing of a rhythmic column.
 //!
 //! Notes are not spaced in proportion to their duration: a whole note four
-//! times as wide as a quarter wastes paper and reads badly. The long-standing
-//! solution, and the one used here, is to make the space grow with the
-//! *logarithm* of the duration, so that each halving of the note value removes
-//! a constant amount of space.
+//! times as wide as a quarter wastes paper and reads badly. Space instead
+//! grows by a constant factor per doubling of the note value, which makes it
+//! logarithmic in the duration. The factor is the golden ratio and a quarter
+//! gets 3.5 staff spaces: those are Finale's default engraving spacing, and
+//! layouts exported from Finale follow that ratio from the sixteenth to the
+//! dotted quarter (a quarter is about 1.61 times an eighth).
 
 use serde::{Deserialize, Serialize};
 
@@ -39,38 +41,38 @@ pub enum Clearance {
 }
 
 /// Parameters of the spacing function.
+///
+/// A setting missing from a saved document, or one this version no longer has,
+/// does not refuse the file: the missing ones take their defaults and the
+/// retired ones are ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Spacing {
-    /// Space given to a note of exactly [`Spacing::reference`].
-    pub base: f32,
-    /// The duration that receives [`Spacing::base`] space.
-    pub reference: Beats,
+    /// Space given to a quarter note, in staff spaces.
+    pub quarter: f32,
+    /// The factor by which the space grows with each doubling of the note
+    /// value.
+    pub growth: f32,
     /// Space never falls below this, however short the note.
     pub minimum: f32,
     /// How a step's ideal width is decided; see [`SpacingRule`].
-    #[serde(default)]
     pub rule: SpacingRule,
     /// What ink an onset's floor is measured against; see [`Clearance`].
-    #[serde(default)]
     pub clearance: Clearance,
 }
 
 impl Default for Spacing {
     fn default() -> Self {
         Self {
-            // Anchored on the sixteenth rather than the eighth, which is what
-            // sets the whole curve: a sixteenth gets 1.5 spaces, an eighth 3,
-            // a quarter 4.5 and a half 6. That puts a four-four measure of
-            // eighths at about twenty-four spaces before justification, which
-            // is what engraved piano scores use; anchoring on the eighth
-            // halved it and left the short notes crushed together.
-            base: 1.5,
-            reference: Beats::new(1, 16),
-            // Where the curve runs out. With the values above it does so just
-            // past the sixteenth, so a thirty-second and anything shorter
-            // share this width. Move `base` or `reference` and that boundary
-            // moves with them.
-            minimum: 1.2,
+            // Finale's engraving spacing: the golden ratio per doubling with a
+            // quarter at 3.5 spaces, which gives a sixteenth 1.34, an eighth
+            // 2.16, a half 5.66 and a whole 9.16.
+            quarter: 3.5,
+            growth: 1.6179,
+            // Just under the thirty-second (0.826), so a thirty-second and a
+            // sixteenth still differ and only shorter notes share this width.
+            // Notes on one staff are held apart by the ink floor regardless.
+            minimum: 0.8,
             rule: SpacingRule::InterOnset,
             clearance: Clearance::PerStaff,
         }
@@ -83,9 +85,8 @@ impl Spacing {
         if *duration.numer() <= 0 {
             return self.minimum;
         }
-        let ratio = ratio_to_f32(duration) / ratio_to_f32(self.reference);
-        let width = self.base * (1.0 + ratio.log2());
-        width.max(self.minimum)
+        let doublings = (ratio_to_f32(duration) / ratio_to_f32(Beats::new(1, 4))).log2();
+        (self.quarter * self.growth.powf(doublings)).max(self.minimum)
     }
 }
 
@@ -98,32 +99,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn halving_the_duration_removes_a_constant_amount() {
+    fn halving_the_duration_divides_the_width_by_a_constant() {
         let spacing = Spacing::default();
-        let whole = spacing.ideal_width(Beats::new(1, 1));
-        let half = spacing.ideal_width(Beats::new(1, 2));
-        let quarter = spacing.ideal_width(Beats::new(1, 4));
-        assert!((whole - half - (half - quarter)).abs() < 1e-4);
+        let widths = [1, 2, 4, 8, 16].map(|denom| spacing.ideal_width(Beats::new(1, denom)));
+        for pair in widths.windows(2) {
+            assert!((pair[0] / pair[1] - spacing.growth).abs() < 1e-3);
+        }
     }
 
     #[test]
-    fn an_eighth_is_twice_the_reference_width() {
-        let spacing = Spacing::default();
-        assert!((spacing.ideal_width(Beats::new(1, 8)) - 2.0 * spacing.base).abs() < 1e-4);
-    }
-
-    #[test]
-    fn the_curve_matches_the_engraved_table() {
-        // The values printed scores use, to within a tenth of a space.
+    fn the_curve_matches_the_table() {
         let spacing = Spacing::default();
         for (duration, expected) in [
-            (Beats::new(1, 16), 1.5),
-            (Beats::new(1, 8), 3.0),
-            (Beats::new(1, 4), 4.5),
-            (Beats::new(1, 2), 6.0),
-            (Beats::new(1, 1), 7.5),
+            (Beats::new(1, 16), 1.34),
+            (Beats::new(1, 8), 2.16),
+            (Beats::new(1, 4), 3.5),
+            (Beats::new(1, 2), 5.66),
+            (Beats::new(1, 1), 9.16),
         ] {
-            assert!((spacing.ideal_width(duration) - expected).abs() < 0.1);
+            let width = spacing.ideal_width(duration);
+            assert!((width - expected).abs() < 0.01, "{duration}: {width}");
         }
     }
 
@@ -131,6 +126,7 @@ mod tests {
     fn very_short_notes_stop_at_the_minimum() {
         let spacing = Spacing::default();
         assert_eq!(spacing.ideal_width(Beats::new(1, 256)), spacing.minimum);
+        assert_eq!(spacing.ideal_width(Beats::new(0, 1)), spacing.minimum);
     }
 
     #[test]
@@ -139,5 +135,6 @@ mod tests {
         // two different note values would be spaced identically.
         let spacing = Spacing::default();
         assert!(spacing.ideal_width(Beats::new(1, 16)) > spacing.minimum);
+        assert!(spacing.ideal_width(Beats::new(1, 32)) > spacing.minimum);
     }
 }

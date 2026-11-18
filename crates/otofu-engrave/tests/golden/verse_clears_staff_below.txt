@@ -30,22 +30,22 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=22.335 y=26.121 scale=1.000
         line LedgerLine x1=22.085 y1=26.621 x2=23.765 y2=26.621 w=0.188
         line Stem x1=22.377 y1=26.289 x2=22.377 y2=29.621 w=0.083
-        glyph Notehead noteheadBlack x=37.003 y=25.621 scale=1.000
-        line LedgerLine x1=36.753 y1=26.621 x2=38.433 y2=26.621 w=0.188
-        line LedgerLine x1=36.753 y1=25.621 x2=38.433 y2=25.621 w=0.188
-        line Stem x1=37.045 y1=25.789 x2=37.045 y2=29.121 w=0.083
-        glyph Notehead noteheadBlack x=51.671 y=25.121 scale=1.000
-        line LedgerLine x1=51.421 y1=26.621 x2=53.101 y2=26.621 w=0.188
-        line LedgerLine x1=51.421 y1=25.621 x2=53.101 y2=25.621 w=0.188
-        line Stem x1=51.712 y1=25.289 x2=51.712 y2=28.621 w=0.083
-        glyph Notehead noteheadBlack x=66.338 y=24.621 scale=1.000
-        line LedgerLine x1=66.088 y1=26.621 x2=67.768 y2=26.621 w=0.188
-        line LedgerLine x1=66.088 y1=25.621 x2=67.768 y2=25.621 w=0.188
-        line LedgerLine x1=66.088 y1=24.621 x2=67.768 y2=24.621 w=0.188
-        line Stem x1=66.380 y1=24.789 x2=66.380 y2=28.121 w=0.083
-        glyph Notehead noteheadHalf x=81.006 y=29.121 scale=1.000
-        line Stem x1=81.048 y1=29.289 x2=81.048 y2=32.621 w=0.083
-        path Beam fill M22.335,29.622 L37.086,29.119 L37.086,28.619 L22.335,29.122 Z
-        path Beam fill M51.671,28.622 L66.422,28.119 L66.422,27.619 L51.671,28.122 Z
+        glyph Notehead noteheadBlack x=35.634 y=25.621 scale=1.000
+        line LedgerLine x1=35.384 y1=26.621 x2=37.064 y2=26.621 w=0.188
+        line LedgerLine x1=35.384 y1=25.621 x2=37.064 y2=25.621 w=0.188
+        line Stem x1=35.676 y1=25.789 x2=35.676 y2=29.121 w=0.083
+        glyph Notehead noteheadBlack x=48.933 y=25.121 scale=1.000
+        line LedgerLine x1=48.683 y1=26.621 x2=50.363 y2=26.621 w=0.188
+        line LedgerLine x1=48.683 y1=25.621 x2=50.363 y2=25.621 w=0.188
+        line Stem x1=48.975 y1=25.289 x2=48.975 y2=28.621 w=0.083
+        glyph Notehead noteheadBlack x=62.232 y=24.621 scale=1.000
+        line LedgerLine x1=61.982 y1=26.621 x2=63.662 y2=26.621 w=0.188
+        line LedgerLine x1=61.982 y1=25.621 x2=63.662 y2=25.621 w=0.188
+        line LedgerLine x1=61.982 y1=24.621 x2=63.662 y2=24.621 w=0.188
+        line Stem x1=62.273 y1=24.789 x2=62.273 y2=28.121 w=0.083
+        glyph Notehead noteheadHalf x=75.530 y=29.121 scale=1.000
+        line Stem x1=75.572 y1=29.289 x2=75.572 y2=32.621 w=0.083
+        path Beam fill M22.335,29.622 L35.717,29.119 L35.717,28.619 L22.335,29.122 Z
+        path Beam fill M48.933,28.622 L62.315,28.119 L62.315,27.619 L48.933,28.122 Z
         line Barline x1=110.435 y1=27.621 x2=110.435 y2=31.621 w=0.188
         line Barline x1=111.179 y1=27.621 x2=111.179 y2=31.621 w=0.500

@@ -129,8 +129,9 @@ An imported score keeps the distances its file sets between staves and systems.
 
 Horizontal spacing grows with the logarithm of a note's duration rather than in
 proportion to it, so that a whole note is not four times the width of a quarter.
-The curve is anchored on the sixteenth: a sixteenth gets one and a half staff
-spaces, an eighth three, a quarter four and a half. How many measures a system
+The curve is Finale's: a quarter gets three and a half staff spaces and each
+doubling of the note value multiplies that by the golden ratio, which makes an
+eighth 2.16, a sixteenth 1.34 and a half 5.66. How many measures a system
 holds falls out of that rather than being fixed.
 
 Each staff, and each verse of lyrics, keeps clear only of its own ink, so a

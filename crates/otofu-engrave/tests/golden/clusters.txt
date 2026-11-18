@@ -14,11 +14,11 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=24.529 y=15.429 scale=1.000
         glyph Notehead noteheadBlack x=23.432 y=14.429 scale=1.000
         line Stem x1=24.570 y1=15.761 x2=24.570 y2=10.929 w=0.083
-        glyph Notehead noteheadBlack x=61.930 y=11.929 scale=1.000
-        glyph AugmentationDot augmentationDot x=64.506 y=11.929 scale=1.000
-        glyph Notehead noteheadBlack x=63.026 y=11.429 scale=1.000
-        glyph AugmentationDot augmentationDot x=64.506 y=10.929 scale=1.000
-        glyph Accidental accidentalSharp x=60.774 y=11.429 scale=1.000
-        line Stem x1=63.068 y1=11.597 x2=63.068 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=59.715 y=11.929 scale=1.000
+        glyph AugmentationDot augmentationDot x=62.292 y=11.929 scale=1.000
+        glyph Notehead noteheadBlack x=60.812 y=11.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=62.292 y=10.929 scale=1.000
+        glyph Accidental accidentalSharp x=58.559 y=11.429 scale=1.000
+        line Stem x1=60.853 y1=11.597 x2=60.853 y2=15.429 w=0.083
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

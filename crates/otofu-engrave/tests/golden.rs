@@ -898,11 +898,11 @@ fn a_title_too_long_for_the_page_is_set_to_fit() {
     );
 }
 
-/// Sixty bars of eight eighths on a treble staff, with or without a rights
+/// Ninety bars of eight eighths on a treble staff, with or without a rights
 /// line: enough to run past one page.
 fn long_score(rights: bool) -> Score {
     let mut measures = Vec::new();
-    for number in 1..=60u32 {
+    for number in 1..=90u32 {
         let mut measure = Measure::new(number);
         if number == 1 {
             measure.attributes.clef = Some(Clef::TREBLE);
@@ -1708,7 +1708,7 @@ fn tacet_score() -> Score {
 fn broken_song_score() -> Score {
     /// The measure the word starts on, chosen so that the first break falls
     /// inside it.
-    const FIRST_SUNG_MEASURE: usize = 6;
+    const FIRST_SUNG_MEASURE: usize = 4;
 
     let syllables = [
         ("in", Syllabic::Begin, false),
@@ -3218,9 +3218,9 @@ fn a_last_system_holding_one_short_bar_does_not_stretch() {
     // uncompressed measure widths.
     opts.system.least_stretch = 1.0;
     // Calibrated against this crate's own measure widths (see
-    // `measure_numbers.txt`): the first system holds 10 of these bars and
-    // every later one 11, so 22 bars leave a single bar on a third system.
-    let score = narrow_measure_score(22);
+    // `measure_numbers.txt`): the first system holds 8 of these bars and
+    // every later one 9, so 18 bars leave a single bar on a third system.
+    let score = narrow_measure_score(18);
     let layout = engrave(&score, &font, &NominalText, &opts);
     let systems = &layout.pages[0].systems;
     assert_eq!(systems.len(), 3, "premise: three systems");
@@ -3248,17 +3248,17 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     // Pinned to factor 1: the premise below is calibrated against
     // uncompressed measure widths.
     opts.system.least_stretch = 1.0;
-    // 10 bars on the first system, 11 on the second, leaving 8 of 11 — 73%,
+    // 8 bars on the first system, 9 on the second, leaving 7 of 9 — 78%,
     // above the 60% default — on the third.
-    let score = narrow_measure_score(29);
+    let score = narrow_measure_score(24);
     let layout = engrave(&score, &font, &NominalText, &opts);
     let systems = &layout.pages[0].systems;
     assert_eq!(systems.len(), 3, "premise: three systems");
     let last = systems.last().unwrap();
     assert_eq!(
         last.staves[0].measures.len(),
-        8,
-        "premise: the last system holds eight bars"
+        7,
+        "premise: the last system holds seven bars"
     );
     let expected = page_right_edge(&opts);
     assert!(
@@ -3268,8 +3268,8 @@ fn a_last_system_above_the_fill_fraction_stretches() {
     );
 }
 
-/// The 22-bar score of `a_last_system_holding_one_short_bar_does_not_stretch`
-/// takes three systems (10, 11, 1) at factor 1; compressing lets the last
+/// The 18-bar score of `a_last_system_holding_one_short_bar_does_not_stretch`
+/// takes three systems (8, 9, 1) at factor 1; compressing lets the last
 /// bar's system merge into the one before it instead of standing alone.
 #[test]
 fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
@@ -3279,7 +3279,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
     // The "factor 1" premise below needs pinning explicitly now that the
     // default itself compresses.
     opts.system.least_stretch = 1.0;
-    let score = narrow_measure_score(22);
+    let score = narrow_measure_score(18);
 
     let default_layout = engrave(&score, &font, &NominalText, &opts);
     let default_spans: Vec<usize> = default_layout.pages[0]
@@ -3289,7 +3289,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
         .collect();
     assert_eq!(
         default_spans,
-        vec![10, 11, 1],
+        vec![8, 9, 1],
         "premise: three systems at factor 1"
     );
 
@@ -3302,7 +3302,7 @@ fn least_stretch_lets_a_short_final_system_merge_into_the_one_before() {
         .collect();
     assert_eq!(
         compressed_spans,
-        vec![11, 11],
+        vec![9, 9],
         "least_stretch should let the score fit two systems instead of three"
     );
 
@@ -3342,7 +3342,7 @@ fn as_source_breaks_start_a_system_where_the_source_marked_one() {
 }
 
 /// A source system too wide for the line — bar 19 of 24 is where the source
-/// marked its next system, but only 10 or 11 of these narrow bars fit a line —
+/// marked its next system, but only 8 or 9 of these narrow bars fit a line —
 /// still breaks early inside it, and no system this yields runs past the
 /// line.
 #[test]
@@ -10060,7 +10060,7 @@ fn hide_empty_staves_always_hides_an_empty_part_after_the_first_system() {
     );
 }
 
-/// The same score, but the empty part's bars 1-19 are marked hidden by the
+/// The same score, but the empty part's bars 1-16 are marked hidden by the
 /// source: it hides in the first two systems, where the mark and the
 /// emptiness agree, and shows in the third, which the mark never reached.
 #[test]
@@ -10075,7 +10075,7 @@ fn hide_empty_staves_as_source_honours_the_marked_range() {
         HideEmptyStaves::AsSource,
         "premise: the default is what this golden exercises"
     );
-    let score = hide_empty_score(Some(19));
+    let score = hide_empty_score(Some(16));
     check_with("hide_empty_staves_source", &score, &font, &opts);
 
     let layout = engrave(&score, &font, &NominalText, &opts);
@@ -10097,7 +10097,7 @@ fn hide_empty_staves_as_source_honours_the_marked_range() {
     assert_eq!(
         system3.staves.len(),
         6,
-        "the mark stops at bar 19, so the third system shows the part again"
+        "the mark stops at bar 16, so the third system shows the part again"
     );
 }
 

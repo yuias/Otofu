@@ -11,11 +11,11 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadWhole x=22.335 y=10.929 scale=1.000
-        glyph Notehead noteheadBlack x=55.251 y=16.429 scale=1.000
-        line LedgerLine x1=55.001 y1=16.429 x2=56.681 y2=16.429 w=0.188
-        line Stem x1=55.293 y1=16.597 x2=55.293 y2=19.929 w=0.083
-        glyph Flag flag8thDown x=55.251 y=20.061 scale=1.000
-        glyph Notehead noteheadHalf x=73.615 y=15.429 scale=1.000
-        line Stem x1=73.656 y1=15.597 x2=73.656 y2=18.929 w=0.083
+        glyph Notehead noteheadBlack x=55.082 y=16.429 scale=1.000
+        line LedgerLine x1=54.832 y1=16.429 x2=56.512 y2=16.429 w=0.188
+        line Stem x1=55.124 y1=16.597 x2=55.124 y2=19.929 w=0.083
+        glyph Flag flag8thDown x=55.082 y=20.061 scale=1.000
+        glyph Notehead noteheadHalf x=70.357 y=15.429 scale=1.000
+        line Stem x1=70.399 y1=15.597 x2=70.399 y2=18.929 w=0.083
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

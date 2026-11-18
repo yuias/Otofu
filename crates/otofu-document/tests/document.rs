@@ -606,6 +606,35 @@ fn a_file_carrying_the_retired_beam_settings_still_opens() {
 }
 
 #[test]
+fn a_file_carrying_the_retired_spacing_curve_still_opens() {
+    // The curve used to be set by a base width and a reference duration. A
+    // file saved then still names them; they are ignored, and what the file
+    // did set, such as the minimum, is kept.
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let options = value
+        .pointer_mut("/options")
+        .expect("a document carries its options")
+        .as_object_mut()
+        .expect("an object");
+    options.insert(
+        "spacing".to_owned(),
+        serde_json::json!({"base": 1.5, "reference": [1, 16], "minimum": 1.0}),
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file naming a retired curve");
+    let defaults = EngraveOptions::default().spacing;
+    assert_eq!(read.options.spacing.quarter, 3.5);
+    assert_eq!(read.options.spacing.growth, 1.6179);
+    assert_eq!(read.options.spacing.minimum, 1.0);
+    assert_eq!(read.options.spacing.rule, defaults.rule);
+    assert_eq!(read.options.spacing.clearance, defaults.clearance);
+}
+
+#[test]
 fn a_file_written_before_systems_could_close_up_still_opens() {
     let mut score = imported();
     score.assign_ids();

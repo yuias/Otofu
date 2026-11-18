@@ -16,19 +16,19 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Articulation articStaccatoAbove x=22.809 y=13.679 scale=1.000
         line Stem x1=23.526 y1=14.261 x2=23.526 y2=10.929 w=0.083
         glyph Fermata fermataAbove x=21.767 y=10.417 scale=1.000
-        glyph Notehead noteheadBlack x=48.774 y=9.429 scale=1.000
-        line LedgerLine x1=48.524 y1=10.429 x2=50.204 y2=10.429 w=0.188
-        line LedgerLine x1=48.524 y1=9.429 x2=50.204 y2=9.429 w=0.188
-        line Stem x1=48.815 y1=9.597 x2=48.815 y2=13.429 w=0.083
-        glyph Fermata fermataAbove x=48.154 y=8.417 scale=1.000
-        glyph Notehead noteheadHalf x=75.160 y=11.929 scale=1.000
-        line Stem x1=76.298 y1=11.761 x2=76.298 y2=8.429 w=0.083
-        glyph Fermata fermataLongBelow x=74.540 y=15.933 scale=1.000
+        glyph Notehead noteheadBlack x=46.698 y=9.429 scale=1.000
+        line LedgerLine x1=46.448 y1=10.429 x2=48.128 y2=10.429 w=0.188
+        line LedgerLine x1=46.448 y1=9.429 x2=48.128 y2=9.429 w=0.188
+        line Stem x1=46.740 y1=9.597 x2=46.740 y2=13.429 w=0.083
+        glyph Fermata fermataAbove x=46.078 y=8.417 scale=1.000
+        glyph Notehead noteheadHalf x=71.009 y=11.929 scale=1.000
+        line Stem x1=72.147 y1=11.761 x2=72.147 y2=8.429 w=0.083
+        glyph Fermata fermataLongBelow x=70.389 y=15.933 scale=1.000
         glyph Rest restHalf x=22.387 y=14.429 scale=1.000
-        glyph Notehead noteheadHalf x=75.160 y=16.429 scale=1.000
-        line LedgerLine x1=74.910 y1=16.429 x2=76.590 y2=16.429 w=0.188
-        line Stem x1=75.201 y1=16.597 x2=75.201 y2=19.929 w=0.083
-        glyph Fermata fermataBelow x=74.540 y=20.429 scale=1.000
+        glyph Notehead noteheadHalf x=71.009 y=16.429 scale=1.000
+        line LedgerLine x1=70.759 y1=16.429 x2=72.439 y2=16.429 w=0.188
+        line Stem x1=71.050 y1=16.597 x2=71.050 y2=19.929 w=0.083
+        glyph Fermata fermataBelow x=70.389 y=20.429 scale=1.000
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=24.929 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
         glyph Notehead noteheadBlack x=22.387 y=15.429 scale=1.000
@@ -44,8 +44,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Clef fClef x=15.271 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=27.929 scale=1.000
-        glyph Notehead noteheadHalf x=48.774 y=27.429 scale=1.000
-        glyph AugmentationDot augmentationDot x=50.254 y=27.429 scale=1.000
-        line Stem x1=49.912 y1=27.261 x2=49.912 y2=23.929 w=0.083
+        glyph Notehead noteheadHalf x=46.698 y=27.429 scale=1.000
+        glyph AugmentationDot augmentationDot x=48.178 y=27.429 scale=1.000
+        line Stem x1=47.836 y1=27.261 x2=47.836 y2=23.929 w=0.083
         line Barline x1=110.435 y1=24.929 x2=110.435 y2=28.929 w=0.188
         line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

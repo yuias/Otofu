@@ -6,59 +6,60 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
-      glyph OctaveLine ottavaAlta x=25.327 y=7.889 scale=1.000
-      line OctaveLine x1=29.617 y1=6.983 x2=30.367 y2=6.983 w=0.083
-      line OctaveLine x1=31.117 y1=6.983 x2=31.867 y2=6.983 w=0.083
-      line OctaveLine x1=32.491 y1=6.983 x2=32.491 y2=7.733 w=0.083
-      glyph OctaveLine ottavaBassaVb x=35.603 y=23.281 scale=1.000
-      line OctaveLine x1=39.537 y1=22.375 x2=40.287 y2=22.375 w=0.083
-      line OctaveLine x1=41.037 y1=22.375 x2=41.787 y2=22.375 w=0.083
-      line OctaveLine x1=42.537 y1=22.375 x2=43.287 y2=22.375 w=0.083
-      line OctaveLine x1=44.037 y1=22.375 x2=44.787 y2=22.375 w=0.083
-      line OctaveLine x1=45.537 y1=22.375 x2=45.758 y2=22.375 w=0.083
-      line OctaveLine x1=45.758 y1=22.375 x2=45.758 y2=21.625 w=0.083
-      glyph OctaveLine ottavaAlta x=48.870 y=7.889 scale=1.000
-      line OctaveLine x1=53.160 y1=6.983 x2=53.910 y2=6.983 w=0.083
-      line OctaveLine x1=54.660 y1=6.983 x2=55.410 y2=6.983 w=0.083
-      line OctaveLine x1=56.160 y1=6.983 x2=56.910 y2=6.983 w=0.083
-      line OctaveLine x1=57.660 y1=6.983 x2=58.410 y2=6.983 w=0.083
-      line OctaveLine x1=59.160 y1=6.983 x2=59.910 y2=6.983 w=0.083
-      line OctaveLine x1=60.660 y1=6.983 x2=61.410 y2=6.983 w=0.083
-      line OctaveLine x1=62.160 y1=6.983 x2=62.910 y2=6.983 w=0.083
-      line OctaveLine x1=63.660 y1=6.983 x2=64.410 y2=6.983 w=0.083
-      line OctaveLine x1=65.160 y1=6.983 x2=65.910 y2=6.983 w=0.083
-      line OctaveLine x1=66.660 y1=6.983 x2=67.410 y2=6.983 w=0.083
-      line OctaveLine x1=68.160 y1=6.983 x2=68.910 y2=6.983 w=0.083
-      line OctaveLine x1=69.660 y1=6.983 x2=70.410 y2=6.983 w=0.083
-      line OctaveLine x1=71.160 y1=6.983 x2=71.910 y2=6.983 w=0.083
-      line OctaveLine x1=72.660 y1=6.983 x2=73.410 y2=6.983 w=0.083
-      line OctaveLine x1=74.160 y1=6.983 x2=74.910 y2=6.983 w=0.083
-      line OctaveLine x1=75.660 y1=6.983 x2=76.410 y2=6.983 w=0.083
-      line OctaveLine x1=77.160 y1=6.983 x2=77.910 y2=6.983 w=0.083
-      line OctaveLine x1=78.660 y1=6.983 x2=79.410 y2=6.983 w=0.083
-      line OctaveLine x1=80.160 y1=6.983 x2=80.910 y2=6.983 w=0.083
-      line OctaveLine x1=81.660 y1=6.983 x2=82.410 y2=6.983 w=0.083
-      line OctaveLine x1=83.160 y1=6.983 x2=83.910 y2=6.983 w=0.083
-      line OctaveLine x1=84.660 y1=6.983 x2=85.410 y2=6.983 w=0.083
-      line OctaveLine x1=86.160 y1=6.983 x2=86.910 y2=6.983 w=0.083
-      line OctaveLine x1=87.660 y1=6.983 x2=88.410 y2=6.983 w=0.083
-      line OctaveLine x1=89.160 y1=6.983 x2=89.910 y2=6.983 w=0.083
-      line OctaveLine x1=90.660 y1=6.983 x2=91.410 y2=6.983 w=0.083
-      line OctaveLine x1=92.160 y1=6.983 x2=92.910 y2=6.983 w=0.083
-      line OctaveLine x1=93.660 y1=6.983 x2=94.410 y2=6.983 w=0.083
-      line OctaveLine x1=95.160 y1=6.983 x2=95.910 y2=6.983 w=0.083
-      line OctaveLine x1=96.660 y1=6.983 x2=97.410 y2=6.983 w=0.083
-      line OctaveLine x1=98.160 y1=6.983 x2=98.910 y2=6.983 w=0.083
-      line OctaveLine x1=99.660 y1=6.983 x2=100.410 y2=6.983 w=0.083
-      line OctaveLine x1=101.160 y1=6.983 x2=101.910 y2=6.983 w=0.083
-      line OctaveLine x1=102.660 y1=6.983 x2=103.410 y2=6.983 w=0.083
-      line OctaveLine x1=104.160 y1=6.983 x2=104.910 y2=6.983 w=0.083
-      line OctaveLine x1=105.660 y1=6.983 x2=106.410 y2=6.983 w=0.083
-      line OctaveLine x1=107.160 y1=6.983 x2=107.910 y2=6.983 w=0.083
-      line OctaveLine x1=108.660 y1=6.983 x2=109.410 y2=6.983 w=0.083
-      line OctaveLine x1=110.160 y1=6.983 x2=110.910 y2=6.983 w=0.083
-      text Direction "sopra" x=28.319 y=4.837 size=1.700 align=Start italic
-      measure 1 left=14.271 right=34.603
+      glyph OctaveLine ottavaAlta x=24.636 y=7.889 scale=1.000
+      line OctaveLine x1=28.926 y1=6.983 x2=29.676 y2=6.983 w=0.083
+      line OctaveLine x1=30.418 y1=6.983 x2=30.418 y2=7.733 w=0.083
+      glyph OctaveLine ottavaBassaVb x=32.839 y=23.281 scale=1.000
+      line OctaveLine x1=36.773 y1=22.375 x2=37.523 y2=22.375 w=0.083
+      line OctaveLine x1=38.273 y1=22.375 x2=39.023 y2=22.375 w=0.083
+      line OctaveLine x1=39.773 y1=22.375 x2=40.523 y2=22.375 w=0.083
+      line OctaveLine x1=40.922 y1=22.375 x2=40.922 y2=21.625 w=0.083
+      glyph OctaveLine ottavaAlta x=43.343 y=7.889 scale=1.000
+      line OctaveLine x1=47.633 y1=6.983 x2=48.383 y2=6.983 w=0.083
+      line OctaveLine x1=49.133 y1=6.983 x2=49.883 y2=6.983 w=0.083
+      line OctaveLine x1=50.633 y1=6.983 x2=51.383 y2=6.983 w=0.083
+      line OctaveLine x1=52.133 y1=6.983 x2=52.883 y2=6.983 w=0.083
+      line OctaveLine x1=53.633 y1=6.983 x2=54.383 y2=6.983 w=0.083
+      line OctaveLine x1=55.133 y1=6.983 x2=55.883 y2=6.983 w=0.083
+      line OctaveLine x1=56.633 y1=6.983 x2=57.383 y2=6.983 w=0.083
+      line OctaveLine x1=58.133 y1=6.983 x2=58.883 y2=6.983 w=0.083
+      line OctaveLine x1=59.633 y1=6.983 x2=60.383 y2=6.983 w=0.083
+      line OctaveLine x1=61.133 y1=6.983 x2=61.883 y2=6.983 w=0.083
+      line OctaveLine x1=62.633 y1=6.983 x2=63.383 y2=6.983 w=0.083
+      line OctaveLine x1=64.133 y1=6.983 x2=64.883 y2=6.983 w=0.083
+      line OctaveLine x1=65.633 y1=6.983 x2=66.383 y2=6.983 w=0.083
+      line OctaveLine x1=67.133 y1=6.983 x2=67.883 y2=6.983 w=0.083
+      line OctaveLine x1=68.633 y1=6.983 x2=69.383 y2=6.983 w=0.083
+      line OctaveLine x1=70.133 y1=6.983 x2=70.883 y2=6.983 w=0.083
+      line OctaveLine x1=71.633 y1=6.983 x2=72.383 y2=6.983 w=0.083
+      line OctaveLine x1=73.133 y1=6.983 x2=73.883 y2=6.983 w=0.083
+      line OctaveLine x1=74.633 y1=6.983 x2=75.383 y2=6.983 w=0.083
+      line OctaveLine x1=76.133 y1=6.983 x2=76.883 y2=6.983 w=0.083
+      line OctaveLine x1=77.633 y1=6.983 x2=78.383 y2=6.983 w=0.083
+      line OctaveLine x1=79.133 y1=6.983 x2=79.883 y2=6.983 w=0.083
+      line OctaveLine x1=80.633 y1=6.983 x2=81.383 y2=6.983 w=0.083
+      line OctaveLine x1=82.133 y1=6.983 x2=82.883 y2=6.983 w=0.083
+      line OctaveLine x1=83.633 y1=6.983 x2=84.383 y2=6.983 w=0.083
+      line OctaveLine x1=85.133 y1=6.983 x2=85.883 y2=6.983 w=0.083
+      line OctaveLine x1=86.633 y1=6.983 x2=87.383 y2=6.983 w=0.083
+      line OctaveLine x1=88.133 y1=6.983 x2=88.883 y2=6.983 w=0.083
+      line OctaveLine x1=89.633 y1=6.983 x2=90.383 y2=6.983 w=0.083
+      line OctaveLine x1=91.133 y1=6.983 x2=91.883 y2=6.983 w=0.083
+      line OctaveLine x1=92.633 y1=6.983 x2=93.383 y2=6.983 w=0.083
+      line OctaveLine x1=94.133 y1=6.983 x2=94.883 y2=6.983 w=0.083
+      line OctaveLine x1=95.633 y1=6.983 x2=96.383 y2=6.983 w=0.083
+      line OctaveLine x1=97.133 y1=6.983 x2=97.883 y2=6.983 w=0.083
+      line OctaveLine x1=98.633 y1=6.983 x2=99.383 y2=6.983 w=0.083
+      line OctaveLine x1=100.133 y1=6.983 x2=100.883 y2=6.983 w=0.083
+      line OctaveLine x1=101.633 y1=6.983 x2=102.383 y2=6.983 w=0.083
+      line OctaveLine x1=103.133 y1=6.983 x2=103.883 y2=6.983 w=0.083
+      line OctaveLine x1=104.633 y1=6.983 x2=105.383 y2=6.983 w=0.083
+      line OctaveLine x1=106.133 y1=6.983 x2=106.883 y2=6.983 w=0.083
+      line OctaveLine x1=107.633 y1=6.983 x2=108.383 y2=6.983 w=0.083
+      line OctaveLine x1=109.133 y1=6.983 x2=109.883 y2=6.983 w=0.083
+      line OctaveLine x1=110.633 y1=6.983 x2=111.383 y2=6.983 w=0.083
+      text Direction "sopra" x=26.937 y=4.837 size=1.700 align=Start italic
+      measure 1 left=14.271 right=31.839
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
@@ -66,84 +67,84 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line LedgerLine x1=22.085 y1=10.429 x2=23.765 y2=10.429 w=0.188
         line LedgerLine x1=22.085 y1=9.429 x2=23.765 y2=9.429 w=0.188
         line Stem x1=22.377 y1=9.597 x2=22.377 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=25.327 y=12.429 scale=1.000
-        line Stem x1=25.369 y1=12.597 x2=25.369 y2=15.929 w=0.083
-        glyph Notehead noteheadBlack x=28.319 y=11.929 scale=1.000
-        line Stem x1=28.361 y1=12.097 x2=28.361 y2=15.429 w=0.083
-        glyph Notehead noteheadBlack x=31.311 y=11.429 scale=1.000
-        line Stem x1=31.353 y1=11.597 x2=31.353 y2=14.929 w=0.083
-        line Barline x1=34.509 y1=11.429 x2=34.509 y2=15.429 w=0.188
-      measure 2 left=34.603 right=47.870
-        glyph Notehead noteheadBlack x=35.603 y=19.929 scale=1.000
-        line LedgerLine x1=35.353 y1=16.429 x2=37.033 y2=16.429 w=0.188
-        line LedgerLine x1=35.353 y1=17.429 x2=37.033 y2=17.429 w=0.188
-        line LedgerLine x1=35.353 y1=18.429 x2=37.033 y2=18.429 w=0.188
-        line LedgerLine x1=35.353 y1=19.429 x2=37.033 y2=19.429 w=0.188
-        line Stem x1=36.741 y1=19.761 x2=36.741 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=38.595 y=19.429 scale=1.000
-        line LedgerLine x1=38.345 y1=16.429 x2=40.025 y2=16.429 w=0.188
-        line LedgerLine x1=38.345 y1=17.429 x2=40.025 y2=17.429 w=0.188
-        line LedgerLine x1=38.345 y1=18.429 x2=40.025 y2=18.429 w=0.188
-        line LedgerLine x1=38.345 y1=19.429 x2=40.025 y2=19.429 w=0.188
-        line Stem x1=39.733 y1=19.261 x2=39.733 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=41.586 y=18.929 scale=1.000
-        line LedgerLine x1=41.336 y1=16.429 x2=43.016 y2=16.429 w=0.188
-        line LedgerLine x1=41.336 y1=17.429 x2=43.016 y2=17.429 w=0.188
-        line LedgerLine x1=41.336 y1=18.429 x2=43.016 y2=18.429 w=0.188
-        line Stem x1=42.725 y1=18.761 x2=42.725 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=44.578 y=18.429 scale=1.000
-        line LedgerLine x1=44.328 y1=16.429 x2=46.008 y2=16.429 w=0.188
-        line LedgerLine x1=44.328 y1=17.429 x2=46.008 y2=17.429 w=0.188
-        line LedgerLine x1=44.328 y1=18.429 x2=46.008 y2=18.429 w=0.188
-        line Stem x1=45.717 y1=18.261 x2=45.717 y2=13.429 w=0.083
-        line Barline x1=47.776 y1=11.429 x2=47.776 y2=15.429 w=0.188
-      measure 3 left=47.870 right=61.137
-        glyph Notehead noteheadBlack x=48.870 y=17.929 scale=1.000
-        line LedgerLine x1=48.620 y1=16.429 x2=50.300 y2=16.429 w=0.188
-        line LedgerLine x1=48.620 y1=17.429 x2=50.300 y2=17.429 w=0.188
-        line Stem x1=50.008 y1=17.761 x2=50.008 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=51.862 y=17.429 scale=1.000
-        line LedgerLine x1=51.612 y1=16.429 x2=53.292 y2=16.429 w=0.188
-        line LedgerLine x1=51.612 y1=17.429 x2=53.292 y2=17.429 w=0.188
-        line Stem x1=53.000 y1=17.261 x2=53.000 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=54.854 y=16.929 scale=1.000
-        line LedgerLine x1=54.604 y1=16.429 x2=56.284 y2=16.429 w=0.188
-        line Stem x1=55.992 y1=16.761 x2=55.992 y2=13.429 w=0.083
-        glyph Notehead noteheadBlack x=57.846 y=16.429 scale=1.000
-        line LedgerLine x1=57.596 y1=16.429 x2=59.276 y2=16.429 w=0.188
-        line Stem x1=58.984 y1=16.261 x2=58.984 y2=12.929 w=0.083
-        line Barline x1=61.044 y1=11.429 x2=61.044 y2=15.429 w=0.188
-      measure 4 left=61.137 right=67.424
-        glyph Notehead noteheadWhole x=62.137 y=16.929 scale=1.000
-        line LedgerLine x1=61.887 y1=16.429 x2=64.075 y2=16.429 w=0.188
-        line Barline x1=67.330 y1=11.429 x2=67.330 y2=15.429 w=0.188
-      measure 5 left=67.424 right=73.710
-        glyph Notehead noteheadWhole x=68.424 y=16.929 scale=1.000
-        line LedgerLine x1=68.174 y1=16.429 x2=70.362 y2=16.429 w=0.188
-        line Barline x1=73.616 y1=11.429 x2=73.616 y2=15.429 w=0.188
-      measure 6 left=73.710 right=79.997
-        glyph Notehead noteheadWhole x=74.710 y=16.929 scale=1.000
-        line LedgerLine x1=74.460 y1=16.429 x2=76.648 y2=16.429 w=0.188
-        line Barline x1=79.903 y1=11.429 x2=79.903 y2=15.429 w=0.188
-      measure 7 left=79.997 right=86.283
-        glyph Notehead noteheadWhole x=80.997 y=16.929 scale=1.000
-        line LedgerLine x1=80.747 y1=16.429 x2=82.935 y2=16.429 w=0.188
-        line Barline x1=86.189 y1=11.429 x2=86.189 y2=15.429 w=0.188
-      measure 8 left=86.283 right=92.569
-        glyph Notehead noteheadWhole x=87.283 y=16.929 scale=1.000
-        line LedgerLine x1=87.033 y1=16.429 x2=89.221 y2=16.429 w=0.188
-        line Barline x1=92.476 y1=11.429 x2=92.476 y2=15.429 w=0.188
-      measure 9 left=92.569 right=98.856
-        glyph Notehead noteheadWhole x=93.569 y=16.929 scale=1.000
-        line LedgerLine x1=93.319 y1=16.429 x2=95.507 y2=16.429 w=0.188
-        line Barline x1=98.762 y1=11.429 x2=98.762 y2=15.429 w=0.188
-      measure 10 left=98.856 right=105.142
-        glyph Notehead noteheadWhole x=99.856 y=16.929 scale=1.000
-        line LedgerLine x1=99.606 y1=16.429 x2=101.794 y2=16.429 w=0.188
-        line Barline x1=105.048 y1=11.429 x2=105.048 y2=15.429 w=0.188
-      measure 11 left=105.142 right=111.429
-        glyph Notehead noteheadWhole x=106.142 y=16.929 scale=1.000
-        line LedgerLine x1=105.892 y1=16.429 x2=108.080 y2=16.429 w=0.188
+        glyph Notehead noteheadBlack x=24.636 y=12.429 scale=1.000
+        line Stem x1=24.678 y1=12.597 x2=24.678 y2=15.929 w=0.083
+        glyph Notehead noteheadBlack x=26.937 y=11.929 scale=1.000
+        line Stem x1=26.979 y1=12.097 x2=26.979 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=29.238 y=11.429 scale=1.000
+        line Stem x1=29.280 y1=11.597 x2=29.280 y2=14.929 w=0.083
+        line Barline x1=31.745 y1=11.429 x2=31.745 y2=15.429 w=0.188
+      measure 2 left=31.839 right=42.343
+        glyph Notehead noteheadBlack x=32.839 y=19.929 scale=1.000
+        line LedgerLine x1=32.589 y1=16.429 x2=34.269 y2=16.429 w=0.188
+        line LedgerLine x1=32.589 y1=17.429 x2=34.269 y2=17.429 w=0.188
+        line LedgerLine x1=32.589 y1=18.429 x2=34.269 y2=18.429 w=0.188
+        line LedgerLine x1=32.589 y1=19.429 x2=34.269 y2=19.429 w=0.188
+        line Stem x1=33.977 y1=19.761 x2=33.977 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=35.140 y=19.429 scale=1.000
+        line LedgerLine x1=34.890 y1=16.429 x2=36.570 y2=16.429 w=0.188
+        line LedgerLine x1=34.890 y1=17.429 x2=36.570 y2=17.429 w=0.188
+        line LedgerLine x1=34.890 y1=18.429 x2=36.570 y2=18.429 w=0.188
+        line LedgerLine x1=34.890 y1=19.429 x2=36.570 y2=19.429 w=0.188
+        line Stem x1=36.278 y1=19.261 x2=36.278 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=37.441 y=18.929 scale=1.000
+        line LedgerLine x1=37.191 y1=16.429 x2=38.871 y2=16.429 w=0.188
+        line LedgerLine x1=37.191 y1=17.429 x2=38.871 y2=17.429 w=0.188
+        line LedgerLine x1=37.191 y1=18.429 x2=38.871 y2=18.429 w=0.188
+        line Stem x1=38.579 y1=18.761 x2=38.579 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=39.742 y=18.429 scale=1.000
+        line LedgerLine x1=39.492 y1=16.429 x2=41.172 y2=16.429 w=0.188
+        line LedgerLine x1=39.492 y1=17.429 x2=41.172 y2=17.429 w=0.188
+        line LedgerLine x1=39.492 y1=18.429 x2=41.172 y2=18.429 w=0.188
+        line Stem x1=40.880 y1=18.261 x2=40.880 y2=13.429 w=0.083
+        line Barline x1=42.249 y1=11.429 x2=42.249 y2=15.429 w=0.188
+      measure 3 left=42.343 right=52.846
+        glyph Notehead noteheadBlack x=43.343 y=17.929 scale=1.000
+        line LedgerLine x1=43.093 y1=16.429 x2=44.773 y2=16.429 w=0.188
+        line LedgerLine x1=43.093 y1=17.429 x2=44.773 y2=17.429 w=0.188
+        line Stem x1=44.481 y1=17.761 x2=44.481 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=45.643 y=17.429 scale=1.000
+        line LedgerLine x1=45.393 y1=16.429 x2=47.073 y2=16.429 w=0.188
+        line LedgerLine x1=45.393 y1=17.429 x2=47.073 y2=17.429 w=0.188
+        line Stem x1=46.782 y1=17.261 x2=46.782 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=47.944 y=16.929 scale=1.000
+        line LedgerLine x1=47.694 y1=16.429 x2=49.374 y2=16.429 w=0.188
+        line Stem x1=49.083 y1=16.761 x2=49.083 y2=13.429 w=0.083
+        glyph Notehead noteheadBlack x=50.245 y=16.429 scale=1.000
+        line LedgerLine x1=49.995 y1=16.429 x2=51.675 y2=16.429 w=0.188
+        line Stem x1=51.384 y1=16.261 x2=51.384 y2=12.929 w=0.083
+        line Barline x1=52.752 y1=11.429 x2=52.752 y2=15.429 w=0.188
+      measure 4 left=52.846 right=60.169
+        glyph Notehead noteheadWhole x=53.846 y=16.929 scale=1.000
+        line LedgerLine x1=53.596 y1=16.429 x2=55.784 y2=16.429 w=0.188
+        line Barline x1=60.075 y1=11.429 x2=60.075 y2=15.429 w=0.188
+      measure 5 left=60.169 right=67.492
+        glyph Notehead noteheadWhole x=61.169 y=16.929 scale=1.000
+        line LedgerLine x1=60.919 y1=16.429 x2=63.107 y2=16.429 w=0.188
+        line Barline x1=67.398 y1=11.429 x2=67.398 y2=15.429 w=0.188
+      measure 6 left=67.492 right=74.815
+        glyph Notehead noteheadWhole x=68.492 y=16.929 scale=1.000
+        line LedgerLine x1=68.242 y1=16.429 x2=70.430 y2=16.429 w=0.188
+        line Barline x1=74.721 y1=11.429 x2=74.721 y2=15.429 w=0.188
+      measure 7 left=74.815 right=82.137
+        glyph Notehead noteheadWhole x=75.815 y=16.929 scale=1.000
+        line LedgerLine x1=75.565 y1=16.429 x2=77.753 y2=16.429 w=0.188
+        line Barline x1=82.044 y1=11.429 x2=82.044 y2=15.429 w=0.188
+      measure 8 left=82.137 right=89.460
+        glyph Notehead noteheadWhole x=83.137 y=16.929 scale=1.000
+        line LedgerLine x1=82.887 y1=16.429 x2=85.075 y2=16.429 w=0.188
+        line Barline x1=89.366 y1=11.429 x2=89.366 y2=15.429 w=0.188
+      measure 9 left=89.460 right=96.783
+        glyph Notehead noteheadWhole x=90.460 y=16.929 scale=1.000
+        line LedgerLine x1=90.210 y1=16.429 x2=92.398 y2=16.429 w=0.188
+        line Barline x1=96.689 y1=11.429 x2=96.689 y2=15.429 w=0.188
+      measure 10 left=96.783 right=104.106
+        glyph Notehead noteheadWhole x=97.783 y=16.929 scale=1.000
+        line LedgerLine x1=97.533 y1=16.429 x2=99.721 y2=16.429 w=0.188
+        line Barline x1=104.012 y1=11.429 x2=104.012 y2=15.429 w=0.188
+      measure 11 left=104.106 right=111.429
+        glyph Notehead noteheadWhole x=105.106 y=16.929 scale=1.000
+        line LedgerLine x1=104.856 y1=16.429 x2=107.044 y2=16.429 w=0.188
         line Barline x1=111.335 y1=11.429 x2=111.335 y2=15.429 w=0.188
   system 1 left=8.571 right=111.429
     text MeasureNumber "12" x=10.671 y=26.529 size=1.700 align=Start

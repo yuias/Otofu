@@ -5,7 +5,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
-use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout};
+use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
@@ -1301,6 +1301,9 @@ fn text_is_measured_by_the_font_the_session_was_opened_with() {
     // real face's text width and the nominal guess.
     let mut options = EngraveOptions::default();
     options.spacing.clearance = Clearance::AllStaves;
+    // The rest bar has to stand on a system of its own whatever the notes
+    // cost, or the sung bar would not end the score on a final system.
+    options.system.breaks = SystemBreaks::AsSource;
 
     let guessed = Session::open(
         Document::new(sung(), options.clone()),

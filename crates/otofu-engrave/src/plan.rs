@@ -20329,10 +20329,11 @@ mod tests {
     }
 
     /// Six sextuplet sixteenths against four plain sixteenths, one
-    /// quarter-note bar. `InterOnset` charges
-    /// every one of the 8 merged steps the curve's minimum; `ShortestSounding`
-    /// prices every step by the sextuplet (the shortest note sounding), so
-    /// the eight pieces add up to what the six sextuplet notes cost alone.
+    /// quarter-note bar. `InterOnset` charges each of the 8 merged steps the
+    /// curve at its own short duration, which the concave curve prices well
+    /// above its share; `ShortestSounding` prices every step by the sextuplet
+    /// (the shortest note sounding), so the eight pieces add up to what the
+    /// six sextuplet notes cost alone.
     #[test]
     fn shortest_sounding_prices_a_cut_note_by_its_whole_width() {
         let Some(font) = spacing_test_font() else {
@@ -20367,7 +20368,7 @@ mod tests {
             .map(|step| step.ideal)
             .sum();
         assert!(
-            (inter_onset_ideal - 9.6).abs() < 1e-3,
+            (inter_onset_ideal - 7.2364).abs() < 1e-3,
             "InterOnset ideal sum: {inter_onset_ideal}"
         );
 
@@ -20379,7 +20380,8 @@ mod tests {
             .map(|step| step.ideal)
             .sum();
         assert!(
-            (shortest_sounding_ideal - 7.2).abs() < 1e-3,
+            (shortest_sounding_ideal - 6.0 * options.spacing.ideal_width(Beats::new(1, 24))).abs()
+                < 1e-3,
             "ShortestSounding ideal sum: {shortest_sounding_ideal}"
         );
     }
