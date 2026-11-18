@@ -21,14 +21,14 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig8 x=23.467 y=35.229 scale=1.000
         glyph Notehead noteheadBlack x=26.711 y=31.229 scale=1.000
         glyph AugmentationDot augmentationDot x=28.191 y=30.729 scale=1.000
-        line LedgerLine x1=26.311 y1=31.229 x2=28.291 y2=31.229 w=0.188
+        line LedgerLine x1=26.461 y1=31.229 x2=28.141 y2=31.229 w=0.188
         line Stem x1=26.753 y1=31.397 x2=26.753 y2=34.729 w=0.083
         glyph Rest rest8th x=46.927 y=34.229 scale=1.000
         glyph Notehead noteheadBlack x=58.204 y=37.229 scale=1.000
-        line LedgerLine x1=57.804 y1=37.229 x2=59.784 y2=37.229 w=0.188
+        line LedgerLine x1=57.954 y1=37.229 x2=59.634 y2=37.229 w=0.188
         line Stem x1=59.343 y1=37.061 x2=59.343 y2=30.729 w=0.083
         glyph Notehead noteheadBlack x=63.843 y=37.729 scale=1.000
-        line LedgerLine x1=63.443 y1=37.229 x2=65.423 y2=37.229 w=0.188
+        line LedgerLine x1=63.593 y1=37.229 x2=65.273 y2=37.229 w=0.188
         line Stem x1=64.982 y1=37.561 x2=64.982 y2=30.729 w=0.083
         glyph Notehead noteheadBlack x=69.482 y=36.729 scale=1.000
         glyph Notehead noteheadBlack x=69.482 y=35.729 scale=1.000

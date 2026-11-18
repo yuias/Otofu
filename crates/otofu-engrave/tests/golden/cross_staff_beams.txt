@@ -28,20 +28,20 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=72.430 y=12.429 scale=1.000
         line Stem x1=72.472 y1=12.597 x2=72.472 y2=30.429 w=0.083
         glyph Notehead noteheadBlack x=77.846 y=19.929 scale=1.000
-        line LedgerLine x1=77.446 y1=16.429 x2=79.426 y2=16.429 w=0.188
-        line LedgerLine x1=77.446 y1=17.429 x2=79.426 y2=17.429 w=0.188
-        line LedgerLine x1=77.446 y1=18.429 x2=79.426 y2=18.429 w=0.188
-        line LedgerLine x1=77.446 y1=19.429 x2=79.426 y2=19.429 w=0.188
+        line LedgerLine x1=77.596 y1=16.429 x2=79.276 y2=16.429 w=0.188
+        line LedgerLine x1=77.596 y1=17.429 x2=79.276 y2=17.429 w=0.188
+        line LedgerLine x1=77.596 y1=18.429 x2=79.276 y2=18.429 w=0.188
+        line LedgerLine x1=77.596 y1=19.429 x2=79.276 y2=19.429 w=0.188
         line Stem x1=77.888 y1=20.097 x2=77.888 y2=30.429 w=0.083
         glyph Notehead noteheadBlack x=88.678 y=18.929 scale=1.000
-        line LedgerLine x1=88.278 y1=16.429 x2=90.258 y2=16.429 w=0.188
-        line LedgerLine x1=88.278 y1=17.429 x2=90.258 y2=17.429 w=0.188
-        line LedgerLine x1=88.278 y1=18.429 x2=90.258 y2=18.429 w=0.188
+        line LedgerLine x1=88.428 y1=16.429 x2=90.108 y2=16.429 w=0.188
+        line LedgerLine x1=88.428 y1=17.429 x2=90.108 y2=17.429 w=0.188
+        line LedgerLine x1=88.428 y1=18.429 x2=90.108 y2=18.429 w=0.188
         line Stem x1=88.719 y1=19.097 x2=88.719 y2=30.429 w=0.083
         glyph Notehead noteheadBlack x=94.094 y=18.429 scale=1.000
-        line LedgerLine x1=93.694 y1=16.429 x2=95.674 y2=16.429 w=0.188
-        line LedgerLine x1=93.694 y1=17.429 x2=95.674 y2=17.429 w=0.188
-        line LedgerLine x1=93.694 y1=18.429 x2=95.674 y2=18.429 w=0.188
+        line LedgerLine x1=93.844 y1=16.429 x2=95.524 y2=16.429 w=0.188
+        line LedgerLine x1=93.844 y1=17.429 x2=95.524 y2=17.429 w=0.188
+        line LedgerLine x1=93.844 y1=18.429 x2=95.524 y2=18.429 w=0.188
         line Stem x1=94.135 y1=18.597 x2=94.135 y2=30.429 w=0.083
         glyph Notehead noteheadBlack x=99.509 y=11.929 scale=1.000
         line Stem x1=99.551 y1=12.097 x2=99.551 y2=30.429 w=0.083

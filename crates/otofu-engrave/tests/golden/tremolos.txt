@@ -28,7 +28,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       measure 4 left=83.462 right=111.429
         glyph Notehead noteheadHalf x=84.462 y=16.429 scale=1.000
         glyph Notehead noteheadHalf x=84.462 y=15.429 scale=1.000
-        line LedgerLine x1=84.062 y1=16.429 x2=86.042 y2=16.429 w=0.188
+        line LedgerLine x1=84.212 y1=16.429 x2=85.892 y2=16.429 w=0.188
         line Stem x1=85.601 y1=16.261 x2=85.601 y2=11.929 w=0.083
         glyph Tremolo tremolo5 x=85.601 y=13.679 scale=1.000
         glyph Rest restHalf x=97.402 y=13.429 scale=1.000

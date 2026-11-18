@@ -40,6 +40,10 @@ const STAFF_LINE: f32 = 0.125;
 const STEM: f32 = 0.0833;
 const LEGER_LINE: f32 = 0.1875;
 const THIN_BARLINE: f32 = 0.1875;
+/// How far a ledger line reaches past its notehead on each side: the
+/// reference engraver's document setting, which with its wider noteheads
+/// makes the 1.79-space ledger lines in its PDFs.
+const LEGER_EXTENSION: f32 = 0.25;
 
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
@@ -54,7 +58,7 @@ impl<'a> Metrics<'a> {
             tie_thickness: defaults.tie_midpoint(),
             tuplet_bracket: defaults.tuplet_bracket(),
             leger_line: LEGER_LINE,
-            leger_extension: defaults.leger_line_extension(),
+            leger_extension: LEGER_EXTENSION,
             hairpin: defaults.hairpin(),
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),

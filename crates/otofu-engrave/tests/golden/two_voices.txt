@@ -15,7 +15,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Rest restQuarter x=66.338 y=12.429 scale=1.000
         glyph Rest restQuarter x=22.335 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=66.338 y=16.429 scale=1.000
-        line LedgerLine x1=65.938 y1=16.429 x2=67.918 y2=16.429 w=0.188
+        line LedgerLine x1=66.088 y1=16.429 x2=67.768 y2=16.429 w=0.188
         line Stem x1=66.380 y1=16.597 x2=66.380 y2=19.929 w=0.083
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

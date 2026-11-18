@@ -34,7 +34,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         path Slur fill M64.276,10.429 C65.232,9.456 66.187,9.456 67.142,10.429 C66.187,9.750 65.232,9.750 64.276,10.429 Z
         line Stem x1=67.184 y1=11.097 x2=67.184 y2=14.429 w=0.083
         glyph Notehead noteheadBlack x=88.742 y=10.429 scale=1.000
-        line LedgerLine x1=88.342 y1=10.429 x2=90.322 y2=10.429 w=0.188
+        line LedgerLine x1=88.492 y1=10.429 x2=90.172 y2=10.429 w=0.188
         line Stem x1=88.783 y1=10.597 x2=88.783 y2=13.929 w=0.083
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

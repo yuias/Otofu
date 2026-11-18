@@ -13,7 +13,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Rest restQuarter x=22.335 y=13.429 scale=1.000
         glyph Fermata fermataAbove x=21.665 y=10.917 scale=1.000
         glyph Notehead noteheadBlack x=33.982 y=16.429 scale=1.000
-        line LedgerLine x1=33.582 y1=16.429 x2=35.562 y2=16.429 w=0.188
+        line LedgerLine x1=33.732 y1=16.429 x2=35.412 y2=16.429 w=0.188
         line Stem x1=35.120 y1=16.261 x2=35.120 y2=12.929 w=0.083
         glyph Notehead noteheadBlack x=45.628 y=15.929 scale=1.000
         line Stem x1=46.766 y1=15.761 x2=46.766 y2=12.429 w=0.083

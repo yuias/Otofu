@@ -28,20 +28,20 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=18.955 y=28.621 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=30.621 scale=1.000
         glyph Notehead noteheadBlack x=22.335 y=26.121 scale=1.000
-        line LedgerLine x1=21.935 y1=26.621 x2=23.915 y2=26.621 w=0.188
+        line LedgerLine x1=22.085 y1=26.621 x2=23.765 y2=26.621 w=0.188
         line Stem x1=22.377 y1=26.289 x2=22.377 y2=29.621 w=0.083
         glyph Notehead noteheadBlack x=37.003 y=25.621 scale=1.000
-        line LedgerLine x1=36.603 y1=26.621 x2=38.583 y2=26.621 w=0.188
-        line LedgerLine x1=36.603 y1=25.621 x2=38.583 y2=25.621 w=0.188
+        line LedgerLine x1=36.753 y1=26.621 x2=38.433 y2=26.621 w=0.188
+        line LedgerLine x1=36.753 y1=25.621 x2=38.433 y2=25.621 w=0.188
         line Stem x1=37.045 y1=25.789 x2=37.045 y2=29.121 w=0.083
         glyph Notehead noteheadBlack x=51.671 y=25.121 scale=1.000
-        line LedgerLine x1=51.271 y1=26.621 x2=53.251 y2=26.621 w=0.188
-        line LedgerLine x1=51.271 y1=25.621 x2=53.251 y2=25.621 w=0.188
+        line LedgerLine x1=51.421 y1=26.621 x2=53.101 y2=26.621 w=0.188
+        line LedgerLine x1=51.421 y1=25.621 x2=53.101 y2=25.621 w=0.188
         line Stem x1=51.712 y1=25.289 x2=51.712 y2=28.621 w=0.083
         glyph Notehead noteheadBlack x=66.338 y=24.621 scale=1.000
-        line LedgerLine x1=65.938 y1=26.621 x2=67.918 y2=26.621 w=0.188
-        line LedgerLine x1=65.938 y1=25.621 x2=67.918 y2=25.621 w=0.188
-        line LedgerLine x1=65.938 y1=24.621 x2=67.918 y2=24.621 w=0.188
+        line LedgerLine x1=66.088 y1=26.621 x2=67.768 y2=26.621 w=0.188
+        line LedgerLine x1=66.088 y1=25.621 x2=67.768 y2=25.621 w=0.188
+        line LedgerLine x1=66.088 y1=24.621 x2=67.768 y2=24.621 w=0.188
         line Stem x1=66.380 y1=24.789 x2=66.380 y2=28.121 w=0.083
         glyph Notehead noteheadHalf x=81.006 y=29.121 scale=1.000
         line Stem x1=81.048 y1=29.289 x2=81.048 y2=32.621 w=0.083

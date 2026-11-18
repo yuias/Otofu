@@ -21,7 +21,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=23.045 y=16.429 scale=1.000
-        line LedgerLine x1=22.645 y1=16.429 x2=24.625 y2=16.429 w=0.188
+        line LedgerLine x1=22.795 y1=16.429 x2=24.475 y2=16.429 w=0.188
         line Stem x1=24.184 y1=16.261 x2=24.184 y2=12.929 w=0.083
         glyph Notehead noteheadBlack x=44.869 y=15.929 scale=1.000
         line Stem x1=46.008 y1=15.761 x2=46.008 y2=12.429 w=0.083

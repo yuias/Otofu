@@ -31,10 +31,10 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=78.314 y=11.929 scale=1.000
         line Stem x1=78.356 y1=12.097 x2=78.356 y2=15.429 w=0.083
         glyph Notehead noteheadBlack x=86.321 y=9.929 scale=1.000
-        line LedgerLine x1=85.921 y1=10.429 x2=87.901 y2=10.429 w=0.188
+        line LedgerLine x1=86.071 y1=10.429 x2=87.751 y2=10.429 w=0.188
         line Stem x1=86.362 y1=10.097 x2=86.362 y2=13.429 w=0.083
         glyph Notehead noteheadBlack x=94.328 y=10.429 scale=1.000
-        line LedgerLine x1=93.928 y1=10.429 x2=95.908 y2=10.429 w=0.188
+        line LedgerLine x1=94.078 y1=10.429 x2=95.758 y2=10.429 w=0.188
         line Stem x1=94.369 y1=10.597 x2=94.369 y2=13.929 w=0.083
         glyph Notehead noteheadBlack x=102.334 y=11.929 scale=1.000
         line Stem x1=102.376 y1=12.097 x2=102.376 y2=15.429 w=0.083

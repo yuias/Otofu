@@ -27,7 +27,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=47.036 y=12.929 scale=1.000
         line Stem x1=48.174 y1=12.761 x2=48.174 y2=8.429 w=0.083
         glyph Notehead noteheadBlack x=50.149 y=16.429 scale=1.000
-        line LedgerLine x1=49.749 y1=16.429 x2=51.729 y2=16.429 w=0.188
+        line LedgerLine x1=49.899 y1=16.429 x2=51.579 y2=16.429 w=0.188
         line Stem x1=51.287 y1=16.261 x2=51.287 y2=8.429 w=0.083
         glyph Notehead noteheadBlack x=53.262 y=15.929 scale=1.000
         line Stem x1=54.400 y1=15.761 x2=54.400 y2=8.429 w=0.083
@@ -74,8 +74,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Rest rest8th x=22.387 y=26.929 scale=1.000
         glyph Notehead noteheadHalf x=25.501 y=30.929 scale=1.000
         glyph AugmentationDot augmentationDot x=26.981 y=30.429 scale=1.000
-        line LedgerLine x1=25.101 y1=29.929 x2=27.081 y2=29.929 w=0.188
-        line LedgerLine x1=25.101 y1=30.929 x2=27.081 y2=30.929 w=0.188
+        line LedgerLine x1=25.251 y1=29.929 x2=26.931 y2=29.929 w=0.188
+        line LedgerLine x1=25.251 y1=30.929 x2=26.931 y2=30.929 w=0.188
         line Stem x1=26.639 y1=30.761 x2=26.639 y2=26.929 w=0.083
         glyph Rest rest8th x=42.623 y=26.929 scale=1.000
         line Barline x1=45.942 y1=24.929 x2=45.942 y2=28.929 w=0.188
@@ -90,8 +90,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Rest rest8th x=67.014 y=26.929 scale=1.000
         glyph Notehead noteheadHalf x=70.127 y=30.929 scale=1.000
         glyph AugmentationDot augmentationDot x=71.607 y=30.429 scale=1.000
-        line LedgerLine x1=69.727 y1=29.929 x2=71.707 y2=29.929 w=0.188
-        line LedgerLine x1=69.727 y1=30.929 x2=71.707 y2=30.929 w=0.188
+        line LedgerLine x1=69.877 y1=29.929 x2=71.557 y2=29.929 w=0.188
+        line LedgerLine x1=69.877 y1=30.929 x2=71.557 y2=30.929 w=0.188
         line Stem x1=71.266 y1=30.761 x2=71.266 y2=26.929 w=0.083
         glyph Rest rest8th x=87.249 y=26.929 scale=1.000
         line Barline x1=90.569 y1=24.929 x2=90.569 y2=28.929 w=0.188
@@ -101,8 +101,8 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Stem x1=77.492 y1=26.761 x2=77.492 y2=21.929 w=0.083
       measure 4 left=90.662 right=111.429
         glyph Notehead noteheadHalf x=91.662 y=30.929 scale=1.000
-        line LedgerLine x1=91.262 y1=29.929 x2=93.242 y2=29.929 w=0.188
-        line LedgerLine x1=91.262 y1=30.929 x2=93.242 y2=30.929 w=0.188
+        line LedgerLine x1=91.412 y1=29.929 x2=93.092 y2=29.929 w=0.188
+        line LedgerLine x1=91.412 y1=30.929 x2=93.092 y2=30.929 w=0.188
         line Stem x1=92.801 y1=30.761 x2=92.801 y2=26.929 w=0.083
         glyph Rest restHalf x=104.115 y=26.929 scale=1.000
         line Barline x1=110.435 y1=24.929 x2=110.435 y2=28.929 w=0.188

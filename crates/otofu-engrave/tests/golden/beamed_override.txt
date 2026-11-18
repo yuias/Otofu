@@ -24,7 +24,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         path Beam fill M26.841,8.930 L48.073,8.428 L48.073,8.928 L26.841,9.430 Z
         path Beam fill M69.139,7.930 L90.372,7.428 L90.372,7.928 L69.139,8.430 Z
         glyph Notehead noteheadHalf x=25.744 y=16.929 scale=1.000
-        line LedgerLine x1=25.344 y1=16.429 x2=27.324 y2=16.429 w=0.188
+        line LedgerLine x1=25.494 y1=16.429 x2=27.174 y2=16.429 w=0.188
         glyph Accidental accidentalFlat x=24.680 y=16.929 scale=1.000
         line Stem x1=25.786 y1=17.097 x2=25.786 y2=20.429 w=0.083
         line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
