@@ -14756,19 +14756,39 @@ fn push_slur(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     measures: &[MeasureLayout],
-    from: Point,
-    to: Point,
+    mut from: Point,
+    mut to: Point,
     below: bool,
 ) {
     // Only as deep as the notes under it need: Finale raises a slur just
     // clear of them rather than adding its usual depth on top.
-    let height = SLUR_SHAPE
-        .height(to.x - from.x)
-        .max(slur_clearance(measures, metrics, from, to, below));
+    let needed = slur_clearance(measures, metrics, from, to, below);
+    let height = if needed > MAX_SLUR_HEIGHT {
+        // Arching deeper would swing the curve far past the notes' own
+        // staff, so the rest is made up by standing the ends off the notes,
+        // which is how Finale draws a slur over a wide run.
+        let side = if below { 1.0 } else { -1.0 };
+        let (start, end) = slur_lift(
+            &slur_reaches(measures, metrics, from, to, below),
+            side * (from.y - to.y),
+        );
+        // A lift beyond the arch's own height means the notes stand far past
+        // anything a slur between these ends could clear, typically a
+        // cross-staff slur measured against the other staff's notes. An end
+        // moved that far no longer reaches its note, so the slur stays put.
+        if start <= MAX_SLUR_HEIGHT && end <= MAX_SLUR_HEIGHT {
+            from.y += side * start;
+            to.y += side * end;
+        }
+        MAX_SLUR_HEIGHT
+    } else {
+        SLUR_SHAPE.height(to.x - from.x).max(needed)
+    };
     push_curve(marks, metrics, MarkRole::Slur, from, to, below, height);
 }
 
-/// How deep a slur has to be to clear the notes between its ends.
+/// How deep a slur has to be to clear the notes between its ends, which can
+/// be more than [`MAX_SLUR_HEIGHT`].
 ///
 /// The ends alone do not settle the shape: a note standing higher than both of
 /// them would be cut straight through. The curve is measured here as a parabola
@@ -14781,12 +14801,29 @@ fn slur_clearance(
     to: Point,
     below: bool,
 ) -> f32 {
+    slur_reaches(measures, metrics, from, to, below)
+        .iter()
+        .fold(0.0f32, |needed, &(t, reach)| {
+            needed.max(reach / (4.0 * t * (1.0 - t)))
+        })
+}
+
+/// How far each note between a slur's ends stands out from the straight line
+/// joining them, towards the side the slur is on (SLUR_GAP included), as
+/// `(position along the slur from 0 to 1, reach)`.
+fn slur_reaches(
+    measures: &[MeasureLayout],
+    metrics: &Metrics,
+    from: Point,
+    to: Point,
+    below: bool,
+) -> Vec<(f32, f32)> {
     let span = to.x - from.x;
     if span <= 0.0 {
-        return 0.0;
+        return Vec::new();
     }
     let side = if below { 1.0 } else { -1.0 };
-    let mut needed = 0.0f32;
+    let mut reaches = Vec::new();
     for measure in measures {
         for mark in &measure.marks {
             let Some(point) = obstacle(mark, metrics, below) else {
@@ -14799,11 +14836,70 @@ fn slur_clearance(
                 continue;
             }
             let straight = from.y + (to.y - from.y) * t;
-            let reach = side * (point.y - straight) + SLUR_GAP;
-            needed = needed.max(reach / (4.0 * t * (1.0 - t)));
+            reaches.push((t, side * (point.y - straight) + SLUR_GAP));
         }
     }
-    needed.clamp(0.0, MAX_SLUR_HEIGHT)
+    reaches
+}
+
+/// How far to stand a slur's two ends off the notes, `(start, end)`, so that a
+/// curve of [`MAX_SLUR_HEIGHT`] clears every `reaches` entry.
+///
+/// `lean` is how far the start stands above the end, towards the slur's side.
+/// The curve is drawn with its end controls level with the ends, so unlike the
+/// parabola [`slur_clearance`] measures it hugs each end's height for longer
+/// and crosses the chord near the middle: the slope of a steep slur moves it
+/// by up to a tenth of its rise, more than the gap kept from a note. The lifted
+/// ends weigh in at a note at `t` by the same blend. A note is cleared when
+///
+/// ```text
+/// start * (1 - t)²(1 + 2t) + end * t²(3 - 2t) >= shortfall
+/// ```
+///
+/// where the shortfall is what the arch and the slope leave of its reach. Of
+/// the lifts that do this for every note, the one with the least `start + end`
+/// is a corner of the feasible region: one end alone, or two notes'
+/// constraints met exactly.
+fn slur_lift(reaches: &[(f32, f32)], lean: f32) -> (f32, f32) {
+    // (start weight, end weight, shortfall) for each note the arch alone does
+    // not clear.
+    let short: Vec<(f32, f32, f32)> = reaches
+        .iter()
+        .map(|&(t, reach)| {
+            let arch = MAX_SLUR_HEIGHT * 4.0 * t * (1.0 - t);
+            let slope = lean * t * (1.0 - t) * (1.0 - 2.0 * t);
+            (
+                (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t),
+                t * t * (3.0 - 2.0 * t),
+                reach - arch - slope,
+            )
+        })
+        .filter(|&(_, _, need)| need > 0.0)
+        .collect();
+    let mut best = (short.iter().fold(0.0f32, |m, &(a, _, c)| m.max(c / a)), 0.0);
+    let end_only = short.iter().fold(0.0f32, |m, &(_, b, c)| m.max(c / b));
+    if end_only < best.0 {
+        best = (0.0, end_only);
+    }
+    for (i, &(ai, bi, ci)) in short.iter().enumerate() {
+        for &(aj, bj, cj) in &short[i + 1..] {
+            let det = ai * bj - aj * bi;
+            if det.abs() < 1e-6 {
+                continue;
+            }
+            let start = (ci * bj - cj * bi) / det;
+            let end = (ai * cj - aj * ci) / det;
+            let covers = |&(a, b, c): &(f32, f32, f32)| a * start + b * end >= c - 1e-4;
+            if start >= 0.0
+                && end >= 0.0
+                && start + end < best.0 + best.1
+                && short.iter().all(covers)
+            {
+                best = (start, end);
+            }
+        }
+    }
+    best
 }
 
 /// The point of one mark that reaches furthest towards a slur on `below`'s
@@ -25892,6 +25988,164 @@ mod tests {
             "the slur rises {clearance}, the digit reaches {}",
             -above
         );
+    }
+
+    /// Noteheads centred at the given `(x, top)` points, and the slur drawn
+    /// from `from` to `to` over them (above, or below when `below`).
+    fn slur_over_heads(
+        heads: &[(f32, f32)],
+        from: Point,
+        to: Point,
+        below: bool,
+    ) -> Option<(Vec<Mark>, Path)> {
+        let font = spacing_test_font()?;
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let (above, beneath) = metrics.vertical_extent("noteheadBlack");
+        let reach = if below { beneath } else { above };
+        let marks: Vec<Mark> = heads
+            .iter()
+            .map(|&(x, edge)| Mark {
+                source: None,
+                kind: MarkKind::Glyph(GlyphMark {
+                    role: MarkRole::Notehead,
+                    glyph: "noteheadBlack",
+                    position: Point::new(x - metrics.width("noteheadBlack") * 0.5, edge - reach),
+                    scale: 1.0,
+                    rotation: 0,
+                }),
+            })
+            .collect();
+        let measures = vec![MeasureLayout {
+            marks: marks.clone(),
+            ..MeasureLayout::default()
+        }];
+        let mut curves = Vec::new();
+        push_slur(
+            &mut Marks::new(&mut curves),
+            &metrics,
+            &measures,
+            from,
+            to,
+            below,
+        );
+        let MarkKind::Path(shape) = curves.remove(0).kind else {
+            panic!("a slur is a path");
+        };
+        Some((marks, shape.path))
+    }
+
+    #[test]
+    fn a_slur_needing_more_than_the_cap_lifts_its_ends_instead() {
+        // A run climbing to the middle of a long, falling slur and dropping
+        // again: far more than a capped arch clears from the ends as they are.
+        let heads = [(6.0, 0.0), (10.0, -2.0), (13.0, -0.5), (16.0, 3.0)];
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 6.0));
+        let Some((_, path)) = slur_over_heads(&heads, from, to, false) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for &(x, top) in &heads {
+            let (curve_top, _) =
+                path_extent_between(&path, x, x).expect("the slur spans every head");
+            assert!(
+                curve_top <= top,
+                "the slur passes at {curve_top} through a head topped at {top}"
+            );
+        }
+        let ends: Vec<Point> = path
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                otofu_drawlist::PathCommand::MoveTo(point)
+                | otofu_drawlist::PathCommand::CubicTo { to: point, .. } => Some(*point),
+                _ => None,
+            })
+            .collect();
+        // The ends are drawn where the lift put them, above where they were.
+        let (start, end) = (ends[0], ends[1]);
+        assert!(start.y <= from.y && end.y <= to.y && (start.y < from.y || end.y < to.y));
+        let (apex, _) = path_extent_between(&path, 10.0, 10.0).unwrap();
+        let rise = 0.5 * (start.y + end.y) - apex;
+        assert!(
+            (rise - MAX_SLUR_HEIGHT).abs() < 0.05,
+            "the arch rises {rise}, not {MAX_SLUR_HEIGHT}"
+        );
+    }
+
+    #[test]
+    fn a_slur_needing_an_end_lifted_past_the_cap_stays_as_it_was() {
+        // A head far above the middle of a level slur: clearing it would take
+        // a lift of more than the arch height at one end or both.
+        let heads = [(10.0, -12.0)];
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 0.0));
+        let Some((_, path)) = slur_over_heads(&heads, from, to, false) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = spacing_test_font().unwrap();
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut plain = Vec::new();
+        push_curve(
+            &mut Marks::new(&mut plain),
+            &metrics,
+            MarkRole::Slur,
+            from,
+            to,
+            false,
+            MAX_SLUR_HEIGHT,
+        );
+        let MarkKind::Path(shape) = &plain[0].kind else {
+            panic!("a slur is a path");
+        };
+        assert_eq!(shape.path, path);
+    }
+
+    #[test]
+    fn a_slur_clearing_its_notes_under_the_cap_keeps_its_ends() {
+        let heads = [(10.0, -1.5)];
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(20.0, 0.0));
+        let Some((marks, path)) = slur_over_heads(&heads, from, to, false) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = spacing_test_font().unwrap();
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let measures = vec![MeasureLayout {
+            marks,
+            ..MeasureLayout::default()
+        }];
+        let needed = slur_clearance(&measures, &metrics, from, to, false);
+        assert!(needed > 0.0 && needed < MAX_SLUR_HEIGHT);
+        let mut plain = Vec::new();
+        push_curve(
+            &mut Marks::new(&mut plain),
+            &metrics,
+            MarkRole::Slur,
+            from,
+            to,
+            false,
+            SLUR_SHAPE.height(20.0).max(needed),
+        );
+        let MarkKind::Path(shape) = &plain[0].kind else {
+            panic!("a slur is a path");
+        };
+        assert_eq!(shape.path, path);
+    }
+
+    #[test]
+    fn the_least_lift_that_clears_every_note_is_found() {
+        // A lone reach short of the arch needs nothing.
+        assert_eq!(slur_lift(&[(0.5, MAX_SLUR_HEIGHT)], 0.0), (0.0, 0.0));
+        // One note at the middle: either end alone must rise twice as far as
+        // both together would need to, so the cost is the same either way.
+        let (start, end) = slur_lift(&[(0.5, MAX_SLUR_HEIGHT + 1.0)], 0.0);
+        assert!((start + end - 2.0).abs() < 1e-4);
+        // Shortfalls of 1 at 0.2 and 2 at 0.8, where the ends weigh .896 and
+        // .104 (and the other way round): raising each end by 0.869 and 2.131
+        // is cheaper than raising either end alone (9.6 or 19.2).
+        let arch = MAX_SLUR_HEIGHT * 4.0 * 0.16;
+        let (start, end) = slur_lift(&[(0.2, arch + 1.0), (0.8, arch + 2.0)], 0.0);
+        assert!((start - 0.8687).abs() < 1e-3 && (end - 2.1313).abs() < 1e-3);
     }
 
     #[test]
