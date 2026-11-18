@@ -116,6 +116,8 @@ export type DirectionKind =
   | { Words: { text: string; italic?: boolean; bold?: boolean } }
   | { HairpinStart: { number: number; shape: 'Crescendo' | 'Diminuendo' } }
   | { HairpinStop: { number: number } }
+  | { DashesStart: { number: number } }
+  | { DashesStop: { number: number } }
   | { PedalDown: { line: boolean } }
   | 'PedalUp'
   | 'PedalChange'

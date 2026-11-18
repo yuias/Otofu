@@ -570,6 +570,12 @@ pub enum DirectionKind {
     /// Where the hairpin of that number closes. Which way it opened is only
     /// recorded at its start, which is where the source puts it too.
     HairpinStop { number: u8 },
+    /// Where a line of dashes opens: the extension of the words written just
+    /// before it at the same spot ("ritard. - - -"), or a bare line where there
+    /// are none. `number` tells overlapping lines apart, as a hairpin's does.
+    DashesStart { number: u8 },
+    /// Where the line of dashes of that number ends.
+    DashesStop { number: u8 },
     /// The sustaining pedal going down. `line` asks for the bracket that runs
     /// under the passage rather than the word Ped., which is the source's
     /// choice and not the engraver's: the two say the same thing but a reader
@@ -3184,6 +3190,25 @@ mod tests {
         assert_eq!(json, r#""TrillLine""#);
         let read: SpannerKind = serde_json::from_str(&json).expect("it reads back");
         assert_eq!(read, SpannerKind::TrillLine);
+    }
+
+    #[test]
+    fn dashes_round_trip_through_json() {
+        for (kind, expected) in [
+            (
+                DirectionKind::DashesStart { number: 1 },
+                r#"{"DashesStart":{"number":1}}"#,
+            ),
+            (
+                DirectionKind::DashesStop { number: 2 },
+                r#"{"DashesStop":{"number":2}}"#,
+            ),
+        ] {
+            let json = serde_json::to_string(&kind).expect("a direction kind serialises");
+            assert_eq!(json, expected);
+            let read: DirectionKind = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(read, kind);
+        }
     }
 
     #[test]

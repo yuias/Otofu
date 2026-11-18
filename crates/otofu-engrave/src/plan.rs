@@ -765,6 +765,11 @@ const OCTAVE_DASH: f32 = 0.75;
 /// first dash.
 const OCTAVE_DASH_GAP: f32 = 0.75;
 
+/// How far a line of dashes stands above the baseline of the words it extends.
+/// It is the dash's height against the text, so it rises on both sides of a
+/// staff.
+const DASHES_RISE: f32 = 0.15;
+
 /// Height of the hook that turns an octave line's end towards the staff.
 const OCTAVE_HOOK: f32 = 0.75;
 
@@ -11141,6 +11146,8 @@ fn emit_rows(
             // Both are drawn once, from the pairings below.
             DirectionKind::HairpinStart { .. }
             | DirectionKind::HairpinStop { .. }
+            | DirectionKind::DashesStart { .. }
+            | DirectionKind::DashesStop { .. }
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
@@ -13345,7 +13352,10 @@ impl Reach {
 /// How close one kind of direction stands to the ink beside its row.
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
-        DirectionKind::Words { .. } | DirectionKind::Harmony(_) => DIRECTION_GAP,
+        DirectionKind::Words { .. }
+        | DirectionKind::Harmony(_)
+        | DirectionKind::DashesStart { .. }
+        | DirectionKind::DashesStop { .. } => DIRECTION_GAP,
         DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => HAIRPIN_CLEARANCE,
         DirectionKind::Dynamic(_)
         | DirectionKind::PedalDown { .. }
@@ -13396,6 +13406,15 @@ fn row_extent(
                     // The stroke's own half-width is ink too.
                     let half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
                     vec![if rising { half - centre } else { half + centre }]
+                }
+                // The line stands just above the baseline of the words it
+                // extends; only its stroke is ink there.
+                DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. } => {
+                    vec![if rising {
+                        DASHES_RISE + metrics.hairpin * 0.5
+                    } else {
+                        (metrics.hairpin * 0.5 - DASHES_RISE).max(0.0)
+                    }]
                 }
                 // Where a pedal shares this row its line is the baseline
                 // itself, with the hooks turning off it towards the staff —
@@ -13603,6 +13622,13 @@ fn collect_directions(
     columns: &ColumnLayout,
 ) {
     for (index, direction) in directions.iter().enumerate() {
+        // Dashes have no anchor until the engraver draws them.
+        if matches!(
+            direction.kind,
+            DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. }
+        ) {
+            continue;
+        }
         let moment = if direction.offset == Beats::from_integer(0) {
             x
         } else {
