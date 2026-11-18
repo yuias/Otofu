@@ -404,6 +404,8 @@ pub struct EngraveOptions {
     /// How thick the staff lines, stems, ledger lines, barlines, hairpins and
     /// smart lines are drawn.
     pub lines: LineStyle,
+    /// How large grace notes are drawn.
+    pub graces: GraceStyle,
     /// Which of the score's parts to engrave.
     pub parts: Parts,
 }
@@ -489,6 +491,15 @@ pub struct LineStyle {
     pub dashes: Option<f32>,
     pub octave_line: Option<f32>,
     pub pedal: Option<f32>,
+}
+
+/// How large grace notes are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraceStyle {
+    /// A grace note's size as a fraction of a full-sized note's, within
+    /// `(0, 1]`. `None` keeps the engraver's own size.
+    pub size: Option<f32>,
 }
 
 /// The words sung under a staff.
@@ -682,12 +693,6 @@ const TREMOLO_PAIR_LEAD: f32 = 1.0;
 const DOT_GAP: f32 = 0.3;
 /// Gap between an accidental and whatever stands to its right.
 const ACCIDENTAL_GAP: f32 = 0.16;
-
-/// How large a grace note is drawn beside a full-sized one.
-///
-/// The conventional reduction, and this project's own value: no reference to
-/// hand carries a grace note to measure against.
-const GRACE_SCALE: f32 = 0.6;
 
 /// Gap between the right ink edge of one grace head and the left edge of the
 /// next. Finale leaves 0.55 to 0.57 sp across its references (median 0.567).
@@ -1448,7 +1453,8 @@ fn engrave_pass(
     space_mm: f32,
     ink_budget: f32,
 ) -> Pass {
-    let metrics = Metrics::with_lines(font, text, &options.lines);
+    let metrics =
+        Metrics::with_lines(font, text, &options.lines).with_grace_size(options.graces.size);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
         return Pass {
@@ -4929,7 +4935,9 @@ fn graces_width(metrics: &Metrics, chord: &Chord) -> f32 {
         .notes
         .iter()
         .filter_map(|note| note.accidental)
-        .map(|accidental| metrics.width(accidental.glyph_name()) * GRACE_SCALE + ACCIDENTAL_GAP)
+        .map(|accidental| {
+            metrics.width(accidental.glyph_name()) * metrics.grace_scale + ACCIDENTAL_GAP
+        })
         .fold(0.0f32, f32::max);
     count * widest_grace_head(metrics, chord)
         + (count - 1.0) * GRACE_STEP_GAP
@@ -4944,7 +4952,7 @@ fn widest_grace_head(metrics: &Metrics, chord: &Chord) -> f32 {
         .iter()
         .map(|grace| metrics.width(grace_head(grace)))
         .fold(0.0f32, f32::max)
-        * GRACE_SCALE
+        * metrics.grace_scale
 }
 
 /// From one grace note's head to the next.
@@ -5874,7 +5882,8 @@ pub fn spacing_report(
         return SpacingReport::default();
     };
 
-    let metrics = Metrics::with_lines(font, text, &options.lines);
+    let metrics =
+        Metrics::with_lines(font, text, &options.lines).with_grace_size(options.graces.size);
     let staves = staff_keys(score, &options.parts);
     let attributes = resolve_attributes(score, &staves);
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
@@ -9579,13 +9588,12 @@ fn emit_graces(
     let step = grace_step(metrics, chord);
     // Laid out leftwards from the note they ornament, then drawn in playing
     // order, so the first grace stands furthest from it.
-    let last_width = chord
-        .graces
-        .last()
-        .map_or(0.0, |grace| metrics.width(grace_head(grace)) * GRACE_SCALE);
+    let last_width = chord.graces.last().map_or(0.0, |grace| {
+        metrics.width(grace_head(grace)) * metrics.grace_scale
+    });
     let first =
         ink_left - GRACE_PRINCIPAL_GAP - last_width - (chord.graces.len() - 1) as f32 * step;
-    let stem_length = STEM_LENGTH * GRACE_SCALE;
+    let stem_length = STEM_LENGTH * metrics.grace_scale;
     // A run of graces is beamed, and a beam settles where every stem in the
     // group ends: the highest of them, so none is left poking through it.
     let beam_y = chord
@@ -9612,7 +9620,7 @@ fn emit_graces(
         // click on one would set is kept.
         let leader = grace.id;
         let head = grace_head(grace);
-        let width = metrics.width(head) * GRACE_SCALE;
+        let width = metrics.width(head) * metrics.grace_scale;
         let head_x = first + index as f32 * step;
         let highest = grace
             .notes
@@ -9631,10 +9639,12 @@ fn emit_graces(
                     role: MarkRole::Accidental,
                     glyph: accidental_glyph,
                     position: Point::new(
-                        head_x - ACCIDENTAL_GAP - metrics.width(accidental_glyph) * GRACE_SCALE,
+                        head_x
+                            - ACCIDENTAL_GAP
+                            - metrics.width(accidental_glyph) * metrics.grace_scale,
                         y,
                     ),
-                    scale: GRACE_SCALE,
+                    scale: metrics.grace_scale,
                     rotation: 0,
                 });
             }
@@ -9642,7 +9652,7 @@ fn emit_graces(
                 role: MarkRole::Notehead,
                 glyph: head,
                 position: Point::new(head_x, y),
-                scale: GRACE_SCALE,
+                scale: metrics.grace_scale,
                 rotation: 0,
             });
         }
@@ -9652,7 +9662,7 @@ fn emit_graces(
         } else {
             staff_top + staffpos::offset(highest) - stem_length
         };
-        let stem_x = head_x + width - metrics.stem * GRACE_SCALE * 0.5;
+        let stem_x = head_x + width - metrics.stem * metrics.grace_scale * 0.5;
         let lowest = grace
             .notes
             .iter()
@@ -9662,7 +9672,7 @@ fn emit_graces(
         let mut marks = marks.on(Source::new(leader));
         // Only the outer notes can reach past the staff, and every ledger line
         // the inner notes need lies on the way to one of them.
-        let extension = metrics.leger_extension * GRACE_SCALE;
+        let extension = metrics.leger_extension * metrics.grace_scale;
         let mut ledgers = staffpos::ledger_positions(lowest);
         if highest != lowest {
             ledgers.extend(staffpos::ledger_positions(highest));
@@ -9680,7 +9690,7 @@ fn emit_graces(
             role: MarkRole::Stem,
             from: Point::new(stem_x, staff_top + staffpos::offset(lowest)),
             to: Point::new(stem_x, top),
-            thickness: metrics.stem * GRACE_SCALE,
+            thickness: metrics.stem * metrics.grace_scale,
         });
         tips.push(Point::new(stem_x, top));
 
@@ -9690,8 +9700,8 @@ fn emit_graces(
             marks.push(GlyphMark {
                 role: MarkRole::Flag,
                 glyph: flag,
-                position: Point::new(stem_x - metrics.stem * GRACE_SCALE * 0.5, top),
-                scale: GRACE_SCALE,
+                position: Point::new(stem_x - metrics.stem * metrics.grace_scale * 0.5, top),
+                scale: metrics.grace_scale,
                 rotation: 0,
             });
         }
@@ -9722,18 +9732,18 @@ fn emit_graces(
             .max()
             .unwrap_or(1)
             .max(1);
-        let thickness = metrics.beam * GRACE_SCALE;
-        let gap = metrics.beam_gap * GRACE_SCALE;
+        let thickness = metrics.beam * metrics.grace_scale;
+        let gap = metrics.beam_gap * metrics.grace_scale;
         for level in 0..levels {
             let y = start.y + f32::from(level) * (thickness + gap);
             marks.push(LineMark {
                 role: MarkRole::Beam,
                 from: Point::new(
-                    start.x - metrics.stem * GRACE_SCALE * 0.5,
+                    start.x - metrics.stem * metrics.grace_scale * 0.5,
                     y + thickness * 0.5,
                 ),
                 to: Point::new(
-                    end.x + metrics.stem * GRACE_SCALE * 0.5,
+                    end.x + metrics.stem * metrics.grace_scale * 0.5,
                     y + thickness * 0.5,
                 ),
                 thickness,
@@ -9755,7 +9765,8 @@ fn emit_graces(
     if graces[0].shift != reading.shift {
         let note_y = |position: i32| reading.staff_top + staffpos::offset(position);
         let positions = chord.notes.iter().map(|note| reading.position(note));
-        let head_x = first + metrics.width(grace_head(&chord.graces[0])) * GRACE_SCALE * 0.5;
+        let head_x =
+            first + metrics.width(grace_head(&chord.graces[0])) * metrics.grace_scale * 0.5;
         let (from_y, to_y) = if graces[0].staff_top > reading.staff_top {
             // The grace is below: the slur leaves above its stem tip and lands
             // on the chord's lowest note.
@@ -9773,7 +9784,10 @@ fn emit_graces(
                 .min()
                 .unwrap_or(0);
             (
-                graces[0].staff_top + staffpos::offset(lowest) + 0.5 * GRACE_SCALE + SLUR_GAP,
+                graces[0].staff_top
+                    + staffpos::offset(lowest)
+                    + 0.5 * metrics.grace_scale
+                    + SLUR_GAP,
                 note_y(positions.max().unwrap_or(0)),
             )
         };
@@ -10083,7 +10097,11 @@ fn emit_fermata(
 const ORNAMENT_GAP: f32 = 0.5;
 
 /// Size of an accidental written on an ornament, relative to a normal one.
-const ORNAMENT_ACCIDENTAL_SCALE: f32 = GRACE_SCALE;
+///
+/// Not tied to the grace-note size: the figure was borrowed from the grace
+/// reduction, but nothing says an ornament's accidental follows a source's
+/// grace size.
+const ORNAMENT_ACCIDENTAL_SCALE: f32 = 0.6;
 /// Gap between an ornament and an accidental stacked on it.
 const ORNAMENT_ACCIDENTAL_GAP: f32 = 0.2;
 
@@ -21536,6 +21554,35 @@ mod tests {
     }
 
     #[test]
+    fn a_grace_notehead_is_drawn_at_the_size_the_options_set() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = grace_on_the_lower_staff_score(1);
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+            unreachable!("the upper staff holds a chord");
+        };
+        let grace = chord.graces[0].notes[0].id;
+        let head_scale = |options: &EngraveOptions| {
+            let layout = engrave(&score, &font, &otofu_font::NominalText, options);
+            let staff = &layout.pages[0].systems[0].staves[1];
+            marks_sourced_by(staff, &[grace])
+                .into_iter()
+                .find_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => Some(glyph.scale),
+                    _ => None,
+                })
+                .expect("the grace's notehead")
+        };
+
+        assert_eq!(head_scale(&EngraveOptions::default()), 0.6);
+        let mut options = EngraveOptions::default();
+        options.graces.size = Some(0.66);
+        assert_eq!(head_scale(&options), 0.66);
+    }
+
+    #[test]
     fn a_grace_slur_rises_from_the_grace_to_the_left_of_its_note() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
@@ -21564,7 +21611,7 @@ mod tests {
                 _ => None,
             })
             .expect("the grace's notehead");
-        let head_width = metrics.width(head.glyph) * GRACE_SCALE;
+        let head_width = metrics.width(head.glyph) * metrics.grace_scale;
         assert!(
             (head.position.x..=head.position.x + head_width).contains(&from.x),
             "the slur should start over the grace head: {from:?} against {:?}",

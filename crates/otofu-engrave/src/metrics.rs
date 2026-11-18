@@ -40,6 +40,8 @@ pub struct Metrics<'a> {
     pub thin_thick_barline_separation: f32,
     pub repeat_dot_separation: f32,
     pub repeat_ending_line: f32,
+    /// How large a grace note is drawn beside a full-sized one.
+    pub grace_scale: f32,
 }
 
 /// Line thicknesses the reference engraver draws, in staff spaces, measured
@@ -63,6 +65,11 @@ const CURVE_MIDPOINT: f32 = 0.1875;
 /// dashes, octave lines and pedal lines.
 const HAIRPIN: f32 = 0.0957;
 const SMART_LINE: f32 = 0.0833;
+
+/// The conventional reduction for a grace note, and this project's own value
+/// for a source that states none: no reference to hand carries a grace note to
+/// measure against.
+const GRACE_SCALE: f32 = 0.6;
 
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
@@ -101,7 +108,15 @@ impl<'a> Metrics<'a> {
             thin_thick_barline_separation: defaults.thin_thick_barline_separation(),
             repeat_dot_separation: defaults.repeat_dot_separation(),
             repeat_ending_line: defaults.repeat_ending_line(),
+            grace_scale: GRACE_SCALE,
         }
+    }
+
+    /// These metrics with grace notes drawn at `size` of a full-sized note's,
+    /// or at the engraver's own size where it is `None`.
+    pub fn with_grace_size(mut self, size: Option<f32>) -> Self {
+        self.grace_scale = size.unwrap_or(GRACE_SCALE);
+        self
     }
 
     pub fn font(&self) -> &'a SmuflFont {

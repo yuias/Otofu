@@ -51,9 +51,9 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 }
 
 /// Replaces the page size, margins, staff space, lyric size and font, staff
-/// and system distances, first-system indent, verse positions, line widths
-/// and system breaks in `options` with the ones the source file declared,
-/// where it declared them. Fields the file did not state, or did not break a
+/// and system distances, first-system indent, verse positions, line widths,
+/// grace-note size and system breaks in `options` with the ones the source
+/// file declared, where it declared them. Fields the file did not state, or did not break a
 /// system on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
@@ -125,6 +125,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     lines.dashes = stated.dashes.or(lines.dashes);
     lines.octave_line = stated.octave_line.or(lines.octave_line);
     lines.pedal = stated.pedal.or(lines.pedal);
+    options.graces.size = layout.grace_size.or(options.graces.size);
     // A source that sets a wider distance between staves than between parts
     // would otherwise invert the nesting; the engine reads
     // staff <= part <= group as a hierarchy.
@@ -208,6 +209,7 @@ mod tests {
             lyric_verse_gap: None,
             lyric_family: None,
             lines: Default::default(),
+            grace_size: None,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);
@@ -308,6 +310,28 @@ mod tests {
         assert_eq!(options.lines.stem, Some(0.2));
         assert_eq!(options.lines.pedal, Some(0.3));
         assert_eq!(options.lines.hairpin, None);
+    }
+
+    #[test]
+    fn a_source_grace_size_replaces_the_default() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            grace_size: Some(0.66),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.graces.size, Some(0.66));
+    }
+
+    #[test]
+    fn an_unstated_grace_size_leaves_the_options() {
+        let mut options = EngraveOptions::default();
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.graces.size, None);
+
+        options.graces.size = Some(0.5);
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.graces.size, Some(0.5));
     }
 
     #[test]

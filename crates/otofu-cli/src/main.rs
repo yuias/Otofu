@@ -223,8 +223,9 @@ struct LayoutArgs {
     #[arg(long)]
     landscape: bool,
     /// Ignore the page size, margins, staff size, lyric size, lyric font,
-    /// staff and system distances, line widths and system breaks the input
-    /// file declares, and use Otofu's own defaults for whatever no flag sets.
+    /// staff and system distances, line widths, grace-note size and system
+    /// breaks the input file declares, and use Otofu's own defaults for
+    /// whatever no flag sets.
     #[arg(long)]
     no_source_layout: bool,
     /// What ink one column has to clear: `per-staff` (the default) clears
@@ -938,6 +939,7 @@ mod tests {
             lyric_verse_gap: None,
             lyric_family: Some("Times New Roman".into()),
             lines: Default::default(),
+            grace_size: None,
         }
     }
 

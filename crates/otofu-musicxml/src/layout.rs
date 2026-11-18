@@ -1,7 +1,7 @@
 //! Reads the page size, margins, staff space and lyric size and family a
 //! MusicXML file's `<defaults>` declares, the distances it sets its staves and
-//! systems apart by, the widths it draws its lines at, and whether its
-//! measures carry system or page breaks of their own.
+//! systems apart by, the widths it draws its lines at, the size of its grace
+//! notes, and whether its measures carry system or page breaks of their own.
 //!
 //! Everything else `<defaults>` can carry, such as the other fonts, is out of
 //! scope; see the crate documentation.
@@ -14,10 +14,10 @@ use crate::tree::Element;
 
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
 /// millimetres, the distances between its staves and systems, in staff
-/// spaces, the widths of its lines, and whether its measures carry system or
-/// page breaks of their own. Every page/margin/staff/distance/indent/
-/// verse-baseline field is `None` where the file does not say, or says
-/// something unusable.
+/// spaces, the widths of its lines, the size of its grace notes, and whether
+/// its measures carry system or page breaks of their own. Every
+/// page/margin/staff/distance/indent/verse-baseline/grace field is `None`
+/// where the file does not say, or says something unusable.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -52,6 +52,10 @@ pub struct SourceLayout {
     pub lyric_family: Option<String>,
     /// The widths the file draws its lines at.
     pub lines: SourceLineWidths,
+    /// The size a grace note is drawn at, as a fraction of a full-sized
+    /// note's, from `<note-size type="grace">` (a percentage) in
+    /// `<defaults><appearance>`. Within `(0, 1]`.
+    pub grace_size: Option<f32>,
 }
 
 /// A page's printed size, in millimetres.
@@ -154,6 +158,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let first_system_indent = read_first_system_indent(root);
     let (lyric_baseline, lyric_verse_gap) = read_verse_baselines(root);
     let lines = read_line_widths(root);
+    let grace_size = read_grace_size(root);
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout {
             distances,
@@ -161,6 +166,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_baseline,
             lyric_verse_gap,
             lines,
+            grace_size,
             ..SourceLayout::default()
         };
     };
@@ -179,6 +185,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_baseline,
             lyric_verse_gap,
             lines,
+            grace_size,
             ..SourceLayout::default()
         };
     };
@@ -212,7 +219,24 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         lyric_verse_gap,
         lyric_family,
         lines,
+        grace_size,
     }
+}
+
+/// The grace-note size `<defaults><appearance>` states, as a fraction. The
+/// first `<note-size type="grace">` is the one read, even where its value is
+/// unusable; a size above the full-sized note's is a unit mistake.
+fn read_grace_size(root: &Element) -> Option<f32> {
+    let percent: f64 = root
+        .child("defaults")?
+        .child("appearance")?
+        .children("note-size")
+        .find(|size| size.attribute("type") == Some("grace"))?
+        .text()?
+        .parse()
+        .ok()?;
+    let fraction = percent / 100.0;
+    (fraction.is_finite() && fraction > 0.0 && fraction <= 1.0).then_some(fraction as f32)
 }
 
 /// The widths `<defaults><appearance>` states for its lines; see

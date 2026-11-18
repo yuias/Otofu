@@ -648,3 +648,67 @@ fn a_file_without_appearance_has_no_line_widths() {
         SourceLineWidths::default()
     );
 }
+
+fn grace_size_of(defaults: &str) -> Option<f32> {
+    layout_of(&score_with_defaults(defaults)).grace_size
+}
+
+fn note_size(kind: &str, percent: &str) -> String {
+    format!(r#"<note-size type="{kind}">{percent}</note-size>"#)
+}
+
+#[test]
+fn the_grace_size_is_read_as_a_fraction() {
+    let defaults = format!(
+        "<defaults>{}</defaults>",
+        appearance(&[note_size("cue", "50"), note_size("grace", "66")])
+    );
+    let size = grace_size_of(&defaults).expect("the size should be read");
+    assert!((size - 0.66).abs() < 1e-6, "{size}");
+
+    let full = format!(
+        "<defaults>{}</defaults>",
+        appearance(&[note_size("grace", "100")])
+    );
+    assert_eq!(grace_size_of(&full), Some(1.0));
+}
+
+#[test]
+fn the_grace_size_needs_no_scale() {
+    let appearance = appearance(&[note_size("grace", "60")]);
+    let no_scaling = format!("<defaults>{appearance}</defaults>");
+    assert_eq!(grace_size_of(&no_scaling), Some(0.6));
+
+    let bad_scaling = format!("<defaults>{}{appearance}</defaults>", scaling("6.35", "0"));
+    assert_eq!(grace_size_of(&bad_scaling), Some(0.6));
+}
+
+#[test]
+fn an_unusable_grace_size_is_left_unset() {
+    for percent in ["0", "-60", "abc", "", "150", "inf"] {
+        let defaults = format!(
+            "<defaults>{}</defaults>",
+            appearance(&[note_size("grace", percent)])
+        );
+        assert_eq!(grace_size_of(&defaults), None, "{percent:?}");
+    }
+
+    // The first entry wins, even where it is unusable.
+    let first_wins = format!(
+        "<defaults>{}</defaults>",
+        appearance(&[note_size("grace", "abc"), note_size("grace", "66")])
+    );
+    assert_eq!(grace_size_of(&first_wins), None);
+}
+
+#[test]
+fn a_file_without_a_grace_size_has_none() {
+    let cue_only = format!(
+        "<defaults>{}</defaults>",
+        appearance(&[note_size("cue", "60")])
+    );
+    assert_eq!(grace_size_of(&cue_only), None);
+    let no_appearance = format!("<defaults>{}</defaults>", scaling("6.35", "40"));
+    assert_eq!(grace_size_of(&no_appearance), None);
+    assert_eq!(grace_size_of(""), None);
+}

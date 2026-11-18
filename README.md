@@ -143,9 +143,9 @@ wide for the line is split into even lines. `--clearance all-staves`,
 `--least-stretch 1` and `--system-breaks own` bring back the older behaviour,
 and `--no-source-layout` drops the source's page size, margins, staff size,
 lyric size and font, staff and system distances, first-system indent, verse
-positions, line widths and breaks. The source's lyric font is used only where
-its family is among the text fonts in the asset directory; otherwise lyrics are
-set in the document's text fonts.
+positions, line widths, grace-note size and breaks. The source's lyric font is
+used only where its family is among the text fonts in the asset directory;
+otherwise lyrics are set in the document's text fonts.
 
 Beside the systems stand the names: a part's outside whatever group symbols
 already reach past its staves, and a family's outside the part names it holds.
