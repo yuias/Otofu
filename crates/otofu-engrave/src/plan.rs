@@ -757,15 +757,16 @@ const PEDAL_NOTCH_HALF: f32 = 0.35;
 /// Space kept between an octave line's sign and the staff ink it clears.
 const OCTAVE_LINE_GAP: f32 = 1.0;
 
-/// Length of one dash of an octave line.
-const OCTAVE_DASH: f32 = 1.0;
+/// Length of one dash of an octave line. The reference engraver draws its
+/// lines in even dashes and gaps of 0.75 spaces.
+const OCTAVE_DASH: f32 = 0.75;
 
 /// Gap between two dashes of an octave line, and between the sign and the
 /// first dash.
-const OCTAVE_DASH_GAP: f32 = 0.5;
+const OCTAVE_DASH_GAP: f32 = 0.75;
 
 /// Height of the hook that turns an octave line's end towards the staff.
-const OCTAVE_HOOK: f32 = 1.0;
+const OCTAVE_HOOK: f32 = 0.75;
 
 /// How far a slur may arch to clear the notes underneath it.
 ///
