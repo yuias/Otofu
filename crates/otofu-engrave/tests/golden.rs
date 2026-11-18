@@ -633,6 +633,67 @@ fn pedal_above_score() -> Score {
     }
 }
 
+/// Two bars of quarter notes with lines of dashes: words extended by dashes
+/// above the staff and closed with no placement of their own, and a bare line
+/// of dashes below the staff in the second bar.
+fn words_dashes_score() -> Score {
+    let direction = |kind: DirectionKind, placement: Option<Placement>| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    };
+    let mut measures = Vec::new();
+    for number in 1..=2 {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.key = Some(Key::C_MAJOR);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        } else {
+            measure.right_barline = Barline::Final;
+        }
+        let mut voice = Voice::new(1);
+        for quarter in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            chord.directions = match (number, quarter) {
+                (1, 0) => vec![
+                    direction(
+                        DirectionKind::Words {
+                            text: "cresc.".into(),
+                            italic: true,
+                            bold: false,
+                        },
+                        Some(Placement::Above),
+                    ),
+                    direction(
+                        DirectionKind::DashesStart { number: 1 },
+                        Some(Placement::Above),
+                    ),
+                ],
+                (2, 0) => vec![direction(
+                    DirectionKind::DashesStart { number: 2 },
+                    Some(Placement::Below),
+                )],
+                (2, 2) => vec![direction(DirectionKind::DashesStop { number: 1 }, None)],
+                (2, 3) => vec![direction(DirectionKind::DashesStop { number: 2 }, None)],
+                _ => Vec::new(),
+            };
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measures.push(measure);
+    }
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
 /// A tempo mark, an expression mark and a dynamic written on one note above a
 /// two-staff part, one tier each in the order the source drew them, and a lone
 /// dynamic in the next bar that overlaps nothing and keeps the row's baseline.
@@ -2407,6 +2468,12 @@ fn two_voices_engrave_as_expected() {
 fn directions_engrave_as_expected() {
     let font = font_or_skip!();
     check("directions", &direction_score(), &font);
+}
+
+#[test]
+fn words_dashes_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("words_dashes", &words_dashes_score(), &font);
 }
 
 #[test]
@@ -9195,6 +9262,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("tuplet", tuplet_score()),
         ("song", song_score()),
         ("directions", direction_score()),
+        ("words dashes", words_dashes_score()),
         ("slurs", slur_score()),
         ("grouped", grouped_score()),
         ("repeats", repeat_score()),

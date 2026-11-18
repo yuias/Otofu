@@ -1,0 +1,65 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      text Direction "cresc." x=22.335 y=8.837 size=1.700 align=Start italic
+      line Direction x1=27.835 y1=8.687 x2=28.585 y2=8.687 w=0.160
+      line Direction x1=30.835 y1=8.687 x2=31.585 y2=8.687 w=0.160
+      line Direction x1=33.835 y1=8.687 x2=34.585 y2=8.687 w=0.160
+      line Direction x1=36.835 y1=8.687 x2=37.585 y2=8.687 w=0.160
+      line Direction x1=39.835 y1=8.687 x2=40.585 y2=8.687 w=0.160
+      line Direction x1=42.835 y1=8.687 x2=43.585 y2=8.687 w=0.160
+      line Direction x1=45.835 y1=8.687 x2=46.585 y2=8.687 w=0.160
+      line Direction x1=48.835 y1=8.687 x2=49.585 y2=8.687 w=0.160
+      line Direction x1=51.835 y1=8.687 x2=52.585 y2=8.687 w=0.160
+      line Direction x1=54.835 y1=8.687 x2=55.585 y2=8.687 w=0.160
+      line Direction x1=57.835 y1=8.687 x2=58.585 y2=8.687 w=0.160
+      line Direction x1=60.835 y1=8.687 x2=61.585 y2=8.687 w=0.160
+      line Direction x1=63.835 y1=8.687 x2=64.585 y2=8.687 w=0.160
+      line Direction x1=66.835 y1=8.687 x2=67.585 y2=8.687 w=0.160
+      line Direction x1=69.835 y1=8.687 x2=70.585 y2=8.687 w=0.160
+      line Direction x1=72.835 y1=8.687 x2=73.585 y2=8.687 w=0.160
+      line Direction x1=75.835 y1=8.687 x2=76.585 y2=8.687 w=0.160
+      line Direction x1=78.835 y1=8.687 x2=79.585 y2=8.687 w=0.160
+      line Direction x1=81.835 y1=8.687 x2=82.585 y2=8.687 w=0.160
+      line Direction x1=84.835 y1=8.687 x2=85.585 y2=8.687 w=0.160
+      line Direction x1=87.835 y1=8.687 x2=88.585 y2=8.687 w=0.160
+      line Direction x1=66.988 y1=18.341 x2=67.738 y2=18.341 w=0.160
+      line Direction x1=69.988 y1=18.341 x2=70.738 y2=18.341 w=0.160
+      line Direction x1=72.988 y1=18.341 x2=73.738 y2=18.341 w=0.160
+      line Direction x1=75.988 y1=18.341 x2=76.738 y2=18.341 w=0.160
+      line Direction x1=78.988 y1=18.341 x2=79.738 y2=18.341 w=0.160
+      line Direction x1=81.988 y1=18.341 x2=82.738 y2=18.341 w=0.160
+      line Direction x1=84.988 y1=18.341 x2=85.738 y2=18.341 w=0.160
+      line Direction x1=87.988 y1=18.341 x2=88.738 y2=18.341 w=0.160
+      line Direction x1=90.988 y1=18.341 x2=91.738 y2=18.341 w=0.160
+      line Direction x1=93.988 y1=18.341 x2=94.738 y2=18.341 w=0.160
+      line Direction x1=96.988 y1=18.341 x2=97.738 y2=18.341 w=0.160
+      measure 1 left=14.271 right=65.988
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=22.335 y=12.929 scale=1.000
+        line Stem x1=22.377 y1=13.097 x2=22.377 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=33.174 y=12.929 scale=1.000
+        line Stem x1=33.215 y1=13.097 x2=33.215 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=44.012 y=12.929 scale=1.000
+        line Stem x1=44.053 y1=13.097 x2=44.053 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=54.850 y=12.929 scale=1.000
+        line Stem x1=54.892 y1=13.097 x2=54.892 y2=16.429 w=0.083
+        line Barline x1=65.895 y1=11.429 x2=65.895 y2=15.429 w=0.188
+      measure 2 left=65.988 right=111.429
+        glyph Notehead noteheadBlack x=66.988 y=12.929 scale=1.000
+        line Stem x1=67.030 y1=13.097 x2=67.030 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=77.826 y=12.929 scale=1.000
+        line Stem x1=77.868 y1=13.097 x2=77.868 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=88.665 y=12.929 scale=1.000
+        line Stem x1=88.706 y1=13.097 x2=88.706 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=99.503 y=12.929 scale=1.000
+        line Stem x1=99.545 y1=13.097 x2=99.545 y2=16.429 w=0.083
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

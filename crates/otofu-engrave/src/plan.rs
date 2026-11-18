@@ -765,6 +765,18 @@ const OCTAVE_DASH: f32 = 0.75;
 /// first dash.
 const OCTAVE_DASH_GAP: f32 = 0.75;
 
+/// Length of one dash of a line of dashes extending words. The reference
+/// engraver sets 0.75 spaces of dash and 2.25 of space.
+const DASHES_LENGTH: f32 = 0.75;
+
+/// Space between two dashes of a line of dashes.
+const DASHES_SPACE: f32 = 2.25;
+
+/// Space between the end of the words a line of dashes extends and its first
+/// dash. The reference engraver places the two independently, so this is a
+/// fit to its output rather than a rule of its own.
+const DASHES_GAP: f32 = 0.40;
+
 /// How far a line of dashes stands above the baseline of the words it extends.
 /// It is the dash's height against the text, so it rises on both sides of a
 /// staff.
@@ -10541,6 +10553,17 @@ struct DynamicBox {
     drawn: Rect,
 }
 
+/// A line of words as drawn, for the dashes that may extend it.
+struct WordsEnd {
+    source: Source,
+    /// Left edge of the event the words were written on.
+    x: f32,
+    below: bool,
+    /// Right edge of the words' drawn box.
+    right: f32,
+    baseline: f32,
+}
+
 /// A direction waiting for the row its staff will put it on.
 #[derive(Debug, Clone, PartialEq)]
 struct DirectionAnchor {
@@ -10551,10 +10574,10 @@ struct DirectionAnchor {
     x: f32,
     /// Where the direction's own moment falls: `x` itself when it was written
     /// on the event's onset, else the system's columns interpolated at the
-    /// written moment, with the event's displacement from its column kept. A
-    /// hairpin end past the measure's last column follows
-    /// [`hairpin_bar_end_x`] instead. Hairpins, pedals and chord names are
-    /// drawn from here.
+    /// written moment, with the event's displacement from its column kept. The
+    /// end of a hairpin or line of dashes past the measure's last column
+    /// follows [`hairpin_bar_end_x`] instead. Hairpins, dashes, pedals and
+    /// chord names are drawn from here.
     moment: f32,
     /// The source's sideways shift from `moment`, in staff spaces.
     shift: f32,
@@ -11123,6 +11146,34 @@ fn emit_rows(
         })
         .collect();
 
+    // What `emit_dashes` reads to start a line where the words it extends
+    // end, wherever a dodge left them.
+    let words_ends: Vec<WordsEnd> = staff_anchors
+        .iter()
+        .zip(&dodged)
+        .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Words { .. }))
+        .map(|(anchor, moved)| {
+            let (baseline, drawn) = match moved {
+                Some((_, baseline, drawn)) => (*baseline, *drawn),
+                None => {
+                    let baseline = undodged_baseline(anchor, under, over, raised_over);
+                    let reference = direction_reference(anchor).expect("words answer a reference");
+                    (
+                        baseline,
+                        direction_bounds(metrics, anchor, reference, baseline),
+                    )
+                }
+            };
+            WordsEnd {
+                source: anchor.source,
+                x: anchor.x,
+                below: anchor.below,
+                right: drawn.right,
+                baseline,
+            }
+        })
+        .collect();
+
     let mut marks = Marks::new(placed);
     for (anchor_index, anchor) in staff_anchors.iter().enumerate() {
         let baseline = dodged[anchor_index]
@@ -11202,6 +11253,16 @@ fn emit_rows(
         left,
         right,
         cross,
+    );
+    emit_dashes(
+        &mut marks,
+        metrics,
+        staff_anchors,
+        &words_ends,
+        under,
+        over,
+        raised_over,
+        right,
     );
     for below in [true, false] {
         let row = if below { under } else { raised_over };
@@ -11784,7 +11845,7 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
             && a.1.left < b.1.right - TIER_EPSILON
             && b.1.left < a.1.right - TIER_EPSILON
     };
-    let pairs = pair_hairpins(anchors);
+    let pairs = pair_line_ends(anchors, DirectionLine::Hairpin);
     // The wedge's lines stand about the centre `emit_hairpins` puts them on.
     let (above, beneath) = metrics.vertical_extent("dynamicPiano");
     let (wedge_centre, wedge_half) = (
@@ -12618,7 +12679,7 @@ fn emit_hairpins(
             start,
         )
     };
-    let pairs = pair_hairpins(anchors);
+    let pairs = pair_line_ends(anchors, DirectionLine::Hairpin);
     let mut used = vec![false; anchors.len()];
     for &(_, stop) in &pairs {
         if let Some(stop) = stop {
@@ -12699,6 +12760,56 @@ fn emit_hairpins(
     }
 }
 
+/// Joins the dashes ends of one staff's rows into lines of dashes.
+///
+/// A line starts just after the words written at its start's own spot, at
+/// their height, or at its start's moment on its row where there are none. It
+/// runs to its stop, or to `right` where the stop is on another system, and is
+/// not trimmed around dynamics: the source's own offsets place the end.
+#[allow(clippy::too_many_arguments)]
+fn emit_dashes(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    words: &[WordsEnd],
+    under: f32,
+    over: f32,
+    raised_over: f32,
+    right: f32,
+) {
+    for (index, stop) in pair_line_ends(anchors, DirectionLine::Dashes) {
+        let start = &anchors[index];
+        // The words are the direction just before the start on its event.
+        let extended = words.iter().find(|ends| {
+            ends.source.id == start.source.id
+                && ends.source.nth + 1 == start.source.nth
+                && ends.x == start.x
+                && ends.below == start.below
+        });
+        let (from, baseline) = match extended {
+            Some(ends) => (ends.right + DASHES_GAP, ends.baseline),
+            None => (
+                start.position(),
+                undodged_baseline(start, under, over, raised_over),
+            ),
+        };
+        let to = stop.map_or(right, |stop| anchors[stop].position());
+        if to <= from {
+            continue;
+        }
+        push_dash_run(
+            &mut marks.on(start.source),
+            MarkRole::Direction,
+            from,
+            to,
+            baseline - DASHES_RISE,
+            DASHES_LENGTH,
+            DASHES_SPACE,
+            metrics.hairpin,
+        );
+    }
+}
+
 /// Moves a hairpin end at `position` clear of the boxes in `dynamics` on its
 /// outer side: a start right of every dynamic at or before `moment`, a stop
 /// left of every one at or after it, `HAIRPIN_GAP` from the letters. Only the
@@ -12728,24 +12839,46 @@ fn trim_to_dynamics(
         })
 }
 
-/// Pairs each hairpin start of one staff with the stop that closes it: the
+/// The direction kinds drawn as a line from a start to a stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectionLine {
+    Hairpin,
+    Dashes,
+}
+
+/// Which line `kind` opens or closes, its number, and whether it opens it.
+/// Lines of different kinds never pair, whatever their numbers.
+fn line_end(kind: &DirectionKind) -> Option<(DirectionLine, u8, bool)> {
+    match *kind {
+        DirectionKind::HairpinStart { number, .. } => Some((DirectionLine::Hairpin, number, true)),
+        DirectionKind::HairpinStop { number } => Some((DirectionLine::Hairpin, number, false)),
+        DirectionKind::DashesStart { number } => Some((DirectionLine::Dashes, number, true)),
+        DirectionKind::DashesStop { number } => Some((DirectionLine::Dashes, number, false)),
+        _ => None,
+    }
+}
+
+/// Pairs each start of a `line` in one staff with the stop that closes it: the
 /// first unused stop of its number after it, or `None` where the partner is on
 /// another system. Pairs come in the order of the starts.
 ///
 /// Paired by number alone: a source may put a placement on the closing mark
-/// that it did not put on the opening one, and which side the hairpin belongs
-/// on is settled where it opens. [`emit_hairpins`] draws these pairs and
-/// [`assign_tiers`] keeps words off them, so the two must read the same ones.
-fn pair_hairpins(anchors: &[DirectionAnchor]) -> Vec<(usize, Option<usize>)> {
+/// that it did not put on the opening one, and which side the line belongs
+/// on is settled where it opens. [`emit_hairpins`] and [`emit_dashes`] draw
+/// these pairs and [`assign_tiers`] keeps words off the hairpins, so they must
+/// read the same ones.
+fn pair_line_ends(anchors: &[DirectionAnchor], line: DirectionLine) -> Vec<(usize, Option<usize>)> {
     let mut used = vec![false; anchors.len()];
     let mut pairs = Vec::new();
     for (index, anchor) in anchors.iter().enumerate() {
-        let DirectionKind::HairpinStart { number, .. } = anchor.kind else {
+        let Some((kind, number, true)) = line_end(&anchor.kind) else {
             continue;
         };
+        if kind != line {
+            continue;
+        }
         let stop = (index + 1..anchors.len()).find(|&other| {
-            !used[other]
-                && matches!(anchors[other].kind, DirectionKind::HairpinStop { number: n } if n == number)
+            !used[other] && line_end(&anchors[other].kind) == Some((line, number, false))
         });
         if let Some(stop) = stop {
             used[stop] = true;
@@ -12869,6 +13002,31 @@ fn emit_octave_lines(
     }
 }
 
+/// Draws dashes of `dash` length every `dash + gap` from `from`, the last one
+/// cut at `to`: the pattern of one dashed stroke ending where the line does.
+#[allow(clippy::too_many_arguments)]
+fn push_dash_run(
+    marks: &mut Marks<'_>,
+    role: MarkRole,
+    from: f32,
+    to: f32,
+    y: f32,
+    dash: f32,
+    gap: f32,
+    thickness: f32,
+) {
+    let mut cursor = from;
+    while cursor < to {
+        marks.push(LineMark {
+            role,
+            from: Point::new(cursor, y),
+            to: Point::new((cursor + dash).min(to), y),
+            thickness,
+        });
+        cursor += dash + gap;
+    }
+}
+
 /// Draws one octave line's sign, dashes and hook.
 ///
 /// `sign` and `hook` are asked for separately because either end may be the
@@ -12912,17 +13070,16 @@ fn push_octave_line(
         from
     };
 
-    let mut cursor = dashes_from;
-    while cursor < to {
-        let end = (cursor + OCTAVE_DASH).min(to);
-        marks.push(LineMark {
-            role: MarkRole::OctaveLine,
-            from: Point::new(cursor, line_y),
-            to: Point::new(end, line_y),
-            thickness: metrics.hairpin,
-        });
-        cursor += OCTAVE_DASH + OCTAVE_DASH_GAP;
-    }
+    push_dash_run(
+        &mut marks,
+        MarkRole::OctaveLine,
+        dashes_from,
+        to,
+        line_y,
+        OCTAVE_DASH,
+        OCTAVE_DASH_GAP,
+        metrics.hairpin,
+    );
 
     if hook {
         // Turns towards the staff: downwards from a line sitting above it,
@@ -13622,25 +13779,12 @@ fn collect_directions(
     columns: &ColumnLayout,
 ) {
     for (index, direction) in directions.iter().enumerate() {
-        // Dashes have no anchor until the engraver draws them.
-        if matches!(
-            direction.kind,
-            DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. }
-        ) {
-            continue;
-        }
         let moment = if direction.offset == Beats::from_integer(0) {
             x
         } else {
-            let hairpin_end = matches!(
-                direction.kind,
-                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. }
-            );
-            let bar_end = hairpin_end
-                .then(|| {
-                    hairpin_bar_end_x(columns, clamped_moment(columns, onset + direction.offset))
-                })
-                .flatten();
+            let bar_end = line_end(&direction.kind).and_then(|_| {
+                hairpin_bar_end_x(columns, clamped_moment(columns, onset + direction.offset))
+            });
             match bar_end {
                 Some(bar_end) => bar_end + (x - placed_column_x(columns, onset)),
                 None => moment_x(columns, onset, direction.offset, x),
@@ -13656,18 +13800,27 @@ fn collect_directions(
                 !curves.spans.sung
                     && !matches!(
                         direction.kind,
-                        DirectionKind::Words { .. } | DirectionKind::Harmony(_)
+                        DirectionKind::Words { .. }
+                            | DirectionKind::Harmony(_)
+                            | DirectionKind::DashesStart { .. }
+                            | DirectionKind::DashesStop { .. }
                     )
             }
         };
-        // A hairpin is drawn on the side it opened on, so its closing mark
-        // belongs there too whatever the source says: taking that mark at its
-        // word reserves room on a row nothing is ever drawn on. One closing
-        // with nothing open began on an earlier system and keeps its own side,
-        // which is the side the stub drawn for it takes.
+        // A hairpin or line of dashes is drawn on the side it opened on, so
+        // its closing mark belongs there too whatever the source says: taking
+        // that mark at its word reserves room on a row nothing is ever drawn
+        // on. One closing with nothing open began on an earlier system and
+        // keeps its own side, which for a hairpin is the side the stub drawn
+        // for it takes.
         let below = match direction.kind {
             DirectionKind::HairpinStop { number } => {
-                opening_side(&curves.spans.directions, number).unwrap_or(asked)
+                opening_side(&curves.spans.directions, DirectionLine::Hairpin, number)
+                    .unwrap_or(asked)
+            }
+            DirectionKind::DashesStop { number } => {
+                opening_side(&curves.spans.directions, DirectionLine::Dashes, number)
+                    .unwrap_or(asked)
             }
             _ => asked,
         };
@@ -13709,18 +13862,16 @@ fn in_staff_depth(anchor: &DirectionAnchor) -> Option<f32> {
         .then(|| -height as f32 / 10.0)
 }
 
-/// Which side the hairpin of that number opened on, if one is still open.
+/// Which side the `line` of that number opened on, if one is still open.
 ///
-/// The same pairing the wedges themselves are drawn by: by number alone, and
+/// The same pairing the lines themselves are drawn by: by number alone, and
 /// with the latest still-open start.
-fn opening_side(anchors: &[DirectionAnchor], number: u8) -> Option<bool> {
+fn opening_side(anchors: &[DirectionAnchor], line: DirectionLine, number: u8) -> Option<bool> {
     let mut opened = None;
     for anchor in anchors {
-        match anchor.kind {
-            DirectionKind::HairpinStart { number: n, .. } if n == number => {
-                opened = Some(anchor.below)
-            }
-            DirectionKind::HairpinStop { number: n } if n == number => opened = None,
+        match line_end(&anchor.kind) {
+            Some((kind, n, true)) if kind == line && n == number => opened = Some(anchor.below),
+            Some((kind, n, false)) if kind == line && n == number => opened = None,
             _ => {}
         }
     }
@@ -22589,6 +22740,236 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2, "premise: one wedge is drawn");
         (lines[0].from.x, lines[0].to.x)
+    }
+
+    /// The dashes of the first staff, in order, with the staff's top and the
+    /// right end of its lines.
+    fn dash_marks(layout: &Layout) -> (f32, f32, Vec<(&Mark, &LineMark)>) {
+        let (top, marks) = first_staff_marks(layout);
+        let right = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::StaffLine => Some(line.to.x),
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        let dashes = marks
+            .into_iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Direction => Some((mark, line)),
+                _ => None,
+            })
+            .collect();
+        (top, right, dashes)
+    }
+
+    /// The baseline of the first staff's words `content`.
+    fn words_baseline(layout: &Layout, content: &str) -> f32 {
+        let (_, marks) = first_staff_marks(layout);
+        marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.content == content => Some(text.position.y),
+                _ => None,
+            })
+            .expect("the words are drawn")
+    }
+
+    fn dashes_stop(number: u8) -> Direction {
+        Direction {
+            placement: None,
+            ..direction(DirectionKind::DashesStop { number }, Placement::Above)
+        }
+    }
+
+    /// The first quarter carries `ritard.` and a dashes start on `side`, and
+    /// the second a stop with no placement of its own.
+    fn words_dashes_layout(font: &otofu_font::SmuflFont, side: Placement) -> (Layout, Score) {
+        let mut score = two_quarters_with(
+            vec![
+                direction(words("ritard."), side),
+                direction(DirectionKind::DashesStart { number: 1 }, side),
+            ],
+            vec![dashes_stop(1)],
+        );
+        score.assign_ids();
+        let layout = engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        (layout, score)
+    }
+
+    #[test]
+    fn dashes_follow_their_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let (layout, score) = words_dashes_layout(&font, Placement::Above);
+        let (top, _, dashes) = dash_marks(&layout);
+        let stop = head_xs(&layout)[1];
+        let words_right = direction_box_of(&layout, &metrics, "ritard.").right;
+        let baseline = words_baseline(&layout, "ritard.");
+        let chord = score.parts[0].staves[0].measures[0].voices[0].events[0].id();
+        assert!(dashes.len() > 1, "premise: a line of dashes is drawn");
+        let first = dashes[0].1.from.x;
+        assert!(
+            (first - (words_right + DASHES_GAP)).abs() < 1e-3,
+            "the line should start {DASHES_GAP} after the words, first={first} right={words_right}"
+        );
+        for (index, (mark, line)) in dashes.iter().enumerate() {
+            let expected = first + index as f32 * (DASHES_LENGTH + DASHES_SPACE);
+            assert!(
+                (line.from.x - expected).abs() < 1e-3,
+                "dash {index} starts at {}",
+                line.from.x
+            );
+            assert!(
+                (line.from.y - (baseline - DASHES_RISE)).abs() < 1e-3,
+                "dash {index} should stand {DASHES_RISE} above the words' baseline"
+            );
+            assert!(line.from.y < top, "dash {index} should be above the staff");
+            assert_eq!(mark.source, Some(Source::nth(chord, 1)));
+        }
+        let last = dashes.last().unwrap().1;
+        assert!(last.to.x <= stop + 1e-3, "the last dash runs past the stop");
+        assert!(
+            last.from.x + DASHES_LENGTH + DASHES_SPACE >= stop - 1e-3,
+            "another dash would fit before the stop"
+        );
+    }
+
+    #[test]
+    fn dashes_opened_below_are_drawn_below_the_staff() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let (layout, _) = words_dashes_layout(&font, Placement::Below);
+        let (top, _, dashes) = dash_marks(&layout);
+        let baseline = words_baseline(&layout, "ritard.");
+        assert!(!dashes.is_empty(), "premise: a line of dashes is drawn");
+        for (_, line) in dashes {
+            assert!(
+                line.from.y > top + STAFF_SPAN,
+                "the line should lie below the staff"
+            );
+            assert!((line.from.y - (baseline - DASHES_RISE)).abs() < 1e-3);
+        }
+    }
+
+    /// The drawing pairs a line's ends by number, so it cannot tell which side
+    /// a stop took. The anchor can: the rows reserved on a side, and the gaps
+    /// between staves, are read from it. A stop taken above its start's side
+    /// would open a row there that nothing is drawn on.
+    #[test]
+    fn a_dashes_stop_without_placement_takes_its_start_side() {
+        let event = Id::default();
+        let columns = ColumnLayout {
+            columns: &[],
+            offsets: &[],
+            content_start: 0.0,
+            right: 10.0,
+            length: Beats::from_integer(4),
+            barline_left: 10.0,
+        };
+        let ends = Ends::default();
+        let side_of_stop = |start: Placement, stop: Direction| {
+            let mut spans = Spans::default();
+            let mut curves = SpanCollector {
+                staff: 0,
+                ends: &ends,
+                spans: &mut spans,
+            };
+            collect_directions(
+                &mut curves,
+                event,
+                &[
+                    direction(DirectionKind::DashesStart { number: 1 }, start),
+                    stop,
+                ],
+                0.0,
+                0.0,
+                1.0,
+                Beats::from_integer(0),
+                &columns,
+            );
+            let [opened, closed] = spans.directions.as_slice() else {
+                panic!("both ends are anchored");
+            };
+            (opened.below, closed.below)
+        };
+        assert_eq!(side_of_stop(Placement::Below, dashes_stop(1)), (true, true));
+        assert_eq!(
+            side_of_stop(Placement::Above, dashes_stop(1)),
+            (false, false)
+        );
+        assert_eq!(
+            side_of_stop(
+                Placement::Below,
+                direction(DirectionKind::DashesStop { number: 1 }, Placement::Above)
+            ),
+            (true, true),
+            "a placement on the stop does not move the line"
+        );
+    }
+
+    #[test]
+    fn dashes_without_words_start_at_their_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave(
+            &two_quarters_with(
+                vec![direction(
+                    DirectionKind::DashesStart { number: 1 },
+                    Placement::Above,
+                )],
+                vec![dashes_stop(1)],
+            ),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, _, dashes) = dash_marks(&layout);
+        assert!(!dashes.is_empty(), "premise: a line of dashes is drawn");
+        assert!((dashes[0].1.from.x - head_xs(&layout)[0]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_unclosed_dashes_line_runs_to_the_system_end() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave(
+            &two_quarters_with(
+                vec![direction(
+                    DirectionKind::DashesStart { number: 1 },
+                    Placement::Above,
+                )],
+                Vec::new(),
+            ),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, right, dashes) = dash_marks(&layout);
+        let last = dashes.last().expect("premise: a line of dashes is drawn").1;
+        assert!(
+            last.to.x <= right + 1e-3,
+            "the last dash runs past the system"
+        );
+        assert!(
+            last.to.x > right - (DASHES_LENGTH + DASHES_SPACE),
+            "the line should reach the system end, last={} right={right}",
+            last.to.x
+        );
     }
 
     #[test]
