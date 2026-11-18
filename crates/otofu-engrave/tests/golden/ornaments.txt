@@ -1,38 +1,38 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=67.888
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=67.873
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=22.335 y=12.429 scale=1.000
         glyph Articulation articStaccatoAbove x=22.757 y=11.679 scale=1.000
-        line Stem x1=22.395 y1=12.597 x2=22.395 y2=15.929 w=0.120
+        line Stem x1=22.377 y1=12.597 x2=22.377 y2=15.929 w=0.083
         glyph Ornament ornamentTrill x=21.883 y=10.803 scale=1.000
-        glyph Notehead noteheadBlack x=33.648 y=14.429 scale=1.000
-        line Stem x1=34.768 y1=14.261 x2=34.768 y2=10.929 w=0.120
-        glyph Ornament ornamentMordent x=32.780 y=10.137 scale=1.000
-        glyph Notehead noteheadBlack x=44.961 y=14.929 scale=1.000
-        line Stem x1=46.081 y1=14.761 x2=46.081 y2=11.429 w=0.120
-        glyph Ornament ornamentShortTrill x=44.091 y=16.909 scale=1.000
-        glyph Notehead noteheadBlack x=56.274 y=12.929 scale=1.000
-        line Stem x1=56.334 y1=13.097 x2=56.334 y2=16.429 w=0.120
-        glyph Ornament ornamentTurn x=55.944 y=10.929 scale=1.000
-        glyph Fermata fermataAbove x=55.654 y=9.545 scale=1.000
-        line Barline x1=67.808 y1=11.429 x2=67.808 y2=15.429 w=0.160
-      measure 2 left=67.888 right=111.429
-        glyph Notehead noteheadBlack x=68.888 y=14.429 scale=1.000
-        line Stem x1=70.008 y1=14.261 x2=70.008 y2=10.929 w=0.120
-        glyph Ornament ornamentTurnInverted x=68.563 y=9.929 scale=1.000
-        glyph Notehead noteheadBlack x=76.430 y=13.929 scale=1.000
-        line Stem x1=77.550 y1=13.761 x2=77.550 y2=10.429 w=0.120
-        glyph Rest restQuarter x=83.972 y=13.429 scale=1.000
-        glyph Rest restHalf x=95.285 y=13.429 scale=1.000
-        path Beam fill M69.948,10.933 L77.610,10.425 L77.610,10.925 L69.948,11.433 Z
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        glyph Notehead noteheadBlack x=33.645 y=14.429 scale=1.000
+        line Stem x1=34.783 y1=14.261 x2=34.783 y2=10.929 w=0.083
+        glyph Ornament ornamentMordent x=32.777 y=10.137 scale=1.000
+        glyph Notehead noteheadBlack x=44.954 y=14.929 scale=1.000
+        line Stem x1=46.093 y1=14.761 x2=46.093 y2=11.429 w=0.083
+        glyph Ornament ornamentShortTrill x=44.084 y=16.909 scale=1.000
+        glyph Notehead noteheadBlack x=56.264 y=12.929 scale=1.000
+        line Stem x1=56.305 y1=13.097 x2=56.305 y2=16.429 w=0.083
+        glyph Ornament ornamentTurn x=55.934 y=10.929 scale=1.000
+        glyph Fermata fermataAbove x=55.644 y=9.545 scale=1.000
+        line Barline x1=67.779 y1=11.429 x2=67.779 y2=15.429 w=0.188
+      measure 2 left=67.873 right=111.429
+        glyph Notehead noteheadBlack x=68.873 y=14.429 scale=1.000
+        line Stem x1=70.012 y1=14.261 x2=70.012 y2=10.929 w=0.083
+        glyph Ornament ornamentTurnInverted x=68.549 y=9.929 scale=1.000
+        glyph Notehead noteheadBlack x=76.413 y=13.929 scale=1.000
+        line Stem x1=77.551 y1=13.761 x2=77.551 y2=10.429 w=0.083
+        glyph Rest restQuarter x=83.952 y=13.429 scale=1.000
+        glyph Rest restHalf x=95.262 y=13.429 scale=1.000
+        path Beam fill M69.970,10.931 L77.593,10.426 L77.593,10.926 L69.970,11.431 Z
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

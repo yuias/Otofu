@@ -1,19 +1,19 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=4 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       measure 1 left=14.271 right=111.429
         glyph Clef fClef x=15.271 y=12.429 scale=1.000
         glyph TimeSignature timeSig2 x=19.055 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=14.429 scale=1.000
         glyph Notehead noteheadHalf x=22.387 y=8.429 scale=1.000
-        line LedgerLine x1=21.987 y1=10.429 x2=23.967 y2=10.429 w=0.160
-        line LedgerLine x1=21.987 y1=9.429 x2=23.967 y2=9.429 w=0.160
-        line LedgerLine x1=21.987 y1=8.429 x2=23.967 y2=8.429 w=0.160
-        line Stem x1=22.447 y1=8.597 x2=22.447 y2=13.429 w=0.120
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line LedgerLine x1=21.987 y1=10.429 x2=23.967 y2=10.429 w=0.188
+        line LedgerLine x1=21.987 y1=9.429 x2=23.967 y2=9.429 w=0.188
+        line LedgerLine x1=21.987 y1=8.429 x2=23.967 y2=8.429 w=0.188
+        line Stem x1=22.429 y1=8.597 x2=22.429 y2=13.429 w=0.083
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

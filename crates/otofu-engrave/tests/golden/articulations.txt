@@ -1,28 +1,28 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=22.335 y=11.929 scale=1.000
         glyph Articulation articStaccatoAbove x=22.757 y=10.679 scale=1.000
-        line Stem x1=22.395 y1=12.097 x2=22.395 y2=15.429 w=0.120
-        glyph Notehead noteheadBlack x=44.344 y=12.429 scale=1.000
-        glyph Articulation articStaccatoAbove x=44.766 y=11.679 scale=1.000
-        glyph Articulation articAccentAbove x=44.256 y=10.679 scale=1.000
-        line Stem x1=44.404 y1=12.597 x2=44.404 y2=15.929 w=0.120
-        glyph Notehead noteheadBlack x=66.352 y=15.429 scale=1.000
-        glyph Articulation articTenutoBelow x=66.266 y=16.179 scale=1.000
-        line Stem x1=67.472 y1=15.261 x2=67.472 y2=11.929 w=0.120
-        glyph Notehead noteheadBlack x=88.360 y=14.929 scale=1.000
-        glyph Articulation articMarcatoBelow x=88.478 y=16.179 scale=1.000
-        glyph Articulation articStaccatissimoBelow x=88.746 y=17.179 scale=1.000
-        line Stem x1=89.480 y1=14.761 x2=89.480 y2=11.429 w=0.120
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Stem x1=22.377 y1=12.097 x2=22.377 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=44.337 y=12.429 scale=1.000
+        glyph Articulation articStaccatoAbove x=44.759 y=11.679 scale=1.000
+        glyph Articulation articAccentAbove x=44.249 y=10.679 scale=1.000
+        line Stem x1=44.378 y1=12.597 x2=44.378 y2=15.929 w=0.083
+        glyph Notehead noteheadBlack x=66.338 y=15.429 scale=1.000
+        glyph Articulation articTenutoBelow x=66.252 y=16.179 scale=1.000
+        line Stem x1=67.477 y1=15.261 x2=67.477 y2=11.929 w=0.083
+        glyph Notehead noteheadBlack x=88.340 y=14.929 scale=1.000
+        glyph Articulation articMarcatoBelow x=88.458 y=16.179 scale=1.000
+        glyph Articulation articStaccatissimoBelow x=88.726 y=17.179 scale=1.000
+        line Stem x1=89.478 y1=14.761 x2=89.478 y2=11.429 w=0.083
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

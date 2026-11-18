@@ -1,11 +1,11 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       text Lyric "in" x=53.995 y=19.461 size=1.700 align=Start
       text Lyric "-" x=57.814 y=19.461 size=1.700 align=Center
       text Lyric "ter" x=59.934 y=19.461 size=1.700 align=Start
@@ -26,90 +26,90 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadWhole x=22.335 y=14.429 scale=1.000
-        line Barline x1=27.589 y1=11.429 x2=27.589 y2=15.429 w=0.160
+        line Barline x1=27.575 y1=11.429 x2=27.575 y2=15.429 w=0.188
       measure 2 left=27.669 right=34.002
         glyph Notehead noteheadWhole x=28.669 y=14.429 scale=1.000
-        line Barline x1=33.922 y1=11.429 x2=33.922 y2=15.429 w=0.160
+        line Barline x1=33.908 y1=11.429 x2=33.908 y2=15.429 w=0.188
       measure 3 left=34.002 right=40.335
         glyph Notehead noteheadWhole x=35.002 y=14.429 scale=1.000
-        line Barline x1=40.255 y1=11.429 x2=40.255 y2=15.429 w=0.160
+        line Barline x1=40.241 y1=11.429 x2=40.241 y2=15.429 w=0.188
       measure 4 left=40.335 right=46.668
         glyph Notehead noteheadWhole x=41.335 y=14.429 scale=1.000
-        line Barline x1=46.588 y1=11.429 x2=46.588 y2=15.429 w=0.160
+        line Barline x1=46.574 y1=11.429 x2=46.574 y2=15.429 w=0.188
       measure 5 left=46.668 right=53.001
         glyph Notehead noteheadWhole x=47.668 y=14.429 scale=1.000
-        line Barline x1=52.921 y1=11.429 x2=52.921 y2=15.429 w=0.160
+        line Barline x1=52.907 y1=11.429 x2=52.907 y2=15.429 w=0.188
       measure 6 left=53.001 right=59.334
         glyph Notehead noteheadWhole x=54.001 y=14.429 scale=1.000
-        line Barline x1=59.254 y1=11.429 x2=59.254 y2=15.429 w=0.160
+        line Barline x1=59.240 y1=11.429 x2=59.240 y2=15.429 w=0.188
       measure 7 left=59.334 right=65.698
         glyph Notehead noteheadWhole x=60.365 y=14.429 scale=1.000
-        line Barline x1=65.618 y1=11.429 x2=65.618 y2=15.429 w=0.160
+        line Barline x1=65.604 y1=11.429 x2=65.604 y2=15.429 w=0.188
       measure 8 left=65.698 right=72.031
         glyph Notehead noteheadWhole x=66.698 y=14.429 scale=1.000
-        line Barline x1=71.951 y1=11.429 x2=71.951 y2=15.429 w=0.160
+        line Barline x1=71.937 y1=11.429 x2=71.937 y2=15.429 w=0.188
       measure 9 left=72.031 right=78.364
         glyph Notehead noteheadWhole x=73.031 y=14.429 scale=1.000
-        line Barline x1=78.284 y1=11.429 x2=78.284 y2=15.429 w=0.160
+        line Barline x1=78.270 y1=11.429 x2=78.270 y2=15.429 w=0.188
       measure 10 left=78.364 right=84.728
         glyph Notehead noteheadWhole x=79.395 y=14.429 scale=1.000
-        line Barline x1=84.648 y1=11.429 x2=84.648 y2=15.429 w=0.160
+        line Barline x1=84.635 y1=11.429 x2=84.635 y2=15.429 w=0.188
       measure 11 left=84.728 right=91.517
         glyph Notehead noteheadWhole x=86.184 y=14.429 scale=1.000
-        line Barline x1=91.437 y1=11.429 x2=91.437 y2=15.429 w=0.160
+        line Barline x1=91.424 y1=11.429 x2=91.424 y2=15.429 w=0.188
       measure 12 left=91.517 right=98.306
         glyph Notehead noteheadWhole x=92.973 y=14.429 scale=1.000
-        line Barline x1=98.226 y1=11.429 x2=98.226 y2=15.429 w=0.160
+        line Barline x1=98.213 y1=11.429 x2=98.213 y2=15.429 w=0.188
       measure 13 left=98.306 right=105.096
         glyph Notehead noteheadWhole x=99.762 y=14.429 scale=1.000
-        line Barline x1=105.016 y1=11.429 x2=105.016 y2=15.429 w=0.160
+        line Barline x1=105.002 y1=11.429 x2=105.002 y2=15.429 w=0.188
       measure 14 left=105.096 right=111.429
         glyph Notehead noteheadWhole x=106.096 y=14.429 scale=1.000
-        line Barline x1=111.349 y1=11.429 x2=111.349 y2=15.429 w=0.160
+        line Barline x1=111.335 y1=11.429 x2=111.335 y2=15.429 w=0.188
   system 1 left=8.571 right=111.429
     text MeasureNumber "15" x=10.671 y=26.529 size=1.700 align=Start
     staff part=0 index=0 top=28.429
-      line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.130
-      line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.130
-      line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.130
-      line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.130
-      line StaffLine x1=8.571 y1=32.429 x2=111.429 y2=32.429 w=0.130
+      line StaffLine x1=8.571 y1=28.429 x2=111.429 y2=28.429 w=0.125
+      line StaffLine x1=8.571 y1=29.429 x2=111.429 y2=29.429 w=0.125
+      line StaffLine x1=8.571 y1=30.429 x2=111.429 y2=30.429 w=0.125
+      line StaffLine x1=8.571 y1=31.429 x2=111.429 y2=31.429 w=0.125
+      line StaffLine x1=8.571 y1=32.429 x2=111.429 y2=32.429 w=0.125
       line Lyric x1=13.755 y1=36.461 x2=111.429 y2=36.461 w=0.160
-      measure 15 left=8.571 right=20.915
+      measure 15 left=8.571 right=20.913
         glyph Clef gClef x=9.571 y=31.429 scale=1.000
         glyph Notehead noteheadWhole x=13.755 y=31.429 scale=1.000
-        line Barline x1=20.835 y1=28.429 x2=20.835 y2=32.429 w=0.160
-      measure 16 left=20.915 right=29.074
-        glyph Notehead noteheadWhole x=21.915 y=31.429 scale=1.000
-        line Barline x1=28.994 y1=28.429 x2=28.994 y2=32.429 w=0.160
-      measure 17 left=29.074 right=37.234
-        glyph Notehead noteheadWhole x=30.074 y=31.429 scale=1.000
-        line Barline x1=37.154 y1=28.429 x2=37.154 y2=32.429 w=0.160
-      measure 18 left=37.234 right=45.393
-        glyph Notehead noteheadWhole x=38.234 y=31.429 scale=1.000
-        line Barline x1=45.313 y1=28.429 x2=45.313 y2=32.429 w=0.160
-      measure 19 left=45.393 right=53.553
-        glyph Notehead noteheadWhole x=46.393 y=31.429 scale=1.000
-        line Barline x1=53.473 y1=28.429 x2=53.473 y2=32.429 w=0.160
-      measure 20 left=53.553 right=61.712
-        glyph Notehead noteheadWhole x=54.553 y=31.429 scale=1.000
-        line Barline x1=61.632 y1=28.429 x2=61.632 y2=32.429 w=0.160
-      measure 21 left=61.712 right=69.871
-        glyph Notehead noteheadWhole x=62.712 y=31.429 scale=1.000
-        line Barline x1=69.791 y1=28.429 x2=69.791 y2=32.429 w=0.160
-      measure 22 left=69.871 right=78.031
-        glyph Notehead noteheadWhole x=70.871 y=31.429 scale=1.000
-        line Barline x1=77.951 y1=28.429 x2=77.951 y2=32.429 w=0.160
-      measure 23 left=78.031 right=86.190
-        glyph Notehead noteheadWhole x=79.031 y=31.429 scale=1.000
-        line Barline x1=86.110 y1=28.429 x2=86.110 y2=32.429 w=0.160
-      measure 24 left=86.190 right=94.350
-        glyph Notehead noteheadWhole x=87.190 y=31.429 scale=1.000
-        line Barline x1=94.270 y1=28.429 x2=94.270 y2=32.429 w=0.160
-      measure 25 left=94.350 right=102.509
-        glyph Notehead noteheadWhole x=95.350 y=31.429 scale=1.000
-        line Barline x1=102.429 y1=28.429 x2=102.429 y2=32.429 w=0.160
-      measure 26 left=102.509 right=111.429
-        glyph Notehead noteheadWhole x=103.509 y=31.429 scale=1.000
-        line Barline x1=110.449 y1=28.429 x2=110.449 y2=32.429 w=0.160
+        line Barline x1=20.819 y1=28.429 x2=20.819 y2=32.429 w=0.188
+      measure 16 left=20.913 right=29.070
+        glyph Notehead noteheadWhole x=21.913 y=31.429 scale=1.000
+        line Barline x1=28.976 y1=28.429 x2=28.976 y2=32.429 w=0.188
+      measure 17 left=29.070 right=37.227
+        glyph Notehead noteheadWhole x=30.070 y=31.429 scale=1.000
+        line Barline x1=37.133 y1=28.429 x2=37.133 y2=32.429 w=0.188
+      measure 18 left=37.227 right=45.384
+        glyph Notehead noteheadWhole x=38.227 y=31.429 scale=1.000
+        line Barline x1=45.290 y1=28.429 x2=45.290 y2=32.429 w=0.188
+      measure 19 left=45.384 right=53.541
+        glyph Notehead noteheadWhole x=46.384 y=31.429 scale=1.000
+        line Barline x1=53.447 y1=28.429 x2=53.447 y2=32.429 w=0.188
+      measure 20 left=53.541 right=61.698
+        glyph Notehead noteheadWhole x=54.541 y=31.429 scale=1.000
+        line Barline x1=61.604 y1=28.429 x2=61.604 y2=32.429 w=0.188
+      measure 21 left=61.698 right=69.855
+        glyph Notehead noteheadWhole x=62.698 y=31.429 scale=1.000
+        line Barline x1=69.762 y1=28.429 x2=69.762 y2=32.429 w=0.188
+      measure 22 left=69.855 right=78.013
+        glyph Notehead noteheadWhole x=70.855 y=31.429 scale=1.000
+        line Barline x1=77.919 y1=28.429 x2=77.919 y2=32.429 w=0.188
+      measure 23 left=78.013 right=86.170
+        glyph Notehead noteheadWhole x=79.013 y=31.429 scale=1.000
+        line Barline x1=86.076 y1=28.429 x2=86.076 y2=32.429 w=0.188
+      measure 24 left=86.170 right=94.327
+        glyph Notehead noteheadWhole x=87.170 y=31.429 scale=1.000
+        line Barline x1=94.233 y1=28.429 x2=94.233 y2=32.429 w=0.188
+      measure 25 left=94.327 right=102.484
+        glyph Notehead noteheadWhole x=95.327 y=31.429 scale=1.000
+        line Barline x1=102.390 y1=28.429 x2=102.390 y2=32.429 w=0.188
+      measure 26 left=102.484 right=111.429
+        glyph Notehead noteheadWhole x=103.484 y=31.429 scale=1.000
+        line Barline x1=110.435 y1=28.429 x2=110.435 y2=32.429 w=0.188
         line Barline x1=111.179 y1=28.429 x2=111.179 y2=32.429 w=0.500

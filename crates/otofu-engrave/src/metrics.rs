@@ -33,25 +33,33 @@ pub struct Metrics<'a> {
     pub repeat_ending_line: f32,
 }
 
+/// Line thicknesses the reference engraver draws, in staff spaces, measured
+/// from its PDFs: thinner stems and heavier ledger lines and barlines than
+/// the music font's own defaults. They set much of how dark a page looks.
+const STAFF_LINE: f32 = 0.125;
+const STEM: f32 = 0.0833;
+const LEGER_LINE: f32 = 0.1875;
+const THIN_BARLINE: f32 = 0.1875;
+
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
         let defaults = font.engraving_defaults();
         Self {
             font,
             text,
-            staff_line: defaults.staff_line(),
-            stem: defaults.stem(),
+            staff_line: STAFF_LINE,
+            stem: STEM,
             beam: defaults.beam(),
             beam_gap: defaults.beam_gap(),
             tie_thickness: defaults.tie_midpoint(),
             tuplet_bracket: defaults.tuplet_bracket(),
-            leger_line: defaults.leger_line(),
+            leger_line: LEGER_LINE,
             leger_extension: defaults.leger_line_extension(),
             hairpin: defaults.hairpin(),
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),
             sub_bracket: defaults.sub_bracket(),
-            thin_barline: defaults.thin_barline(),
+            thin_barline: THIN_BARLINE,
             thick_barline: defaults.thick_barline(),
             barline_separation: defaults.barline_separation(),
             thin_thick_barline_separation: defaults.thin_thick_barline_separation(),

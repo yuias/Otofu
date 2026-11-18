@@ -1,35 +1,35 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       text ChordSymbol "C" x=22.335 y=7.729 size=2.125 align=Start
       text Direction "dolce" x=22.335 y=3.719 size=1.700 align=Start
-      text ChordSymbol "G7(" x=52.947 y=7.729 size=2.125 align=Start
-      glyph ChordSymbol csymAccidentalFlat x=56.135 y=7.729 scale=1.000
-      text ChordSymbol "9)" x=57.271 y=7.729 size=2.125 align=Start
-      text ChordSymbol "B" x=84.859 y=7.729 size=2.125 align=Start
-      glyph ChordSymbol csymAccidentalFlat x=85.921 y=7.729 scale=1.000
-      text ChordSymbol "maj7/D" x=87.057 y=7.729 size=2.125 align=Start
-      measure 1 left=14.271 right=83.859
+      text ChordSymbol "G7(" x=52.937 y=7.729 size=2.125 align=Start
+      glyph ChordSymbol csymAccidentalFlat x=56.125 y=7.729 scale=1.000
+      text ChordSymbol "9)" x=57.261 y=7.729 size=2.125 align=Start
+      text ChordSymbol "B" x=84.839 y=7.729 size=2.125 align=Start
+      glyph ChordSymbol csymAccidentalFlat x=85.902 y=7.729 scale=1.000
+      text ChordSymbol "maj7/D" x=87.038 y=7.729 size=2.125 align=Start
+      measure 1 left=14.271 right=83.839
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadBlack x=22.335 y=12.929 scale=1.000
-        line Stem x1=22.395 y1=13.097 x2=22.395 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=37.641 y=11.929 scale=1.000
-        line Stem x1=37.701 y1=12.097 x2=37.701 y2=15.429 w=0.120
-        glyph Notehead noteheadBlack x=52.947 y=10.929 scale=1.000
-        line Stem x1=53.007 y1=11.097 x2=53.007 y2=14.429 w=0.120
-        glyph Notehead noteheadBlack x=68.253 y=9.429 scale=1.000
-        line LedgerLine x1=67.853 y1=10.429 x2=69.833 y2=10.429 w=0.160
-        line LedgerLine x1=67.853 y1=9.429 x2=69.833 y2=9.429 w=0.160
-        line Stem x1=68.313 y1=9.597 x2=68.313 y2=13.429 w=0.120
-        line Barline x1=83.779 y1=11.429 x2=83.779 y2=15.429 w=0.160
-      measure 2 left=83.859 right=111.429
-        glyph Notehead noteheadWhole x=84.859 y=12.929 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Stem x1=22.377 y1=13.097 x2=22.377 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=37.636 y=11.929 scale=1.000
+        line Stem x1=37.678 y1=12.097 x2=37.678 y2=15.429 w=0.083
+        glyph Notehead noteheadBlack x=52.937 y=10.929 scale=1.000
+        line Stem x1=52.979 y1=11.097 x2=52.979 y2=14.429 w=0.083
+        glyph Notehead noteheadBlack x=68.238 y=9.429 scale=1.000
+        line LedgerLine x1=67.838 y1=10.429 x2=69.818 y2=10.429 w=0.188
+        line LedgerLine x1=67.838 y1=9.429 x2=69.818 y2=9.429 w=0.188
+        line Stem x1=68.280 y1=9.597 x2=68.280 y2=13.429 w=0.083
+        line Barline x1=83.746 y1=11.429 x2=83.746 y2=15.429 w=0.188
+      measure 2 left=83.839 right=111.429
+        glyph Notehead noteheadWhole x=84.839 y=12.929 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

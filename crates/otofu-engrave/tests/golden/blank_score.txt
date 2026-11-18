@@ -1,72 +1,72 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
-    line Barline x1=14.351 y1=11.429 x2=14.351 y2=28.929 w=0.160
+    line Barline x1=14.365 y1=11.429 x2=14.365 y2=28.929 w=0.188
     glyph Brace brace x=12.658 y=28.929 scale=4.375
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=32.548
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=32.544
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
-        glyph Rest restWhole x=26.902 y=12.429 scale=1.000
-        line Barline x1=32.468 y1=11.429 x2=32.468 y2=24.929 w=0.160
-      measure 2 left=32.548 right=43.708
-        glyph Rest restWhole x=38.062 y=12.429 scale=1.000
-        line Barline x1=43.628 y1=11.429 x2=43.628 y2=24.929 w=0.160
-      measure 3 left=43.708 right=54.868
-        glyph Rest restWhole x=49.222 y=12.429 scale=1.000
-        line Barline x1=54.788 y1=11.429 x2=54.788 y2=24.929 w=0.160
-      measure 4 left=54.868 right=66.028
-        glyph Rest restWhole x=60.382 y=12.429 scale=1.000
-        line Barline x1=65.948 y1=11.429 x2=65.948 y2=24.929 w=0.160
-      measure 5 left=66.028 right=77.188
-        glyph Rest restWhole x=71.542 y=12.429 scale=1.000
-        line Barline x1=77.108 y1=11.429 x2=77.108 y2=24.929 w=0.160
-      measure 6 left=77.188 right=88.348
-        glyph Rest restWhole x=82.702 y=12.429 scale=1.000
-        line Barline x1=88.268 y1=11.429 x2=88.268 y2=24.929 w=0.160
-      measure 7 left=88.348 right=99.508
-        glyph Rest restWhole x=93.862 y=12.429 scale=1.000
-        line Barline x1=99.428 y1=11.429 x2=99.428 y2=24.929 w=0.160
-      measure 8 left=99.508 right=111.429
-        glyph Rest restWhole x=105.403 y=12.429 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
+        glyph Rest restWhole x=26.900 y=12.429 scale=1.000
+        line Barline x1=32.450 y1=11.429 x2=32.450 y2=24.929 w=0.188
+      measure 2 left=32.544 right=43.701
+        glyph Rest restWhole x=38.056 y=12.429 scale=1.000
+        line Barline x1=43.607 y1=11.429 x2=43.607 y2=24.929 w=0.188
+      measure 3 left=43.701 right=54.858
+        glyph Rest restWhole x=49.213 y=12.429 scale=1.000
+        line Barline x1=54.764 y1=11.429 x2=54.764 y2=24.929 w=0.188
+      measure 4 left=54.858 right=66.014
+        glyph Rest restWhole x=60.370 y=12.429 scale=1.000
+        line Barline x1=65.920 y1=11.429 x2=65.920 y2=24.929 w=0.188
+      measure 5 left=66.014 right=77.171
+        glyph Rest restWhole x=71.527 y=12.429 scale=1.000
+        line Barline x1=77.077 y1=11.429 x2=77.077 y2=24.929 w=0.188
+      measure 6 left=77.171 right=88.328
+        glyph Rest restWhole x=82.683 y=12.429 scale=1.000
+        line Barline x1=88.234 y1=11.429 x2=88.234 y2=24.929 w=0.188
+      measure 7 left=88.328 right=99.484
+        glyph Rest restWhole x=93.840 y=12.429 scale=1.000
+        line Barline x1=99.391 y1=11.429 x2=99.391 y2=24.929 w=0.188
+      measure 8 left=99.484 right=111.429
+        glyph Rest restWhole x=105.390 y=12.429 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=24.929 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
     staff part=0 index=1 top=24.929
-      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.130
-      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.130
-      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.130
-      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.130
-      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.130
-      measure 1 left=14.271 right=32.548
+      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.125
+      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.125
+      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.125
+      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.125
+      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.125
+      measure 1 left=14.271 right=32.544
         glyph Clef fClef x=15.271 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=27.929 scale=1.000
-        glyph Rest restWhole x=26.902 y=25.929 scale=1.000
-        line Barline x1=32.468 y1=24.929 x2=32.468 y2=28.929 w=0.160
-      measure 2 left=32.548 right=43.708
-        glyph Rest restWhole x=38.062 y=25.929 scale=1.000
-        line Barline x1=43.628 y1=24.929 x2=43.628 y2=28.929 w=0.160
-      measure 3 left=43.708 right=54.868
-        glyph Rest restWhole x=49.222 y=25.929 scale=1.000
-        line Barline x1=54.788 y1=24.929 x2=54.788 y2=28.929 w=0.160
-      measure 4 left=54.868 right=66.028
-        glyph Rest restWhole x=60.382 y=25.929 scale=1.000
-        line Barline x1=65.948 y1=24.929 x2=65.948 y2=28.929 w=0.160
-      measure 5 left=66.028 right=77.188
-        glyph Rest restWhole x=71.542 y=25.929 scale=1.000
-        line Barline x1=77.108 y1=24.929 x2=77.108 y2=28.929 w=0.160
-      measure 6 left=77.188 right=88.348
-        glyph Rest restWhole x=82.702 y=25.929 scale=1.000
-        line Barline x1=88.268 y1=24.929 x2=88.268 y2=28.929 w=0.160
-      measure 7 left=88.348 right=99.508
-        glyph Rest restWhole x=93.862 y=25.929 scale=1.000
-        line Barline x1=99.428 y1=24.929 x2=99.428 y2=28.929 w=0.160
-      measure 8 left=99.508 right=111.429
-        glyph Rest restWhole x=105.403 y=25.929 scale=1.000
-        line Barline x1=110.449 y1=24.929 x2=110.449 y2=28.929 w=0.160
+        glyph Rest restWhole x=26.900 y=25.929 scale=1.000
+        line Barline x1=32.450 y1=24.929 x2=32.450 y2=28.929 w=0.188
+      measure 2 left=32.544 right=43.701
+        glyph Rest restWhole x=38.056 y=25.929 scale=1.000
+        line Barline x1=43.607 y1=24.929 x2=43.607 y2=28.929 w=0.188
+      measure 3 left=43.701 right=54.858
+        glyph Rest restWhole x=49.213 y=25.929 scale=1.000
+        line Barline x1=54.764 y1=24.929 x2=54.764 y2=28.929 w=0.188
+      measure 4 left=54.858 right=66.014
+        glyph Rest restWhole x=60.370 y=25.929 scale=1.000
+        line Barline x1=65.920 y1=24.929 x2=65.920 y2=28.929 w=0.188
+      measure 5 left=66.014 right=77.171
+        glyph Rest restWhole x=71.527 y=25.929 scale=1.000
+        line Barline x1=77.077 y1=24.929 x2=77.077 y2=28.929 w=0.188
+      measure 6 left=77.171 right=88.328
+        glyph Rest restWhole x=82.683 y=25.929 scale=1.000
+        line Barline x1=88.234 y1=24.929 x2=88.234 y2=28.929 w=0.188
+      measure 7 left=88.328 right=99.484
+        glyph Rest restWhole x=93.840 y=25.929 scale=1.000
+        line Barline x1=99.391 y1=24.929 x2=99.391 y2=28.929 w=0.188
+      measure 8 left=99.484 right=111.429
+        glyph Rest restWhole x=105.390 y=25.929 scale=1.000
+        line Barline x1=110.435 y1=24.929 x2=110.435 y2=28.929 w=0.188
         line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

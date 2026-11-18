@@ -1,12 +1,12 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      measure 1 left=14.271 right=44.935
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=44.928
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph KeySignature accidentalSharp x=18.955 y=11.429 scale=1.000
         glyph KeySignature accidentalSharp x=20.051 y=12.929 scale=1.000
@@ -15,26 +15,26 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig2 x=24.887 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=24.839 y=14.429 scale=1.000
         glyph Notehead noteheadHalf x=28.219 y=13.429 scale=1.000
-        line Stem x1=28.279 y1=13.597 x2=28.279 y2=16.929 w=0.120
-        line Barline x1=44.855 y1=11.429 x2=44.855 y2=15.429 w=0.160
-      measure 2 left=44.935 right=68.286
-        glyph KeySignature accidentalNatural x=45.935 y=10.929 scale=1.000
-        glyph KeySignature accidentalNatural x=46.707 y=12.429 scale=1.000
-        glyph KeySignature accidentalSharp x=47.879 y=11.429 scale=1.000
-        glyph KeySignature accidentalSharp x=48.975 y=12.929 scale=1.000
-        glyph Notehead noteheadHalf x=51.571 y=13.429 scale=1.000
-        line Stem x1=51.631 y1=13.597 x2=51.631 y2=16.929 w=0.120
-        line Barline x1=68.206 y1=11.429 x2=68.206 y2=15.429 w=0.160
-      measure 3 left=68.286 right=89.445
-        glyph KeySignature accidentalNatural x=69.286 y=11.429 scale=1.000
-        glyph KeySignature accidentalNatural x=70.058 y=12.929 scale=1.000
-        glyph Notehead noteheadHalf x=72.730 y=13.429 scale=1.000
-        line Stem x1=72.790 y1=13.597 x2=72.790 y2=16.929 w=0.120
-        line Barline x1=89.365 y1=11.429 x2=89.365 y2=15.429 w=0.160
-      measure 4 left=89.445 right=111.429
-        glyph KeySignature accidentalFlat x=90.445 y=13.429 scale=1.000
-        glyph KeySignature accidentalFlat x=91.449 y=11.929 scale=1.000
-        glyph Notehead noteheadHalf x=93.953 y=13.429 scale=1.000
-        line Stem x1=94.013 y1=13.597 x2=94.013 y2=16.929 w=0.120
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Stem x1=28.261 y1=13.597 x2=28.261 y2=16.929 w=0.083
+        line Barline x1=44.834 y1=11.429 x2=44.834 y2=15.429 w=0.188
+      measure 2 left=44.928 right=68.272
+        glyph KeySignature accidentalNatural x=45.928 y=10.929 scale=1.000
+        glyph KeySignature accidentalNatural x=46.700 y=12.429 scale=1.000
+        glyph KeySignature accidentalSharp x=47.872 y=11.429 scale=1.000
+        glyph KeySignature accidentalSharp x=48.968 y=12.929 scale=1.000
+        glyph Notehead noteheadHalf x=51.564 y=13.429 scale=1.000
+        line Stem x1=51.605 y1=13.597 x2=51.605 y2=16.929 w=0.083
+        line Barline x1=68.179 y1=11.429 x2=68.179 y2=15.429 w=0.188
+      measure 3 left=68.272 right=89.425
+        glyph KeySignature accidentalNatural x=69.272 y=11.429 scale=1.000
+        glyph KeySignature accidentalNatural x=70.044 y=12.929 scale=1.000
+        glyph Notehead noteheadHalf x=72.716 y=13.429 scale=1.000
+        line Stem x1=72.758 y1=13.597 x2=72.758 y2=16.929 w=0.083
+        line Barline x1=89.331 y1=11.429 x2=89.331 y2=15.429 w=0.188
+      measure 4 left=89.425 right=111.429
+        glyph KeySignature accidentalFlat x=90.425 y=13.429 scale=1.000
+        glyph KeySignature accidentalFlat x=91.429 y=11.929 scale=1.000
+        glyph Notehead noteheadHalf x=93.933 y=13.429 scale=1.000
+        line Stem x1=93.974 y1=13.597 x2=93.974 y2=16.929 w=0.083
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

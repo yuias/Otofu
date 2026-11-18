@@ -1,42 +1,42 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
-    line Barline x1=14.351 y1=11.429 x2=14.351 y2=28.929 w=0.160
+    line Barline x1=14.365 y1=11.429 x2=14.365 y2=28.929 w=0.188
     glyph Brace brace x=12.658 y=28.929 scale=4.375
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       glyph Direction dynamicPiano x=21.771 y=8.529 scale=1.000
       glyph Direction dynamicPiano x=23.231 y=8.529 scale=1.000
       text Direction "Alla Marcia" x=22.387 y=3.713 size=1.700 align=Start bold
       text Direction "Durchaus" x=22.387 y=6.423 size=1.700 align=Start italic
-      glyph Direction dynamicMezzo x=66.270 y=8.529 scale=1.000
-      glyph Direction dynamicForte x=68.018 y=8.529 scale=1.000
-      measure 1 left=14.271 right=66.028
+      glyph Direction dynamicMezzo x=66.256 y=8.529 scale=1.000
+      glyph Direction dynamicForte x=68.004 y=8.529 scale=1.000
+      measure 1 left=14.271 right=66.014
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadWhole x=22.387 y=12.929 scale=1.000
-        line Barline x1=65.948 y1=11.429 x2=65.948 y2=24.929 w=0.160
-      measure 2 left=66.028 right=111.429
-        glyph Notehead noteheadWhole x=67.028 y=12.929 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=24.929 w=0.160
+        line Barline x1=65.921 y1=11.429 x2=65.921 y2=24.929 w=0.188
+      measure 2 left=66.014 right=111.429
+        glyph Notehead noteheadWhole x=67.014 y=12.929 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=24.929 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=24.929 w=0.500
     staff part=0 index=1 top=24.929
-      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.130
-      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.130
-      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.130
-      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.130
-      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.130
-      measure 1 left=14.271 right=66.028
+      line StaffLine x1=14.271 y1=24.929 x2=111.429 y2=24.929 w=0.125
+      line StaffLine x1=14.271 y1=25.929 x2=111.429 y2=25.929 w=0.125
+      line StaffLine x1=14.271 y1=26.929 x2=111.429 y2=26.929 w=0.125
+      line StaffLine x1=14.271 y1=27.929 x2=111.429 y2=27.929 w=0.125
+      line StaffLine x1=14.271 y1=28.929 x2=111.429 y2=28.929 w=0.125
+      measure 1 left=14.271 right=66.014
         glyph Clef fClef x=15.271 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=25.929 scale=1.000
         glyph TimeSignature timeSig4 x=19.007 y=27.929 scale=1.000
         glyph Notehead noteheadWhole x=22.387 y=27.429 scale=1.000
-        line Barline x1=65.948 y1=24.929 x2=65.948 y2=28.929 w=0.160
-      measure 2 left=66.028 right=111.429
-        glyph Notehead noteheadWhole x=67.028 y=27.429 scale=1.000
-        line Barline x1=110.449 y1=24.929 x2=110.449 y2=28.929 w=0.160
+        line Barline x1=65.921 y1=24.929 x2=65.921 y2=28.929 w=0.188
+      measure 2 left=66.014 right=111.429
+        glyph Notehead noteheadWhole x=67.014 y=27.429 scale=1.000
+        line Barline x1=110.435 y1=24.929 x2=110.435 y2=28.929 w=0.188
         line Barline x1=111.179 y1=24.929 x2=111.179 y2=28.929 w=0.500

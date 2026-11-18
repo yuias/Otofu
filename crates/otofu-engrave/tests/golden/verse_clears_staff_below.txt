@@ -1,12 +1,12 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
-    line Barline x1=14.351 y1=11.429 x2=14.351 y2=31.621 w=0.160
+    line Barline x1=14.365 y1=11.429 x2=14.365 y2=31.621 w=0.188
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       text Lyric "La" x=22.329 y=19.461 size=1.700 align=Start
       text Lyric "La" x=22.329 y=22.061 size=1.700 align=Start
       text Lyric "La" x=22.329 y=24.661 size=1.700 align=Start
@@ -15,37 +15,37 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadWhole x=22.335 y=13.429 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
     staff part=1 index=0 top=27.621
-      line StaffLine x1=14.271 y1=27.621 x2=111.429 y2=27.621 w=0.130
-      line StaffLine x1=14.271 y1=28.621 x2=111.429 y2=28.621 w=0.130
-      line StaffLine x1=14.271 y1=29.621 x2=111.429 y2=29.621 w=0.130
-      line StaffLine x1=14.271 y1=30.621 x2=111.429 y2=30.621 w=0.130
-      line StaffLine x1=14.271 y1=31.621 x2=111.429 y2=31.621 w=0.130
+      line StaffLine x1=14.271 y1=27.621 x2=111.429 y2=27.621 w=0.125
+      line StaffLine x1=14.271 y1=28.621 x2=111.429 y2=28.621 w=0.125
+      line StaffLine x1=14.271 y1=29.621 x2=111.429 y2=29.621 w=0.125
+      line StaffLine x1=14.271 y1=30.621 x2=111.429 y2=30.621 w=0.125
+      line StaffLine x1=14.271 y1=31.621 x2=111.429 y2=31.621 w=0.125
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=15.271 y=30.621 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=28.621 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=30.621 scale=1.000
         glyph Notehead noteheadBlack x=22.335 y=26.121 scale=1.000
-        line LedgerLine x1=21.935 y1=26.621 x2=23.915 y2=26.621 w=0.160
-        line Stem x1=22.395 y1=26.289 x2=22.395 y2=29.621 w=0.120
-        glyph Notehead noteheadBlack x=37.008 y=25.621 scale=1.000
-        line LedgerLine x1=36.608 y1=26.621 x2=38.588 y2=26.621 w=0.160
-        line LedgerLine x1=36.608 y1=25.621 x2=38.588 y2=25.621 w=0.160
-        line Stem x1=37.068 y1=25.789 x2=37.068 y2=29.121 w=0.120
-        glyph Notehead noteheadBlack x=51.680 y=25.121 scale=1.000
-        line LedgerLine x1=51.280 y1=26.621 x2=53.260 y2=26.621 w=0.160
-        line LedgerLine x1=51.280 y1=25.621 x2=53.260 y2=25.621 w=0.160
-        line Stem x1=51.740 y1=25.289 x2=51.740 y2=28.621 w=0.120
-        glyph Notehead noteheadBlack x=66.352 y=24.621 scale=1.000
-        line LedgerLine x1=65.952 y1=26.621 x2=67.932 y2=26.621 w=0.160
-        line LedgerLine x1=65.952 y1=25.621 x2=67.932 y2=25.621 w=0.160
-        line LedgerLine x1=65.952 y1=24.621 x2=67.932 y2=24.621 w=0.160
-        line Stem x1=66.412 y1=24.789 x2=66.412 y2=28.121 w=0.120
-        glyph Notehead noteheadHalf x=81.024 y=29.121 scale=1.000
-        line Stem x1=81.084 y1=29.289 x2=81.084 y2=32.621 w=0.120
-        path Beam fill M22.335,29.623 L37.128,29.119 L37.128,28.619 L22.335,29.123 Z
-        path Beam fill M51.680,28.623 L66.472,28.119 L66.472,27.619 L51.680,28.123 Z
-        line Barline x1=110.449 y1=27.621 x2=110.449 y2=31.621 w=0.160
+        line LedgerLine x1=21.935 y1=26.621 x2=23.915 y2=26.621 w=0.188
+        line Stem x1=22.377 y1=26.289 x2=22.377 y2=29.621 w=0.083
+        glyph Notehead noteheadBlack x=37.003 y=25.621 scale=1.000
+        line LedgerLine x1=36.603 y1=26.621 x2=38.583 y2=26.621 w=0.188
+        line LedgerLine x1=36.603 y1=25.621 x2=38.583 y2=25.621 w=0.188
+        line Stem x1=37.045 y1=25.789 x2=37.045 y2=29.121 w=0.083
+        glyph Notehead noteheadBlack x=51.671 y=25.121 scale=1.000
+        line LedgerLine x1=51.271 y1=26.621 x2=53.251 y2=26.621 w=0.188
+        line LedgerLine x1=51.271 y1=25.621 x2=53.251 y2=25.621 w=0.188
+        line Stem x1=51.712 y1=25.289 x2=51.712 y2=28.621 w=0.083
+        glyph Notehead noteheadBlack x=66.338 y=24.621 scale=1.000
+        line LedgerLine x1=65.938 y1=26.621 x2=67.918 y2=26.621 w=0.188
+        line LedgerLine x1=65.938 y1=25.621 x2=67.918 y2=25.621 w=0.188
+        line LedgerLine x1=65.938 y1=24.621 x2=67.918 y2=24.621 w=0.188
+        line Stem x1=66.380 y1=24.789 x2=66.380 y2=28.121 w=0.083
+        glyph Notehead noteheadHalf x=81.006 y=29.121 scale=1.000
+        line Stem x1=81.048 y1=29.289 x2=81.048 y2=32.621 w=0.083
+        path Beam fill M22.335,29.622 L37.086,29.119 L37.086,28.619 L22.335,29.122 Z
+        path Beam fill M51.671,28.622 L66.422,28.119 L66.422,27.619 L51.671,28.122 Z
+        line Barline x1=110.435 y1=27.621 x2=110.435 y2=31.621 w=0.188
         line Barline x1=111.179 y1=27.621 x2=111.179 y2=31.621 w=0.500

@@ -1,6 +1,6 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=36.031 right=111.429
-    line Barline x1=36.111 y1=11.429 x2=36.111 y2=31.429 w=0.160
+    line Barline x1=36.125 y1=11.429 x2=36.125 y2=31.429 w=0.188
     line Bracket x1=35.551 y1=11.429 x2=35.551 y2=31.429 w=0.160
     line Bracket x1=34.821 y1=11.429 x2=34.821 y2=31.429 w=0.500
     glyph Bracket bracketTop x=34.571 y=11.429 scale=1.000
@@ -10,30 +10,30 @@ page 0 210.0x297.0mm staff_space=1.750mm
     text GroupName "Divisi" x=23.571 y=22.429 size=2.000 align=End
     text GroupName "Strings" x=16.571 y=22.429 size=2.000 align=End
     staff part=0 index=0 top=11.429
-      line StaffLine x1=36.031 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=36.031 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=36.031 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=36.031 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=36.031 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=36.031 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=36.031 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=36.031 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=36.031 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=36.031 y1=15.429 x2=111.429 y2=15.429 w=0.125
       measure 1 left=36.031 right=111.429
         glyph Clef gClef x=37.031 y=14.429 scale=1.000
         glyph TimeSignature timeSig2 x=40.763 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=40.715 y=14.429 scale=1.000
         glyph Notehead noteheadHalf x=44.095 y=14.429 scale=1.000
-        line Stem x1=45.215 y1=14.261 x2=45.215 y2=10.929 w=0.120
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=27.429 w=0.160
+        line Stem x1=45.234 y1=14.261 x2=45.234 y2=10.929 w=0.083
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=27.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=27.429 w=0.500
     staff part=1 index=0 top=27.429
-      line StaffLine x1=36.031 y1=27.429 x2=111.429 y2=27.429 w=0.130
-      line StaffLine x1=36.031 y1=28.429 x2=111.429 y2=28.429 w=0.130
-      line StaffLine x1=36.031 y1=29.429 x2=111.429 y2=29.429 w=0.130
-      line StaffLine x1=36.031 y1=30.429 x2=111.429 y2=30.429 w=0.130
-      line StaffLine x1=36.031 y1=31.429 x2=111.429 y2=31.429 w=0.130
+      line StaffLine x1=36.031 y1=27.429 x2=111.429 y2=27.429 w=0.125
+      line StaffLine x1=36.031 y1=28.429 x2=111.429 y2=28.429 w=0.125
+      line StaffLine x1=36.031 y1=29.429 x2=111.429 y2=29.429 w=0.125
+      line StaffLine x1=36.031 y1=30.429 x2=111.429 y2=30.429 w=0.125
+      line StaffLine x1=36.031 y1=31.429 x2=111.429 y2=31.429 w=0.125
       measure 1 left=36.031 right=111.429
         glyph Clef gClef x=37.031 y=30.429 scale=1.000
         glyph TimeSignature timeSig2 x=40.763 y=28.429 scale=1.000
         glyph TimeSignature timeSig4 x=40.715 y=30.429 scale=1.000
         glyph Notehead noteheadHalf x=44.095 y=30.429 scale=1.000
-        line Stem x1=45.215 y1=30.261 x2=45.215 y2=26.929 w=0.120
-        line Barline x1=110.449 y1=27.429 x2=110.449 y2=31.429 w=0.160
+        line Stem x1=45.234 y1=30.261 x2=45.234 y2=26.929 w=0.083
+        line Barline x1=110.435 y1=27.429 x2=110.435 y2=31.429 w=0.188
         line Barline x1=111.179 y1=27.429 x2=111.179 y2=31.429 w=0.500

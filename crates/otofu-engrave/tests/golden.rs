@@ -9593,7 +9593,7 @@ fn a_click_lands_on_what_it_looks_like_it_is_on() {
 
     // Away from any of it, the staff itself is what is under the point.
     let staff = &page.systems[0].staves[0];
-    let empty = Point::new(page.systems[0].right - 0.5, staff.top + 2.0);
+    let empty = Point::new(page.systems[0].right - 1.5, staff.top + 2.0);
     let hit = at(&found, empty).expect("a click on a staff line lands on the staff");
     assert_eq!(hit.role, MarkRole::StaffLine);
     assert_eq!(hit.source, Source::new(staff_of(&score, 0, 0).id));

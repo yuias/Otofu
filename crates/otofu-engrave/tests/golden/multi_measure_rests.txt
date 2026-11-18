@@ -1,64 +1,64 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
-    line Ending x1=86.112 y1=2.513 x2=111.429 y2=2.513 w=0.160
-    line Ending x1=86.112 y1=2.513 x2=86.112 y2=4.013 w=0.160
-    text Ending "1." x=86.512 y=4.513 size=1.600 align=Start
+    line Ending x1=86.096 y1=2.513 x2=111.429 y2=2.513 w=0.160
+    line Ending x1=86.096 y1=2.513 x2=86.096 y2=4.013 w=0.160
+    text Ending "1." x=86.496 y=4.513 size=1.600 align=Start
     line Ending x1=111.429 y1=2.513 x2=111.429 y2=4.013 w=0.160
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
-      text Direction "waiting" x=56.592 y=7.213 size=1.700 align=Start
-      measure 1 left=14.271 right=28.764
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      text Direction "waiting" x=56.581 y=7.213 size=1.700 align=Start
+      measure 1 left=14.271 right=28.758
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadWhole x=22.335 y=14.429 scale=1.000
-        line Barline x1=28.684 y1=11.429 x2=28.684 y2=15.429 w=0.160
-      measure 2 left=28.764 right=38.464
-        line Rest x1=29.764 y1=13.429 x2=37.764 y2=13.429 w=1.000
-        line Rest x1=29.764 y1=12.429 x2=29.764 y2=14.429 w=0.500
-        line Rest x1=37.764 y1=12.429 x2=37.764 y2=14.429 w=0.500
-        glyph Rest timeSig4 x=32.824 y=9.429 scale=1.000
-        line Barline x1=38.384 y1=11.429 x2=38.384 y2=15.429 w=0.160
-      measure 6 left=38.464 right=45.892
-        glyph Notehead noteheadWhole x=39.464 y=14.429 scale=1.000
-        line Barline x1=45.812 y1=11.429 x2=45.812 y2=15.429 w=0.160
-      measure 7 left=45.892 right=55.592
-        line Rest x1=46.892 y1=13.429 x2=54.892 y2=13.429 w=1.000
-        line Rest x1=46.892 y1=12.429 x2=46.892 y2=14.429 w=0.500
-        line Rest x1=54.892 y1=12.429 x2=54.892 y2=14.429 w=0.500
-        glyph Rest timeSig2 x=50.000 y=9.429 scale=1.000
-        line Barline x1=55.512 y1=11.429 x2=55.512 y2=15.429 w=0.160
-      measure 9 left=55.592 right=63.020
-        glyph Rest restWhole x=59.240 y=12.429 scale=1.000
-        line Barline x1=62.940 y1=11.429 x2=62.940 y2=15.429 w=0.160
-      measure 10 left=63.020 right=72.720
-        line Rest x1=64.020 y1=13.429 x2=72.020 y2=13.429 w=1.000
-        line Rest x1=64.020 y1=12.429 x2=64.020 y2=14.429 w=0.500
-        line Rest x1=72.020 y1=12.429 x2=72.020 y2=14.429 w=0.500
-        glyph Rest timeSig3 x=67.178 y=9.429 scale=1.000
-        line Barline x1=72.640 y1=11.429 x2=72.640 y2=15.429 w=0.160
-      measure 13 left=72.720 right=86.112
-        glyph KeySignature accidentalSharp x=73.720 y=11.429 scale=1.000
-        glyph KeySignature accidentalSharp x=74.816 y=12.929 scale=1.000
-        line Rest x1=77.412 y1=13.429 x2=85.412 y2=13.429 w=1.000
-        line Rest x1=77.412 y1=12.429 x2=77.412 y2=14.429 w=0.500
-        line Rest x1=85.412 y1=12.429 x2=85.412 y2=14.429 w=0.500
-        glyph Rest timeSig2 x=80.520 y=9.429 scale=1.000
-        line Barline x1=86.032 y1=11.429 x2=86.032 y2=15.429 w=0.160
-      measure 15 left=86.112 right=93.540
-        glyph Notehead noteheadWhole x=87.112 y=14.429 scale=1.000
-        line Barline x1=93.460 y1=11.429 x2=93.460 y2=15.429 w=0.160
-      measure 16 left=93.540 right=103.240
-        line Rest x1=94.540 y1=13.429 x2=102.540 y2=13.429 w=1.000
-        line Rest x1=94.540 y1=12.429 x2=94.540 y2=14.429 w=0.500
-        line Rest x1=102.540 y1=12.429 x2=102.540 y2=14.429 w=0.500
-        glyph Rest timeSig2 x=97.648 y=9.429 scale=1.000
-        line Barline x1=103.160 y1=11.429 x2=103.160 y2=15.429 w=0.160
-      measure 18 left=103.240 right=111.429
-        glyph Notehead noteheadWhole x=104.240 y=14.429 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        line Barline x1=28.664 y1=11.429 x2=28.664 y2=15.429 w=0.188
+      measure 2 left=28.758 right=38.458
+        line Rest x1=29.758 y1=13.429 x2=37.758 y2=13.429 w=1.000
+        line Rest x1=29.758 y1=12.429 x2=29.758 y2=14.429 w=0.500
+        line Rest x1=37.758 y1=12.429 x2=37.758 y2=14.429 w=0.500
+        glyph Rest timeSig4 x=32.818 y=9.429 scale=1.000
+        line Barline x1=38.364 y1=11.429 x2=38.364 y2=15.429 w=0.188
+      measure 6 left=38.458 right=45.881
+        glyph Notehead noteheadWhole x=39.458 y=14.429 scale=1.000
+        line Barline x1=45.787 y1=11.429 x2=45.787 y2=15.429 w=0.188
+      measure 7 left=45.881 right=55.581
+        line Rest x1=46.881 y1=13.429 x2=54.881 y2=13.429 w=1.000
+        line Rest x1=46.881 y1=12.429 x2=46.881 y2=14.429 w=0.500
+        line Rest x1=54.881 y1=12.429 x2=54.881 y2=14.429 w=0.500
+        glyph Rest timeSig2 x=49.989 y=9.429 scale=1.000
+        line Barline x1=55.487 y1=11.429 x2=55.487 y2=15.429 w=0.188
+      measure 9 left=55.581 right=63.004
+        glyph Rest restWhole x=59.226 y=12.429 scale=1.000
+        line Barline x1=62.910 y1=11.429 x2=62.910 y2=15.429 w=0.188
+      measure 10 left=63.004 right=72.704
+        line Rest x1=64.004 y1=13.429 x2=72.004 y2=13.429 w=1.000
+        line Rest x1=64.004 y1=12.429 x2=64.004 y2=14.429 w=0.500
+        line Rest x1=72.004 y1=12.429 x2=72.004 y2=14.429 w=0.500
+        glyph Rest timeSig3 x=67.162 y=9.429 scale=1.000
+        line Barline x1=72.610 y1=11.429 x2=72.610 y2=15.429 w=0.188
+      measure 13 left=72.704 right=86.096
+        glyph KeySignature accidentalSharp x=73.704 y=11.429 scale=1.000
+        glyph KeySignature accidentalSharp x=74.800 y=12.929 scale=1.000
+        line Rest x1=77.396 y1=13.429 x2=85.396 y2=13.429 w=1.000
+        line Rest x1=77.396 y1=12.429 x2=77.396 y2=14.429 w=0.500
+        line Rest x1=85.396 y1=12.429 x2=85.396 y2=14.429 w=0.500
+        glyph Rest timeSig2 x=80.504 y=9.429 scale=1.000
+        line Barline x1=86.002 y1=11.429 x2=86.002 y2=15.429 w=0.188
+      measure 15 left=86.096 right=93.518
+        glyph Notehead noteheadWhole x=87.096 y=14.429 scale=1.000
+        line Barline x1=93.425 y1=11.429 x2=93.425 y2=15.429 w=0.188
+      measure 16 left=93.518 right=103.218
+        line Rest x1=94.518 y1=13.429 x2=102.518 y2=13.429 w=1.000
+        line Rest x1=94.518 y1=12.429 x2=94.518 y2=14.429 w=0.500
+        line Rest x1=102.518 y1=12.429 x2=102.518 y2=14.429 w=0.500
+        glyph Rest timeSig2 x=97.626 y=9.429 scale=1.000
+        line Barline x1=103.125 y1=11.429 x2=103.125 y2=15.429 w=0.188
+      measure 18 left=103.218 right=111.429
+        glyph Notehead noteheadWhole x=104.218 y=14.429 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

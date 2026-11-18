@@ -1,11 +1,11 @@
 page 0 210.0x297.0mm staff_space=1.750mm
   system 0 left=14.271 right=111.429
     staff part=0 index=0 top=11.429
-      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.130
-      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.130
-      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.130
-      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.130
-      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.130
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       glyph TrillLine wiggleTrill x=24.311 y=10.243 scale=1.000
       glyph TrillLine wiggleTrill x=25.259 y=10.243 scale=1.000
       glyph TrillLine wiggleTrill x=26.207 y=10.243 scale=1.000
@@ -18,64 +18,64 @@ page 0 210.0x297.0mm staff_space=1.750mm
       glyph TrillLine wiggleTrill x=32.843 y=10.243 scale=1.000
       glyph TrillLine wiggleTrill x=33.791 y=10.243 scale=1.000
       glyph TrillLine wiggleTrill x=34.739 y=10.243 scale=1.000
-      glyph TrillLine wiggleTrill x=53.495 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=54.443 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=55.391 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=56.339 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=57.287 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=58.235 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=59.183 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=60.131 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=61.079 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=62.027 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=62.975 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=63.923 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=64.871 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=65.819 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=66.767 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=67.715 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=68.663 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=69.611 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=70.559 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=71.507 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=72.455 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=73.403 y=11.321 scale=1.000
-      glyph TrillLine wiggleTrill x=91.940 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=92.888 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=93.836 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=94.784 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=95.732 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=96.680 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=97.628 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=98.576 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=99.524 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=100.472 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=101.420 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=102.368 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=103.316 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=104.264 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=105.212 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=106.160 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=107.108 y=16.765 scale=1.000
-      glyph TrillLine wiggleTrill x=108.056 y=16.765 scale=1.000
-      measure 1 left=14.271 right=52.351
+      glyph TrillLine wiggleTrill x=53.486 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=54.434 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=55.382 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=56.330 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=57.278 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=58.226 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=59.174 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=60.122 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=61.070 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=62.018 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=62.966 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=63.914 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=64.862 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=65.810 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=66.758 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=67.706 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=68.654 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=69.602 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=70.550 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=71.498 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=72.446 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=73.394 y=11.321 scale=1.000
+      glyph TrillLine wiggleTrill x=91.919 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=92.867 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=93.815 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=94.763 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=95.711 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=96.659 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=97.607 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=98.555 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=99.503 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=100.451 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=101.399 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=102.347 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=103.295 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=104.243 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=105.191 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=106.139 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=107.087 y=16.765 scale=1.000
+      glyph TrillLine wiggleTrill x=108.035 y=16.765 scale=1.000
+      measure 1 left=14.271 right=52.342
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
         glyph Notehead noteheadHalf x=22.335 y=14.429 scale=1.000
-        line Stem x1=23.455 y1=14.261 x2=23.455 y2=10.929 w=0.120
+        line Stem x1=23.474 y1=14.261 x2=23.474 y2=10.929 w=0.083
         glyph Ornament ornamentTrill x=21.883 y=10.389 scale=1.000
-        glyph Notehead noteheadHalf x=37.193 y=13.929 scale=1.000
-        line Stem x1=38.313 y1=13.761 x2=38.313 y2=10.429 w=0.120
-        line Barline x1=52.271 y1=11.429 x2=52.271 y2=15.429 w=0.160
-      measure 2 left=52.351 right=90.796
-        glyph Notehead noteheadBlack x=53.351 y=12.929 scale=1.000
-        line Stem x1=53.411 y1=13.097 x2=53.411 y2=16.429 w=0.120
-        glyph Notehead noteheadBlack x=64.495 y=12.429 scale=1.000
-        line Stem x1=64.555 y1=12.597 x2=64.555 y2=15.929 w=0.120
-        glyph Rest restHalf x=75.638 y=13.429 scale=1.000
-        line Barline x1=90.716 y1=11.429 x2=90.716 y2=15.429 w=0.160
-      measure 3 left=90.796 right=111.429
-        glyph Notehead noteheadWhole x=91.796 y=11.429 scale=1.000
-        line Barline x1=110.449 y1=11.429 x2=110.449 y2=15.429 w=0.160
+        glyph Notehead noteheadHalf x=37.189 y=13.929 scale=1.000
+        line Stem x1=38.327 y1=13.761 x2=38.327 y2=10.429 w=0.083
+        line Barline x1=52.248 y1=11.429 x2=52.248 y2=15.429 w=0.188
+      measure 2 left=52.342 right=90.775
+        glyph Notehead noteheadBlack x=53.342 y=12.929 scale=1.000
+        line Stem x1=53.383 y1=13.097 x2=53.383 y2=16.429 w=0.083
+        glyph Notehead noteheadBlack x=64.482 y=12.429 scale=1.000
+        line Stem x1=64.523 y1=12.597 x2=64.523 y2=15.929 w=0.083
+        glyph Rest restHalf x=75.621 y=13.429 scale=1.000
+        line Barline x1=90.681 y1=11.429 x2=90.681 y2=15.429 w=0.188
+      measure 3 left=90.775 right=111.429
+        glyph Notehead noteheadWhole x=91.775 y=11.429 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
         line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
