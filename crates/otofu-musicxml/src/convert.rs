@@ -2654,8 +2654,8 @@ fn read_degree(element: &Element) -> Option<Degree> {
 /// that came from `relative-x`.
 ///
 /// A single element may hold several `<direction-type>` children, and only the
-/// kinds the model describes are kept; a pedal mark or a hairpin passes through
-/// unread rather than stopping the import.
+/// kinds the model describes are kept; a mark the model has no kind for, such
+/// as a bracket, passes through unread rather than stopping the import.
 ///
 /// `source_x` is the source's x for the moment the direction falls on, which a
 /// `default-x` is read against (see `read_shift`).
@@ -2706,6 +2706,31 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                             shape: Hairpin::Diminuendo,
                         },
                         Some("stop") => DirectionKind::HairpinStop { number },
+                        _ => continue,
+                    };
+                    let (shift, relative) = read_shift(item, source_x);
+                    directions.push((
+                        Direction {
+                            kind,
+                            placement,
+                            source_height: None,
+                            offset: Beats::from_integer(0),
+                            shift,
+                            align: None,
+                        },
+                        relative,
+                    ));
+                }
+                "dashes" => {
+                    let number = item
+                        .attribute("number")
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(1);
+                    // `continue` marks a line carrying on across a system
+                    // break, which the engraver works out for itself.
+                    let kind = match item.attribute("type") {
+                        Some("start") => DirectionKind::DashesStart { number },
+                        Some("stop") => DirectionKind::DashesStop { number },
                         _ => continue,
                     };
                     let (shift, relative) = read_shift(item, source_x);

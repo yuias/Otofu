@@ -1231,6 +1231,73 @@ fn a_direction_on_a_staff_with_nothing_to_mark_waits_for_the_next_bar() {
 }
 
 #[test]
+fn reads_dashes_after_their_words() {
+    let score = parse(include_str!("fixtures/dashes.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+    let direction = |kind: DirectionKind, placement, offset| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset,
+        shift: 0,
+        align: None,
+    };
+
+    // The words and the dashes are two `direction-type`s of one `<direction>`,
+    // so they land on the same event in that order.
+    assert_eq!(
+        chord(&measures[0].voices[0].events[0]).directions,
+        vec![
+            direction(
+                DirectionKind::Words {
+                    text: "cresc.".into(),
+                    italic: true,
+                    bold: false,
+                },
+                Some(Placement::Above),
+                Beats::from_integer(0),
+            ),
+            direction(
+                DirectionKind::DashesStart { number: 1 },
+                Some(Placement::Above),
+                Beats::from_integer(0),
+            ),
+        ]
+    );
+
+    // The `continue` reads as nothing, and the stop keeps its missing
+    // placement and its `<offset>` (1/16 of a beat back).
+    assert_eq!(
+        chord(&measures[1].voices[0].events[2]).directions,
+        vec![direction(
+            DirectionKind::DashesStop { number: 1 },
+            None,
+            Beats::new(-1, 16),
+        )]
+    );
+
+    // Written after the last note of the bar, the stop lands on that note by
+    // the end-of-bar rule and keeps the quarter it was written after it.
+    let bar = &measures[2].voices[0];
+    assert_eq!(
+        chord(&bar.events[1]).directions,
+        vec![direction(
+            DirectionKind::DashesStart { number: 2 },
+            Some(Placement::Below),
+            Beats::from_integer(0),
+        )]
+    );
+    assert_eq!(
+        chord(&bar.events[3]).directions,
+        vec![direction(
+            DirectionKind::DashesStop { number: 2 },
+            Some(Placement::Below),
+            Beats::new(1, 4),
+        )]
+    );
+}
+
+#[test]
 fn a_negative_offset_past_the_bar_start_clamps_to_the_cursor() {
     let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
         <attributes><divisions>1</divisions></attributes>\
