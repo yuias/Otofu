@@ -28,17 +28,17 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line Direction x1=81.835 y1=8.687 x2=82.585 y2=8.687 w=0.160
       line Direction x1=84.835 y1=8.687 x2=85.585 y2=8.687 w=0.160
       line Direction x1=87.835 y1=8.687 x2=88.585 y2=8.687 w=0.160
-      line Direction x1=66.988 y1=18.341 x2=67.738 y2=18.341 w=0.160
-      line Direction x1=69.988 y1=18.341 x2=70.738 y2=18.341 w=0.160
-      line Direction x1=72.988 y1=18.341 x2=73.738 y2=18.341 w=0.160
-      line Direction x1=75.988 y1=18.341 x2=76.738 y2=18.341 w=0.160
-      line Direction x1=78.988 y1=18.341 x2=79.738 y2=18.341 w=0.160
-      line Direction x1=81.988 y1=18.341 x2=82.738 y2=18.341 w=0.160
-      line Direction x1=84.988 y1=18.341 x2=85.738 y2=18.341 w=0.160
-      line Direction x1=87.988 y1=18.341 x2=88.738 y2=18.341 w=0.160
-      line Direction x1=90.988 y1=18.341 x2=91.738 y2=18.341 w=0.160
-      line Direction x1=93.988 y1=18.341 x2=94.738 y2=18.341 w=0.160
-      line Direction x1=96.988 y1=18.341 x2=97.738 y2=18.341 w=0.160
+      line Direction x1=66.988 y1=17.691 x2=67.738 y2=17.691 w=0.160
+      line Direction x1=69.988 y1=17.691 x2=70.738 y2=17.691 w=0.160
+      line Direction x1=72.988 y1=17.691 x2=73.738 y2=17.691 w=0.160
+      line Direction x1=75.988 y1=17.691 x2=76.738 y2=17.691 w=0.160
+      line Direction x1=78.988 y1=17.691 x2=79.738 y2=17.691 w=0.160
+      line Direction x1=81.988 y1=17.691 x2=82.738 y2=17.691 w=0.160
+      line Direction x1=84.988 y1=17.691 x2=85.738 y2=17.691 w=0.160
+      line Direction x1=87.988 y1=17.691 x2=88.738 y2=17.691 w=0.160
+      line Direction x1=90.988 y1=17.691 x2=91.738 y2=17.691 w=0.160
+      line Direction x1=93.988 y1=17.691 x2=94.738 y2=17.691 w=0.160
+      line Direction x1=96.988 y1=17.691 x2=97.738 y2=17.691 w=0.160
       measure 1 left=14.271 right=65.988
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000

@@ -782,6 +782,11 @@ const DASHES_GAP: f32 = 0.40;
 /// staff.
 const DASHES_RISE: f32 = 0.15;
 
+/// How far a line of dashes keeps from the ink beside its row, where it stands
+/// over notes the words it extends do not reach: Finale sets such a line about
+/// as near as a hairpin.
+const DASHES_CLEARANCE: f32 = HAIRPIN_CLEARANCE;
+
 /// Height of the hook that turns an octave line's end towards the staff.
 const OCTAVE_HOOK: f32 = 0.75;
 
@@ -6799,6 +6804,12 @@ fn emit_system(
             above: row_footprint(
                 metrics, &system, anchors, index, false, &offsets, top, columns,
             ),
+            below_dashes: dashes_footprint(
+                metrics, &system, anchors, index, true, &offsets, top, columns,
+            ),
+            above_dashes: dashes_footprint(
+                metrics, &system, anchors, index, false, &offsets, top, columns,
+            ),
         })
         .collect();
     let gap_marks: Vec<GapMarks> = system.staves.iter().map(gap_marks_of).collect();
@@ -10962,6 +10973,9 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
 /// neighbouring staff too, since the gap between the hands of a grand staff is
 /// exactly where a dynamic belongs. A row is one baseline, but every item on it
 /// keeps its own clearance from the ink beside it ([`direction_clearance`]).
+/// A line of dashes is placed apart from the rest of its row ([`row_parts`]):
+/// it clears the ink under its own columns by its own reach, and the row stands
+/// at the furthest of its parts.
 ///
 /// On a gap with no cross-staff beam (`obstacle_free`), a row stands clear of
 /// both neighbours' ink only within the columns the row occupies
@@ -11006,12 +11020,17 @@ fn place_directions(
         .collect();
     // The footprint of the row on one side of a staff, where the gap on that
     // side is free of cross-staff beams.
-    let footprint = |index: usize, below: bool, gap: usize| -> Option<&Skyline> {
+    let footprint = |index: usize, below: bool, gap: usize, dashes: bool| -> Option<&Skyline> {
         if !obstacle_free.get(gap).copied().unwrap_or(false) {
             return None;
         }
-        let rows = footprints.get(index)?;
-        if below { &rows.below } else { &rows.above }.as_ref()
+        footprints.get(index)?.side(below, dashes)
+    };
+    // Whether any part of the row has a footprint there.
+    let footprinted = |index: usize, below: bool, gap: usize| {
+        footprint(index, below, gap, false)
+            .or_else(|| footprint(index, below, gap, true))
+            .is_some()
     };
     // What the rows next to a staff are fitted against: its ink as a
     // skyline, read before any row is placed. A curve that reaches across the
@@ -11021,10 +11040,10 @@ fn place_directions(
     let columns = columns_to(system.right);
     let fit: Vec<Option<Skyline>> = (0..system.staves.len())
         .map(|staff| {
-            let beside = (staff > 0 && footprint(staff - 1, true, staff - 1).is_some())
-                || footprint(staff + 1, false, staff).is_some()
-                || footprint(staff, true, staff).is_some()
-                || (staff > 0 && footprint(staff, false, staff - 1).is_some());
+            let beside = (staff > 0 && footprinted(staff - 1, true, staff - 1))
+                || footprinted(staff + 1, false, staff)
+                || footprinted(staff, true, staff)
+                || (staff > 0 && footprinted(staff, false, staff - 1));
             beside.then(|| {
                 staff_skyline(
                     &system.staves[staff],
@@ -11132,69 +11151,100 @@ fn place_directions(
         if staff_anchors.is_empty() {
             continue;
         }
-        // Inside a gap a row stands clear of its own staff's ink in its own
-        // columns, as it is checked against the far staff's; an outer row has
-        // no gap to open and keeps the whole staff.
-        let lowest = match (footprint(index, true, index), fit[index].as_ref()) {
-            (Some(rows), Some(own)) => own_low_under(
-                &system.staves[index],
-                metrics,
-                own,
-                &reaching[index].1,
-                rows,
-            ),
-            _ => gap_ink
-                .get(index)
-                .map_or(ink[index].1, |g| g.0)
-                .max(reaching[index].3),
-        };
-        let highest = match (
-            index
-                .checked_sub(1)
-                .and_then(|gap| footprint(index, false, gap)),
-            fit[index].as_ref(),
-        ) {
-            (Some(rows), Some(own)) => {
-                own_high_over(&system.staves[index], own, &reaching[index].0, rows)
-            }
-            _ => index
-                .checked_sub(1)
-                .and_then(|g| gap_ink.get(g))
-                .map_or(ink[index].0, |g| g.1)
-                .min(reaching[index].2),
-        };
-        // Over the row's columns only, but never short of the far staff's
-        // lines, as the whole-staff `ink` is not. On a cross-staff-beam gap the
-        // columns are the row's items' (`far_ink`), and the whole staff only
-        // where the row has no items on that side.
-        let next_highest = match (
-            footprint(index, true, index),
-            fit.get(index + 1).and_then(Option::as_ref),
-        ) {
-            (Some(rows), Some(next)) => {
-                let next_top = top + offsets[index + 1];
-                Some(
-                    next.highest_where(rows)
-                        .map_or(next_top, |y| y.min(next_top)),
-                )
-            }
-            _ => beside_beams[index]
-                .0
-                .or_else(|| gap_ink.get(index).map(|g| g.1)),
-        };
-        let previous_lowest = index.checked_sub(1).map(|before| {
-            match (footprint(index, false, before), fit[before].as_ref()) {
-                (Some(rows), Some(previous)) => {
-                    let previous_bottom = top + offsets[before] + STAFF_SPAN;
-                    previous
-                        .lowest_where(rows)
-                        .map_or(previous_bottom, |y| y.max(previous_bottom))
+        // Each part of the rows (see [`row_parts`]) is read over its own
+        // footprint, and the row stands where every part clears its ink.
+        let parts = row_parts(staff_anchors);
+        let bounds: Vec<PartBounds> = parts
+            .iter()
+            .map(|(part, dashes)| {
+                let dashes = *dashes;
+                // Inside a gap a row stands clear of its own staff's ink in its
+                // own columns, as it is checked against the far staff's; an
+                // outer row has no gap to open and keeps the whole staff.
+                let lowest = match (footprint(index, true, index, dashes), fit[index].as_ref()) {
+                    (Some(rows), Some(own)) => own_low_under(
+                        &system.staves[index],
+                        metrics,
+                        own,
+                        &reaching[index].1,
+                        rows,
+                    ),
+                    _ => gap_ink
+                        .get(index)
+                        .map_or(ink[index].1, |g| g.0)
+                        .max(reaching[index].3),
+                };
+                let highest = match (
+                    index
+                        .checked_sub(1)
+                        .and_then(|gap| footprint(index, false, gap, dashes)),
+                    fit[index].as_ref(),
+                ) {
+                    (Some(rows), Some(own)) => {
+                        own_high_over(&system.staves[index], own, &reaching[index].0, rows)
+                    }
+                    _ => index
+                        .checked_sub(1)
+                        .and_then(|g| gap_ink.get(g))
+                        .map_or(ink[index].0, |g| g.1)
+                        .min(reaching[index].2),
+                };
+                // Over the row's columns only, but never short of the far
+                // staff's lines, as the whole-staff `ink` is not. On a
+                // cross-staff-beam gap the columns are the row's items'
+                // (`far_ink`), and the whole staff only where the row has no
+                // items on that side.
+                let next_highest = match (
+                    footprint(index, true, index, dashes),
+                    fit.get(index + 1).and_then(Option::as_ref),
+                ) {
+                    (Some(rows), Some(next)) => {
+                        let next_top = top + offsets[index + 1];
+                        Some(
+                            next.highest_where(rows)
+                                .map_or(next_top, |y| y.min(next_top)),
+                        )
+                    }
+                    _ => beside_beams[index]
+                        .0
+                        .or_else(|| gap_ink.get(index).map(|g| g.1)),
+                };
+                let previous_lowest = index.checked_sub(1).map(|before| {
+                    match (
+                        footprint(index, false, before, dashes),
+                        fit[before].as_ref(),
+                    ) {
+                        (Some(rows), Some(previous)) => {
+                            let previous_bottom = top + offsets[before] + STAFF_SPAN;
+                            previous
+                                .lowest_where(rows)
+                                .map_or(previous_bottom, |y| y.max(previous_bottom))
+                        }
+                        _ => beside_beams[index].1.unwrap_or(gap_ink[before].0),
+                    }
+                });
+                let drawn = |below| part_asks(part, dashes, footprints.get(index), below);
+                PartBounds {
+                    anchors: part,
+                    asks_below: drawn(true),
+                    asks_above: drawn(false),
+                    lowest,
+                    highest,
+                    next_highest,
+                    previous_lowest,
                 }
-                _ => beside_beams[index].1.unwrap_or(gap_ink[before].0),
-            }
-        });
-        let under = row_below(metrics, staff_anchors, lowest, next_highest);
-        let over = row_above(metrics, staff_anchors, highest, previous_lowest);
+            })
+            .collect();
+        let (under, over) = match bounds.as_slice() {
+            [only] => (
+                row_below(metrics, only.anchors, only.lowest, only.next_highest),
+                row_above(metrics, only.anchors, only.highest, only.previous_lowest),
+            ),
+            _ => (
+                row_below_parts(metrics, &bounds),
+                row_above_parts(metrics, &bounds),
+            ),
+        };
 
         // `gap_obstacles[g]` is the gap below staff `g` (equally, above staff
         // `g + 1`), so the row below staff `index` reads its own entry and
@@ -11418,16 +11468,60 @@ fn emit_rows(
     }
 }
 
-/// The footprints of the rows on either side of one staff.
+/// The footprints of the rows on either side of one staff. The columns a line
+/// of dashes covers are kept apart (`below_dashes`, `above_dashes`) from the
+/// rest of the row (`below`, `above`): see [`row_parts`].
 #[derive(Debug, Clone, Default)]
 struct RowFootprints {
     below: Option<Skyline>,
     above: Option<Skyline>,
+    below_dashes: Option<Skyline>,
+    above_dashes: Option<Skyline>,
 }
 
-/// The columns the row on one side of staff `index` covers once placed: a
-/// skyline whose columns with ink are the footprint (its heights mean
-/// nothing). `None` where the staff has nothing on that side.
+impl RowFootprints {
+    /// The footprint of the row on one side: of its lines of dashes, or of the
+    /// rest of it.
+    fn side(&self, below: bool, dashes: bool) -> Option<&Skyline> {
+        match (below, dashes) {
+            (true, false) => &self.below,
+            (false, false) => &self.above,
+            (true, true) => &self.below_dashes,
+            (false, true) => &self.above_dashes,
+        }
+        .as_ref()
+    }
+}
+
+/// A staff's directions as the parts of its rows that are placed apart: what
+/// stands beside the music, and the lines of dashes (flagged `true`), which
+/// run a long way over notes the words they extend do not reach. A line of
+/// dashes is far thinner than a line of words, so it clears the ink under it
+/// by its own reach and not by the words'. A row stands at the furthest its
+/// parts ask for. Staves with no dashes are one part, placed as a whole.
+fn row_parts(anchors: &[DirectionAnchor]) -> Vec<(Cow<'_, [DirectionAnchor]>, bool)> {
+    if !anchors.iter().any(|anchor| is_dashes(&anchor.kind)) {
+        return vec![(Cow::Borrowed(anchors), false)];
+    }
+    let (dashes, rest): (Vec<_>, Vec<_>) = anchors
+        .iter()
+        .cloned()
+        .partition(|anchor| is_dashes(&anchor.kind));
+    vec![(Cow::Owned(rest), false), (Cow::Owned(dashes), true)]
+}
+
+/// Whether `kind` is an end of a line of dashes.
+fn is_dashes(kind: &DirectionKind) -> bool {
+    matches!(
+        kind,
+        DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. }
+    )
+}
+
+/// The columns the row on one side of staff `index` covers once placed, its
+/// lines of dashes left out (see [`dashes_footprint`]): a skyline whose columns
+/// with ink are the footprint (its heights mean nothing). `None` where the staff
+/// has nothing on that side.
 ///
 /// `anchors` are the staff's own. They are drawn by [`emit_rows`] from that
 /// side's anchors only, at baseline 0 and with no cross-staff beam to dodge,
@@ -11447,12 +11541,54 @@ fn row_footprint(
     top: f32,
     columns: usize,
 ) -> Option<Skyline> {
+    footprint_of(
+        metrics, system, anchors, index, below, offsets, top, columns, false,
+    )
+}
+
+/// The columns the lines of dashes on one side of staff `index` cover once
+/// placed, as [`row_footprint`] reads the rest of the row. A line is drawn from
+/// where its words end, so its columns come from the whole row drawn, and a
+/// line is told from the rest by its start's source.
+#[allow(clippy::too_many_arguments)]
+fn dashes_footprint(
+    metrics: &Metrics,
+    system: &SystemLayout,
+    anchors: &[DirectionAnchor],
+    index: usize,
+    below: bool,
+    offsets: &[f32],
+    top: f32,
+    columns: usize,
+) -> Option<Skyline> {
+    footprint_of(
+        metrics, system, anchors, index, below, offsets, top, columns, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn footprint_of(
+    metrics: &Metrics,
+    system: &SystemLayout,
+    anchors: &[DirectionAnchor],
+    index: usize,
+    below: bool,
+    offsets: &[f32],
+    top: f32,
+    columns: usize,
+    dashes: bool,
+) -> Option<Skyline> {
     let side: Vec<DirectionAnchor> = anchors
         .iter()
         .filter(|anchor| anchor.below == below)
         .cloned()
         .collect();
-    if side.is_empty() {
+    let lines: Vec<Option<Source>> = side
+        .iter()
+        .filter(|anchor| matches!(anchor.kind, DirectionKind::DashesStart { .. }))
+        .map(|anchor| Some(anchor.source))
+        .collect();
+    if side.is_empty() || (dashes && lines.is_empty()) {
         return None;
     }
     let mut placed = Vec::new();
@@ -11472,6 +11608,7 @@ fn row_footprint(
         system.right,
         &CrossStaff::default(),
     );
+    placed.retain(|mark| lines.contains(&mark.source) == dashes);
     if placed.is_empty() {
         return None;
     }
@@ -11649,6 +11786,9 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// overlapping it once the curve reaches past by one clearance (see
 /// [`settle_needs`]). Only a system of three staves or more has such ink.
 ///
+/// The parts of a row ([`row_parts`]) are sized and read over their own columns,
+/// and the stacked term takes every pair of parts facing each other.
+///
 /// A gap holding a cross-staff beam has no row term: `place_directions` places
 /// a row there against its own staff's whole ink and the far staff's ink over
 /// the row's columns, and the beam itself, which moves with the gap, is left to
@@ -11674,22 +11814,33 @@ fn boundary_ink_needs(
         let high = ink(lower_staff).0 - lower_staff.top;
         let intrusion = (low + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
 
-        let row_size = |staff: usize, below: bool| {
-            let staff_anchors = anchors.get(staff)?;
-            staff_anchors
+        // The parts of the row on one side of a staff (see [`row_parts`]), each
+        // with its size and the columns it covers.
+        let row_sizes = |staff: usize, below: bool| -> Vec<(RowSize, Option<&Skyline>)> {
+            let Some(staff_anchors) = anchors.get(staff) else {
+                return Vec::new();
+            };
+            row_parts(staff_anchors)
                 .iter()
-                .any(|anchor| anchor.below == below)
-                .then(|| RowSize {
-                    rise: side_extent(metrics, staff_anchors, below, true, true),
-                    drop: side_extent(metrics, staff_anchors, below, false, true),
-                    rise_bare: side_extent(metrics, staff_anchors, below, true, false).extent,
-                    drop_bare: side_extent(metrics, staff_anchors, below, false, false).extent,
-                    clearance: row_clearance(staff_anchors, below),
+                .filter(|(part, dashes)| part_asks(part, *dashes, footprints.get(staff), below))
+                .map(|(part, dashes)| {
+                    let size = RowSize {
+                        rise: side_extent(metrics, part, below, true, true),
+                        drop: side_extent(metrics, part, below, false, true),
+                        rise_bare: side_extent(metrics, part, below, true, false).extent,
+                        drop_bare: side_extent(metrics, part, below, false, false).extent,
+                        clearance: row_clearance(part, below),
+                    };
+                    let rows = footprints
+                        .get(staff)
+                        .and_then(|rows| rows.side(below, *dashes));
+                    (size, rows)
                 })
+                .collect()
         };
-        let size_below = row_size(boundary - 1, true);
-        let size_above = row_size(boundary, false);
-        let row = if obstacles.is_empty() && (size_below.is_some() || size_above.is_some()) {
+        let sizes_below = row_sizes(boundary - 1, true);
+        let sizes_above = row_sizes(boundary, false);
+        let row = if obstacles.is_empty() && !(sizes_below.is_empty() && sizes_above.is_empty()) {
             // Both staves are read in the row's own columns, the very ink
             // `place_directions` fits it against: the far staff by the fit
             // test, the own staff by where the row starts. A row with no
@@ -11697,12 +11848,6 @@ fn boundary_ink_needs(
             // side leaves out the ink of other staves that arches over it
             // (`reaching_ink`): that moves with another boundary, so a row
             // can centre where such a curve reaches past the staff's ink.
-            let footprint_below = footprints
-                .get(boundary - 1)
-                .and_then(|rows| rows.below.as_ref());
-            let footprint_above = footprints
-                .get(boundary)
-                .and_then(|rows| rows.above.as_ref());
             let skyline_of = |staff: &StaffLayout| {
                 staff_skyline(
                     staff,
@@ -11715,54 +11860,76 @@ fn boundary_ink_needs(
             };
             let none = Skyline::new(columns_to(system.right));
             let (upper_sky, lower_sky) = (skyline_of(upper_staff), skyline_of(lower_staff));
-            let own_low = footprint_below.map_or(low, |rows| {
-                own_low_under(upper_staff, metrics, &upper_sky, &none, rows) - upper_staff.top
-            });
-            let own_high = footprint_above.map_or(high, |rows| {
-                own_high_over(lower_staff, &lower_sky, &none, rows) - lower_staff.top
-            });
+            let own_low_in = |rows: Option<&Skyline>| {
+                rows.map_or(low, |rows| {
+                    own_low_under(upper_staff, metrics, &upper_sky, &none, rows) - upper_staff.top
+                })
+            };
+            let own_high_in = |rows: Option<&Skyline>| {
+                rows.map_or(high, |rows| {
+                    own_high_over(lower_staff, &lower_sky, &none, rows) - lower_staff.top
+                })
+            };
             // A row is as tall as its items reach with their clearances
-            // (`RowSize::clearances` and `RowSize::heights`), the same
-            // reaches `row_below` and `row_above` place it by.
-            let below_term = size_below.map(|size| {
-                let far_high = footprint_below.map_or(high, |rows| {
+            // (`RowSize::rise` and `RowSize::drop`), the same reaches
+            // `row_below` and `row_above` place it by. The row stands where
+            // every part clears its own staff's ink, so each part is also
+            // tested against the far ink under its own columns from there:
+            // every pair of parts counts, a part with itself the usual way.
+            let far_high_in = |rows: Option<&Skyline>| {
+                rows.map_or(high, |rows| {
                     lower_sky
                         .highest_where(rows)
                         .map_or(0.0, |y| (y - lower_staff.top).min(0.0))
-                });
-                own_low - far_high + size.clearances() + size.heights()
-            });
-            let above_term = size_above.map(|size| {
-                let far_low = footprint_above.map_or(low, |rows| {
+                })
+            };
+            let far_low_in = |rows: Option<&Skyline>| {
+                rows.map_or(low, |rows| {
                     upper_sky
                         .lowest_where(rows)
                         .map_or(STAFF_SPAN, |y| (y - upper_staff.top).max(STAFF_SPAN))
-                });
-                far_low - own_high + size.clearances() + size.heights()
+                })
+            };
+            let below_terms = sizes_below.iter().flat_map(|&(own, own_rows)| {
+                sizes_below.iter().map(move |&(far, far_rows)| {
+                    own_low_in(own_rows) - far_high_in(far_rows)
+                        + (own.rise.clearance + far.drop.clearance)
+                        + (own.rise.extent + far.drop.extent)
+                })
+            });
+            let above_terms = sizes_above.iter().flat_map(|&(own, own_rows)| {
+                sizes_above.iter().map(move |&(far, far_rows)| {
+                    far_low_in(far_rows) - own_high_in(own_rows)
+                        + (far.rise.clearance + own.drop.clearance)
+                        + (far.rise.extent + own.drop.extent)
+                })
             });
             // Each row's position is fixed by its own staff, so the two meet
             // only where they share a column. They stand where the placement
             // puts them, so the stacked term reads the same local ink. The
             // rows stand one clearance apart: that of dynamics and the like if
             // both are, else the larger of the two.
-            let stacked = size_below.zip(size_above).filter(|_| {
-                footprint_below
-                    .zip(footprint_above)
-                    .is_none_or(|(below, above)| below.shares_a_column(above))
-            });
-            let stacked_term = stacked.map(|(below, above)| {
-                let between = below.clearance.max(above.clearance);
-                // Each row starts its own clearance past its staff's ink and
-                // ends its own before the next staff's; what lies between
-                // them is the bare extent of the two sides facing each other.
-                own_low - own_high
-                    + (below.rise.clearance + between + above.drop.clearance)
-                    + (below.rise.extent + below.drop_bare)
-                    + (above.rise_bare + above.drop.extent)
-            });
-            [below_term, above_term, stacked_term]
-                .into_iter()
-                .flatten()
+            let stacked_terms = sizes_below
+                .iter()
+                .flat_map(|below| sizes_above.iter().map(move |above| (below, above)))
+                .filter(|((_, below), (_, above))| {
+                    below
+                        .zip(*above)
+                        .is_none_or(|(below, above)| below.shares_a_column(above))
+                })
+                .map(|((below, below_rows), (above, above_rows))| {
+                    let between = below.clearance.max(above.clearance);
+                    // Each row starts its own clearance past its staff's ink and
+                    // ends its own before the next staff's; what lies between
+                    // them is the bare extent of the two sides facing each other.
+                    own_low_in(*below_rows) - own_high_in(*above_rows)
+                        + (below.rise.clearance + between + above.drop.clearance)
+                        + (below.rise.extent + below.drop_bare)
+                        + (above.rise_bare + above.drop.extent)
+                });
+            below_terms
+                .chain(above_terms)
+                .chain(stacked_terms)
                 .fold(0.0, f32::max)
         } else {
             0.0
@@ -11784,16 +11951,6 @@ struct RowSize {
     drop_bare: f32,
     /// The clearance of the row as a whole: the largest of its items'.
     clearance: f32,
-}
-
-impl RowSize {
-    fn clearances(self) -> f32 {
-        self.rise.clearance + self.drop.clearance
-    }
-
-    fn heights(self) -> f32 {
-        self.rise.extent + self.drop.extent
-    }
 }
 
 /// The ink of one system that spans the gap between two staves on purpose,
@@ -13344,6 +13501,88 @@ fn push_trill_line(
     }
 }
 
+/// One part of a staff's rows (see [`row_parts`]) with what it is placed by.
+struct PartBounds<'a> {
+    anchors: &'a [DirectionAnchor],
+    /// Whether the part has anything to place on that side.
+    asks_below: bool,
+    asks_above: bool,
+    /// As `lowest` and `next_highest` of [`row_below`], `highest` and
+    /// `previous_lowest` of [`row_above`], over the part's own columns.
+    lowest: f32,
+    highest: f32,
+    next_highest: Option<f32>,
+    previous_lowest: Option<f32>,
+}
+
+/// Whether a part of a staff's rows has anything to place on one side. A line of
+/// dashes that draws nothing (its stop is not past its start) has no footprint
+/// and asks nothing.
+fn part_asks(
+    part: &[DirectionAnchor],
+    dashes: bool,
+    footprints: Option<&RowFootprints>,
+    below: bool,
+) -> bool {
+    part.iter().any(|anchor| anchor.below == below)
+        && (!dashes || footprints.is_some_and(|rows| rows.side(below, true).is_some()))
+}
+
+/// [`row_below`] for a row of several parts: the lowest baseline at which every
+/// part clears the ink above it in its own columns, kept off the far staff's
+/// ink in each part's own columns, or centred between the two where they
+/// cross.
+fn row_below_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
+    let asking: Vec<&PartBounds> = parts.iter().filter(|part| part.asks_below).collect();
+    let asking = if asking.is_empty() {
+        parts.iter().collect()
+    } else {
+        asking
+    };
+    let lowest = asking
+        .iter()
+        .map(|part| part.lowest + side_extent(metrics, part.anchors, true, true, true).total())
+        .fold(f32::MIN, f32::max);
+    let highest = asking
+        .iter()
+        .filter_map(|part| {
+            let limit = part.next_highest?;
+            Some(limit - side_extent(metrics, part.anchors, true, false, true).total())
+        })
+        .fold(f32::MAX, f32::min);
+    if highest < lowest {
+        (lowest + highest) * 0.5
+    } else {
+        lowest
+    }
+}
+
+/// The same above a staff, see [`row_below_parts`].
+fn row_above_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
+    let asking: Vec<&PartBounds> = parts.iter().filter(|part| part.asks_above).collect();
+    let asking = if asking.is_empty() {
+        parts.iter().collect()
+    } else {
+        asking
+    };
+    let at_most = asking
+        .iter()
+        .map(|part| part.highest - side_extent(metrics, part.anchors, false, false, true).total())
+        .fold(f32::MAX, f32::min);
+    let at_least = asking
+        .iter()
+        .filter_map(|part| {
+            let limit = part.previous_lowest?;
+            Some(limit + side_extent(metrics, part.anchors, false, true, true).total())
+        })
+        .fold(f32::MIN, f32::max);
+    if at_most < at_least {
+        (at_most + at_least) * 0.5
+    } else {
+        at_most
+    }
+}
+
 /// The baseline of the row under a staff.
 ///
 /// It sits below that staff's ink and above the next staff's, every item of the
@@ -13655,11 +13894,9 @@ impl Reach {
 /// How close one kind of direction stands to the ink beside its row.
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
-        DirectionKind::Words { .. }
-        | DirectionKind::Harmony(_)
-        | DirectionKind::DashesStart { .. }
-        | DirectionKind::DashesStop { .. } => DIRECTION_GAP,
+        DirectionKind::Words { .. } | DirectionKind::Harmony(_) => DIRECTION_GAP,
         DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => HAIRPIN_CLEARANCE,
+        DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. } => DASHES_CLEARANCE,
         DirectionKind::Dynamic(_)
         | DirectionKind::PedalDown { .. }
         | DirectionKind::PedalUp
@@ -16917,6 +17154,7 @@ mod tests {
             RowFootprints {
                 below: Some(under.clone()),
                 above: Some(over.clone()),
+                ..RowFootprints::default()
             },
             RowFootprints::default(),
         ];
@@ -23116,6 +23354,364 @@ mod tests {
             "the line should reach the system end, last={} right={right}",
             last.to.x
         );
+    }
+
+    /// A 4/4 treble measure of four quarters carrying `directions` by beat.
+    fn quarters_with(pitches: [Pitch; 4], directions: [Vec<Direction>; 4]) -> Measure {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (pitch, directions) in pitches.into_iter().zip(directions) {
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Quarter));
+            chord.directions = directions;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measure
+    }
+
+    /// The marks of staff `index` of the first system, and its top.
+    fn staff_marks_of(layout: &Layout, index: usize) -> (f32, Vec<&Mark>) {
+        let staff = &layout.pages[0].systems[0].staves[index];
+        let marks = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .collect();
+        (staff.top, marks)
+    }
+
+    /// The baseline of the words, the dashes and the span of the dashes of the
+    /// line of words `text` set on staff `index`.
+    fn dashes_row<'a>(
+        layout: &'a Layout,
+        index: usize,
+        text: &str,
+    ) -> (f32, Vec<&'a LineMark>, Rect) {
+        let metrics_font = spacing_test_font().expect("music font assets");
+        let metrics = Metrics::new(&metrics_font, &otofu_font::NominalText);
+        let (_, marks) = staff_marks_of(layout, index);
+        let (baseline, words_box) = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(words) if words.content == text => {
+                    Some((words.position.y, hit::bounds(mark, &metrics)))
+                }
+                _ => None,
+            })
+            .expect("the words are drawn");
+        let dashes: Vec<&LineMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Direction => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(dashes.len() > 1, "premise: a line of dashes is drawn");
+        (baseline, dashes, words_box)
+    }
+
+    /// The lowest and the highest ink of staff `index` of the first system
+    /// within `x_range`, the rows of directions left out.
+    fn bare_ink_within(
+        layout: &Layout,
+        metrics: &Metrics,
+        index: usize,
+        x_range: (f32, f32),
+    ) -> (f32, f32) {
+        let (top, marks) = staff_marks_of(layout, index);
+        marks
+            .into_iter()
+            .filter(|mark| !matches!(mark.role(), MarkRole::Direction | MarkRole::Barline))
+            .filter_map(|mark| ink_in_x_range(mark, metrics, x_range))
+            .fold((top, top + STAFF_SPAN), |(high, low), (above, below)| {
+                (high.min(above), low.max(below))
+            })
+    }
+
+    /// A grand staff of two treble staves with a line of words and dashes on
+    /// `side` of staff `index`, from the first beat to the last. Its third note
+    /// is `reaching`, so that only the dashes pass over it.
+    fn dashes_over_a_far_note(
+        font: &otofu_font::SmuflFont,
+        index: usize,
+        side: Placement,
+        reaching: Pitch,
+        text: &str,
+    ) -> Layout {
+        let plain = [Pitch::new(Step::E, 0, 4); 4];
+        let bare = || quarters_with(plain, Default::default());
+        let mut pitches = plain;
+        pitches[2] = reaching;
+        let line = quarters_with(
+            pitches,
+            [
+                vec![
+                    direction(words(text), side),
+                    direction(DirectionKind::DashesStart { number: 1 }, side),
+                ],
+                Vec::new(),
+                Vec::new(),
+                vec![dashes_stop(1)],
+            ],
+        );
+        let (upper, lower) = if index == 0 {
+            (line, bare())
+        } else {
+            (bare(), line)
+        };
+        let mut score = grand_staff_score(upper, lower);
+        score.assign_ids();
+        engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        )
+    }
+
+    /// The ink under a line of dashes is cleared by the dashes' own reach, not
+    /// by that of the words they extend: the words stand where the dashes
+    /// need, and no further from a note that only the dashes pass over.
+    #[test]
+    fn dashes_clear_the_ink_under_them_by_their_own_reach_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = dashes_over_a_far_note(
+            &font,
+            0,
+            Placement::Below,
+            Pitch::new(Step::C, 0, 3),
+            "ritard.",
+        );
+        let (baseline, dashes, words_box) = dashes_row(&layout, 0, "ritard.");
+        let span = (dashes[0].from.x, dashes.last().unwrap().to.x);
+        let (_, under_words) =
+            bare_ink_within(&layout, &metrics, 0, (words_box.left, words_box.right));
+        let (_, under_dashes) = bare_ink_within(&layout, &metrics, 0, span);
+        assert!(
+            under_dashes > under_words + DIRECTION_GAP + WORDS_SIZE,
+            "premise: only the dashes pass over the low note, words={under_words} dashes={under_dashes}"
+        );
+        let expected = under_dashes + DASHES_CLEARANCE + DASHES_RISE + metrics.hairpin * 0.5;
+        assert!(
+            (baseline - expected).abs() < 1e-3,
+            "the row should stand {DASHES_CLEARANCE} from the ink under the dashes, baseline={baseline} expected={expected}"
+        );
+        for line in dashes {
+            assert!((line.from.y - (baseline - DASHES_RISE)).abs() < 1e-3);
+        }
+    }
+
+    /// The words set the row where the ink under the dashes alone is lower than
+    /// under the words but needs less room than they do: the dashes' own reach
+    /// does not push the row.
+    #[test]
+    fn words_set_the_row_when_the_dashes_need_less() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let head = metrics.width("noteheadBlack");
+        // The dashes are spaced out, so the note has to stand under one of them
+        // to be in their footprint: the words' width moves the line along.
+        let layout = ["ritard.", "rit.", "ritardando", "cresc.", "poco rit."]
+            .into_iter()
+            .map(|text| {
+                dashes_over_a_far_note(&font, 0, Placement::Below, Pitch::new(Step::C, 0, 4), text)
+            })
+            .find(|layout| {
+                let note = head_xs(layout)[2];
+                let (_, _, dashes) = dash_marks(layout);
+                dashes
+                    .iter()
+                    .any(|(_, dash)| dash.from.x < note + head && dash.to.x > note)
+            })
+            .expect("premise: some line of dashes passes over the low note");
+        let (_, marks) = staff_marks_of(&layout, 0);
+        let (baseline, words_box) = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(words) if words.role == MarkRole::Direction => {
+                    Some((words.position.y, hit::bounds(mark, &metrics)))
+                }
+                _ => None,
+            })
+            .expect("the words are drawn");
+        let (_, under_words) =
+            bare_ink_within(&layout, &metrics, 0, (words_box.left, words_box.right));
+        let note = head_xs(&layout)[2];
+        let (_, under_note) = bare_ink_within(&layout, &metrics, 0, (note, note + head));
+        let words_reach = DIRECTION_GAP + WORDS_SIZE;
+        let dashes_reach = DASHES_CLEARANCE + DASHES_RISE + metrics.hairpin * 0.5;
+        assert!(
+            under_note > under_words + 0.1 && under_note + dashes_reach < under_words + words_reach,
+            "premise: the note is lower than the ink under the words, yet needs less room, words={under_words} note={under_note}"
+        );
+        assert!(
+            (baseline - (under_words + words_reach)).abs() < 1e-3,
+            "the words' own reach sets the row, baseline={baseline} words={under_words}"
+        );
+    }
+
+    /// Staff 0 has two bars of `upper` pitches, the words `text` with a dashes
+    /// start below on the first beat and the stop on beat `stop` of the first
+    /// bar. Staff 1 has plain notes, `far` on the first beat.
+    fn dashes_with_far_staff(
+        font: &otofu_font::SmuflFont,
+        text: &str,
+        stop: usize,
+        upper: [[Pitch; 4]; 2],
+        far: Pitch,
+    ) -> Layout {
+        let e4 = Pitch::new(Step::E, 0, 4);
+        let mut directions: [Vec<Direction>; 4] = Default::default();
+        directions[0] = vec![
+            direction(words(text), Placement::Below),
+            direction(DirectionKind::DashesStart { number: 1 }, Placement::Below),
+        ];
+        directions[stop] = vec![dashes_stop(1)];
+        let bars = |pitches: [[Pitch; 4]; 2], directions: [Vec<Direction>; 4]| {
+            let mut first = quarters_with(pitches[0], directions);
+            let mut second = quarters_with(pitches[1], Default::default());
+            first.right_barline = Barline::Regular;
+            second.number = 2;
+            second.attributes = Default::default();
+            vec![first, second]
+        };
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![
+                bars(upper, directions),
+                bars([[far, e4, e4, e4], [e4; 4]], Default::default()),
+            ],
+        )]);
+        score.assign_ids();
+        engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        )
+    }
+
+    /// A line of dashes whose stop falls inside its own words draws nothing,
+    /// and so asks nothing: ink further along the staff does not move the row.
+    #[test]
+    fn dashes_that_draw_nothing_do_not_move_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let e4 = Pitch::new(Step::E, 0, 4);
+        let layout = dashes_with_far_staff(
+            &font,
+            "poco a poco ritardando",
+            1,
+            [[e4; 4], [e4, e4, Pitch::new(Step::C, 0, 3), e4]],
+            e4,
+        );
+        let (_, marks) = staff_marks_of(&layout, 0);
+        let drawn = marks
+            .iter()
+            .filter(|mark| {
+                matches!(&mark.kind, MarkKind::Line(line) if line.role == MarkRole::Direction)
+            })
+            .count();
+        assert_eq!(drawn, 0, "premise: the stop falls inside the words");
+        let (baseline, words_box) = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Direction => {
+                    Some((text.position.y, hit::bounds(mark, &metrics)))
+                }
+                _ => None,
+            })
+            .expect("the words are drawn");
+        let (_, under_words) =
+            bare_ink_within(&layout, &metrics, 0, (words_box.left, words_box.right));
+        assert!(
+            (baseline - (under_words + DIRECTION_GAP + WORDS_SIZE)).abs() < 1e-3,
+            "only the ink under the words sets the row, baseline={baseline} ink={under_words}"
+        );
+    }
+
+    /// The row stands where the dashes put it, so the words on it are also
+    /// kept off the next staff's ink under their own columns.
+    #[test]
+    fn a_part_that_does_not_set_the_row_still_clears_the_far_staff() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let e4 = Pitch::new(Step::E, 0, 4);
+        // The high note of the staff below stands under the words only, the low
+        // note of this staff under the dashes only.
+        let layout = dashes_with_far_staff(
+            &font,
+            "rit.",
+            3,
+            [[e4, e4, Pitch::new(Step::C, 0, 3), e4], [e4; 4]],
+            Pitch::new(Step::C, 0, 7),
+        );
+        let (baseline, dashes, words_box) = dashes_row(&layout, 0, "rit.");
+        let span = (dashes[0].from.x, dashes.last().unwrap().to.x);
+        let (_, under_words) =
+            bare_ink_within(&layout, &metrics, 0, (words_box.left, words_box.right));
+        let (_, under_dashes) = bare_ink_within(&layout, &metrics, 0, span);
+        assert!(
+            under_dashes > under_words + DIRECTION_GAP + WORDS_SIZE,
+            "premise: the dashes set the row, words={under_words} dashes={under_dashes}"
+        );
+        let (far_high, _) =
+            bare_ink_within(&layout, &metrics, 1, (words_box.left, words_box.right));
+        assert!(
+            baseline + DIRECTION_GAP <= far_high + 1e-3,
+            "the words should stand {DIRECTION_GAP} clear of the note below, baseline={baseline} note={far_high}"
+        );
+    }
+
+    #[test]
+    fn dashes_clear_the_ink_under_them_by_their_own_reach_above() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = dashes_over_a_far_note(
+            &font,
+            1,
+            Placement::Above,
+            Pitch::new(Step::A, 0, 6),
+            "ritard.",
+        );
+        let (baseline, dashes, words_box) = dashes_row(&layout, 1, "ritard.");
+        let span = (dashes[0].from.x, dashes.last().unwrap().to.x);
+        let (over_words, _) =
+            bare_ink_within(&layout, &metrics, 1, (words_box.left, words_box.right));
+        let (over_dashes, _) = bare_ink_within(&layout, &metrics, 1, span);
+        assert!(
+            over_dashes < over_words - DIRECTION_GAP,
+            "premise: only the dashes pass under the high note, words={over_words} dashes={over_dashes}"
+        );
+        let toward_staff = (metrics.hairpin * 0.5 - DASHES_RISE).max(0.0);
+        let expected = over_dashes - DASHES_CLEARANCE - toward_staff;
+        assert!(
+            (baseline - expected).abs() < 1e-3,
+            "the row should stand {DASHES_CLEARANCE} from the ink under the dashes, baseline={baseline} expected={expected}"
+        );
+        for line in dashes {
+            assert!((line.from.y - (baseline - DASHES_RISE)).abs() < 1e-3);
+        }
     }
 
     #[test]
