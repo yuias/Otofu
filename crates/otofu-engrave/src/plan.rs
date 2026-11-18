@@ -880,6 +880,11 @@ impl StaffAttributes {
             .find(|(at, _)| *at <= onset)
             .map_or(self.clef, |(_, clef)| *clef)
     }
+
+    /// The clef in force at the measure's end.
+    fn clef_at_end(&self) -> Clef {
+        self.changes.last().map_or(self.clef, |(_, clef)| *clef)
+    }
 }
 
 /// Identifies one staff of one part.
@@ -1197,6 +1202,10 @@ struct MeasurePlan {
     /// instead, so [`system_end_clef`] takes it back wherever widths are
     /// summed for a whole system.
     end_clef: f32,
+    /// Room in front of the right barline for a clef closing the staff's last
+    /// measure (see [`closing_clef`]), or zero. Unlike `end_clef` the line's
+    /// last measure keeps it: no next system reprints that clef.
+    closing_clef: f32,
 }
 
 /// Engraves `score` into page geometry.
@@ -3493,7 +3502,8 @@ fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
 }
 
 /// Room a measure keeps at its end, in front of the barline, for the clef
-/// that opens the measure after it.
+/// that opens the measure after it, or for the one closing a staff's last
+/// measure.
 ///
 /// The clef belongs to the music that follows but is read before the barline:
 /// the reference engraver draws a change at a measure's start, when it is not
@@ -3503,6 +3513,24 @@ fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
 fn end_clef_reserve(metrics: &Metrics, clef: &Clef) -> f32 {
     let (left, right) = clef_change_ink(metrics, clef);
     END_CLEF_GAP + right - left
+}
+
+/// The clef a staff's measure at `index` closes with, when it differs from the
+/// one already in force: a clef written after the last event stands before the
+/// final barline, drawn at change size like one that opens the next measure.
+fn closing_clef(
+    score: &Score,
+    key: StaffKey,
+    attributes: &[StaffAttributes],
+    index: usize,
+) -> Option<Clef> {
+    let clef = measure_of(score, key, index)?.closing_clef?;
+    // Only a staff's last measure closes with one: a bar added after it has
+    // left the clef to open nothing, so it no longer stands here.
+    if measure_of(score, key, index + 1).is_some() {
+        return None;
+    }
+    (attributes.get(index)?.clef_at_end() != clef).then_some(clef)
 }
 
 fn clef_width(metrics: &Metrics, clef: &Clef) -> f32 {
@@ -4487,6 +4515,14 @@ fn plan_measure(
                 next.clef_changed
                     .then(|| end_clef_reserve(metrics, &next.clef))
             })
+            .fold(0.0, f32::max),
+        closing_clef: staves
+            .iter()
+            .enumerate()
+            .filter_map(|(staff_index, key)| {
+                closing_clef(score, *key, &attributes[staff_index], index + span - 1)
+            })
+            .map(|clef| end_clef_reserve(metrics, &clef))
             .fold(0.0, f32::max),
     }
 }
@@ -5716,7 +5752,11 @@ fn measure_width(
     } else {
         plan.prefix_inline
     };
-    prefix + column_positions(plan, spacing, stretch).1 + plan.suffix + plan.end_clef
+    prefix
+        + column_positions(plan, spacing, stretch).1
+        + plan.suffix
+        + plan.end_clef
+        + plan.closing_clef
 }
 
 /// What a system's last measure does not keep of its [`MeasurePlan::end_clef`]:
@@ -5879,7 +5919,9 @@ pub fn spacing_report(
                 measures_detail.push(MeasureReport {
                     number: plan.number,
                     prefix,
-                    suffix: plan.suffix + if ends_system { 0.0 } else { plan.end_clef },
+                    suffix: plan.suffix
+                        + plan.closing_clef
+                        + if ends_system { 0.0 } else { plan.end_clef },
                     content,
                     steps,
                 });
@@ -8405,11 +8447,12 @@ fn emit_measure(
     // same form.
     let closing_barline =
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end);
-    // Where the music ends: the room kept for the next measure's clef (see
-    // `end_clef_reserve`) is past it, so notes, rests and the marks anchored
-    // to the barline behave as they would without the clef. A measure that
-    // ends its system keeps none, since the next one opens with its own clef.
-    let music_right = right - if at_system_end { 0.0 } else { plan.end_clef };
+    // Where the music ends: the room kept for a clef (see `end_clef_reserve`)
+    // is past it, so notes, rests and the marks anchored to the barline behave
+    // as they would without the clef. A measure that ends its system keeps
+    // none for the next measure's clef, since that one opens with its own, but
+    // always keeps the room for its own closing clef.
+    let music_right = right - plan.closing_clef - if at_system_end { 0.0 } else { plan.end_clef };
     let columns_layout = ColumnLayout {
         columns: &plan.columns,
         offsets: &offsets,
@@ -8765,6 +8808,28 @@ fn emit_measure(
         Marks::of(&mut layout.marks, owner).push(GlyphMark {
             role: MarkRole::Clef,
             glyph: next.clef.shape.glyph_name(),
+            position: Point::new(
+                right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
+                staff_top + staffpos::offset(line_position),
+            ),
+            scale: CLEF_CHANGE_SCALE,
+            rotation: 0,
+        });
+    }
+
+    // Nothing follows to show it, so it is drawn even where the measure ends
+    // its system. `furniture` is this measure, which is where it is written.
+    if let Some(clef) = closing_clef(
+        score,
+        key,
+        &context.attributes[staff_index],
+        score_index + plan.span - 1,
+    ) {
+        let (_, ink_right) = clef_change_ink(metrics, &clef);
+        let line_position = (i32::from(clef.line) - 1) * 2;
+        Marks::of(&mut layout.marks, furniture).push(GlyphMark {
+            role: MarkRole::Clef,
+            glyph: clef.shape.glyph_name(),
             position: Point::new(
                 right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
                 staff_top + staffpos::offset(line_position),
@@ -16215,6 +16280,7 @@ mod tests {
             prefix_at_system_start: 0.0,
             suffix: 0.0,
             end_clef: 0.0,
+            closing_clef: 0.0,
         }
     }
 
@@ -16239,6 +16305,7 @@ mod tests {
             prefix_at_system_start: prefix,
             suffix: 0.0,
             end_clef: 0.0,
+            closing_clef: 0.0,
         }
     }
 
@@ -16442,6 +16509,7 @@ mod tests {
             prefix_at_system_start: 0.0,
             suffix: 0.0,
             end_clef: 0.0,
+            closing_clef: 0.0,
         };
         let (natural, _) = column_positions(&plan, &spacing, 1.0);
         let (compressed, _) = column_positions(&plan, &spacing, 0.5);
@@ -16990,6 +17058,109 @@ mod tests {
                 + plans[0].suffix
                 + reserve
         );
+    }
+
+    /// One treble staff, one 4/4 bar of four quarter notes that closes with
+    /// `closing`.
+    fn closing_clef_score(closing: Clef) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        measure.closing_clef = Some(closing);
+        let mut voice = Voice::new(1);
+        for _ in 0..4 {
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::C, 0, 5),
+                Duration::new(NoteValue::Quarter),
+            )));
+        }
+        measure.voices.push(voice);
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![measure])],
+                ..Part::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    #[test]
+    fn a_clef_closing_the_last_measure_stands_before_the_final_barline() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let score = closing_clef_score(Clef::BASS);
+        let options = EngraveOptions::default();
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+        let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
+        // The last measure ends its system, yet keeps the room: nothing after
+        // it reprints that clef.
+        assert!((plans[0].closing_clef - end_clef_reserve(&metrics, &Clef::BASS)).abs() < 1e-6);
+        assert_eq!(plans[0].end_clef, 0.0);
+
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+        let drawn = clef_glyphs(measure);
+        assert_eq!(drawn.len(), 2, "the opening clef and the closing one");
+        let closing = drawn
+            .iter()
+            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
+            .expect("the bass clef should be drawn before the final barline");
+        assert_eq!(closing.scale, CLEF_CHANGE_SCALE);
+
+        let (ink_left, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
+        let barline_left =
+            measure.right - barline_width(&metrics, BarlineForm::Plain(Barline::Final));
+        assert!(
+            (barline_left - (closing.position.x + ink_right) - END_CLEF_GAP).abs() < 1e-3,
+            "the clef's right ink should stand {END_CLEF_GAP} before the final barline"
+        );
+        let last_head_right = measure
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                    Some(glyph.position.x + metrics.width(glyph.glyph))
+                }
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        assert!(
+            closing.position.x + ink_left >= last_head_right,
+            "the clef should not overlap the last note: clef left {}, note right {last_head_right}",
+            closing.position.x + ink_left
+        );
+    }
+
+    #[test]
+    fn a_closing_clef_equal_to_the_clef_in_force_draws_nothing() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+
+        let score = closing_clef_score(Clef::TREBLE);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let measure = &layout.pages[0].systems[0].staves[0].measures[0];
+        assert_eq!(clef_glyphs(measure).len(), 1, "only the opening clef");
     }
 
     /// One staff, 4/4, one bar per entry of `alternating`, single voice: a

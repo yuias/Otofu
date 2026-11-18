@@ -1639,6 +1639,11 @@ pub struct Measure {
     /// since a system always starts on it anyway.
     #[serde(default)]
     pub source_break: Option<SourceBreak>,
+    /// A clef written after the measure's last event that no later measure of
+    /// the staff opens with, so only a staff's last measure carries one. The
+    /// engraver draws it at change size before the final barline.
+    #[serde(default)]
+    pub closing_clef: Option<Clef>,
 }
 
 impl Measure {

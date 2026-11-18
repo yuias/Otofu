@@ -418,6 +418,17 @@ fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, Musi
     for measure in element.children("measure") {
         reader.read_measure(measure)?;
     }
+    // No later bar is left to open with a clef pending at the part's end, so
+    // it closes the staff's last measure instead.
+    for (staff, clef) in std::mem::take(&mut reader.next_clef) {
+        if let Some(last) = reader
+            .staves
+            .get_mut(staff)
+            .and_then(|staff| staff.measures.last_mut())
+        {
+            last.closing_clef = Some(clef);
+        }
+    }
     part.staves = reader.staves;
     part.transpose = reader.transpose;
     Ok(reader.ends)
@@ -2083,6 +2094,7 @@ impl StaffMeasure {
             ending_stop: self.ending_stop,
             hidden_in_source,
             source_break,
+            closing_clef: None,
         }
     }
 }

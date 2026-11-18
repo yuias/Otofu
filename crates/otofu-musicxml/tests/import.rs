@@ -3007,6 +3007,48 @@ fn a_clef_change_after_the_last_note_opens_the_next_bar() {
 }
 
 #[test]
+fn a_clef_change_after_the_last_note_of_the_part_closes_its_last_bar() {
+    // Nothing is left to open with it, so the last bar of that staff carries it.
+    let note = |staff: u8, step: &str, octave: u8| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>\
+             <duration>4</duration><voice>{staff}</voice><type>whole</type>\
+             <staff>{staff}</staff></note>"
+        )
+    };
+    let xml = format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\">\
+         <part-name>Piano</part-name></score-part></part-list><part id=\"P1\">\
+         <measure number=\"1\"><attributes><divisions>1</divisions>\
+         <time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>\
+         <clef number=\"1\"><sign>G</sign><line>2</line></clef>\
+         <clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>\
+         {a}<backup><duration>4</duration></backup>{b}</measure>\
+         <measure number=\"2\">{a}<backup><duration>4</duration></backup>{b}\
+         <attributes><clef number=\"2\"><sign>G</sign><line>2</line></clef>\
+         </attributes></measure></part></score-partwise>",
+        a = note(1, "C", 5),
+        b = note(2, "C", 3),
+    );
+    let score = parse(&xml);
+    let staves = &score.parts[0].staves;
+
+    assert_eq!(staves[1].measures[1].closing_clef, Some(Clef::TREBLE));
+    assert_eq!(staves[1].measures[1].attributes.clef, None);
+    assert_eq!(staves[0].measures[1].closing_clef, None);
+    assert_eq!(staves[1].measures[0].closing_clef, None);
+}
+
+#[test]
+fn a_clef_change_after_a_mid_score_bar_is_not_a_closing_clef() {
+    let score = parse(include_str!("fixtures/mid_measure_clef.musicxml"));
+
+    for measure in &score.parts[0].staves[1].measures {
+        assert_eq!(measure.closing_clef, None);
+    }
+}
+
+#[test]
 fn a_clef_at_the_bars_start_is_still_the_bars_clef() {
     // A `<clef>` read at cursor 0 keeps setting the measure's own clef, exactly
     // as before this reader learned to hold one mid-measure.
