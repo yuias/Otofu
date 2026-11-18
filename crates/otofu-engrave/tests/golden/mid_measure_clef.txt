@@ -44,7 +44,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph TimeSignature timeSig4 x=19.007 y=27.929 scale=1.000
         glyph Notehead noteheadBlack x=22.387 y=27.429 scale=1.000
         line Stem x1=23.507 y1=27.261 x2=23.507 y2=23.929 w=0.120
-        glyph Clef gClefChange x=30.963 y=27.929 scale=1.000
+        glyph Clef gClef x=30.710 y=27.929 scale=0.750
         glyph Notehead noteheadBlack x=33.223 y=28.929 scale=1.000
         line Stem x1=34.343 y1=28.761 x2=34.343 y2=25.429 w=0.120
         glyph Notehead noteheadBlack x=44.058 y=27.929 scale=1.000

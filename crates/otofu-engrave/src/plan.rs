@@ -3303,22 +3303,15 @@ fn trill_side(score: &Score, spanner: &Spanner, earlier: EventAt) -> bool {
 /// Gap between a mid-measure clef and whatever stands to its right.
 const CLEF_CHANGE_GAP: f32 = 0.5;
 
-/// How much smaller a percussion clef is drawn mid-measure, since Bravura has
-/// no small form of its own for it and the full glyph would crowd the note.
-const PERCUSSION_CLEF_CHANGE_SCALE: f32 = 0.8;
-
-/// The scale a mid-measure clef of this shape is drawn at.
-fn clef_change_scale(shape: ClefShape) -> f32 {
-    if shape == ClefShape::Percussion {
-        PERCUSSION_CLEF_CHANGE_SCALE
-    } else {
-        1.0
-    }
-}
+/// Size of a clef change against a full clef. The reference engraver draws
+/// every change, mid-measure or before a barline, as the full clef at 75%
+/// (`endMeasClefPercent` in its document options); Bravura's own change
+/// glyphs are about 66%.
+const CLEF_CHANGE_SCALE: f32 = 0.75;
 
 /// Room a clef change needs to the left of the event carrying it.
 fn clef_change_lead(metrics: &Metrics, clef: &Clef) -> f32 {
-    metrics.width(clef.shape.change_glyph_name()) * clef_change_scale(clef.shape) + CLEF_CHANGE_GAP
+    metrics.width(clef.shape.glyph_name()) * CLEF_CHANGE_SCALE + CLEF_CHANGE_GAP
 }
 
 /// Gap between the ink of a clef standing at a measure's end and the ink of
@@ -3330,9 +3323,8 @@ const END_CLEF_GAP: f32 = 0.36;
 /// Where a clef change's ink starts and stops, to the left and right of the
 /// glyph's origin, at the size it is drawn.
 fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
-    let scale = clef_change_scale(clef.shape);
-    let (left, right) = metrics.horizontal_extent(clef.shape.change_glyph_name());
-    (left * scale, right * scale)
+    let (left, right) = metrics.horizontal_extent(clef.shape.glyph_name());
+    (left * CLEF_CHANGE_SCALE, right * CLEF_CHANGE_SCALE)
 }
 
 /// Room a measure keeps at its end, in front of the barline, for the clef
@@ -8321,12 +8313,12 @@ fn emit_measure(
                     let line_position = (i32::from(clef.line) - 1) * 2;
                     Marks::of(&mut layout.marks, Source::new(event.id())).push(GlyphMark {
                         role: MarkRole::Clef,
-                        glyph: clef.shape.change_glyph_name(),
+                        glyph: clef.shape.glyph_name(),
                         position: Point::new(
                             column_positions[voice_index][index] - lead,
                             staff_top + staffpos::offset(line_position),
                         ),
-                        scale: clef_change_scale(clef.shape),
+                        scale: CLEF_CHANGE_SCALE,
                         rotation: 0,
                     });
                 }
@@ -8557,12 +8549,12 @@ fn emit_measure(
         let line_position = (i32::from(next.clef.line) - 1) * 2;
         Marks::of(&mut layout.marks, owner).push(GlyphMark {
             role: MarkRole::Clef,
-            glyph: next.clef.shape.change_glyph_name(),
+            glyph: next.clef.shape.glyph_name(),
             position: Point::new(
                 right - barline_width(metrics, closing_barline) - END_CLEF_GAP - ink_right,
                 staff_top + staffpos::offset(line_position),
             ),
-            scale: clef_change_scale(next.clef.shape),
+            scale: CLEF_CHANGE_SCALE,
             rotation: 0,
         });
     }
@@ -16153,7 +16145,7 @@ mod tests {
         let clef = marks
             .iter()
             .find_map(|mark| match &mark.kind {
-                MarkKind::Glyph(glyph) if glyph.glyph == Clef::BASS.shape.change_glyph_name() => {
+                MarkKind::Glyph(glyph) if glyph.glyph == Clef::BASS.shape.glyph_name() => {
                     Some(glyph)
                 }
                 _ => None,
@@ -16250,9 +16242,9 @@ mod tests {
         );
         let change = drawn
             .iter()
-            .find(|glyph| glyph.glyph == Clef::BASS.shape.change_glyph_name())
+            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
             .expect("the bass clef should be drawn in bar 1, before its barline");
-        assert_eq!(change.scale, clef_change_scale(Clef::BASS.shape));
+        assert_eq!(change.scale, CLEF_CHANGE_SCALE);
         let (_, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
         let barline_left = measures[0].right - metrics.thin_barline;
         assert!(
@@ -16299,7 +16291,7 @@ mod tests {
         assert!(
             clef_glyphs(last)
                 .iter()
-                .all(|glyph| glyph.glyph != Clef::BASS.shape.change_glyph_name()),
+                .all(|glyph| glyph.glyph != Clef::BASS.shape.glyph_name()),
             "no courtesy clef is drawn at the end of a system"
         );
 

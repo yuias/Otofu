@@ -5458,12 +5458,13 @@ fn a_mid_measure_clef_engraves_as_expected() {
     assert_eq!(clef_marks[1].source, Some(Source::new(e4.id)));
     match &clef_marks[1].kind {
         MarkKind::Glyph(glyph) => {
-            assert_eq!(glyph.glyph, "gClefChange");
+            assert_eq!(glyph.glyph, "gClef");
+            assert_eq!(glyph.scale, 0.75);
             // A real clearance check, not just "somewhere to the left": the
             // change's own right edge has to clear the note's head, not
             // merely start before its x.
             assert!(
-                glyph.position.x + metrics.width(glyph.glyph) <= e4_head.x,
+                glyph.position.x + metrics.width(glyph.glyph) * glyph.scale <= e4_head.x,
                 "the change should stand clear of the note it precedes"
             );
         }

@@ -12,7 +12,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=34.229 x2=111.429 y2=34.229 w=0.130
       line StaffLine x1=14.271 y1=35.229 x2=111.429 y2=35.229 w=0.130
       line StaffLine x1=14.271 y1=36.229 x2=111.429 y2=36.229 w=0.130
-      measure 1 left=14.271 right=83.455
+      measure 1 left=14.271 right=83.506
         glyph Clef gClef x=15.271 y=35.229 scale=1.000
         glyph KeySignature accidentalFlat x=18.955 y=34.229 scale=1.000
         glyph KeySignature accidentalFlat x=19.959 y=32.729 scale=1.000
@@ -23,24 +23,24 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph AugmentationDot augmentationDot x=28.191 y=30.729 scale=1.000
         line LedgerLine x1=26.311 y1=31.229 x2=28.291 y2=31.229 w=0.160
         line Stem x1=26.771 y1=31.397 x2=26.771 y2=34.729 w=0.120
-        glyph Rest rest8th x=46.973 y=34.229 scale=1.000
-        glyph Notehead noteheadBlack x=58.276 y=37.229 scale=1.000
-        line LedgerLine x1=57.876 y1=37.229 x2=59.856 y2=37.229 w=0.160
-        line Stem x1=59.396 y1=37.061 x2=59.396 y2=30.729 w=0.120
-        glyph Notehead noteheadBlack x=63.928 y=37.729 scale=1.000
-        line LedgerLine x1=63.528 y1=37.229 x2=65.508 y2=37.229 w=0.160
-        line Stem x1=65.048 y1=37.561 x2=65.048 y2=30.729 w=0.120
-        glyph Notehead noteheadBlack x=69.580 y=36.729 scale=1.000
-        glyph Notehead noteheadBlack x=69.580 y=35.729 scale=1.000
-        glyph Notehead noteheadBlack x=69.580 y=34.229 scale=1.000
-        glyph Accidental accidentalFlat x=68.516 y=34.229 scale=1.000
-        glyph Accidental accidentalSharp x=67.268 y=35.729 scale=1.000
-        line Stem x1=70.700 y1=36.561 x2=70.700 y2=30.729 w=0.120
-        path Beam fill M59.336,30.729 L70.760,30.729 L70.760,31.229 L59.336,31.229 Z
-        path Beam fill M59.336,31.479 L65.108,31.479 L65.108,31.979 L59.336,31.979 Z
-        glyph Clef fClefChange x=81.083 y=33.229 scale=1.000
-        line Barline x1=83.375 y1=32.229 x2=83.375 y2=36.229 w=0.160
-      measure 2 left=83.455 right=111.429
-        glyph Rest restWhole x=97.376 y=33.229 scale=1.000
+        glyph Rest rest8th x=46.934 y=34.229 scale=1.000
+        glyph Notehead noteheadBlack x=58.215 y=37.229 scale=1.000
+        line LedgerLine x1=57.815 y1=37.229 x2=59.795 y2=37.229 w=0.160
+        line Stem x1=59.335 y1=37.061 x2=59.335 y2=30.729 w=0.120
+        glyph Notehead noteheadBlack x=63.856 y=37.729 scale=1.000
+        line LedgerLine x1=63.456 y1=37.229 x2=65.436 y2=37.229 w=0.160
+        line Stem x1=64.976 y1=37.561 x2=64.976 y2=30.729 w=0.120
+        glyph Notehead noteheadBlack x=69.497 y=36.729 scale=1.000
+        glyph Notehead noteheadBlack x=69.497 y=35.729 scale=1.000
+        glyph Notehead noteheadBlack x=69.497 y=34.229 scale=1.000
+        glyph Accidental accidentalFlat x=68.433 y=34.229 scale=1.000
+        glyph Accidental accidentalSharp x=67.185 y=35.729 scale=1.000
+        line Stem x1=70.617 y1=36.561 x2=70.617 y2=30.729 w=0.120
+        path Beam fill M59.275,30.729 L70.677,30.729 L70.677,31.229 L59.275,31.229 Z
+        path Beam fill M59.275,31.479 L65.036,31.479 L65.036,31.979 L59.275,31.979 Z
+        glyph Clef fClef x=80.934 y=33.229 scale=0.750
+        line Barline x1=83.426 y1=32.229 x2=83.426 y2=36.229 w=0.160
+      measure 2 left=83.506 right=111.429
+        glyph Rest restWhole x=97.401 y=33.229 scale=1.000
         line Barline x1=110.449 y1=32.229 x2=110.449 y2=36.229 w=0.160
         line Barline x1=111.179 y1=32.229 x2=111.179 y2=36.229 w=0.500

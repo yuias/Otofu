@@ -81,19 +81,6 @@ impl ClefShape {
             Self::Percussion => "unpitchedPercussionClef1",
         }
     }
-
-    /// The small glyph Bravura draws for a clef printed mid-measure.
-    ///
-    /// Percussion has no change form of its own, so the ordinary glyph
-    /// stands in for it.
-    pub const fn change_glyph_name(self) -> &'static str {
-        match self {
-            Self::G => "gClefChange",
-            Self::F => "fClefChange",
-            Self::C => "cClefChange",
-            Self::Percussion => "unpitchedPercussionClef1",
-        }
-    }
 }
 
 /// A clef placed on a specific staff line.
