@@ -564,6 +564,27 @@ fn a_file_written_before_the_lyric_family_still_opens() {
 }
 
 #[test]
+fn a_file_written_before_line_widths_still_opens() {
+    let mut score = imported();
+    score.assign_ids();
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(score)).expect("what was just written");
+    let options = value
+        .pointer_mut("/options")
+        .expect("a document carries its options")
+        .as_object_mut()
+        .expect("an object");
+    assert!(
+        options.remove("lines").is_some(),
+        "the field should have been there to remove"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about line widths");
+    assert_eq!(read.options, EngraveOptions::default());
+}
+
+#[test]
 fn a_file_carrying_the_retired_beam_settings_still_opens() {
     let mut score = imported();
     score.assign_ids();

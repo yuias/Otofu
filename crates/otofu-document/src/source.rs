@@ -51,10 +51,10 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 }
 
 /// Replaces the page size, margins, staff space, lyric size and font, staff
-/// and system distances, first-system indent, verse positions and system
-/// breaks in `options` with the ones the source file declared, where it
-/// declared them. Fields the file did not state, or did not break a system
-/// on, are left as they are.
+/// and system distances, first-system indent, verse positions, line widths
+/// and system breaks in `options` with the ones the source file declared,
+/// where it declared them. Fields the file did not state, or did not break a
+/// system on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -113,6 +113,18 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
             options.lyrics.verse_gap = step;
         }
     }
+    // Each width the source states replaces Otofu's; the rest stay as they
+    // are, so a source that is silent about one keeps the engraver's value.
+    let (lines, stated) = (&mut options.lines, &layout.lines);
+    lines.staff_line = stated.staff_line.or(lines.staff_line);
+    lines.stem = stated.stem.or(lines.stem);
+    lines.leger_line = stated.leger_line.or(lines.leger_line);
+    lines.thin_barline = stated.thin_barline.or(lines.thin_barline);
+    lines.hairpin = stated.hairpin.or(lines.hairpin);
+    lines.smart_line = stated.smart_line.or(lines.smart_line);
+    lines.dashes = stated.dashes.or(lines.dashes);
+    lines.octave_line = stated.octave_line.or(lines.octave_line);
+    lines.pedal = stated.pedal.or(lines.pedal);
     // A source that sets a wider distance between staves than between parts
     // would otherwise invert the nesting; the engine reads
     // staff <= part <= group as a hierarchy.
@@ -128,7 +140,8 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
 
 #[cfg(test)]
 mod tests {
-    use otofu_musicxml::{SourceDistances, SourceMargins, SourcePage};
+    use otofu_engrave::LineStyle;
+    use otofu_musicxml::{SourceDistances, SourceLineWidths, SourceMargins, SourcePage};
 
     use super::*;
 
@@ -241,6 +254,60 @@ mod tests {
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.lyrics.first_baseline, Some(8.2));
         assert_eq!(options.lyrics.verse_gap, 2.25);
+    }
+
+    #[test]
+    fn source_line_widths_replace_the_defaults() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            lines: SourceLineWidths {
+                staff_line: Some(0.08),
+                stem: Some(0.09),
+                leger_line: Some(0.1),
+                thin_barline: Some(0.11),
+                hairpin: Some(0.12),
+                smart_line: Some(0.13),
+                dashes: Some(0.14),
+                octave_line: Some(0.15),
+                pedal: Some(0.16),
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(
+            options.lines,
+            LineStyle {
+                staff_line: Some(0.08),
+                stem: Some(0.09),
+                leger_line: Some(0.1),
+                thin_barline: Some(0.11),
+                hairpin: Some(0.12),
+                smart_line: Some(0.13),
+                dashes: Some(0.14),
+                octave_line: Some(0.15),
+                pedal: Some(0.16),
+            }
+        );
+    }
+
+    #[test]
+    fn unstated_line_widths_leave_the_options() {
+        let mut options = EngraveOptions::default();
+        options.lines.stem = Some(0.2);
+        options.lines.pedal = Some(0.3);
+        let layout = SourceLayout {
+            lines: SourceLineWidths {
+                staff_line: Some(0.08),
+                pedal: None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.lines.staff_line, Some(0.08));
+        assert_eq!(options.lines.stem, Some(0.2));
+        assert_eq!(options.lines.pedal, Some(0.3));
+        assert_eq!(options.lines.hairpin, None);
     }
 
     #[test]
