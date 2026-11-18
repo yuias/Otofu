@@ -1141,6 +1141,12 @@ struct Column {
     /// every staff and voice of the plan. `None` when nothing sounds there
     /// (the measure's end column, or a multi-rest span).
     sounding: Option<Beats>,
+    /// Room the widest grace group at this column takes left of its principal
+    /// note. Added to the step into the column on top of the duration's
+    /// ideal width, and never stretched: the graces are drawn at a fixed
+    /// size, so they do not take a share of a stretched line. The measure's
+    /// first column has no step into it, and its `lead` already holds this.
+    grace_room: f32,
 }
 
 impl Column {
@@ -4192,6 +4198,18 @@ fn plan_measure(
                 }
                 lead += tremolo_pair_lead(voice, event_index);
                 ink_lead += tremolo_pair_lead(voice, event_index);
+                if let Event::Chord(chord) = event
+                    && !chord.is_hidden()
+                {
+                    // Created ahead of `merge_extent` so the room is kept
+                    // whichever track the chord's extent lands on.
+                    ensure_column(&mut columns, onset);
+                    let column = columns
+                        .iter_mut()
+                        .find(|column| column.onset == onset)
+                        .expect("just ensured");
+                    column.grace_room = column.grace_room.max(graces_width(metrics, chord));
+                }
                 if let Some(clef) = event.clef_change() {
                     // Reserved against every voice sounding at this onset, not
                     // only this event's own ink (see `onset_ink_lead`); the
@@ -4455,6 +4473,7 @@ fn plan_measure(
                     body_source: None,
                 }],
                 sounding: None,
+                grace_room: 0.0,
             },
             Column {
                 onset: length,
@@ -4468,6 +4487,7 @@ fn plan_measure(
                     body_source: None,
                 }],
                 sounding: None,
+                grace_room: 0.0,
             },
         ];
     }
@@ -4548,6 +4568,7 @@ fn ensure_column(columns: &mut Vec<Column>, onset: Beats) {
             // Filled in once every event of the measure has been walked; see
             // `plan_measure`.
             sounding: None,
+            grace_room: 0.0,
         });
     }
 }
@@ -5721,11 +5742,16 @@ fn place_columns(
                     floor_source = source;
                 }
             }
-            x += ideal.max(required);
-            let floor_excess = (required - ideal).max(0.0);
+            // The graces stand in front of the principal note, so the step
+            // from the previous note to the graces is the plain duration
+            // space and the graces' own room comes on top of it.
+            let wanted = ideal + column.grace_room;
+            x += wanted.max(required);
+            let floor_excess = (required - wanted).max(0.0);
             steps.push(StepReport {
                 duration,
                 ideal,
+                grace_room: column.grace_room,
                 floor_excess,
                 sounding,
                 floor_source: if floor_excess > 0.0 {
@@ -5801,7 +5827,9 @@ pub struct StepReport {
     /// What [`Spacing::ideal_width`] asked for at this gap, at the system's
     /// actual stretch.
     pub ideal: f32,
-    /// What the ink floor added beyond `ideal`; 0 when `ideal` won.
+    /// Room the column's grace notes take on top of `ideal`, unstretched.
+    pub grace_room: f32,
+    /// What the ink floor added beyond `ideal + grace_room`; 0 when that won.
     pub floor_excess: f32,
     /// What set the floor: a staff, or a lyric line. `None` when
     /// `floor_excess` is 0.
@@ -16434,6 +16462,7 @@ mod tests {
                     onset: Beats::new(i as i64, 4),
                     extents: vec![extent()],
                     sounding: None,
+                    grace_room: 0.0,
                 })
                 .collect(),
             prefix_inline: 0.0,
@@ -16460,6 +16489,7 @@ mod tests {
                 onset: Beats::from_integer(0),
                 extents: Vec::new(),
                 sounding: None,
+                grace_room: 0.0,
             }],
             prefix_inline: prefix,
             prefix_at_system_start: prefix,
@@ -16647,6 +16677,7 @@ mod tests {
                         body_source: None,
                     }],
                     sounding: None,
+                    grace_room: 0.0,
                 },
                 Column {
                     // A wide lead (an accidental stack, say) that dwarfs the
@@ -16663,6 +16694,7 @@ mod tests {
                         body_source: None,
                     }],
                     sounding: None,
+                    grace_room: 0.0,
                 },
             ],
             prefix_inline: 0.0,
@@ -21635,6 +21667,71 @@ mod tests {
         voice.events.push(Event::Chord(chord));
         measure.voices.push(voice);
         score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    /// A 4/4 bar on one treble staff: eight eighth notes, each led into by one
+    /// eighth grace when `graces`.
+    fn eighths_with_graces_score(graces: bool) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for _ in 0..8 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Eighth));
+            if graces {
+                chord
+                    .graces
+                    .push(Grace::single(Pitch::new(Step::E, 0, 4), NoteValue::Eighth));
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    #[test]
+    fn graces_add_their_room_on_top_of_the_duration_space() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        let plan_of = |graces: bool| {
+            let score = eighths_with_graces_score(graces);
+            let staves = staff_keys(&score, &options.parts);
+            let attributes = resolve_attributes(&score, &staves);
+            let (octaves, _) = octave_displacements(&score, &staves, &attributes);
+            plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options).remove(0)
+        };
+        let (plain, graced) = (plan_of(false), plan_of(true));
+        let Event::Chord(chord) =
+            &eighths_with_graces_score(true).parts[0].staves[0].measures[0].voices[0].events[0]
+        else {
+            unreachable!("the voice holds chords");
+        };
+        let room = graces_width(&metrics, chord);
+
+        for stretch in [1.0, 1.5] {
+            let (plain_at, plain_width) = column_positions(&plain, &options.spacing, stretch);
+            let (graced_at, graced_width) = column_positions(&graced, &options.spacing, stretch);
+            // The first column's lead holds its graces and every later column
+            // brings its own, so each of the eight takes the room once.
+            assert!(
+                (graced_width - plain_width - 8.0 * room).abs() < 0.01,
+                "at stretch {stretch}: plain {plain_width}, graced {graced_width}, room {room}"
+            );
+            // From a principal note to the next column's first grace is the
+            // plain eighth step, however far the line is stretched.
+            let plain_step = plain_at[2] - plain_at[1];
+            let to_grace = graced_at[2] - room - graced_at[1];
+            assert!(
+                (to_grace - plain_step).abs() < 0.01,
+                "at stretch {stretch}: plain step {plain_step}, to the grace {to_grace}"
+            );
+        }
     }
 
     /// A 4/4 bar on one treble staff: two voices on a quarter C#5 at the
@@ -27161,6 +27258,7 @@ mod tests {
                 onset: Beats::new(quarter, 4),
                 extents: Vec::new(),
                 sounding: None,
+                grace_room: 0.0,
             })
             .collect();
         let offsets = [2.0, 6.0];

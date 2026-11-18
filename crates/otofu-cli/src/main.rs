@@ -750,6 +750,7 @@ fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Res
         );
         for measure in &system.measures_detail {
             let ideal: f32 = measure.steps.iter().map(|step| step.ideal).sum();
+            let grace_room: f32 = measure.steps.iter().map(|step| step.grace_room).sum();
             let floor_excess: f32 = measure.steps.iter().map(|step| step.floor_excess).sum();
             let top = measure
                 .steps
@@ -758,12 +759,13 @@ fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Res
                 .filter(|step| step.floor_excess > 0.0)
                 .and_then(|step| step.floor_source);
             println!(
-                "measure  {:<5} prefix {:.2} suffix {:.2} content {:.2} ideal {:.2} floor {:.2} top {}",
+                "measure  {:<5} prefix {:.2} suffix {:.2} content {:.2} ideal {:.2} grace {:.2} floor {:.2} top {}",
                 measure.number,
                 measure.prefix,
                 measure.suffix,
                 measure.content,
                 ideal,
+                grace_room,
                 floor_excess,
                 floor_source_label(top)
             );
