@@ -937,6 +937,7 @@ mod tests {
             lyric_baseline: None,
             lyric_verse_gap: None,
             lyric_family: Some("Times New Roman".into()),
+            lines: Default::default(),
         }
     }
 

@@ -1,10 +1,10 @@
 //! Reads the page size, margins, staff space and lyric size and family a
 //! MusicXML file's `<defaults>` declares, the distances it sets its staves and
-//! systems apart by, and whether its measures carry system or page breaks of
-//! their own.
+//! systems apart by, the widths it draws its lines at, and whether its
+//! measures carry system or page breaks of their own.
 //!
-//! Everything else `<defaults>` can carry — the other fonts, line widths — is
-//! out of scope; see the crate documentation.
+//! Everything else `<defaults>` can carry, such as the other fonts, is out of
+//! scope; see the crate documentation.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -14,9 +14,10 @@ use crate::tree::Element;
 
 /// The page and staff size a MusicXML file's `<defaults>` declares, in
 /// millimetres, the distances between its staves and systems, in staff
-/// spaces, and whether its measures carry system or page breaks of their
-/// own. Every page/margin/staff/distance/indent/verse-baseline field is `None`
-/// where the file does not say, or says something unusable.
+/// spaces, the widths of its lines, and whether its measures carry system or
+/// page breaks of their own. Every page/margin/staff/distance/indent/
+/// verse-baseline field is `None` where the file does not say, or says
+/// something unusable.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SourceLayout {
     /// The page's printed size.
@@ -49,6 +50,8 @@ pub struct SourceLayout {
     /// The family the lyrics are set in, from the first `<lyric-font>` with a
     /// `font-family`: its first entry that is not a generic keyword.
     pub lyric_family: Option<String>,
+    /// The widths the file draws its lines at.
+    pub lines: SourceLineWidths,
 }
 
 /// A page's printed size, in millimetres.
@@ -93,6 +96,38 @@ pub struct SourceDistances {
     pub part: Option<f32>,
 }
 
+/// The line widths a source's `<defaults><appearance>` states, in staff
+/// spaces (its `line-width` tenths / 10), `None` where it does not say or
+/// says something unusable.
+///
+/// Finale exports its one smart-line width as type `ending`, and uses it for
+/// the dashes of a words line; so `smart_line` is the width of every smart line
+/// that has no type of its own, and the octave and pedal lines take it by
+/// assumption (no source measured states them separately). `dashes`,
+/// `octave_line` and `pedal` are read because a source from another program
+/// may state them, and `ending` can mean a repeat ending's line there.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SourceLineWidths {
+    /// Type `staff`.
+    pub staff_line: Option<f32>,
+    /// Type `stem`.
+    pub stem: Option<f32>,
+    /// Type `leger`: a ledger line's thickness.
+    pub leger_line: Option<f32>,
+    /// Type `light barline`.
+    pub thin_barline: Option<f32>,
+    /// Type `wedge`.
+    pub hairpin: Option<f32>,
+    /// Type `ending`: see above.
+    pub smart_line: Option<f32>,
+    /// Type `dashes`: words dashes only.
+    pub dashes: Option<f32>,
+    /// Type `octave shift`.
+    pub octave_line: Option<f32>,
+    /// Type `pedal`.
+    pub pedal: Option<f32>,
+}
+
 /// A score and the layout its file declared.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -118,12 +153,14 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let distances = read_distances(root);
     let first_system_indent = read_first_system_indent(root);
     let (lyric_baseline, lyric_verse_gap) = read_verse_baselines(root);
+    let lines = read_line_widths(root);
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout {
             distances,
             first_system_indent,
             lyric_baseline,
             lyric_verse_gap,
+            lines,
             ..SourceLayout::default()
         };
     };
@@ -141,6 +178,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             first_system_indent,
             lyric_baseline,
             lyric_verse_gap,
+            lines,
             ..SourceLayout::default()
         };
     };
@@ -173,6 +211,41 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         lyric_baseline,
         lyric_verse_gap,
         lyric_family,
+        lines,
+    }
+}
+
+/// The widths `<defaults><appearance>` states for its lines; see
+/// [`SourceLineWidths`]. The first `<line-width>` of a type is the one read,
+/// even where its value is unusable. A width above one staff space is a unit
+/// mistake: a stem or staff line that thick would hide the notes.
+fn read_line_widths(root: &Element) -> SourceLineWidths {
+    let Some(appearance) = root
+        .child("defaults")
+        .and_then(|defaults| defaults.child("appearance"))
+    else {
+        return SourceLineWidths::default();
+    };
+    let width = |kind: &str| {
+        let tenths: f64 = appearance
+            .children("line-width")
+            .find(|width| width.attribute("type") == Some(kind))?
+            .text()?
+            .parse()
+            .ok()?;
+        let spaces = tenths / 10.0;
+        (spaces.is_finite() && spaces > 0.0 && spaces <= 1.0).then_some(spaces as f32)
+    };
+    SourceLineWidths {
+        staff_line: width("staff"),
+        stem: width("stem"),
+        leger_line: width("leger"),
+        thin_barline: width("light barline"),
+        hairpin: width("wedge"),
+        smart_line: width("ending"),
+        dashes: width("dashes"),
+        octave_line: width("octave shift"),
+        pedal: width("pedal"),
     }
 }
 

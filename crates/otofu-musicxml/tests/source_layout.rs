@@ -2,7 +2,9 @@
 //! reads from `<defaults>`, and the staff and system distances it reads from
 //! there and from each system's `<print>`.
 
-use otofu_musicxml::{SourceDistances, SourceLayout, parse_score, parse_score_with_layout};
+use otofu_musicxml::{
+    SourceDistances, SourceLayout, SourceLineWidths, parse_score, parse_score_with_layout,
+};
 
 /// A minimal score-partwise document with one part-list, one part and one
 /// note, with `<defaults>` set to `defaults` (or omitted, when empty).
@@ -543,4 +545,106 @@ fn verse_baselines_need_no_scale() {
     let layout = layout_of(&score_with_lyrics(&defaults, &[&[&first, &second]]));
     assert_eq!(layout.lyric_baseline, Some(8.0));
     assert_eq!(layout.lyric_verse_gap, Some(2.0));
+}
+
+fn line_width(kind: &str, tenths: &str) -> String {
+    format!(r#"<line-width type="{kind}">{tenths}</line-width>"#)
+}
+
+fn appearance(widths: &[String]) -> String {
+    format!("<appearance>{}</appearance>", widths.concat())
+}
+
+fn stated_widths() -> Vec<String> {
+    vec![
+        line_width("staff", "0.8333"),
+        line_width("stem", "1.25"),
+        line_width("leger", "1.25"),
+        line_width("light barline", "2.0833"),
+        line_width("wedge", "0.957"),
+        line_width("ending", "0.7682"),
+        line_width("dashes", "0.5"),
+        line_width("octave shift", "0.6"),
+        line_width("pedal", "0.7"),
+        line_width("beam", "5"),
+        line_width("heavy barline", "5"),
+    ]
+}
+
+fn assert_stated_widths(lines: SourceLineWidths) {
+    let near = |value: Option<f32>, expected: f32| {
+        let value = value.expect("the width should be read");
+        assert!((value - expected).abs() < 1e-4, "{value} != {expected}");
+    };
+    near(lines.staff_line, 0.08333);
+    near(lines.stem, 0.125);
+    near(lines.leger_line, 0.125);
+    near(lines.thin_barline, 0.20833);
+    near(lines.hairpin, 0.0957);
+    near(lines.smart_line, 0.07682);
+    near(lines.dashes, 0.05);
+    near(lines.octave_line, 0.06);
+    near(lines.pedal, 0.07);
+}
+
+#[test]
+fn line_widths_are_read_in_staff_spaces() {
+    let defaults = format!(
+        "<defaults>{}{}</defaults>",
+        scaling("6.35", "40"),
+        appearance(&stated_widths())
+    );
+    assert_stated_widths(layout_of(&score_with_defaults(&defaults)).lines);
+}
+
+#[test]
+fn line_widths_need_no_scale() {
+    let appearance = appearance(&stated_widths());
+    let no_scaling = format!("<defaults>{appearance}</defaults>");
+    assert_stated_widths(layout_of(&score_with_defaults(&no_scaling)).lines);
+
+    let no_page = format!("<defaults>{}{appearance}</defaults>", scaling("6.35", "40"));
+    assert_stated_widths(layout_of(&score_with_defaults(&no_page)).lines);
+
+    let bad_scaling = format!("<defaults>{}{appearance}</defaults>", scaling("6.35", "0"));
+    assert_stated_widths(layout_of(&score_with_defaults(&bad_scaling)).lines);
+}
+
+#[test]
+fn unusable_line_widths_are_left_unset() {
+    let defaults = format!(
+        "<defaults>{}</defaults>",
+        appearance(&[
+            line_width("staff", "0"),
+            line_width("stem", "-1"),
+            line_width("leger", "abc"),
+            line_width("light barline", "20"),
+            line_width("wedge", "0.957"),
+            // The first entry of a type wins, even where it is unusable.
+            line_width("ending", "0.8"),
+            line_width("ending", "0.9"),
+            line_width("dashes", "abc"),
+            line_width("dashes", "0.9"),
+        ])
+    );
+    let lines = layout_of(&score_with_defaults(&defaults)).lines;
+    assert_eq!(
+        lines,
+        SourceLineWidths {
+            hairpin: Some(0.0957),
+            smart_line: Some(0.08),
+            ..SourceLineWidths::default()
+        }
+    );
+}
+
+#[test]
+fn a_file_without_appearance_has_no_line_widths() {
+    let defaults = format!("<defaults>{}</defaults>", scaling("6.35", "40"));
+    let lines = layout_of(&score_with_defaults(&defaults)).lines;
+    assert_eq!(lines, SourceLineWidths::default());
+    assert_eq!(
+        layout_of(&score_with_defaults("")).lines,
+        SourceLineWidths::default()
+    );
 }
