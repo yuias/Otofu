@@ -14,16 +14,16 @@ page 0 210.0x297.0mm staff_space=1.750mm
       glyph Direction dynamicSforzando x=87.269 y=6.421 scale=1.000
       glyph Direction dynamicForte x=88.185 y=6.421 scale=1.000
       glyph Direction dynamicZ x=89.641 y=6.421 scale=1.000
-      line Hairpin x1=25.041 y1=18.202 x2=66.364 y2=17.452 w=0.160
-      line Hairpin x1=25.041 y1=18.202 x2=66.364 y2=18.952 w=0.160
-      line Hairpin x1=95.217 y1=6.157 x2=91.217 y2=5.407 w=0.160
-      line Hairpin x1=95.217 y1=6.157 x2=91.217 y2=6.907 w=0.160
-      line Pedal x1=22.387 y1=20.834 x2=22.387 y2=21.634 w=0.160
-      line Pedal x1=88.353 y1=20.834 x2=88.353 y2=21.634 w=0.160
-      line Pedal x1=22.387 y1=21.634 x2=66.014 y2=21.634 w=0.160
-      line Pedal x1=66.014 y1=21.634 x2=66.364 y2=20.934 w=0.160
-      line Pedal x1=66.364 y1=20.934 x2=66.714 y2=21.634 w=0.160
-      line Pedal x1=66.714 y1=21.634 x2=88.353 y2=21.634 w=0.160
+      line Hairpin x1=25.041 y1=18.202 x2=66.364 y2=17.452 w=0.096
+      line Hairpin x1=25.041 y1=18.202 x2=66.364 y2=18.952 w=0.096
+      line Hairpin x1=95.217 y1=6.157 x2=91.217 y2=5.407 w=0.096
+      line Hairpin x1=95.217 y1=6.157 x2=91.217 y2=6.907 w=0.096
+      line Pedal x1=22.387 y1=20.834 x2=22.387 y2=21.634 w=0.083
+      line Pedal x1=88.353 y1=20.834 x2=88.353 y2=21.634 w=0.083
+      line Pedal x1=22.387 y1=21.634 x2=66.014 y2=21.634 w=0.083
+      line Pedal x1=66.014 y1=21.634 x2=66.364 y2=20.934 w=0.083
+      line Pedal x1=66.364 y1=20.934 x2=66.714 y2=21.634 w=0.083
+      line Pedal x1=66.714 y1=21.634 x2=88.353 y2=21.634 w=0.083
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000

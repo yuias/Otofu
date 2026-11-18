@@ -8,12 +8,12 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       glyph Direction dynamicMezzo x=21.323 y=8.337 scale=1.000
       glyph Direction dynamicForte x=23.071 y=8.337 scale=1.000
-      line Pedal x1=22.335 y1=4.761 x2=22.335 y2=3.961 w=0.160
-      line Pedal x1=88.340 y1=4.761 x2=88.340 y2=3.961 w=0.160
-      line Pedal x1=22.335 y1=3.961 x2=65.988 y2=3.961 w=0.160
-      line Pedal x1=65.988 y1=3.961 x2=66.338 y2=4.661 w=0.160
-      line Pedal x1=66.338 y1=4.661 x2=66.688 y2=3.961 w=0.160
-      line Pedal x1=66.688 y1=3.961 x2=88.340 y2=3.961 w=0.160
+      line Pedal x1=22.335 y1=4.761 x2=22.335 y2=3.961 w=0.083
+      line Pedal x1=88.340 y1=4.761 x2=88.340 y2=3.961 w=0.083
+      line Pedal x1=22.335 y1=3.961 x2=65.988 y2=3.961 w=0.083
+      line Pedal x1=65.988 y1=3.961 x2=66.338 y2=4.661 w=0.083
+      line Pedal x1=66.338 y1=4.661 x2=66.688 y2=3.961 w=0.083
+      line Pedal x1=66.688 y1=3.961 x2=88.340 y2=3.961 w=0.083
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000

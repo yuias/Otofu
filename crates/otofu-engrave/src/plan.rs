@@ -27133,16 +27133,15 @@ mod tests {
             &otofu_font::NominalText,
             &EngraveOptions::default(),
         );
-        let hairpin = font.engraving_defaults().hairpin();
         for (role, expected) in [
             (MarkRole::StaffLine, 0.125),
             (MarkRole::Stem, 0.0833),
             (MarkRole::LedgerLine, 0.1875),
             (MarkRole::Barline, 0.1875),
-            (MarkRole::Hairpin, hairpin),
-            (MarkRole::Direction, hairpin),
-            (MarkRole::OctaveLine, hairpin),
-            (MarkRole::Pedal, hairpin),
+            (MarkRole::Hairpin, 0.0957),
+            (MarkRole::Direction, 0.0833),
+            (MarkRole::OctaveLine, 0.0833),
+            (MarkRole::Pedal, 0.0833),
         ] {
             assert_all_near(
                 &thicknesses_of(&layout, role),
@@ -27161,6 +27160,19 @@ mod tests {
                 &font
             )
         );
+    }
+
+    #[test]
+    fn default_hairpin_and_smart_line_are_finales() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        assert!((metrics.hairpin - 0.0957).abs() < 1e-4);
+        for smart in [metrics.dashes_line, metrics.octave_line, metrics.pedal_line] {
+            assert!((smart - 0.0833).abs() < 1e-4);
+        }
     }
 
     #[test]

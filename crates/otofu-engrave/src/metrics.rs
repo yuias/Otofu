@@ -26,8 +26,8 @@ pub struct Metrics<'a> {
     pub hairpin: f32,
     /// Words dashes, octave lines and pedal lines each have a width of their
     /// own because a source states them apart from the hairpin; without one
-    /// they take the source's smart-line width, and without that the same
-    /// thickness as a hairpin.
+    /// they take the source's smart-line width, and without that the
+    /// engraver's own smart-line width.
     pub dashes_line: f32,
     pub octave_line: f32,
     pub pedal_line: f32,
@@ -53,6 +53,12 @@ const THIN_BARLINE: f32 = 0.1875;
 /// reference engraver's document setting, which with its wider noteheads
 /// makes the 1.79-space ledger lines in its PDFs.
 const LEGER_EXTENSION: f32 = 0.25;
+/// Hairpin and smart-line widths for a source that states none: the medians
+/// (also the modes) of the `wedge` and `ending` widths in the reference
+/// engraver's exports, 0.957 and 0.8333 tenths. Smart lines are the words
+/// dashes, octave lines and pedal lines.
+const HAIRPIN: f32 = 0.0957;
+const SMART_LINE: f32 = 0.0833;
 
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
@@ -66,7 +72,7 @@ impl<'a> Metrics<'a> {
         // Finale's one smart-line width is exported as its `ending` type, so
         // octave and pedal lines share it with the dashes unless the source
         // states them; that they match is an assumption, as no source does.
-        let smart = lines.smart_line.unwrap_or(defaults.hairpin());
+        let smart = lines.smart_line.unwrap_or(SMART_LINE);
         Self {
             font,
             text,
@@ -78,7 +84,7 @@ impl<'a> Metrics<'a> {
             tuplet_bracket: defaults.tuplet_bracket(),
             leger_line: lines.leger_line.unwrap_or(LEGER_LINE),
             leger_extension: LEGER_EXTENSION,
-            hairpin: lines.hairpin.unwrap_or(defaults.hairpin()),
+            hairpin: lines.hairpin.unwrap_or(HAIRPIN),
             dashes_line: lines.dashes.unwrap_or(smart),
             octave_line: lines.octave_line.unwrap_or(smart),
             pedal_line: lines.pedal.unwrap_or(smart),

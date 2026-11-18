@@ -8,9 +8,9 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
-      text Direction "espressivo" x=33.382 y=19.901 size=1.700 align=Start italic
-      line Hairpin x1=66.364 y1=16.871 x2=22.387 y2=16.121 w=0.160
-      line Hairpin x1=66.364 y1=16.871 x2=22.387 y2=17.621 w=0.160
+      text Direction "espressivo" x=33.382 y=19.837 size=1.700 align=Start italic
+      line Hairpin x1=66.364 y1=16.839 x2=22.387 y2=16.089 w=0.096
+      line Hairpin x1=66.364 y1=16.839 x2=22.387 y2=17.589 w=0.096
       measure 1 left=14.271 right=111.429
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
