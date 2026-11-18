@@ -8687,7 +8687,10 @@ fn emit_measure(
                                 columns: &columns_layout,
                             },
                             &mut SpanCollector {
-                                staff: context.staff_index,
+                                // The staff the chord is drawn on, which the
+                                // curves ending on it have to be told apart by.
+                                staff: shift_target(staves, staff_index, chord.staff_shift)
+                                    .unwrap_or(staff_index),
                                 ends: context.ends,
                                 spans,
                             },
@@ -9846,8 +9849,9 @@ struct TieAnchor {
     /// The tie this is an end of. Both ends name it, so joining them is a
     /// lookup rather than a search for a note that looks like a partner.
     spanner: Id,
-    /// Which staff of the system the end sits on. A tie may leave one staff of
-    /// a part and land on another, so the two ends need not agree.
+    /// Which staff of the system the end is drawn on. A tie may leave one
+    /// staff of a part and land on another, so the two ends need not agree; a
+    /// chord moved by `staff_shift` counts as on the staff it moved to.
     staff: usize,
     /// Left and right edges of the notehead.
     left: f32,
@@ -11007,6 +11011,8 @@ fn move_shifted_marks(system: &mut SystemLayout, shifted: Vec<Vec<Shifted>>) {
 
 /// Gathers curve ends from the chords of one voice.
 struct SpanCollector<'a> {
+    /// The staff the chord whose ends are collected is drawn on, which is not
+    /// its voice's when `Chord::staff_shift` moves it.
     staff: usize,
     ends: &'a Ends,
     spans: &'a mut Spans,
@@ -12603,7 +12609,8 @@ fn dodge_gap_ink(
 /// (see [`dodge_gap_ink`]), tries moving it vertically instead, at its own
 /// original x, into whichever of the two bands the gap has either side of the
 /// beam's own ink there has room for it — the one nearer the direction's own
-/// staff first. Answers the baseline that clears it, or `None` where neither
+/// staff first, and one with room for its clearances before one with room for
+/// the box alone. Answers the baseline that clears it, or `None` where neither
 /// band does, which leaves the direction exactly where [`dodge_gap_ink`] left
 /// it: still on the beam.
 ///
@@ -12659,12 +12666,18 @@ fn dodge_vertically(
     } else {
         [(beam_bottom, own_ink.0), (far_ink.1, beam_top)]
     };
-    for (zone_top, zone_bottom) in bands {
-        if zone_bottom - zone_top >= needed {
-            // Centred in the band, as `row_above`/`row_below` already centre
-            // a squeezed row between two staves rather than hug either one.
-            let box_top = zone_top + (zone_bottom - zone_top - height) * 0.5;
-            return Some(baseline + (box_top - own.top));
+    // A band too short for the clearances on both edges still takes the box,
+    // centred, where the box itself fits: left where the row was put, it would
+    // lie on the beam, and the row's placement knows nothing of the beam.
+    for room in [needed, height] {
+        for (zone_top, zone_bottom) in bands {
+            if zone_bottom - zone_top >= room {
+                // Centred in the band, as `row_above`/`row_below` already
+                // centre a squeezed row between two staves rather than hug
+                // either one.
+                let box_top = zone_top + (zone_bottom - zone_top - height) * 0.5;
+                return Some(baseline + (box_top - own.top));
+            }
         }
     }
     None
@@ -14482,8 +14495,15 @@ fn emit_slurs(
         let (below, from, to) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
-                let below = curve_towards_gap(anchor.staff, candidate.staff)
-                    .unwrap_or_else(|| slur_below(anchor, Some(candidate)));
+                // A side the source asked for wins over the gap: the gap only
+                // settles a slur that was left to the engraver.
+                let asked = anchor.placement.or(candidate.placement).is_some();
+                let below = if asked {
+                    None
+                } else {
+                    curve_towards_gap(anchor.staff, candidate.staff)
+                }
+                .unwrap_or_else(|| slur_below(anchor, Some(candidate)));
                 (below, slur_end(anchor, below), slur_end(candidate, below))
             }
             None => {
@@ -20420,6 +20440,142 @@ mod tests {
         assert_lyrics_settled(&layout, &metrics, &cross);
     }
 
+    /// A grand staff whose upper voice plays a chord and then one moved down
+    /// to the lower staff by `staff_shift`, a slur joining the two. Returns
+    /// the score and the slur's id.
+    fn slur_onto_a_shifted_chord_score(placement: Option<Placement>) -> (Score, Id) {
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::TREBLE);
+        upper.attributes.time = Some(TimeSignature::new(2, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 5),
+            Duration::new(NoteValue::Quarter),
+        )));
+        let mut shifted =
+            Chord::single(Pitch::new(Step::C, 0, 3), Duration::new(NoteValue::Quarter));
+        shifted.staff_shift = 1;
+        voice.events.push(Event::Chord(shifted));
+        upper.voices.push(voice);
+
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(2, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        lower.voices.push(voice);
+
+        let mut score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+        let ends = [0, 1].map(|index| {
+            match &score.parts[0].staves[0].measures[0].voices[0].events[index] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the upper voice holds only chords"),
+            }
+        });
+        let slur = Spanner::new(SpannerKind::Slur, ends[0], ends[1]).with_placement(placement);
+        score.parts[0].spanners.push(slur);
+        score.assign_ids();
+        let id = score.parts[0].spanners[0].id;
+        (score, id)
+    }
+
+    /// The slur's ends are on two staves once one chord is drawn on the other
+    /// staff, so it is left out of what the gap between them has to hold.
+    #[test]
+    fn a_slur_onto_a_staff_shifted_chord_is_a_cross_staff_curve() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let options = EngraveOptions::default();
+        let (score, slur) = slur_onto_a_shifted_chord_score(None);
+        let staves = staff_keys(&score, &options.parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let (octaves, octave_spans) = octave_displacements(&score, &staves, &attributes);
+        let trills = trill_spans(&score, &staves, &attributes);
+        let dashes = dashes_spans(&score, &staves, &attributes);
+        let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
+
+        let (_, _, cross) = emit_system(
+            &score,
+            &staves,
+            &staves,
+            &attributes,
+            &octaves,
+            &octave_spans,
+            &trills,
+            &dashes,
+            &plans,
+            &metrics,
+            &options,
+            &vec![0.0; staves.len()],
+            0.0,
+            40.0,
+            0.0,
+            true,
+            true,
+            false,
+        );
+        assert!(cross.curves.contains(&slur), "{:?}", cross.curves);
+    }
+
+    /// A side the source asked for stands, whichever staves the ends are on.
+    #[test]
+    fn a_placed_slur_onto_a_staff_shifted_chord_keeps_its_side() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        for (placement, above) in [(Placement::Above, true), (Placement::Below, false)] {
+            let (score, slur) = slur_onto_a_shifted_chord_score(Some(placement));
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            // A slur is drawn on the staff it leaves, among the staff's own
+            // marks rather than a measure's.
+            let drawn: Vec<&Mark> = layout.pages[0].systems[0].staves[0]
+                .marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Slur)
+                .collect();
+            assert_eq!(drawn.len(), 1, "the slur should leave the upper staff");
+            assert_eq!(drawn[0].source, Some(Source::new(slur)));
+            let MarkKind::Path(shape) = &drawn[0].kind else {
+                unreachable!("a slur is a path");
+            };
+            let [
+                otofu_drawlist::PathCommand::MoveTo(from),
+                otofu_drawlist::PathCommand::CubicTo {
+                    control1,
+                    control2,
+                    to,
+                },
+                ..,
+            ] = shape.path.commands[..]
+            else {
+                unreachable!("a slur starts with its outer curve");
+            };
+            // Each control point lies off its own end, towards the side the
+            // curve arches to.
+            for (control, end) in [(control1, from), (control2, to)] {
+                assert_eq!(
+                    control.y < end.y,
+                    above,
+                    "a slur placed {placement:?} should arch that way: {control:?} against \
+                     its end {end:?}"
+                );
+            }
+        }
+    }
+
     /// One staff, 4/4, two bars of four quarters each.
     fn two_measure_score() -> Score {
         let quarter = Duration::new(NoteValue::Quarter);
@@ -26039,6 +26195,127 @@ mod tests {
             (row - bare_row).abs() < 1e-3,
             "far ink outside the row's columns moved the row: {row} against {bare_row} without it"
         );
+    }
+
+    /// A slur onto a beamed group's chord moved to the lower staff is a
+    /// cross-staff curve, so the gap's needs and the row placement leave it
+    /// out. A row under the upper staff has to stand clear of the beam without
+    /// it: what used to keep such a row off the beam was that slur counting as
+    /// ink of the upper staff alone.
+    #[test]
+    fn a_row_under_a_cross_staff_beam_clears_it_beside_a_cross_staff_slur() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let eighth = Duration::new(NoteValue::Eighth);
+        let mut upper = Measure::new(1);
+        upper.attributes.clef = Some(Clef::BASS);
+        upper.attributes.time = Some(TimeSignature::new(4, 4));
+        upper.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut rest = Rest::new(eighth);
+        rest.directions = vec![direction(
+            DirectionKind::Dynamic("p".into()),
+            Placement::Below,
+        )];
+        voice.events.push(Event::Rest(rest));
+        // Two beamed groups, the second reaching down to the lower staff.
+        let notes = [
+            (Step::E, 3, BeamAction::Begin),
+            (Step::E, 4, BeamAction::Continue),
+            (Step::C, 4, BeamAction::End),
+            (Step::A, 3, BeamAction::Begin),
+            (Step::E, 3, BeamAction::Continue),
+            (Step::C, 3, BeamAction::Continue),
+            (Step::A, 2, BeamAction::End),
+        ];
+        for &(step, octave, beam) in &notes {
+            let mut chord = Chord::single(Pitch::new(step, 0, octave), eighth);
+            chord.beams = vec![beam];
+            voice.events.push(Event::Chord(chord));
+        }
+        for (index, event) in voice.events.iter_mut().enumerate() {
+            if let Event::Chord(chord) = event {
+                chord.staff_shift = i8::from(index >= 6);
+                if index == 1 {
+                    chord.directions = vec![direction(words("sempre dolce"), Placement::Below)];
+                }
+            }
+        }
+        upper.voices.push(voice);
+        let mut lower = Measure::new(1);
+        lower.attributes.clef = Some(Clef::BASS);
+        lower.attributes.time = Some(TimeSignature::new(4, 4));
+        lower.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        voice
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+        lower.voices.push(voice);
+        let mut score = score_of(vec![part_of("P1", vec![vec![upper], vec![lower]])]);
+        let ends = [1, 7].map(|index| {
+            match &score.parts[0].staves[0].measures[0].voices[0].events[index] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the slur joins chords"),
+            }
+        });
+        score.parts[0].spanners.push(
+            Spanner::new(SpannerKind::Slur, ends[0], ends[1])
+                .with_placement(Some(Placement::Above)),
+        );
+        score.assign_ids();
+
+        let mut options = unstretched_options();
+        // Tight enough that the band under the beam holds the row's box but
+        // not its clearances.
+        options.system.staff_gap = 4.0;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staves = &layout.pages[0].systems[0].staves;
+        let gap_marks: Vec<GapMarks> = staves.iter().map(gap_marks_of).collect();
+        let beams = cross_staff_beam_obstacles(&metrics, &gap_marks[0], &gap_marks[1]);
+        assert!(
+            !beams.is_empty(),
+            "premise: the gap holds a cross-staff beam"
+        );
+        assert!(
+            staves[0]
+                .marks
+                .iter()
+                .any(|mark| mark.role() == MarkRole::Slur),
+            "premise: the slur is drawn on the staff it leaves"
+        );
+        let words_box = staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staves[0].marks.iter())
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .filter(|mark| matches!(mark.kind, MarkKind::Text(_)))
+            .map(|mark| hit::bounds(mark, &metrics))
+            .next()
+            .expect("the words are drawn");
+        let (left, top, right, bottom) = (
+            words_box.left,
+            words_box.top,
+            words_box.right,
+            words_box.bottom,
+        );
+        let under_the_words: Vec<(f32, f32)> = beams
+            .iter()
+            .filter_map(|beam| ink_in_x_range(beam, &metrics, (left, right)))
+            .collect();
+        assert!(
+            !under_the_words.is_empty(),
+            "premise: the beam stands in the columns of the words"
+        );
+        for (beam_top, beam_bottom) in under_the_words {
+            assert!(
+                beam_bottom <= top || beam_top >= bottom,
+                "the words ({top}..{bottom}) run through the beam ({beam_top}..{beam_bottom})"
+            );
+        }
     }
 
     #[test]
