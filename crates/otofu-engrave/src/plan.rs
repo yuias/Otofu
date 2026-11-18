@@ -15366,10 +15366,11 @@ fn chord_stem_up(stem: StemDirection, highest: i32, lowest: i32) -> bool {
 /// Which way each stem of a beamed group points.
 ///
 /// A group with no chord drawn on another staff commits to one direction for
-/// all of it, exactly as it always has: mixing stems inside a beam that stays
-/// on one staff is not something notation allows, so a chord's own request is
-/// overruled by the run it is beamed into, and the direction is read off the
-/// notes' staff positions and nothing else.
+/// all of it, since mixing stems inside a beam that stays on one staff is not
+/// something notation allows. When every stemmed chord of the group asks for
+/// the same explicit `Up`/`Down` that is the direction, matching what an
+/// unbeamed chord does; otherwise the beam's own rule applies, the voice's
+/// side where voices share a staff and the notes' staff positions elsewhere.
 ///
 /// A group that crosses staves has no single staff to read positions from, so
 /// each stem answers for its own chord instead: an explicit `Up`/`Down` is
@@ -15409,6 +15410,15 @@ fn group_stems(
     }
 
     if !shifted {
+        let mut stemmed = chords
+            .iter()
+            .map(|(chord, _)| chord.stem)
+            .filter(|stem| *stem != StemDirection::None);
+        if let Some(first @ (StemDirection::Up | StemDirection::Down)) = stemmed.next()
+            && stemmed.all(|stem| stem == first)
+        {
+            return Some(vec![first == StemDirection::Up; group.events.len()]);
+        }
         let requested = voice_stem(StemDirection::Automatic, voice_index, voice_count);
         let up = chord_stem_up(requested, highest, lowest);
         return Some(vec![up; group.events.len()]);
@@ -16035,6 +16045,118 @@ mod tests {
             vec![up[0]; 2],
             "a refused shift must beam like an unshifted chord, one direction for the group"
         );
+    }
+
+    fn explicit_stem_pair(stems: [StemDirection; 2]) -> (Voice, Vec<Reading>, beam::Group) {
+        let mut voice = Voice::new(1);
+        for stem in stems {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Eighth));
+            chord.stem = stem;
+            voice.events.push(Event::Chord(chord));
+        }
+        let reading = Reading {
+            clef: Clef::TREBLE,
+            staff_top: 0.0,
+            octaves: 0,
+            shift: 0,
+        };
+        let readings = vec![reading; 2];
+        (voice, readings, beam::Group { events: vec![0, 1] })
+    }
+
+    #[test]
+    fn group_stems_follows_an_explicit_direction_every_chord_asks_for() {
+        // Voice rank 0 of 2 would point up, and C5 on its own would point down.
+        for (stem, up) in [(StemDirection::Down, false), (StemDirection::Up, true)] {
+            for count in [1, 2, 5] {
+                let (voice, readings, group) = explicit_stem_pair([stem; 2]);
+                assert_eq!(
+                    group_stems(&voice, &readings, &group, 0, count).unwrap(),
+                    vec![up; 2]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn group_stems_keeps_the_voice_rule_when_the_requests_disagree() {
+        for stems in [
+            [StemDirection::Down, StemDirection::Up],
+            [StemDirection::Down, StemDirection::Automatic],
+            [StemDirection::Automatic, StemDirection::Automatic],
+        ] {
+            let (voice, readings, group) = explicit_stem_pair(stems);
+            assert_eq!(
+                group_stems(&voice, &readings, &group, 0, 2).unwrap(),
+                vec![true; 2],
+                "{stems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_beam_in_an_upper_voice_marked_stem_down_draws_its_stems_down() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, step) in [Step::C, Step::D].into_iter().enumerate() {
+            let mut chord = Chord::single(Pitch::new(step, 0, 5), Duration::new(NoteValue::Eighth));
+            chord.stem = StemDirection::Down;
+            chord.beams = vec![if index == 0 {
+                BeamAction::Begin
+            } else {
+                BeamAction::End
+            }];
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        // A second voice makes the first one's rank say up, which the
+        // source's explicit direction has to override.
+        let mut other = Voice::new(2);
+        other
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+        measure.voices.push(other);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let marks = || staff.measures.iter().flat_map(|measure| &measure.marks);
+        let stems: Vec<&LineMark> = marks()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Stem => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stems.len(), 2, "one stem per eighth");
+        let head_y = |step_index: usize| {
+            marks()
+                .filter(|mark| mark.role() == MarkRole::Notehead)
+                .nth(step_index)
+                .map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) => glyph.position.y,
+                    _ => unreachable!("noteheads are glyphs"),
+                })
+                .expect("a notehead per eighth")
+        };
+        for (index, stem) in stems.iter().enumerate() {
+            assert!(
+                stem.from.y.max(stem.to.y) > head_y(index) + 0.5,
+                "stem {index} should hang below its head: {stem:?}"
+            );
+        }
     }
 
     fn two_voice_measure(upper: &[(Step, i8)], lower: &[(Step, i8)]) -> Measure {
