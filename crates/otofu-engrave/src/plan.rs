@@ -11909,24 +11909,52 @@ fn boundary_ink_needs(
             // puts them, so the stacked term reads the same local ink. The
             // rows stand one clearance apart: that of dynamics and the like if
             // both are, else the larger of the two.
-            let stacked_terms = sizes_below
-                .iter()
-                .flat_map(|below| sizes_above.iter().map(move |above| (below, above)))
-                .filter(|((_, below), (_, above))| {
-                    below
-                        .zip(*above)
-                        .is_none_or(|(below, above)| below.shares_a_column(above))
-                })
-                .map(|((below, below_rows), (above, above_rows))| {
+            let shares = |below: Option<&Skyline>, above: Option<&Skyline>| {
+                below
+                    .zip(above)
+                    .is_none_or(|(below, above)| below.shares_a_column(above))
+            };
+            let stacked_terms: Vec<f32> = if let ([(below, below_rows)], [(above, above_rows)]) =
+                (sizes_below.as_slice(), sizes_above.as_slice())
+            {
+                if !shares(*below_rows, *above_rows) {
+                    Vec::new()
+                } else {
                     let between = below.clearance.max(above.clearance);
                     // Each row starts its own clearance past its staff's ink and
                     // ends its own before the next staff's; what lies between
                     // them is the bare extent of the two sides facing each other.
-                    own_low_in(*below_rows) - own_high_in(*above_rows)
-                        + (below.rise.clearance + between + above.drop.clearance)
-                        + (below.rise.extent + below.drop_bare)
-                        + (above.rise_bare + above.drop.extent)
-                });
+                    vec![
+                        own_low_in(*below_rows) - own_high_in(*above_rows)
+                            + (below.rise.clearance + between + above.drop.clearance)
+                            + (below.rise.extent + below.drop_bare)
+                            + (above.rise_bare + above.drop.extent),
+                    ]
+                }
+            } else {
+                // A row stands at the furthest its parts ask for, so a part
+                // that shares columns with the row across the gap is held
+                // from where that baseline is, not from its own.
+                let lowest = sizes_below
+                    .iter()
+                    .map(|(size, rows)| own_low_in(*rows) + size.rise.total())
+                    .fold(f32::MIN, f32::max);
+                let highest = sizes_above
+                    .iter()
+                    .map(|(size, rows)| own_high_in(*rows) - size.drop.total())
+                    .fold(f32::MAX, f32::min);
+                sizes_below
+                    .iter()
+                    .flat_map(|below| sizes_above.iter().map(move |above| (below, above)))
+                    .filter(|((_, below), (_, above))| shares(*below, *above))
+                    .map(|((below, _), (above, _))| {
+                        lowest - highest
+                            + below.drop_bare
+                            + below.clearance.max(above.clearance)
+                            + above.rise_bare
+                    })
+                    .collect()
+            };
             below_terms
                 .chain(above_terms)
                 .chain(stacked_terms)
@@ -23677,6 +23705,62 @@ mod tests {
         assert!(
             baseline + DIRECTION_GAP <= far_high + 1e-3,
             "the words should stand {DIRECTION_GAP} clear of the note below, baseline={baseline} note={far_high}"
+        );
+    }
+
+    /// The words set the row, and only the dashes share columns with the words
+    /// of the row across the gap: the gap still opens for the row as it is
+    /// placed, so the dashes do not strike through those words.
+    #[test]
+    fn dashes_keep_clear_of_the_row_across_the_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let e4 = Pitch::new(Step::E, 0, 4);
+        let mut upper: [Vec<Direction>; 4] = Default::default();
+        upper[0] = vec![
+            direction(words("rit."), Placement::Below),
+            direction(DirectionKind::DashesStart { number: 1 }, Placement::Below),
+        ];
+        upper[3] = vec![dashes_stop(1)];
+        let mut lower: [Vec<Direction>; 4] = Default::default();
+        lower[2] = vec![direction(words("a tempo"), Placement::Above)];
+        // The low note stands under the words only.
+        let mut score = grand_staff_score(
+            quarters_with([Pitch::new(Step::F, 0, 2), e4, e4, e4], upper),
+            quarters_with([e4; 4], lower),
+        );
+        score.assign_ids();
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (baseline, dashes, _) = dashes_row(&layout, 0, "rit.");
+        let (_, lower_marks) = staff_marks_of(&layout, 1);
+        let tempo = lower_marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(words) if words.content == "a tempo" => {
+                    Some(hit::bounds(mark, &metrics))
+                }
+                _ => None,
+            })
+            .expect("the words are drawn");
+        let note = head_xs(&layout)[2];
+        assert!(
+            dashes
+                .iter()
+                .any(|dash| dash.from.x < tempo.right && dash.to.x > tempo.left),
+            "premise: the dashes pass over the words below, note={note}"
+        );
+        assert!(
+            tempo.top - baseline >= DIRECTION_GAP - 1e-3,
+            "the words across the gap should stand {DIRECTION_GAP} clear of the row, row={baseline} words top={}",
+            tempo.top
         );
     }
 
