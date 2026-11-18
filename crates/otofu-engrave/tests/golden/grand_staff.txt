@@ -8,7 +8,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
-      path Tie fill M45.431,14.429 C52.559,15.895 59.686,15.895 66.814,14.429 C59.686,15.602 52.559,15.602 45.431,14.429 Z
+      path Tie fill M45.431,14.429 C52.559,16.385 59.686,16.385 66.814,14.429 C59.686,16.091 52.559,16.091 45.431,14.429 Z
       measure 1 left=14.271 right=66.014
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000

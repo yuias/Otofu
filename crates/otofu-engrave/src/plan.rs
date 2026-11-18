@@ -9720,7 +9720,7 @@ fn emit_graces(
         from,
         to,
         false,
-        SLUR_SHAPE,
+        SLUR_SHAPE.height(to.x - from.x),
     );
     None
 }
@@ -14614,13 +14614,12 @@ fn push_slur(
     to: Point,
     below: bool,
 ) {
-    let clearance = slur_clearance(measures, metrics, from, to, below);
-    let shape = CurveShape {
-        least: SLUR_SHAPE.least.max(clearance),
-        most: SLUR_SHAPE.most.max(clearance),
-        ..SLUR_SHAPE
-    };
-    push_curve(marks, metrics, MarkRole::Slur, from, to, below, shape);
+    // Only as deep as the notes under it need: Finale raises a slur just
+    // clear of them rather than adding its usual depth on top.
+    let height = SLUR_SHAPE
+        .height(to.x - from.x)
+        .max(slur_clearance(measures, metrics, from, to, below));
+    push_curve(marks, metrics, MarkRole::Slur, from, to, below, height);
 }
 
 /// How deep a slur has to be to clear the notes between its ends.
@@ -14733,32 +14732,41 @@ fn slur_end(anchor: &SlurAnchor, below: bool) -> Point {
     }
 }
 
-/// How deep a crescent gets for the distance it spans.
+/// How deep a crescent gets for the distance it spans: (span, apex height)
+/// points in staff spaces, joined by straight lines and held beyond either
+/// end, the way Finale interpolates its slur and tie tables.
 #[derive(Debug, Clone, Copy)]
-struct CurveShape {
-    /// Depth of the shallowest curve.
-    least: f32,
-    /// How much deeper one more staff space of span makes it.
-    rate: f32,
-    most: f32,
+struct CurveShape(&'static [(f32, f32)]);
+
+impl CurveShape {
+    fn height(self, span: f32) -> f32 {
+        let points = self.0;
+        let (first, last) = (points[0], points[points.len() - 1]);
+        if span <= first.0 {
+            return first.1;
+        }
+        points
+            .windows(2)
+            .find(|pair| span <= pair[1].0)
+            .map_or(last.1, |pair| {
+                let (a, b) = (pair[0], pair[1]);
+                a.1 + (b.1 - a.1) * (span - a.0) / (b.0 - a.0)
+            })
+    }
 }
 
-/// A tie stays shallow: it only has to say that two noteheads are one note.
-const TIE_SHAPE: CurveShape = CurveShape {
-    least: 0.35,
-    rate: 0.06,
-    most: 1.1,
-};
+/// Finale's default tie table, as apex heights (its table holds control-point
+/// heights, of which a cubic's apex is three quarters): a tie stays shallow,
+/// it only has to say that two noteheads are one note.
+const TIE_SHAPE: CurveShape = CurveShape(&[(7.25, 0.5625), (12.0, 1.125), (24.0, 1.5625)]);
 
-/// A slur may span a whole phrase, so it is allowed to arch much further.
-const SLUR_SHAPE: CurveShape = CurveShape {
-    least: 0.5,
-    rate: 0.08,
-    most: 2.2,
-};
+/// Finale's default slur table, as apex heights like [`TIE_SHAPE`]: a slur
+/// may span a whole phrase, so it arches much further.
+const SLUR_SHAPE: CurveShape = CurveShape(&[(1.5, 0.5), (12.0, 1.875), (36.0, 2.25), (48.0, 2.5)]);
 
 fn push_tie(marks: &mut Marks<'_>, metrics: &Metrics, from: Point, to: Point, below: bool) {
-    push_curve(marks, metrics, MarkRole::Tie, from, to, below, TIE_SHAPE);
+    let height = TIE_SHAPE.height(to.x - from.x);
+    push_curve(marks, metrics, MarkRole::Tie, from, to, below, height);
 }
 
 /// Draws a slur between two points at any slope, bulging away from the note
@@ -14784,7 +14792,7 @@ fn push_leaning_curve(
     if nx > 0.0 || (nx == 0.0 && ny > 0.0) {
         (nx, ny) = (-nx, -ny);
     }
-    let height = (shape.least + shape.rate * len).clamp(shape.least, shape.most);
+    let height = shape.height(len);
     // A cubic reaches three quarters of its control offset at the midpoint.
     let outer = height / 0.75;
     let inner = (height - metrics.tie_thickness).max(0.0) / 0.75;
@@ -14818,14 +14826,13 @@ fn push_curve(
     from: Point,
     to: Point,
     below: bool,
-    shape: CurveShape,
+    height: f32,
 ) {
     let span = to.x - from.x;
     if span <= 0.0 {
         return;
     }
     let side = if below { 1.0 } else { -1.0 };
-    let height = (shape.least + shape.rate * span).clamp(shape.least, shape.most);
     // A cubic reaches three quarters of its control offset at the midpoint.
     let outer = side * height / 0.75;
     let inner = side * (height - metrics.tie_thickness).max(0.0) / 0.75;
@@ -27172,6 +27179,26 @@ mod tests {
         assert!((metrics.hairpin - 0.0957).abs() < 1e-4);
         for smart in [metrics.dashes_line, metrics.octave_line, metrics.pedal_line] {
             assert!((smart - 0.0833).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn curve_heights_follow_finales_tables() {
+        let cases = [
+            (SLUR_SHAPE, 0.5, 0.5),
+            (SLUR_SHAPE, 12.0, 1.875),
+            (SLUR_SHAPE, 24.0, 2.0625),
+            (SLUR_SHAPE, 60.0, 2.5),
+            (TIE_SHAPE, 2.0, 0.5625),
+            (TIE_SHAPE, 18.0, 1.34375),
+            (TIE_SHAPE, 30.0, 1.5625),
+        ];
+        for (shape, span, height) in cases {
+            assert!(
+                (shape.height(span) - height).abs() < 1e-5,
+                "{span}: {}",
+                shape.height(span)
+            );
         }
     }
 
