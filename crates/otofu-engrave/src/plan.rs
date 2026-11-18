@@ -9388,6 +9388,22 @@ fn emit_graces(
             .min()
             .unwrap_or(0);
         let mut marks = marks.on(Source::new(leader));
+        // Only the outer notes can reach past the staff, and every ledger line
+        // the inner notes need lies on the way to one of them.
+        let extension = metrics.leger_extension * GRACE_SCALE;
+        let mut ledgers = staffpos::ledger_positions(lowest);
+        if highest != lowest {
+            ledgers.extend(staffpos::ledger_positions(highest));
+        }
+        for ledger in ledgers {
+            let y = staff_top + staffpos::offset(ledger);
+            marks.push(LineMark {
+                role: MarkRole::LedgerLine,
+                from: Point::new(head_x - extension, y),
+                to: Point::new(head_x + width + extension, y),
+                thickness: metrics.leger_line,
+            });
+        }
         marks.push(LineMark {
             role: MarkRole::Stem,
             from: Point::new(stem_x, staff_top + staffpos::offset(lowest)),
@@ -20593,6 +20609,52 @@ mod tests {
              {grace_head:?} against {accidental:?}"
         );
         assert_no_overlap(&ink_boxes(&layout, &metrics, 0, 0), "the bar's ink");
+    }
+
+    #[test]
+    fn a_grace_below_the_staff_draws_its_ledger_lines() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut score = grace_before_a_chord_score(false, false);
+        let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[1]
+        else {
+            unreachable!("the second event is the chord with the grace");
+        };
+        chord.graces[0] = Grace::single(Pitch::new(Step::A, 0, 3), NoteValue::Eighth);
+        let (grace, head_id) = (chord.graces[0].id, chord.graces[0].notes[0].id);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let head = marks_sourced_by(staff, &[head_id])
+            .into_iter()
+            .find(|mark| mark.role() == MarkRole::Notehead)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .expect("the grace head should be drawn");
+        let ledgers: Vec<(f32, f32, f32)> = marks_sourced_by(staff, &[grace])
+            .into_iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::LedgerLine => {
+                    Some((line.from.x, line.to.x, line.from.y))
+                }
+                _ => None,
+            })
+            .collect();
+        // A3 under a treble staff stands on the second ledger line below it.
+        assert_eq!(ledgers.len(), 2, "{ledgers:?}");
+        let full_ledger = metrics.width("noteheadBlack") + 2.0 * metrics.leger_extension;
+        for &(left, right, _) in &ledgers {
+            assert!(
+                left < head.left && right > head.right && right - left < full_ledger,
+                "a grace ledger should span its small head and no more: {left}..{right} vs {head:?}"
+            );
+        }
     }
 
     #[test]
