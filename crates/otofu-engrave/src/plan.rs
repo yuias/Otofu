@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Barline, Beats, Chord, Clef, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id,
-    Key, Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part,
-    PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    Accidental, Arpeggio, Barline, Beats, Chord, Clef, Direction, DirectionAlign, DirectionKind,
+    Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
+    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
+    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection,
+    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
