@@ -5096,6 +5096,7 @@ struct Sounding {
     event: usize,
     onset: Beats,
     stem_up: bool,
+    duration: Duration,
     /// Diatonic positions of the chord's notes. The clef is not applied: it
     /// shifts every note by the same amount, so the distance between two
     /// noteheads is the same with or without it.
@@ -5128,6 +5129,7 @@ fn sounding(
                 event,
                 onset,
                 stem_up,
+                duration: chord.duration,
                 heads: chord
                     .notes
                     .iter()
@@ -5177,7 +5179,8 @@ enum VoiceShift {
     /// stem-down chord a second below it.
     Right,
     /// Steps right of the column with a gap: a stem-down chord on the pitch of
-    /// a stem-up chord whose head differs.
+    /// a stem-up chord whose head differs, or a later voice whose stems agree
+    /// with another's but whose value differs.
     Apart,
 }
 
@@ -5212,16 +5215,22 @@ impl VoiceShift {
 /// reaches above the other voice. Where one chord meets another in several
 /// ways, a unison or an uncrossed second wins over a crossed second.
 ///
-/// A unison does not collide when both voices draw the same notehead glyph
-/// and accidental: the two heads coincide and read as one head carrying both
-/// stems, whatever the dots, note values or beams. A unison with different
+/// A unison between opposite stems does not collide when both voices draw the
+/// same notehead glyph and accidental: the two heads coincide and read as one
+/// head carrying both stems, whatever the dots, note values or beams. A unison with different
 /// heads (a quarter against a half) or different accidentals still parts. A
 /// head already moved aside by a second within its own chord needs no check of
 /// its own: that second's other note is a second from the unison too.
 ///
-/// Only a stem-up voice meeting a stem-down one is resolved. Two voices whose
-/// stems agree are left alone: moving either of them would be a guess about
-/// which is meant to be read as the upper part.
+/// Two voices whose stems agree are left alone, except where they sound
+/// different written values at one moment: their stems would then run along
+/// one another or through the other's head, so the later voice (by voice
+/// number) steps right with a gap, as for an unlike unison. In Finale's
+/// engravings the later voice was moved in each of the four such moments
+/// (1.4 and 1.3 staff spaces, 1.0 and 0.6 for cue-sized notes), and not in the
+/// pairs of equal value, which share their stems. Only chords within a stem's
+/// length (seven steps) of each other count; no source measured how far apart
+/// two chords still interact.
 ///
 /// The result carries one shift per event of each voice, in the order the
 /// measure lists them.
@@ -5266,6 +5275,24 @@ fn voice_displacements(measure: &Measure, time: &TimeSignature) -> Vec<Vec<Voice
                     }
                 }
             }
+            if measure.voices[upper].number >= measure.voices[lower].number {
+                continue;
+            }
+            for one in above {
+                for other in below {
+                    if one.onset == other.onset
+                        && one.stem_up == other.stem_up
+                        && one.duration != other.duration
+                        && one
+                            .positions
+                            .iter()
+                            .any(|a| other.positions.iter().any(|b| (a - b).abs() <= STEM_STEPS))
+                    {
+                        let moved = &mut shifts[lower][other.event];
+                        *moved = (*moved).max(VoiceShift::Apart);
+                    }
+                }
+            }
         }
     }
     shifts
@@ -5289,6 +5316,9 @@ fn collision(one: &Sounding, other: &Sounding) -> Option<VoiceShift> {
     }
     shift
 }
+
+/// A stem is three and a half staff spaces long, which is seven diatonic steps.
+const STEM_STEPS: i32 = 7;
 
 /// Finale's unlike-head unison stands this far further from the stem-up chord
 /// than an uncrossed second does (1.50 against 1.21 staff spaces).
@@ -16378,6 +16408,136 @@ mod tests {
         assert_eq!(
             voice_displacements(&measure, &TimeSignature::new(4, 4)),
             vec![vec![VoiceShift::Stays], vec![VoiceShift::Apart]]
+        );
+    }
+
+    /// One voice of a single chord, stem direction and value as given.
+    fn single_chord_voice(number: u8, up: bool, step: Step, octave: i8, value: NoteValue) -> Voice {
+        let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+        chord.stem = if up {
+            StemDirection::Up
+        } else {
+            StemDirection::Down
+        };
+        let mut voice = Voice::new(number);
+        voice.events.push(Event::Chord(chord));
+        voice
+    }
+
+    fn measure_of_voices(voices: Vec<Voice>) -> Measure {
+        let mut measure = Measure::new(1);
+        measure.voices = voices;
+        measure
+    }
+
+    #[test]
+    fn a_later_voice_with_the_same_stems_and_another_value_parts_from_a_unison() {
+        let measure = measure_of_voices(vec![
+            single_chord_voice(1, true, Step::D, 5, NoteValue::Quarter),
+            single_chord_voice(3, true, Step::D, 5, NoteValue::Eighth),
+        ]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Apart]]
+        );
+    }
+
+    #[test]
+    fn voices_with_the_same_stems_and_the_same_value_share_their_unison() {
+        let measure = measure_of_voices(vec![
+            single_chord_voice(1, true, Step::D, 5, NoteValue::Quarter),
+            single_chord_voice(3, true, Step::D, 5, NoteValue::Quarter),
+        ]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
+        );
+    }
+
+    #[test]
+    fn a_unison_with_opposite_stems_stays_shared_whatever_the_values() {
+        let measure = measure_of_voices(vec![
+            single_chord_voice(1, true, Step::D, 5, NoteValue::Quarter),
+            single_chord_voice(2, false, Step::D, 5, NoteValue::Eighth),
+        ]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
+        );
+    }
+
+    #[test]
+    fn a_stem_down_voice_leaves_a_unison_it_shares_when_another_stem_down_voice_differs() {
+        // The eighth shares the quarter's head above, but its stem would
+        // then run down through the stem-down voice's note.
+        let measure = measure_of_voices(vec![
+            single_chord_voice(1, true, Step::D, 5, NoteValue::Quarter),
+            single_chord_voice(2, false, Step::F, 4, NoteValue::Quarter),
+            single_chord_voice(5, false, Step::D, 5, NoteValue::Eighth),
+        ]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![
+                vec![VoiceShift::Stays],
+                vec![VoiceShift::Stays],
+                vec![VoiceShift::Apart]
+            ]
+        );
+    }
+
+    #[test]
+    fn voices_with_the_same_stems_further_apart_than_a_stem_stay_put() {
+        let measure = measure_of_voices(vec![
+            single_chord_voice(1, false, Step::D, 5, NoteValue::Quarter),
+            single_chord_voice(2, false, Step::C, 4, NoteValue::Eighth),
+        ]);
+        assert_eq!(
+            voice_displacements(&measure, &TimeSignature::new(4, 4)),
+            vec![vec![VoiceShift::Stays], vec![VoiceShift::Stays]]
+        );
+    }
+
+    #[test]
+    fn a_later_voice_parted_from_a_unison_is_drawn_one_head_and_a_gap_to_the_right() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let head_xs = |second: NoteValue| {
+            let mut measure = measure_of_voices(vec![
+                single_chord_voice(1, true, Step::D, 5, NoteValue::Quarter),
+                single_chord_voice(3, true, Step::D, 5, second),
+            ]);
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(1, 4));
+            measure.right_barline = Barline::Final;
+            let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+            let layout = engrave(
+                &score,
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let staff = &layout.pages[0].systems[0].staves[0];
+            staff
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Notehead => {
+                        Some(glyph.position.x)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<f32>>()
+        };
+        let shared = head_xs(NoteValue::Quarter);
+        assert_eq!(shared[0], shared[1], "equal values share one head");
+        let parted = head_xs(NoteValue::Eighth);
+        let gap = parted[1] - parted[0];
+        assert!(
+            (1.3..1.6).contains(&gap),
+            "the later voice should stand about 1.4 staff spaces right: {gap}"
         );
     }
 
