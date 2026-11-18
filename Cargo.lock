@@ -496,6 +496,7 @@ dependencies = [
  "otofu-render-svg",
  "resvg",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

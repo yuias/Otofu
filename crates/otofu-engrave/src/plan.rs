@@ -401,6 +401,9 @@ pub struct EngraveOptions {
     pub part_names: PartNameStyle,
     pub lyrics: LyricStyle,
     pub rests: RestStyle,
+    /// How thick the staff lines, stems, ledger lines, barlines, hairpins and
+    /// smart lines are drawn.
+    pub lines: LineStyle,
     /// Which of the score's parts to engrave.
     pub parts: Parts,
 }
@@ -464,6 +467,28 @@ pub enum BrokenWordHyphen {
     LineEndOnly,
     /// At both ends, so the line carrying the rest opens with one as well.
     BothEnds,
+}
+
+/// Line widths a house or a source sets, in staff spaces. `None` keeps the
+/// engraver's own value.
+///
+/// Smart lines are the words dashes, octave lines and pedal lines: each draws
+/// at its own width where one is set, else at `smart_line`, else at the
+/// engraver's own value. They are split from `hairpin` because a source states
+/// them separately; Finale's `ending` width is its smart-line width. Octave and
+/// pedal lines share `smart_line` by assumption: no source states them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LineStyle {
+    pub staff_line: Option<f32>,
+    pub stem: Option<f32>,
+    pub leger_line: Option<f32>,
+    pub thin_barline: Option<f32>,
+    pub hairpin: Option<f32>,
+    pub smart_line: Option<f32>,
+    pub dashes: Option<f32>,
+    pub octave_line: Option<f32>,
+    pub pedal: Option<f32>,
 }
 
 /// The words sung under a staff.
@@ -1414,7 +1439,7 @@ fn engrave_pass(
     space_mm: f32,
     ink_budget: f32,
 ) -> Pass {
-    let metrics = Metrics::new(font, text);
+    let metrics = Metrics::with_lines(font, text, &options.lines);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
         return Pass {
@@ -5809,7 +5834,7 @@ pub fn spacing_report(
         return SpacingReport::default();
     };
 
-    let metrics = Metrics::new(font, text);
+    let metrics = Metrics::with_lines(font, text, &options.lines);
     let staves = staff_keys(score, &options.parts);
     let attributes = resolve_attributes(score, &staves);
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
@@ -12799,7 +12824,7 @@ fn push_pedal(
             role: MarkRole::Pedal,
             from: a,
             to: b,
-            thickness: metrics.hairpin,
+            thickness: metrics.pedal_line,
         });
     };
     // Hooks turn towards the staff at both ends, which is what makes the line
@@ -13136,7 +13161,7 @@ fn emit_dashes(
             baseline - DASHES_RISE,
             DASHES_LENGTH,
             DASHES_SPACE,
-            metrics.hairpin,
+            metrics.dashes_line,
         );
     }
 }
@@ -13409,7 +13434,7 @@ fn push_octave_line(
         line_y,
         OCTAVE_DASH,
         OCTAVE_DASH_GAP,
-        metrics.hairpin,
+        metrics.octave_line,
     );
 
     if hook {
@@ -13420,7 +13445,7 @@ fn push_octave_line(
             role: MarkRole::OctaveLine,
             from: Point::new(to, line_y),
             to: Point::new(to, line_y + turn),
-            thickness: metrics.hairpin,
+            thickness: metrics.octave_line,
         });
     }
 }
@@ -13979,9 +14004,9 @@ fn row_extent(
                 // extends; only its stroke is ink there.
                 DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. } => {
                     vec![if rising {
-                        DASHES_RISE + metrics.hairpin * 0.5
+                        DASHES_RISE + metrics.dashes_line * 0.5
                     } else {
-                        (metrics.hairpin * 0.5 - DASHES_RISE).max(0.0)
+                        (metrics.dashes_line * 0.5 - DASHES_RISE).max(0.0)
                     }]
                 }
                 // Where a pedal shares this row its line is the baseline
@@ -23527,7 +23552,7 @@ mod tests {
             under_dashes > under_words + DIRECTION_GAP + WORDS_SIZE,
             "premise: only the dashes pass over the low note, words={under_words} dashes={under_dashes}"
         );
-        let expected = under_dashes + DASHES_CLEARANCE + DASHES_RISE + metrics.hairpin * 0.5;
+        let expected = under_dashes + DASHES_CLEARANCE + DASHES_RISE + metrics.dashes_line * 0.5;
         assert!(
             (baseline - expected).abs() < 1e-3,
             "the row should stand {DASHES_CLEARANCE} from the ink under the dashes, baseline={baseline} expected={expected}"
@@ -23578,7 +23603,7 @@ mod tests {
         let note = head_xs(&layout)[2];
         let (_, under_note) = bare_ink_within(&layout, &metrics, 0, (note, note + head));
         let words_reach = DIRECTION_GAP + WORDS_SIZE;
-        let dashes_reach = DASHES_CLEARANCE + DASHES_RISE + metrics.hairpin * 0.5;
+        let dashes_reach = DASHES_CLEARANCE + DASHES_RISE + metrics.dashes_line * 0.5;
         assert!(
             under_note > under_words + 0.1 && under_note + dashes_reach < under_words + words_reach,
             "premise: the note is lower than the ink under the words, yet needs less room, words={under_words} note={under_note}"
@@ -23787,7 +23812,7 @@ mod tests {
             over_dashes < over_words - DIRECTION_GAP,
             "premise: only the dashes pass under the high note, words={over_words} dashes={over_dashes}"
         );
-        let toward_staff = (metrics.hairpin * 0.5 - DASHES_RISE).max(0.0);
+        let toward_staff = (metrics.dashes_line * 0.5 - DASHES_RISE).max(0.0);
         let expected = over_dashes - DASHES_CLEARANCE - toward_staff;
         assert!(
             (baseline - expected).abs() < 1e-3,
@@ -26938,5 +26963,226 @@ mod tests {
             boundary_gap(&one_row, 1)
         );
         assert_needs_settled(&score, &options);
+    }
+
+    /// Two measures of four quarters: the first carries a ledger-lined note, a
+    /// hairpin, words with a line of dashes, a pedal and an 8va line.
+    fn line_style_score() -> Score {
+        let pitches = [
+            Pitch::new(Step::C, 0, 4),
+            Pitch::new(Step::E, 0, 5),
+            Pitch::new(Step::G, 0, 5),
+            Pitch::new(Step::C, 0, 6),
+        ];
+        let mut first = quarters_with(
+            pitches,
+            [
+                vec![
+                    direction(words("rit."), Placement::Above),
+                    direction(DirectionKind::DashesStart { number: 1 }, Placement::Above),
+                    direction(crescendo_start(), Placement::Below),
+                ],
+                vec![direction(
+                    DirectionKind::PedalDown { line: true },
+                    Placement::Below,
+                )],
+                vec![direction(
+                    DirectionKind::HairpinStop { number: 1 },
+                    Placement::Below,
+                )],
+                vec![
+                    dashes_stop(1),
+                    direction(DirectionKind::PedalUp, Placement::Below),
+                ],
+            ],
+        );
+        first.right_barline = Barline::Regular;
+        let mut second = quarters_with(pitches, Default::default());
+        second.number = 2;
+        second.right_barline = Barline::Regular;
+        let mut score = score_of(vec![part_of("P1", vec![vec![first, second]])]);
+        let chord_id = |score: &Score, event: usize| match &score.parts[0].staves[0].measures[0]
+            .voices[0]
+            .events[event]
+        {
+            Event::Chord(chord) => chord.id,
+            Event::Rest(_) => unreachable!("the measure holds only chords"),
+        };
+        let (from, to) = (chord_id(&score, 1), chord_id(&score, 3));
+        score.assign_ids();
+        score.parts[0].spanners.push(Spanner::new(
+            SpannerKind::OctaveLine { octaves: 1 },
+            from,
+            to,
+        ));
+        score.assign_ids();
+        score
+    }
+
+    /// Thickness of every line of `role` in the engraving of `line_style_score`.
+    fn thicknesses_of(layout: &Layout, role: MarkRole) -> Vec<f32> {
+        let thicknesses: Vec<f32> = layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == role => Some(line.thickness),
+                _ => None,
+            })
+            .collect();
+        assert!(!thicknesses.is_empty(), "premise: {role:?} is drawn");
+        thicknesses
+    }
+
+    fn assert_all_near(thicknesses: &[f32], expected: f32, what: &str) {
+        for thickness in thicknesses {
+            assert!(
+                (thickness - expected).abs() < 1e-6,
+                "{what} should draw at {expected}, got {thickness}"
+            );
+        }
+    }
+
+    #[test]
+    fn line_style_sets_the_drawn_thicknesses() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let options = EngraveOptions {
+            lines: LineStyle {
+                staff_line: Some(0.2),
+                stem: Some(0.3),
+                leger_line: Some(0.35),
+                thin_barline: Some(0.4),
+                hairpin: Some(0.5),
+                smart_line: Some(0.6),
+                ..LineStyle::default()
+            },
+            ..EngraveOptions::default()
+        };
+        let layout = engrave(
+            &line_style_score(),
+            &font,
+            &otofu_font::NominalText,
+            &options,
+        );
+        for (role, expected) in [
+            (MarkRole::StaffLine, 0.2),
+            (MarkRole::Stem, 0.3),
+            (MarkRole::LedgerLine, 0.35),
+            (MarkRole::Barline, 0.4),
+            (MarkRole::Hairpin, 0.5),
+            (MarkRole::Direction, 0.6),
+            (MarkRole::OctaveLine, 0.6),
+            (MarkRole::Pedal, 0.6),
+        ] {
+            assert_all_near(
+                &thicknesses_of(&layout, role),
+                expected,
+                &format!("{role:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_specific_smart_line_width_beats_smart_line() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let options = EngraveOptions {
+            lines: LineStyle {
+                smart_line: Some(0.6),
+                dashes: Some(0.7),
+                octave_line: Some(0.8),
+                pedal: Some(0.9),
+                ..LineStyle::default()
+            },
+            ..EngraveOptions::default()
+        };
+        let layout = engrave(
+            &line_style_score(),
+            &font,
+            &otofu_font::NominalText,
+            &options,
+        );
+        for (role, expected) in [
+            (MarkRole::Direction, 0.7),
+            (MarkRole::OctaveLine, 0.8),
+            (MarkRole::Pedal, 0.9),
+        ] {
+            assert_all_near(
+                &thicknesses_of(&layout, role),
+                expected,
+                &format!("{role:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn default_line_style_changes_nothing() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = line_style_score();
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let hairpin = font.engraving_defaults().hairpin();
+        for (role, expected) in [
+            (MarkRole::StaffLine, 0.125),
+            (MarkRole::Stem, 0.0833),
+            (MarkRole::LedgerLine, 0.1875),
+            (MarkRole::Barline, 0.1875),
+            (MarkRole::Hairpin, hairpin),
+            (MarkRole::Direction, hairpin),
+            (MarkRole::OctaveLine, hairpin),
+            (MarkRole::Pedal, hairpin),
+        ] {
+            assert_all_near(
+                &thicknesses_of(&layout, role),
+                expected,
+                &format!("{role:?}"),
+            );
+        }
+        let explicit = EngraveOptions {
+            lines: LineStyle::default(),
+            ..EngraveOptions::default()
+        };
+        assert_eq!(
+            crate::to_drawlist(&layout, &font),
+            crate::to_drawlist(
+                &engrave(&score, &font, &otofu_font::NominalText, &explicit),
+                &font
+            )
+        );
+    }
+
+    #[test]
+    fn line_style_survives_a_serde_round_trip() {
+        let options = EngraveOptions {
+            lines: LineStyle {
+                staff_line: Some(0.2),
+                stem: Some(0.3),
+                leger_line: Some(0.35),
+                thin_barline: Some(0.4),
+                hairpin: Some(0.5),
+                smart_line: Some(0.6),
+                dashes: Some(0.7),
+                octave_line: Some(0.8),
+                pedal: Some(0.9),
+            },
+            ..EngraveOptions::default()
+        };
+        let json = serde_json::to_string(&options).expect("options serialise");
+        let back: EngraveOptions = serde_json::from_str(&json).expect("options deserialise");
+        assert_eq!(back, options);
+        let empty: EngraveOptions = serde_json::from_str("{}").expect("an empty object is read");
+        assert_eq!(empty.lines, LineStyle::default());
     }
 }

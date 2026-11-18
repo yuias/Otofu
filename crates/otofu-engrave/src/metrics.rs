@@ -7,6 +7,8 @@
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{Accidental, NoteValue};
 
+use crate::plan::LineStyle;
+
 /// Cached engraving thicknesses plus lookups into a SMuFL font.
 pub struct Metrics<'a> {
     font: &'a SmuflFont,
@@ -22,6 +24,13 @@ pub struct Metrics<'a> {
     pub leger_line: f32,
     pub leger_extension: f32,
     pub hairpin: f32,
+    /// Words dashes, octave lines and pedal lines each have a width of their
+    /// own because a source states them apart from the hairpin; without one
+    /// they take the source's smart-line width, and without that the same
+    /// thickness as a hairpin.
+    pub dashes_line: f32,
+    pub octave_line: f32,
+    pub pedal_line: f32,
     pub h_bar: f32,
     pub bracket: f32,
     pub sub_bracket: f32,
@@ -47,23 +56,36 @@ const LEGER_EXTENSION: f32 = 0.25;
 
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
+        Self::with_lines(font, text, &LineStyle::default())
+    }
+
+    /// Metrics whose line thicknesses are the ones `lines` sets, and the
+    /// engraver's own where it sets none.
+    pub fn with_lines(font: &'a SmuflFont, text: &'a dyn TextMetrics, lines: &LineStyle) -> Self {
         let defaults = font.engraving_defaults();
+        // Finale's one smart-line width is exported as its `ending` type, so
+        // octave and pedal lines share it with the dashes unless the source
+        // states them; that they match is an assumption, as no source does.
+        let smart = lines.smart_line.unwrap_or(defaults.hairpin());
         Self {
             font,
             text,
-            staff_line: STAFF_LINE,
-            stem: STEM,
+            staff_line: lines.staff_line.unwrap_or(STAFF_LINE),
+            stem: lines.stem.unwrap_or(STEM),
             beam: defaults.beam(),
             beam_gap: defaults.beam_gap(),
             tie_thickness: defaults.tie_midpoint(),
             tuplet_bracket: defaults.tuplet_bracket(),
-            leger_line: LEGER_LINE,
+            leger_line: lines.leger_line.unwrap_or(LEGER_LINE),
             leger_extension: LEGER_EXTENSION,
-            hairpin: defaults.hairpin(),
+            hairpin: lines.hairpin.unwrap_or(defaults.hairpin()),
+            dashes_line: lines.dashes.unwrap_or(smart),
+            octave_line: lines.octave_line.unwrap_or(smart),
+            pedal_line: lines.pedal.unwrap_or(smart),
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),
             sub_bracket: defaults.sub_bracket(),
-            thin_barline: THIN_BARLINE,
+            thin_barline: lines.thin_barline.unwrap_or(THIN_BARLINE),
             thick_barline: defaults.thick_barline(),
             barline_separation: defaults.barline_separation(),
             thin_thick_barline_separation: defaults.thin_thick_barline_separation(),

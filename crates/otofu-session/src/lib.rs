@@ -282,7 +282,7 @@ impl Session {
     /// space wide and no mouse reaches one unaided.
     pub fn hit(&self, page: usize, point: Point, slack: f32) -> Option<Target> {
         let page = self.layout.pages.get(page)?;
-        let metrics = Metrics::new(&self.font, self.text.as_ref());
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
         let mut targets = hit::targets(page, &metrics);
         for target in &mut targets {
             target.rect.left -= slack;
@@ -305,7 +305,7 @@ impl Session {
         let Some(page) = self.layout.pages.get(page) else {
             return Vec::new();
         };
-        let metrics = Metrics::new(&self.font, self.text.as_ref());
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
         hit::targets(page, &metrics)
             .into_iter()
             .filter(|target| {
