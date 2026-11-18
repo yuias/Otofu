@@ -1421,6 +1421,7 @@ fn engrave_pass(
     let attributes = resolve_attributes(score, &staves);
     let (octaves, octave_spans) = octave_displacements(score, &staves, &attributes);
     let trill_spans = trill_spans(score, &staves, &attributes);
+    let dashes_spans = dashes_spans(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
@@ -1500,6 +1501,7 @@ fn engrave_pass(
             &octaves,
             &shown.octave_spans,
             &shown.trill_spans,
+            &dashes_spans,
             &plans[range.clone()],
             &metrics,
             opts,
@@ -3316,6 +3318,121 @@ fn trill_side(score: &Score, spanner: &Spanner, earlier: EventAt) -> bool {
             })
     );
     !below
+}
+
+/// One line of dashes by measure range, for drawing it on the systems that do
+/// not hold its start.
+///
+/// A line is paired within one system by [`pair_line_ends`], which cannot see
+/// a start on an earlier system. This list is what lets `emit_system` carry
+/// such a start onto a later system, so the line continues there and keeps its
+/// side.
+struct DashesSpan {
+    /// Matched against the staves a system shows, not by index: a system that
+    /// hides a staff renumbers them.
+    staff: StaffKey,
+    number: u8,
+    /// The start direction, which every dash of the line names.
+    source: Source,
+    /// The side the start was placed on; no placement is above, as for words.
+    below: bool,
+    /// Index, within the score, of the measure holding the start.
+    start: usize,
+    /// The measure holding the stop, or `None` where the score never closes
+    /// the line.
+    end: Option<usize>,
+}
+
+/// Every line of dashes of every staff: each start takes the first unused
+/// stop of its number after it, in the order the directions sound.
+/// [`pair_line_ends`] pairs within a system in the order the anchors were
+/// collected (voice by voice), which only differs when two voices of one
+/// measure hold a start and an earlier-sounding stop of the same number.
+fn dashes_spans(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+) -> Vec<DashesSpan> {
+    /// One start or stop of a line of dashes.
+    struct End {
+        measure: usize,
+        moment: Beats,
+        number: u8,
+        /// The start's source and side; `None` for a stop.
+        start: Option<(Source, bool)>,
+    }
+
+    let mut spans = Vec::new();
+    for (staff_index, key) in staves.iter().enumerate() {
+        // In document order, so that the stable sort below keeps it for
+        // directions at one moment.
+        let mut ends: Vec<End> = Vec::new();
+        let Some(staff) = score
+            .parts
+            .get(key.part)
+            .and_then(|part| part.staves.get(key.staff))
+        else {
+            continue;
+        };
+        for (measure_index, measure) in staff.measures.iter().enumerate() {
+            let Some(time) = attributes[staff_index]
+                .get(measure_index)
+                .map(|attributes| &attributes.time)
+            else {
+                continue;
+            };
+            for voice in &measure.voices {
+                let mut onset = Beats::from_integer(0);
+                for event in &voice.events {
+                    let (id, directions) = match event {
+                        Event::Chord(chord) => (chord.id, &chord.directions),
+                        Event::Rest(rest) => (rest.id, &rest.directions),
+                    };
+                    for (index, direction) in directions.iter().enumerate() {
+                        let Some((DirectionLine::Dashes, number, opens)) =
+                            line_end(&direction.kind)
+                        else {
+                            continue;
+                        };
+                        ends.push(End {
+                            measure: measure_index,
+                            moment: onset + direction.offset,
+                            number,
+                            start: opens.then(|| {
+                                (
+                                    Source::nth(id, index as u16),
+                                    direction.placement == Some(Placement::Below),
+                                )
+                            }),
+                        });
+                    }
+                    onset += event.whole_notes(time);
+                }
+            }
+        }
+        ends.sort_by_key(|end| (end.measure, end.moment));
+        let mut used = vec![false; ends.len()];
+        for (index, end) in ends.iter().enumerate() {
+            let Some((source, below)) = end.start else {
+                continue;
+            };
+            let stop = (index + 1..ends.len()).find(|&other| {
+                !used[other] && ends[other].number == end.number && ends[other].start.is_none()
+            });
+            if let Some(stop) = stop {
+                used[stop] = true;
+            }
+            spans.push(DashesSpan {
+                staff: *key,
+                number: end.number,
+                source,
+                below,
+                start: end.measure,
+                end: stop.map(|stop| ends[stop].measure),
+            });
+        }
+    }
+    spans
 }
 
 /// Gap between a mid-measure clef and whatever stands to its right.
@@ -6287,6 +6404,7 @@ fn emit_system(
     octaves: &HashMap<Id, i8>,
     octave_spans: &[OctaveSpan],
     trill_spans: &[TrillSpan],
+    dashes_spans: &[DashesSpan],
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -6421,6 +6539,34 @@ fn emit_system(
             sung: staff_is_sung(score, *key),
             ..Spans::default()
         };
+        // A line of dashes opened on an earlier system and not yet closed
+        // starts here as a start of its own at the music's left, so that it
+        // pairs with this system's stop, or runs to the right edge where
+        // there is none. Pushed before any measure so that a stop without a
+        // placement finds the side the line opened on.
+        let first_measure = plans.first().map_or(0, |plan| plan.index);
+        for span in dashes_spans.iter().filter(|span| {
+            span.staff == *key
+                && span.start < first_measure
+                && span.end.is_none_or(|end| end >= first_measure)
+        }) {
+            spans.directions.push(DirectionAnchor {
+                source: span.source,
+                kind: DirectionKind::DashesStart {
+                    number: span.number,
+                },
+                x: music_left,
+                moment: music_left,
+                shift: 0.0,
+                align: None,
+                middle: music_left,
+                end: music_left,
+                below: span.below,
+                source_height: None,
+                lift: 0.0,
+                floor: music_left,
+            });
+        }
         for (index, plan) in plans.iter().enumerate() {
             staff.measures.push(emit_measure(
                 &context,

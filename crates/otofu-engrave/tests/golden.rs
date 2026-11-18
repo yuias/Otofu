@@ -8030,6 +8030,151 @@ fn trill_line_crosses_systems() {
     );
 }
 
+/// Mirror `DASHES_LENGTH` and `DASHES_SPACE` in `plan.rs`, which are private
+/// there.
+const DASHES_PERIOD: f32 = 0.75 + 2.25;
+
+/// A line of dashes opened under words in bar 1 and closed, with no placement
+/// of its own, on the third quarter of bar 3, one system per bar: the middle
+/// system holds neither end.
+#[test]
+fn a_dashes_line_continues_across_systems() {
+    let font = font_or_skip!();
+    let direction = |kind: DirectionKind, placement: Option<Placement>| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    };
+    let mut bar1 = Measure::new(1);
+    bar1.attributes.clef = Some(Clef::TREBLE);
+    bar1.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    let mut first = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Whole));
+    first.directions = vec![
+        direction(
+            DirectionKind::Words {
+                text: "dim.".into(),
+                italic: true,
+                bold: false,
+            },
+            Some(Placement::Below),
+        ),
+        direction(
+            DirectionKind::DashesStart { number: 1 },
+            Some(Placement::Below),
+        ),
+    ];
+    voice.events.push(Event::Chord(first));
+    bar1.voices.push(voice);
+
+    let mut bar2 = Measure::new(2);
+    let mut voice = Voice::new(1);
+    voice.events.push(note(Step::B, 4, NoteValue::Whole));
+    bar2.voices.push(voice);
+
+    let mut bar3 = Measure::new(3);
+    bar3.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    let mut stop = Chord::single(Pitch::new(Step::D, 0, 5), Duration::new(NoteValue::Quarter));
+    stop.directions = vec![direction(DirectionKind::DashesStop { number: 1 }, None)];
+    voice.events.push(Event::Chord(stop));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    bar3.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![bar1, bar2, bar3])],
+        ..Score::default()
+    };
+    score.assign_ids();
+
+    let layout = engrave(
+        &score,
+        &font,
+        &NominalText,
+        &one_measure_per_system_options(),
+    );
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert_eq!(systems.len(), 3, "one bar per system");
+
+    let start = Source::nth(chord_at(&score, 0, 0, 0, 0).id, 1);
+    let stop_head = notehead_position(
+        &systems[2].staves[0],
+        chord_at(&score, 0, 2, 0, 2).notes[0].id,
+    );
+    let dashes_of = |system: &SystemLayout| -> Vec<(f32, f32)> {
+        let mut dashes: Vec<(f32, f32)> = system
+            .marks()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) => {
+                    assert_eq!(mark.source, Some(start), "every dash names the start");
+                    assert!(
+                        line.from.y > system.staves[0].top + 4.0,
+                        "every dash is below its staff"
+                    );
+                    Some((line.from.x, line.to.x))
+                }
+                _ => None,
+            })
+            .collect();
+        dashes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        dashes
+    };
+    let clef_right = |system: &SystemLayout| {
+        clef_marks(&system.staves[0])
+            .first()
+            .map(|clef| bounds(clef, &Metrics::new(&font, &NominalText)).right)
+            .expect("a system opens with a clef")
+    };
+
+    let first = dashes_of(systems[0]);
+    assert!(
+        !first.is_empty(),
+        "system 1 draws the dashes after its words"
+    );
+    let last = first.last().unwrap().1;
+    assert!(
+        last <= systems[0].right + 1e-3 && last > systems[0].right - DASHES_PERIOD,
+        "system 1's dashes should reach its right edge, last={last} right={}",
+        systems[0].right
+    );
+
+    let second = dashes_of(systems[1]);
+    assert!(!second.is_empty(), "system 2 carries the line");
+    let opens = second[0].0;
+    assert!(
+        opens >= clef_right(systems[1]) && opens < clef_right(systems[1]) + 2.0,
+        "system 2's dashes should start at its music, past the clef, from={opens}"
+    );
+    let last = second.last().unwrap().1;
+    assert!(
+        last <= systems[1].right + 1e-3 && last > systems[1].right - DASHES_PERIOD,
+        "system 2's dashes should reach its right edge, last={last}"
+    );
+
+    let third = dashes_of(systems[2]);
+    assert!(!third.is_empty(), "system 3 carries the line to its stop");
+    let opens = third[0].0;
+    assert!(
+        opens >= clef_right(systems[2]) && opens < clef_right(systems[2]) + 2.0,
+        "system 3's dashes should start at its music, past the clef, from={opens}"
+    );
+    assert!(
+        third.last().unwrap().1 <= stop_head.x + 1e-3,
+        "system 3's dashes should end at the stop"
+    );
+}
+
 /// [`trill_line_across_systems_score`], but the `tr` is placed below (not
 /// left at the default above) and the spanner's `from`/`to` order follows
 /// `reverse`: forward names bar 1's G4 first as the octave line's own
