@@ -53,6 +53,10 @@ const THIN_BARLINE: f32 = 0.1875;
 /// reference engraver's document setting, which with its wider noteheads
 /// makes the 1.79-space ledger lines in its PDFs.
 const LEGER_EXTENSION: f32 = 0.25;
+/// How thick a slur or tie is at its middle: Finale's 6 EVPU between its
+/// two control points, three quarters of which the apex shows (its PDFs
+/// draw 0.19-0.20).
+const CURVE_MIDPOINT: f32 = 0.1875;
 /// Hairpin and smart-line widths for a source that states none: the medians
 /// (also the modes) of the `wedge` and `ending` widths in the reference
 /// engraver's exports, 0.957 and 0.8333 tenths. Smart lines are the words
@@ -80,7 +84,7 @@ impl<'a> Metrics<'a> {
             stem: lines.stem.unwrap_or(STEM),
             beam: defaults.beam(),
             beam_gap: defaults.beam_gap(),
-            tie_thickness: defaults.tie_midpoint(),
+            tie_thickness: CURVE_MIDPOINT,
             tuplet_bracket: defaults.tuplet_bracket(),
             leger_line: lines.leger_line.unwrap_or(LEGER_LINE),
             leger_extension: LEGER_EXTENSION,

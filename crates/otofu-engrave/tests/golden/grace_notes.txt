@@ -14,14 +14,14 @@ page 0 210.0x297.0mm staff_space=1.750mm
         glyph Notehead noteheadBlack x=22.335 y=13.429 scale=0.600
         line Stem x1=23.018 y1=13.429 x2=23.018 y2=11.329 w=0.050
         glyph Flag flag8thUp x=22.993 y=11.329 scale=0.600
-        path Slur fill M22.335,12.929 C22.871,12.243 23.407,12.243 23.943,12.929 C23.407,12.536 22.871,12.536 22.335,12.929 Z
+        path Slur fill M22.335,12.929 C22.871,12.243 23.407,12.243 23.943,12.929 C23.407,12.493 22.871,12.493 22.335,12.929 Z
         line Stem x1=23.985 y1=13.097 x2=23.985 y2=16.429 w=0.083
         glyph Notehead noteheadBlack x=45.543 y=11.929 scale=1.000
         glyph Notehead noteheadBlack x=43.935 y=12.429 scale=0.600
         line Stem x1=44.618 y1=12.429 x2=44.618 y2=10.329 w=0.050
         glyph Flag flag8thUp x=44.593 y=10.329 scale=0.600
         line Flag x1=44.068 y1=11.929 x2=45.168 y2=10.829 w=0.083
-        path Slur fill M43.935,11.929 C44.471,11.243 45.007,11.243 45.543,11.929 C45.007,11.536 44.471,11.536 43.935,11.929 Z
+        path Slur fill M43.935,11.929 C44.471,11.243 45.007,11.243 45.543,11.929 C45.007,11.493 44.471,11.493 43.935,11.929 Z
         line Stem x1=45.584 y1=12.097 x2=45.584 y2=15.429 w=0.083
         glyph Notehead noteheadBlack x=67.142 y=10.929 scale=1.000
         glyph Accidental accidentalSharp x=63.519 y=11.429 scale=0.600
@@ -31,7 +31,7 @@ page 0 210.0x297.0mm staff_space=1.750mm
         line Stem x1=66.217 y1=10.929 x2=66.217 y2=8.829 w=0.050
         line Beam x1=64.934 y1=8.979 x2=66.242 y2=8.979 w=0.300
         line Beam x1=64.934 y1=9.429 x2=66.242 y2=9.429 w=0.300
-        path Slur fill M64.276,10.429 C65.232,9.523 66.187,9.523 67.142,10.429 C66.187,9.817 65.232,9.817 64.276,10.429 Z
+        path Slur fill M64.276,10.429 C65.232,9.523 66.187,9.523 67.142,10.429 C66.187,9.773 65.232,9.773 64.276,10.429 Z
         line Stem x1=67.184 y1=11.097 x2=67.184 y2=14.429 w=0.083
         glyph Notehead noteheadBlack x=88.742 y=10.429 scale=1.000
         line LedgerLine x1=88.492 y1=10.429 x2=90.172 y2=10.429 w=0.188
