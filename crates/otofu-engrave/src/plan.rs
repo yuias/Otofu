@@ -6069,7 +6069,12 @@ fn greedy_fill(
         let at_system_start = index == line_start;
         let width_here = measure_width(plan, spacing, least, at_system_start);
         // A system always takes at least one measure, however wide it is.
-        if !at_system_start && used + width_here > width - indents.of(base_system + systems.len()) {
+        // The measure fits when it fits as the line's last, where the clef
+        // change after it moves to the next system's start; if a later
+        // measure joins the line, `used` already holds that clef.
+        if !at_system_start
+            && used + width_here - plan.end_clef > width - indents.of(base_system + systems.len())
+        {
             systems.push(line_start..index);
             line_start = index;
             used = measure_width(plan, spacing, least, true);
@@ -6131,6 +6136,7 @@ fn balanced_segment(
     let natural_inline: Vec<f32> = (start..end)
         .map(|index| measure_width(&plans[index], spacing, 1.0, false))
         .collect();
+    let end_clefs: Vec<f32> = (start..end).map(|index| plans[index].end_clef).collect();
 
     // The fewest lines the segment fits across at all — the same count
     // `greedy_fill` would have used, found here by ignoring the natural-width
@@ -6140,6 +6146,7 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
+        &end_clefs,
         width,
         indents,
         base_system,
@@ -6166,6 +6173,7 @@ fn balanced_segment(
             &least_inline,
             &natural_start,
             &natural_inline,
+            &end_clefs,
             width,
             indents,
             base_system,
@@ -6185,6 +6193,7 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
+        &end_clefs,
         width,
         indents,
         base_system,
@@ -6202,7 +6211,8 @@ fn balanced_segment(
 /// and `natural_start`/`natural_inline` (the same at natural width) from the
 /// first measure, breaking a line whenever the next measure would either
 /// overflow `width` at `least_stretch` or push the line's natural width past
-/// `natural_cap` — never breaking before a line's own first measure, so an
+/// `natural_cap`, either counted without the clef change `end_clefs` holds
+/// after it, as the line's last — never breaking before a line's own first measure, so an
 /// oversized lone measure still stands as its own line. Returns the
 /// resulting line boundaries as indices into those slices, from 0 to their
 /// length inclusive.
@@ -6212,6 +6222,7 @@ fn split_lines(
     least_inline: &[f32],
     natural_start: &[f32],
     natural_inline: &[f32],
+    end_clefs: &[f32],
     width: f32,
     indents: &Indents,
     base_system: usize,
@@ -6236,8 +6247,12 @@ fn split_lines(
         };
         let line_number = bounds.len() - 1;
         let available = width - indents.of(base_system + line_number);
+        // As in `greedy_fill`: a measure that ends the line keeps no room
+        // for the clef change after it.
+        let clef = end_clefs[index];
         if !at_start
-            && (least_used + least_here > available || natural_used + natural_here > natural_cap)
+            && (least_used + least_here - clef > available
+                || natural_used + natural_here - clef > natural_cap)
         {
             bounds.push(index);
             line_start = index;
@@ -16246,6 +16261,26 @@ mod tests {
         let mut systems = Vec::new();
         balanced_segment(&plans, &spacing, 0.65, 112.0, &indents, 0, 3, &mut systems);
         assert_eq!(systems, vec![0..1, 1..3]);
+    }
+
+    #[test]
+    fn a_clef_change_after_a_lines_last_measure_takes_no_room_on_it() {
+        // The clef change after the second bar is drawn at the next system's
+        // start when that bar ends the line, so the line holds both bars
+        // although they overflow it by the clef's reserve.
+        let mut clef_before = fixed_width_plan(1, 40.0);
+        clef_before.end_clef = 3.0;
+        let plans = vec![
+            fixed_width_plan(0, 40.0),
+            clef_before,
+            fixed_width_plan(2, 14.0),
+        ];
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let systems = greedy_fill(&plans, &Spacing::default(), 1.0, 82.0, &indents, 0, 3, 0);
+        assert_eq!(systems, vec![0..2, 2..3]);
     }
 
     #[test]
