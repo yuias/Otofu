@@ -13,7 +13,7 @@ use otofu_model::{
     Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
     Score, Step,
 };
-use otofu_session::{Changed, Entry, NewDocument, Reading, Session};
+use otofu_session::{Changed, Entry, Held, NewDocument, Reading, Session};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -88,6 +88,22 @@ fn what_a_group_of_graces_is_crosses_as_the_model_names_it() {
     assert_eq!(
         serde_json::from_str::<Command>(&json).expect("and readable"),
         command
+    );
+}
+
+#[test]
+fn what_a_selection_holds_crosses_whole() {
+    let held = Held {
+        notes: vec![Id::UNASSIGNED],
+        chords: vec![Id::UNASSIGNED],
+        graces: Vec::new(),
+        rests: Vec::new(),
+    };
+    let json = serde_json::to_string(&held).expect("a selection is writable");
+    assert_eq!(json, r#"{"notes":[0],"chords":[0],"graces":[],"rests":[]}"#);
+    assert_eq!(
+        serde_json::from_str::<Held>(&json).expect("and readable"),
+        held
     );
 }
 

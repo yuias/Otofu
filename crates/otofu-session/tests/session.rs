@@ -10,9 +10,9 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
     DirectionKind, Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key,
-    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, Part, PartGroup, Pitch, Placement,
-    Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
+    Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step,
+    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
 use otofu_session::{Entry, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -4164,4 +4164,389 @@ fn caret_moves_and_an_edit_in_a_hidden_parts_measure_never_panic() {
         .expect("a rest toggles to a note");
     session.apply(commands).expect("the edit applies");
     session.undo().expect("the edit undoes");
+}
+
+/// A chord of the given steps at the given value, one note per step.
+fn chord_of_steps(steps: &[Step], duration: Duration) -> Event {
+    let mut chord = Chord::single(Pitch::new(steps[0], 0, 4), duration);
+    for step in &steps[1..] {
+        chord.notes.push(Note::new(Pitch::new(*step, 0, 4)));
+    }
+    Event::Chord(chord)
+}
+
+/// The ids of the chord at `index` of the first voice of `measure`: the chord,
+/// then its notes.
+fn chord_ids(score: &Score, measure: usize, index: usize) -> (Id, Vec<Id>) {
+    match &score.parts[0].staves[0].measures[measure].voices[0].events[index] {
+        Event::Chord(chord) => (chord.id, chord.notes.iter().map(|note| note.id).collect()),
+        Event::Rest(_) => panic!("that event should be a chord"),
+    }
+}
+
+#[test]
+fn held_names_chords_once_however_many_of_their_notes() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        chord_of_steps(&[Step::C, Step::E], Duration::new(NoteValue::Quarter)),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::G),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let (chord, notes) = chord_ids(&score, 0, 0);
+    let rest = score.parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let (single, single_notes) = chord_ids(&score, 0, 2);
+    let session = opened(score, font);
+
+    let held = session.held(&[notes[1], notes[0], chord, rest, rest, Id::UNASSIGNED]);
+    assert_eq!(held.notes, vec![notes[1], notes[0]]);
+    assert_eq!(held.chords, vec![chord]);
+    assert_eq!(held.rests, vec![rest]);
+    assert!(held.graces.is_empty());
+
+    // A chord selected by its own id and one of its notes selected as well are
+    // still the one chord.
+    let held = session.held(&[single, single_notes[0]]);
+    assert_eq!(held.notes, single_notes);
+    assert_eq!(held.chords, vec![single]);
+
+    assert_eq!(session.held(&[]), Default::default());
+}
+
+#[test]
+fn a_grace_note_is_held_as_its_group_and_never_as_a_chord() {
+    let font = font_or_skip!();
+    let score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/grace_notes.musicxml"
+    ));
+    let (host, group, grace) = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => (chord.id, chord.graces[0].id, chord.graces[0].notes[0].id),
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    };
+    let session = opened(score, font);
+
+    let held = session.held(&[grace, group]);
+    assert_eq!(held.notes, vec![grace]);
+    assert_eq!(held.graces, vec![group]);
+    assert!(
+        held.chords.is_empty(),
+        "the host chord {host:?} was not held"
+    );
+}
+
+#[test]
+fn an_accidental_every_note_carries_comes_off() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Half),
+    ]]);
+    let (_, first) = chord_ids(&score, 0, 0);
+    let (_, second) = chord_ids(&score, 0, 1);
+    let both = [first[0], second[0]];
+    let mut session = opened(score, font);
+
+    let set = |note, accidental| Command::SetAccidental { note, accidental };
+    let sharp = Some(Accidental::Sharp);
+
+    // Nothing carries it, so every note takes it.
+    let commands = session
+        .accidental_toggle(&both, Accidental::Sharp)
+        .expect("a sharp goes on");
+    assert_eq!(commands, vec![set(both[0], sharp), set(both[1], sharp)]);
+    session.apply(commands).expect("the edit applies");
+
+    // Every note carries it, so it comes off every one.
+    let commands = session
+        .accidental_toggle(&both, Accidental::Sharp)
+        .expect("a sharp comes off");
+    assert_eq!(commands, vec![set(both[0], None), set(both[1], None)]);
+
+    // One of them carries something else, so the toggle is still a set.
+    session
+        .apply(vec![flatten(both[1])])
+        .expect("the edit applies");
+    assert_eq!(
+        session.accidental_toggle(&both, Accidental::Sharp),
+        Some(vec![set(both[1], sharp)])
+    );
+
+    // Nothing held that carries one answers nothing.
+    assert_eq!(session.accidental_toggle(&[], Accidental::Sharp), None);
+}
+
+#[test]
+fn a_dot_follows_the_first_chord() {
+    let font = font_or_skip!();
+    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        Event::Chord(Chord::single(Pitch::new(Step::E, 0, 4), triplet)),
+        Event::Chord(Chord::single(Pitch::new(Step::F, 0, 4), Duration::Measure)),
+    ]]);
+    let ids: Vec<Id> = (0..4).map(|index| chord_ids(&score, 0, index).0).collect();
+    let mut session = opened(score, font);
+
+    let dot = |event, duration| Command::SetDuration { event, duration };
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+
+    // The first has no dot, so every chord with a written value takes one. A
+    // tuplet is kept, and a whole-measure length has no value to dot.
+    let commands = session.dot_toggle(&ids).expect("the quarters are dotted");
+    assert_eq!(
+        commands,
+        vec![
+            dot(ids[0], dotted),
+            dot(ids[1], dotted),
+            dot(
+                ids[2],
+                Duration::dotted(NoteValue::Eighth, 1).with_tuplet(TupletRatio::new(3, 2))
+            ),
+        ]
+    );
+
+    // The first has one, so the dot comes off it and off every other that has
+    // one, and a chord with none is left as it was.
+    session
+        .apply(vec![dot(ids[0], dotted)])
+        .expect("the edit applies");
+    assert_eq!(
+        session.dot_toggle(&ids[..2]),
+        Some(vec![dot(ids[0], Duration::new(NoteValue::Quarter))])
+    );
+
+    // A selection with no written value has nothing to dot.
+    assert_eq!(session.dot_toggle(&ids[3..]), None);
+}
+
+#[test]
+fn an_automatic_stem_flips_away_from_how_it_is_drawn() {
+    let font = font_or_skip!();
+    let mut explicit = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    explicit.stem = StemDirection::Up;
+    let mut none = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    none.stem = StemDirection::None;
+    let score = scored(vec![vec![
+        // Below the middle line, so the engraver draws the stem up.
+        quarter_at(Step::C),
+        // Above it, so down.
+        Event::Chord(Chord::single(
+            Pitch::new(Step::B, 0, 5),
+            Duration::new(NoteValue::Quarter),
+        )),
+        Event::Chord(explicit),
+        Event::Chord(none),
+    ]]);
+    let ids: Vec<Id> = (0..4).map(|index| chord_ids(&score, 0, index).0).collect();
+    let session = opened(score, font);
+
+    let stem = |chord, stem| Command::SetStem { chord, stem };
+    assert_eq!(
+        session.stem_flip(&ids[..1]),
+        Some(vec![stem(ids[0], StemDirection::Down)])
+    );
+    assert_eq!(
+        session.stem_flip(&ids[1..2]),
+        Some(vec![stem(ids[1], StemDirection::Up)])
+    );
+    assert_eq!(
+        session.stem_flip(&ids[2..3]),
+        Some(vec![stem(ids[2], StemDirection::Down)])
+    );
+
+    // Every chord goes where the first leaves, rather than each from its own.
+    assert_eq!(
+        session.stem_flip(&ids[..2]),
+        Some(vec![
+            stem(ids[0], StemDirection::Down),
+            stem(ids[1], StemDirection::Down)
+        ])
+    );
+
+    // Nothing to flip where the first draws no stem.
+    assert_eq!(session.stem_flip(&ids[3..]), None);
+    assert_eq!(session.stem_flip(&[]), None);
+
+    // Back to automatic, from wherever each stood, and not at all where it
+    // already is.
+    assert_eq!(
+        session.stem_auto(&ids),
+        Some(vec![
+            stem(ids[2], StemDirection::Automatic),
+            stem(ids[3], StemDirection::Automatic)
+        ])
+    );
+    assert_eq!(session.stem_auto(&ids[..2]), None);
+}
+
+#[test]
+fn a_whole_note_draws_no_stem_to_flip() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 4),
+        Duration::new(NoteValue::Whole),
+    ))]]);
+    let (chord, _) = chord_ids(&score, 0, 0);
+    let session = opened(score, font);
+
+    assert_eq!(session.stem_flip(&[chord]), None);
+}
+
+#[test]
+fn a_head_is_set_on_every_held_note_that_differs() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        chord_of_steps(&[Step::C, Step::E], Duration::new(NoteValue::Quarter)),
+        rest_of(NoteValue::Half),
+    ]]);
+    let (chord, notes) = chord_ids(&score, 0, 0);
+    let mut session = opened(score, font);
+
+    let head = |note, head| Command::SetNotehead { note, head };
+    // A chord answers through its notes, and the rest is not a note.
+    let commands = session
+        .reheading(&[chord, notes[1]], NoteheadShape::X)
+        .expect("the heads change");
+    assert_eq!(commands, vec![head(notes[1], NoteheadShape::X)]);
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(session.reheading(&notes[1..], NoteheadShape::X), None);
+}
+
+#[test]
+fn a_value_sets_chords_and_grace_groups_in_one_batch() {
+    let font = font_or_skip!();
+    let score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/grace_notes.musicxml"
+    ));
+    let (chord, group, grace) = match &score.parts[0].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => (chord.id, chord.graces[0].id, chord.graces[0].notes[0].id),
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    };
+    let mut session = opened(score, font);
+
+    let commands = session
+        .revaluing(&[chord, grace], NoteValue::Sixteenth)
+        .expect("both change");
+    assert_eq!(
+        commands,
+        vec![
+            Command::SetDuration {
+                event: chord,
+                duration: Duration::new(NoteValue::Sixteenth)
+            },
+            Command::SetGraceValue {
+                grace: group,
+                value: NoteValue::Sixteenth
+            },
+        ]
+    );
+    let changed = session.apply(commands).expect("one batch applies");
+    assert!(!changed.redraw.is_empty());
+    assert_eq!(
+        session.read(group),
+        Some(Reading::Grace {
+            value: NoteValue::Sixteenth,
+            slash: true
+        })
+    );
+    assert!(matches!(
+        session.read(chord),
+        Some(Reading::Chord { duration, .. }) if duration == Duration::new(NoteValue::Sixteenth)
+    ));
+
+    // One undo takes back the whole gesture.
+    session.undo().expect("undoable");
+    assert_eq!(
+        session.read(group),
+        Some(Reading::Grace {
+            value: NoteValue::Eighth,
+            slash: true
+        })
+    );
+
+    // Already there, so nothing to do.
+    assert_eq!(session.revaluing(&[group], NoteValue::Eighth), None);
+}
+
+#[test]
+fn a_click_in_entry_mode_places_a_note() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].voices.clear();
+    let mut session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let point = Point::new(0.5 * (bar.columns[0].x + bar.columns[1].x), staff.top + 2.0);
+
+    // What the click takes is what putting that chord at that spot takes.
+    let spot = spot_of(&session, point.x, point.y);
+    let placement = session.placement_at(spot).expect("the spot is on a staff");
+    let entry = session
+        .placing(0, point, NoteValue::Quarter, None)
+        .expect("the point is on the staff");
+    assert_eq!(entry.onset, beats(1, 2));
+    session.apply(entry.commands).expect("the bar takes it");
+
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    let Event::Chord(placed) = &voice.events[1] else {
+        panic!("the note should stand where the click fell");
+    };
+    assert_eq!(placed.duration, Duration::new(NoteValue::Quarter));
+    assert_eq!(placed.notes.len(), 1);
+    assert_eq!(placed.notes[0].placement, placement);
+
+    // Off every staff there is nowhere to put it, and so is a page that is not
+    // there.
+    assert_eq!(
+        session.placing(0, Point::new(-50.0, -50.0), NoteValue::Quarter, None),
+        None
+    );
+    assert_eq!(session.placing(9, point, NoteValue::Quarter, None), None);
+}
+
+#[test]
+fn a_note_is_found_on_the_page_it_is_drawn_on() {
+    let font = font_or_skip!();
+    let bar = vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ];
+    let session = opened(scored(vec![bar; 300]), font);
+    assert!(
+        session.page_count() > 1,
+        "the score stopped being long enough to prove this"
+    );
+
+    for page in [0, session.page_count() - 1] {
+        let note = last_note_on(&session, page).expect("a note on the page");
+        let (found, rect) = session.drawn_at(note).expect("a drawn note is found");
+        assert_eq!(found, page);
+
+        // Every box the id has on its page lies inside the answer, and the
+        // notehead is one of them.
+        let everything = Rect::new(-1e4, -1e4, 1e4, 1e4);
+        let boxes: Vec<Rect> = session
+            .within(page, everything)
+            .into_iter()
+            .filter(|target| target.source.id == note)
+            .map(|target| target.rect)
+            .collect();
+        assert!(!boxes.is_empty());
+        for each in boxes {
+            assert!(
+                rect.left <= each.left
+                    && rect.top <= each.top
+                    && rect.right >= each.right
+                    && rect.bottom >= each.bottom,
+                "{each:?} is outside {rect:?}"
+            );
+        }
+    }
+
+    // Nothing drawn answers to an id that names nothing.
+    assert_eq!(session.drawn_at(Id::UNASSIGNED), None);
 }

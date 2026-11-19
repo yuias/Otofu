@@ -32,9 +32,9 @@ use otofu_document::{Document, Origin};
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
-use otofu_model::{Command, Id};
+use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
 use otofu_session::{NewDocument, Session, Toward};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
 
 /// A document being edited, held by the engine.
@@ -426,6 +426,146 @@ impl Otofu {
             .map(written)
             .transpose()
     }
+
+    /// What a selection resolves to: `{"notes", "chords", "graces", "rests"}`,
+    /// each a list of ids, each id once. A note answers for its chord, and a
+    /// grace note for its group; an id nothing answers to is dropped.
+    ///
+    /// What the interface gates its menus, palette and hints on, and what the
+    /// gestures below read.
+    pub fn held(&self, ids: &str) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        written(self.session.held(&ids))
+    }
+
+    /// What setting `accidental` — `"Sharp"`, `"Flat"`, `"Natural"` and so on,
+    /// as a bare name — on a selection takes, as one batch for `apply`. It
+    /// comes off where every held note already carries it.
+    ///
+    /// Answers nothing where no note is held.
+    #[wasm_bindgen(js_name = accidentalToggle)]
+    pub fn accidental_toggle(
+        &self,
+        ids: &str,
+        accidental: &str,
+    ) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let accidental: Accidental = read_name(accidental)?;
+        self.session
+            .accidental_toggle(&ids, accidental)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What dotting a selection takes, as one batch for `apply`: one dot on
+    /// every held chord with a written duration, or none where the first of
+    /// them already has one.
+    ///
+    /// Answers nothing where no held chord has a written duration.
+    #[wasm_bindgen(js_name = dotToggle)]
+    pub fn dot_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .dot_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What flipping a selection's stems takes, as one batch for `apply`:
+    /// every held chord to the direction opposite the first one's, which for
+    /// an automatic stem is the one the engraver drew.
+    ///
+    /// Answers nothing where the first chord has no stem to flip.
+    #[wasm_bindgen(js_name = stemFlip)]
+    pub fn stem_flip(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .stem_flip(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What setting a selection's stems back to automatic takes, as one batch
+    /// for `apply`. Answers nothing where every held chord already is.
+    #[wasm_bindgen(js_name = stemAuto)]
+    pub fn stem_auto(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .stem_auto(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What giving every held note the notehead `head`, as a bare name such
+    /// as `"X"`, takes, as one batch for `apply`.
+    ///
+    /// Answers nothing where no held note would change.
+    pub fn reheading(&self, ids: &str, head: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let head: NoteheadShape = read_name(head)?;
+        self.session
+            .reheading(&ids, head)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What setting a selection's value, as a bare name such as `"Eighth"`,
+    /// takes, as one batch for `apply`: a duration on every held chord and a
+    /// grace value on every held group of graces.
+    ///
+    /// Answers nothing where nothing held would change.
+    pub fn revaluing(&self, ids: &str, value: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        let value: NoteValue = read_name(value)?;
+        self.session
+            .revaluing(&ids, value)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What a click in entry mode takes: a one-note chord of `value`, as a
+    /// bare name, entered where the point falls. The answer is the same
+    /// `{"onset", "commands"}` as [`Otofu::entry`]'s.
+    ///
+    /// Answers nothing where the point is off every staff.
+    pub fn placing(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        value: &str,
+        voice: Option<u8>,
+    ) -> Result<Option<String>, JsError> {
+        let value: NoteValue = read_name(value)?;
+        self.session
+            .placing(page, Point::new(x, y), value, voice)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The page an id is drawn on and the union of its hit boxes there, as
+    /// `{"page", "rect"}`; nothing where nothing drawn answers to it.
+    #[wasm_bindgen(js_name = drawnAt)]
+    pub fn drawn_at(&self, id: f64) -> Result<Option<String>, JsError> {
+        self.session
+            .drawn_at(read_id(id)?)
+            .map(|(page, rect)| written(DrawnAt { page, rect }))
+            .transpose()
+    }
+}
+
+/// Where [`Otofu::drawn_at`] found an id.
+#[derive(Serialize)]
+struct DrawnAt {
+    page: usize,
+    rect: Rect,
 }
 
 /// An empty document to start writing music in, as text a save would produce.
@@ -560,6 +700,12 @@ fn read_role(role: &str) -> Result<MarkRole, JsError> {
 /// `"Up"`, and so on — the way a role does.
 fn read_toward(toward: &str) -> Result<Toward, JsError> {
     serde_json::from_str(&serde_json::to_string(toward).map_err(refused)?).map_err(refused)
+}
+
+/// A bare name arriving from the front end — `"Sharp"`, `"Eighth"` — the way a
+/// role or a direction does.
+fn read_name<T: DeserializeOwned>(name: &str) -> Result<T, JsError> {
+    serde_json::from_str(&serde_json::to_string(name).map_err(refused)?).map_err(refused)
 }
 
 fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {

@@ -24,7 +24,7 @@
 use otofu_document::Document;
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::hit::{self, Target};
-use otofu_engrave::layout::MarkRole;
+use otofu_engrave::layout::{MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
@@ -34,7 +34,7 @@ use otofu_model::{
     Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
     EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind,
-    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, VoiceRef,
+    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,6 +193,27 @@ pub struct Entry {
     pub onset: Beats,
     /// What to send to [`Session::apply`], unread.
     pub commands: Vec<Command>,
+}
+
+/// What a selection resolves to, as the gestures below read it.
+///
+/// A selection holds ids as clicks and sweeps gathered them: a note answers
+/// for its chord, and two notes of one chord are one stem and one duration, not
+/// two commands that undo separately. Every list is in the order the ids were
+/// given, each id once.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Held {
+    /// The notes held, grace notes included.
+    pub notes: Vec<Id>,
+    /// The chords the held notes belong to, and any chord held itself.
+    pub chords: Vec<Id>,
+    /// The groups of ornaments the held grace notes belong to, and any group
+    /// held itself. A group is kept apart from the chords because its value is
+    /// set by a different command: a grace takes no dots and joins no tuplet.
+    pub graces: Vec<Id>,
+    /// The rests held. A rest has no reading of its own, so these are found in
+    /// the score rather than from what a click named it.
+    pub rests: Vec<Id>,
 }
 
 /// A score, its settings, and everything derived from them.
@@ -1680,6 +1701,283 @@ impl Session {
             });
         }
         Some(commands)
+    }
+
+    /// What a selection resolves to, for a front end to gate its menus, its
+    /// palette and its hints on.
+    ///
+    /// An id that names nothing a gesture touches is dropped.
+    pub fn held(&self, ids: &[Id]) -> Held {
+        fn once(list: &mut Vec<Id>, id: Id) {
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+
+        let mut held = Held::default();
+        for &id in ids {
+            match self.read(id) {
+                Some(Reading::Note { chord, grace, .. }) => {
+                    once(&mut held.notes, id);
+                    if let Some(chord) = chord {
+                        once(&mut held.chords, chord);
+                    }
+                    if let Some(grace) = grace {
+                        once(&mut held.graces, grace);
+                    }
+                }
+                Some(Reading::Chord { .. }) => once(&mut held.chords, id),
+                Some(Reading::Grace { .. }) => once(&mut held.graces, id),
+                None => {
+                    if let Some(Located::Rest(_)) = self.score.locate(id) {
+                        once(&mut held.rests, id);
+                    }
+                }
+            }
+        }
+        held
+    }
+
+    /// What setting an accidental on a selection takes, as one batch.
+    ///
+    /// Every held note gets `accidental`, or has it taken off where every one
+    /// of them already carries it: Finale's own toggle, so a misplaced sharp
+    /// comes off with the key that put it there rather than a separate one.
+    ///
+    /// `None` where no note is held.
+    pub fn accidental_toggle(&self, ids: &[Id], accidental: Accidental) -> Option<Vec<Command>> {
+        let notes = self.held(ids).notes;
+        let carried: Vec<Option<Accidental>> = notes
+            .iter()
+            .map(|&note| self.score.note(note).and_then(|note| note.accidental))
+            .collect();
+        let wanted = if !notes.is_empty() && carried.iter().all(|had| *had == Some(accidental)) {
+            None
+        } else {
+            Some(accidental)
+        };
+        let commands: Vec<Command> = notes
+            .into_iter()
+            .zip(carried)
+            .filter(|&(_, had)| had != wanted)
+            .map(|(note, _)| Command::SetAccidental {
+                note,
+                accidental: wanted,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What dotting a selection takes, as one batch.
+    ///
+    /// One dot on every held chord that has a written duration, or none where
+    /// the first of them already has one — the same rule as the stem, for the
+    /// same reason. One dot and no more: a double dot is rare enough that a key
+    /// cycling 0, 1, 2 would make the common case cost two presses. A
+    /// whole-measure rest and a captured length have no value to dot, and a
+    /// chord keeps its value and its tuplet.
+    ///
+    /// `None` where no held chord has a written duration.
+    pub fn dot_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let written: Vec<(Id, NoteValue, u8, Option<TupletRatio>)> = self
+            .held(ids)
+            .chords
+            .into_iter()
+            .filter_map(|chord| match self.read(chord)? {
+                Reading::Chord {
+                    duration:
+                        Duration::Written {
+                            value,
+                            dots,
+                            tuplet,
+                        },
+                    ..
+                } => Some((chord, value, dots, tuplet)),
+                _ => None,
+            })
+            .collect();
+        let dots = u8::from(written.first()?.2 == 0);
+        let commands: Vec<Command> = written
+            .into_iter()
+            .filter(|&(_, _, had, _)| had != dots)
+            .map(|(event, value, _, tuplet)| Command::SetDuration {
+                event,
+                duration: Duration::Written {
+                    value,
+                    dots,
+                    tuplet,
+                },
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What flipping a selection's stems takes, as one batch.
+    ///
+    /// Every held chord's stem goes to the direction opposite the first
+    /// chord's, all to the one that first leaves: flipping each from its own
+    /// would scatter a selection rather than settle it.
+    ///
+    /// [`StemDirection::Automatic`] names no direction until the engraver draws
+    /// one, so the direction to flip away from is read off the drawn stem in
+    /// the layout rather than off the stored value.
+    ///
+    /// `None` where the first chord's stem is `None`, or `Automatic` over a
+    /// chord that draws no stem at all (a whole note).
+    pub fn stem_flip(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let chords = self.held(ids).chords;
+        let Reading::Chord { stem, .. } = self.read(*chords.first()?)? else {
+            return None;
+        };
+        let wanted = match stem {
+            StemDirection::Up => StemDirection::Down,
+            StemDirection::Down => StemDirection::Up,
+            StemDirection::None => return None,
+            StemDirection::Automatic => {
+                let source = Some(Source::new(chords[0]));
+                // The stem and the chord's ledger lines share one source, so
+                // the line marked as a stem is the one to read. It is drawn
+                // from the notehead out: a tip above the root is a stem up.
+                let (from, to) = self
+                    .layout
+                    .pages
+                    .iter()
+                    .flat_map(Layout::page_marks)
+                    .filter(|mark| mark.source == source)
+                    .find_map(|mark| match &mark.kind {
+                        MarkKind::Line(line) if line.role == MarkRole::Stem => {
+                            Some((line.from, line.to))
+                        }
+                        _ => None,
+                    })?;
+                if to.y < from.y {
+                    StemDirection::Down
+                } else {
+                    StemDirection::Up
+                }
+            }
+        };
+        self.stemming(&chords, wanted)
+    }
+
+    /// What setting a selection's stems back to automatic takes, rather than
+    /// round to whatever [`Session::stem_flip`] would go to next.
+    ///
+    /// `None` where no held chord has a stem set.
+    pub fn stem_auto(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        self.stemming(&self.held(ids).chords, StemDirection::Automatic)
+    }
+
+    /// `SetStem` to `wanted` on each of `chords` not already there.
+    fn stemming(&self, chords: &[Id], wanted: StemDirection) -> Option<Vec<Command>> {
+        let commands: Vec<Command> = chords
+            .iter()
+            .filter(|&&chord| {
+                matches!(self.read(chord), Some(Reading::Chord { stem, .. }) if stem != wanted)
+            })
+            .map(|&chord| Command::SetStem {
+                chord,
+                stem: wanted,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What giving every held note the notehead `head` takes, as one batch: a
+    /// pick rather than a cycle, so each note starts from whatever it was.
+    ///
+    /// `None` where no held note would change.
+    pub fn reheading(&self, ids: &[Id], head: NoteheadShape) -> Option<Vec<Command>> {
+        let commands: Vec<Command> = self
+            .held(ids)
+            .notes
+            .into_iter()
+            .filter(|&note| self.score.note(note).is_some_and(|note| note.head != head))
+            .map(|note| Command::SetNotehead { note, head })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What setting a selection's value takes, as one batch: a
+    /// [`Command::SetDuration`] on each held chord and a
+    /// [`Command::SetGraceValue`] on each held group of graces, which undo
+    /// together.
+    ///
+    /// The chords take the plain written value: any dot or tuplet they had is
+    /// gone, as it is where a value is chosen from the palette.
+    ///
+    /// `None` where nothing held would change.
+    pub fn revaluing(&self, ids: &[Id], value: NoteValue) -> Option<Vec<Command>> {
+        let held = self.held(ids);
+        let duration = Duration::new(value);
+        let mut commands: Vec<Command> = held
+            .chords
+            .into_iter()
+            .filter(|&chord| {
+                matches!(self.read(chord), Some(Reading::Chord { duration: had, .. }) if had != duration)
+            })
+            .map(|event| Command::SetDuration { event, duration })
+            .collect();
+        commands.extend(
+            held.graces
+                .into_iter()
+                .filter(|&grace| {
+                    matches!(self.read(grace), Some(Reading::Grace { value: had, .. }) if had != value)
+                })
+                .map(|grace| Command::SetGraceValue { grace, value }),
+        );
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What a click in entry mode takes: where the point falls, what a note
+    /// put there is written as, and a chord of that one note and `value`
+    /// entered at the spot.
+    ///
+    /// Nothing is hit-tested: in this mode the click is about where the point
+    /// is rather than about what is drawn there, which is the other half of
+    /// what a click means and the reason [`Session::spot`] and
+    /// [`Session::hit`] answer separately.
+    ///
+    /// `None` where the point is off every staff.
+    pub fn placing(
+        &self,
+        page: usize,
+        point: Point,
+        value: NoteValue,
+        voice: Option<u8>,
+    ) -> Option<Entry> {
+        let spot = self.spot(page, point)?;
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(value));
+        chord.notes = vec![Note::placed(self.placement_at(spot)?)];
+        self.entry(spot, voice, Event::Chord(chord))
+    }
+
+    /// The page an id is drawn on and the union of its hit boxes there, for a
+    /// front end to bring it into view.
+    ///
+    /// The first page that draws it, where a thing spans several. `None` where
+    /// nothing drawn answers to the id.
+    pub fn drawn_at(&self, id: Id) -> Option<(usize, Rect)> {
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
+        self.layout
+            .pages
+            .iter()
+            .enumerate()
+            .find_map(|(index, page)| {
+                hit::targets(page, &metrics)
+                    .into_iter()
+                    .filter(|target| target.source.id == id)
+                    .map(|target| target.rect)
+                    .reduce(|union, rect| {
+                        Rect::new(
+                            union.left.min(rect.left),
+                            union.top.min(rect.top),
+                            union.right.max(rect.right),
+                            union.bottom.max(rect.bottom),
+                        )
+                    })
+                    .map(|rect| (index, rect))
+            })
     }
 
     /// A note and the event it belongs to, which is what says where to read
