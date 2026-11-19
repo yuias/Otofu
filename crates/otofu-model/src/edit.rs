@@ -1071,8 +1071,11 @@ impl Score {
 
     fn add_spanner(&mut self, spanner: Spanner) -> Result<Command, EditError> {
         let wants = |id: Id, found: Located| match (spanner.kind, found) {
-            (SpannerKind::Tie, Located::Note { event, .. })
-            | (SpannerKind::Tie, Located::GraceNote { event, .. }) => Ok(event.part),
+            (SpannerKind::Tie | SpannerKind::Glissando { .. }, Located::Note { event, .. })
+            | (
+                SpannerKind::Tie | SpannerKind::Glissando { .. },
+                Located::GraceNote { event, .. },
+            ) => Ok(event.part),
             (SpannerKind::Slur, Located::Chord(event))
             | (SpannerKind::OctaveLine { .. }, Located::Chord(event))
             | (SpannerKind::TrillLine, Located::Chord(event)) => Ok(event.part),
@@ -1132,9 +1135,9 @@ mod tests {
     use crate::pitch::{Pitch, Step};
     use crate::score::{
         Articulation, Barline, BeamAction, Chord, Clef, Direction, DirectionKind, EndingStop,
-        FermataShape, Grace, Key, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
-        OrnamentKind, Part, PartGroup, Placement, Rest, ScoreInfo, Spanner, SpannerKind, Staff,
-        StemDirection, Syllabic, TimeSignature, Transpose, Voice,
+        FermataShape, GlissandoLine, Grace, Key, Lyric, LyricAlign, Measure, MeasureAttributes,
+        Note, OrnamentKind, Part, PartGroup, Placement, Rest, ScoreInfo, Spanner, SpannerKind,
+        Staff, StemDirection, Syllabic, TimeSignature, Transpose, Voice,
     };
 
     /// One voice holding one event.
@@ -1814,6 +1817,61 @@ mod tests {
             Err(EditError::CrossesParts {
                 from: here,
                 to: there
+            })
+        );
+    }
+
+    #[test]
+    fn a_glissando_joins_two_notes() {
+        let mut score = score();
+        let at = named(&score);
+        let next_note = match &score.parts[0].staves[0].measures[1].voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => unreachable!("a chord was put there"),
+        };
+        let kind = SpannerKind::Glissando {
+            line: GlissandoLine::Wavy,
+        };
+        let inverse = score
+            .apply(Command::AddSpanner {
+                spanner: Spanner::new(kind, at.note, next_note),
+            })
+            .expect("a glissando may join two notes");
+        let added = score.parts[0]
+            .spanners
+            .last()
+            .expect("the spanner was added");
+        assert_eq!(
+            (added.kind, added.from, added.to),
+            (kind, at.note, next_note)
+        );
+        // Its inverse takes it away again.
+        score.apply(inverse).expect("the inverse should apply");
+        assert!(
+            score.parts[0]
+                .spanners
+                .iter()
+                .all(|spanner| spanner.kind != kind)
+        );
+    }
+
+    #[test]
+    fn a_glissando_cannot_join_two_chords() {
+        let mut score = score();
+        let at = named(&score);
+        assert_eq!(
+            score.apply(Command::AddSpanner {
+                spanner: Spanner::new(
+                    SpannerKind::Glissando {
+                        line: GlissandoLine::Straight
+                    },
+                    at.chord,
+                    at.next,
+                ),
+            }),
+            Err(EditError::WrongKind {
+                id: at.chord,
+                found: Located::Chord(upper(0)),
             })
         );
     }

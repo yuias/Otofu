@@ -69,14 +69,15 @@ pub use source::apply_source_layout;
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
 /// The length is tied to [`VERSION`], so a bump that forgets its step does not
 /// compile. A step works on the JSON because the shape it reads is one the
 /// current types no longer describe.
-const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [move_chord_name_offsets];
+const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] =
+    [move_chord_name_offsets, unchanged];
 
 /// Which version of the format a document was read from, against this build's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -228,6 +229,12 @@ fn move_chord_name_offsets(value: &mut serde_json::Value) {
         _ => {}
     }
 }
+
+/// A step for a purely additive change: a field, variant or marking whose
+/// absence in an older file means what it always meant. The bump still matters,
+/// because it is what makes an older build read the newer file best-effort and
+/// warn, instead of refusing it or dropping the new data on its next save.
+fn unchanged(_: &mut serde_json::Value) {}
 
 /// Deserialises a document of a newer version, leaving out what this build
 /// cannot read.

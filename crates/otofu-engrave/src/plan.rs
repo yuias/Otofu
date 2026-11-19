@@ -9955,6 +9955,10 @@ fn emit_articulations(
     let mut top = f32::MAX;
     let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
+        // The index still counts these, so `Source::nth` matches the list.
+        if articulation.follows_the_note() {
+            continue;
+        }
         let glyph = articulation.glyph_name(above);
         let y = staff_top + staffpos::offset(position) - step as f32 * ARTICULATION_GAP;
         let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
@@ -11607,6 +11611,8 @@ fn emit_rows(
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
+            // Not drawn yet.
+            DirectionKind::Segno | DirectionKind::Coda => {}
             DirectionKind::Harmony(harmony) => {
                 let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
@@ -14159,6 +14165,8 @@ fn direction_clearance(kind: &DirectionKind) -> f32 {
         DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => HAIRPIN_CLEARANCE,
         DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. } => DASHES_CLEARANCE,
         DirectionKind::Dynamic(_)
+        | DirectionKind::Segno
+        | DirectionKind::Coda
         | DirectionKind::PedalDown { .. }
         | DirectionKind::PedalUp
         | DirectionKind::PedalChange => DYNAMIC_CLEARANCE,
@@ -14236,6 +14244,8 @@ fn row_extent(
                 } else {
                     0.0
                 }],
+                // Not drawn yet, so it takes no room.
+                DirectionKind::Segno | DirectionKind::Coda => Vec::new(),
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)

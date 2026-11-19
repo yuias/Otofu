@@ -159,7 +159,7 @@ fn suits(kind: SpannerKind, found: &Located) -> bool {
     matches!(
         (kind, found),
         (
-            SpannerKind::Tie,
+            SpannerKind::Tie | SpannerKind::Glissando { .. },
             Located::Note { .. } | Located::GraceNote { .. }
         ) | (SpannerKind::Slur, Located::Chord(_))
             | (SpannerKind::OctaveLine { .. }, Located::Chord(_))

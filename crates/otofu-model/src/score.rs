@@ -442,6 +442,27 @@ pub enum StemDirection {
     None,
 }
 
+/// How a breath mark is drawn: MusicXML `<breath-mark>` content. An empty
+/// one reads as `Comma`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BreathShape {
+    Comma,
+    Tick,
+    UpBow,
+    Salzedo,
+}
+
+/// How a caesura is drawn: MusicXML `<caesura>` content. An empty one reads
+/// as `Normal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CaesuraShape {
+    Normal,
+    Thick,
+    Short,
+    Curved,
+    Single,
+}
+
 /// A mark on a single note saying how it is to be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Articulation {
@@ -451,10 +472,24 @@ pub enum Articulation {
     /// The vertical wedge, written `strong-accent` in MusicXML.
     Marcato,
     Tenuto,
+    /// A breath after the note. Drawn between the note and the next onset of
+    /// its voice, above the staff, not over the note like the marks above.
+    BreathMark(BreathShape),
+    /// A break in the sound after the note. Placed as a breath mark is, but
+    /// standing on the staff's top lines.
+    Caesura(CaesuraShape),
 }
 
 impl Articulation {
-    /// The SMuFL glyph for this mark on the given side of the note.
+    /// Whether the mark is drawn after the note rather than over it. The
+    /// engraver gives such a mark its own place in time, so it is not stacked
+    /// with the marks that sit against the notehead.
+    pub const fn follows_the_note(self) -> bool {
+        matches!(self, Self::BreathMark(_) | Self::Caesura(_))
+    }
+
+    /// The SMuFL glyph for this mark on the given side of the note. Breath
+    /// marks and caesuras have one shape for both sides.
     pub const fn glyph_name(self, above: bool) -> &'static str {
         match (self, above) {
             (Self::Staccato, true) => "articStaccatoAbove",
@@ -467,6 +502,15 @@ impl Articulation {
             (Self::Marcato, false) => "articMarcatoBelow",
             (Self::Tenuto, true) => "articTenutoAbove",
             (Self::Tenuto, false) => "articTenutoBelow",
+            (Self::BreathMark(BreathShape::Comma), _) => "breathMarkComma",
+            (Self::BreathMark(BreathShape::Tick), _) => "breathMarkTick",
+            (Self::BreathMark(BreathShape::UpBow), _) => "breathMarkUpbow",
+            (Self::BreathMark(BreathShape::Salzedo), _) => "breathMarkSalzedo",
+            (Self::Caesura(CaesuraShape::Normal), _) => "caesura",
+            (Self::Caesura(CaesuraShape::Thick), _) => "caesuraThick",
+            (Self::Caesura(CaesuraShape::Short), _) => "caesuraShort",
+            (Self::Caesura(CaesuraShape::Curved), _) => "caesuraCurved",
+            (Self::Caesura(CaesuraShape::Single), _) => "caesuraSingleStroke",
         }
     }
 }
@@ -476,6 +520,13 @@ impl Articulation {
 pub enum Placement {
     Above,
     Below,
+}
+
+/// How a glissando's line is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum GlissandoLine {
+    Straight,
+    Wavy,
 }
 
 /// What kind of curve a [`Spanner`] draws.
@@ -495,6 +546,9 @@ pub enum SpannerKind {
     /// first and the last under the line. The `tr` itself, when written, is
     /// the start chord's [`Ornament`]; a line may also stand without one.
     TrillLine,
+    /// A line from one notehead to another, so its ends are notes, as a tie's
+    /// are. MusicXML `<slide>` reads as one too: the two are drawn alike.
+    Glissando { line: GlissandoLine },
 }
 
 /// A curve running between two events, held as one thing.
@@ -512,7 +566,7 @@ pub struct Spanner {
     #[serde(default)]
     pub id: Id,
     pub kind: SpannerKind,
-    /// A tie names two notes; a slur names two chords.
+    /// A tie or a glissando names two notes; a slur names two chords.
     pub from: Id,
     pub to: Id,
     /// Set only when the source asked for a side; otherwise the engraver picks
@@ -587,6 +641,10 @@ pub enum DirectionKind {
     PedalChange,
     /// A chord name. Drawn on a row of its own, nearest the staff.
     Harmony(Harmony),
+    /// The sign a "dal segno" returns to.
+    Segno,
+    /// The sign that marks a coda, and where "to coda" leaves from.
+    Coda,
 }
 
 /// A chord name printed above the music: the harmony from this point on,
@@ -3232,6 +3290,58 @@ mod tests {
         assert_eq!(json, r#""TrillLine""#);
         let read: SpannerKind = serde_json::from_str(&json).expect("it reads back");
         assert_eq!(read, SpannerKind::TrillLine);
+    }
+
+    #[test]
+    fn breath_marks_and_caesuras_round_trip() {
+        for (mark, expected) in [
+            (
+                Articulation::BreathMark(BreathShape::Comma),
+                r#"{"BreathMark":"Comma"}"#,
+            ),
+            (
+                Articulation::BreathMark(BreathShape::UpBow),
+                r#"{"BreathMark":"UpBow"}"#,
+            ),
+            (
+                Articulation::Caesura(CaesuraShape::Single),
+                r#"{"Caesura":"Single"}"#,
+            ),
+        ] {
+            let json = serde_json::to_string(&mark).expect("an articulation serialises");
+            assert_eq!(json, expected);
+            let read: Articulation = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(read, mark);
+            assert!(mark.follows_the_note());
+        }
+        assert!(!Articulation::Tenuto.follows_the_note());
+        // Neither side changes the shape.
+        let caesura = Articulation::Caesura(CaesuraShape::Thick);
+        assert_eq!(caesura.glyph_name(true), caesura.glyph_name(false));
+    }
+
+    #[test]
+    fn segno_and_coda_round_trip() {
+        for (kind, expected) in [
+            (DirectionKind::Segno, r#""Segno""#),
+            (DirectionKind::Coda, r#""Coda""#),
+        ] {
+            let json = serde_json::to_string(&kind).expect("a direction kind serialises");
+            assert_eq!(json, expected);
+            let read: DirectionKind = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(read, kind);
+        }
+    }
+
+    #[test]
+    fn a_glissando_kind_round_trips() {
+        let kind = SpannerKind::Glissando {
+            line: GlissandoLine::Wavy,
+        };
+        let json = serde_json::to_string(&kind).expect("a spanner kind serialises");
+        assert_eq!(json, r#"{"Glissando":{"line":"Wavy"}}"#);
+        let read: SpannerKind = serde_json::from_str(&json).expect("it reads back");
+        assert_eq!(read, kind);
     }
 
     #[test]

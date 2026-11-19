@@ -25,13 +25,13 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
-    Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
-    SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO,
-    TimeSignature, Tremolo, TupletRatio, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape, Chord,
+    ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
+    Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony,
+    HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
+    NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection,
+    Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -116,14 +116,14 @@ fn rest_at(score: &Score, staff: usize, measure: usize, voice: usize, event: usi
     }
 }
 
-/// Ties, slurs or an octave line between two events of a score's first part,
-/// by their path.
+/// Ties, slurs, glissandi or an octave line between two events of a score's
+/// first part, by their path.
 ///
-/// A tie names two notes; a slur or an octave line names two chords. So the
-/// ids read back depend on `kind`. Ids only exist once assigned, and the spanner itself
-/// needs one too, so this brackets the push between two calls to
-/// `assign_ids`; the second is a no-op for everything but the spanner just
-/// added.
+/// A tie or a glissando names two notes; a slur or an octave line names two
+/// chords. So the ids read back depend on `kind`. Ids only exist once
+/// assigned, and the spanner itself needs one too, so this brackets the push
+/// between two calls to `assign_ids`; the second is a no-op for everything but
+/// the spanner just added.
 fn span(
     score: &mut Score,
     kind: SpannerKind,
@@ -134,7 +134,7 @@ fn span(
     let id_of = |score: &Score, (staff, measure, voice, event): (usize, usize, usize, usize)| {
         let chord = chord_at(score, staff, measure, voice, event);
         match kind {
-            SpannerKind::Tie => chord.notes[0].id,
+            SpannerKind::Tie | SpannerKind::Glissando { .. } => chord.notes[0].id,
             SpannerKind::Slur | SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine => chord.id,
         }
     };
@@ -4085,6 +4085,50 @@ fn spacers_engrave_as_expected() {
 fn articulations_engrave_as_expected() {
     let font = font_or_skip!();
     check("articulations", &articulation_score(), &font);
+}
+
+/// A breath mark follows its note, so it takes no place in the stack of marks
+/// over the note, and the marks that are over the note stay where they were.
+#[test]
+fn a_breath_mark_does_not_move_the_marks_over_its_note() {
+    let font = font_or_skip!();
+    let text = NominalText;
+    let drawn = |marks: &[Articulation]| {
+        let mut chord = Chord::single(Pitch::new(Step::E, 0, 5), Duration::new(NoteValue::Whole));
+        chord.articulations = marks.to_vec();
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.key = Some(Key::C_MAJOR);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        let mut score = Score {
+            parts: vec![part(vec![measure])],
+            ..Score::default()
+        };
+        score.assign_ids();
+        let layout = engrave(&score, &font, &text, &options());
+        layout.pages[0].systems[0].staves[0].measures[0]
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Articulation => {
+                    Some(format!("{} {:?}", glyph.glyph, glyph.position))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = drawn(&[Articulation::Staccato]);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(
+        drawn(&[
+            Articulation::BreathMark(BreathShape::Comma),
+            Articulation::Staccato
+        ]),
+        plain
+    );
 }
 
 #[test]

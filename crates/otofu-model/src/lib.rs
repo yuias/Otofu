@@ -23,11 +23,12 @@ pub use duration::{Beats, Duration, NoteValue, NoteheadShape, TupletRatio};
 pub use edit::{Command, EditError, EventAt, Located, VoiceRef};
 pub use pitch::{Accidental, Pitch, Step};
 pub use score::{
-    Arpeggio, Articulation, Barline, BeamAction, Blank, Chord, ChordKind, Clef, ClefShape, Degree,
-    DegreeKind, Direction, DirectionAlign, DirectionKind, EndingStop, Event, Fermata, FermataShape,
-    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, Lyric, LyricAlign,
-    Measure, MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
-    StemDirection, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletBracket, TupletNumber, TupletStyle, Voice,
+    Arpeggio, Articulation, Barline, BeamAction, Blank, BreathShape, CaesuraShape, Chord,
+    ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
+    EndingStop, Event, Fermata, FermataShape, GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony,
+    HarmonyNote, Id, Instrument, Key, Lyric, LyricAlign, Measure, MeasureAttributes, Note,
+    NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement, Rest, RollDirection, Score,
+    ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletStyle, Voice,
 };
