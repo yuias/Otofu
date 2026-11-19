@@ -66,7 +66,7 @@ pub use layout::{
 pub use paint::to_drawlist;
 pub use place::{Spot, spot};
 pub use plan::{
-    BrokenWordHyphen, EndingStyle, EngraveOptions, FloorSource, GapFloors, GraceStyle,
+    BrokenWordHyphen, CueStyle, EndingStyle, EngraveOptions, FloorSource, GapFloors, GraceStyle,
     HeadingStyle, HideEmptyStaves, LeftOpenEnding, LineStyle, LyricStyle, Margins,
     MeasureNumberStyle, MeasureNumbers, MeasureReport, MeasureWidthMode, Overflow, PageStyle,
     PartNameStyle, PartNames, Parts, RestStyle, SpacingReport, StaffStyle, StepReport,

@@ -409,6 +409,8 @@ pub struct EngraveOptions {
     pub lines: LineStyle,
     /// How large grace notes are drawn.
     pub graces: GraceStyle,
+    /// How large cue notes are drawn.
+    pub cues: CueStyle,
     /// Which of the score's parts to engrave.
     pub parts: Parts,
 }
@@ -502,6 +504,15 @@ pub struct LineStyle {
 pub struct GraceStyle {
     /// A grace note's size as a fraction of a full-sized note's, within
     /// `(0, 1]`. `None` keeps the engraver's own size.
+    pub size: Option<f32>,
+}
+
+/// How large cue notes are drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CueStyle {
+    /// A cue note's size as a fraction of a full-sized note's, within `(0, 1]`.
+    /// `None` keeps the engraver's own size.
     pub size: Option<f32>,
 }
 
@@ -29098,5 +29109,25 @@ mod tests {
         assert_eq!(back, options);
         let empty: EngraveOptions = serde_json::from_str("{}").expect("an empty object is read");
         assert_eq!(empty.lines, LineStyle::default());
+    }
+
+    #[test]
+    fn options_saved_before_cue_size_read_none() {
+        let mut value = serde_json::to_value(EngraveOptions::default()).expect("options serialise");
+        value
+            .as_object_mut()
+            .expect("options are an object")
+            .remove("cues");
+        let old: EngraveOptions = serde_json::from_value(value).expect("an older save is read");
+        assert_eq!(old.cues, CueStyle::default());
+        assert_eq!(old.cues.size, None);
+
+        let options = EngraveOptions {
+            cues: CueStyle { size: Some(0.75) },
+            ..EngraveOptions::default()
+        };
+        let json = serde_json::to_string(&options).expect("options serialise");
+        let back: EngraveOptions = serde_json::from_str(&json).expect("options deserialise");
+        assert_eq!(back.cues.size, Some(0.75));
     }
 }

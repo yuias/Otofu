@@ -1503,6 +1503,7 @@ impl<'a> PartReader<'a> {
                     directions,
                     clef_change,
                     fermata: read_fermata(element),
+                    cue: false,
                 }));
                 let event = target.events.len() - 1;
                 self.align_landed(&mut target.events, event, onset, landed);
@@ -1620,6 +1621,8 @@ impl<'a> PartReader<'a> {
             // one flag per chord, so the note that opens the chord decides
             // it, same as `stem` and the other chord-wide fields above.
             spaced_when_hidden: element.attribute("print-spacing") != Some("no"),
+            cue: false,
+            cue_sounds: false,
         }));
         let event = target.events.len() - 1;
         self.align_landed(&mut target.events, event, onset, landed);
@@ -2296,6 +2299,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
+        fingering: None,
     })
 }
 
@@ -2320,6 +2324,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
+        fingering: None,
     })
 }
 

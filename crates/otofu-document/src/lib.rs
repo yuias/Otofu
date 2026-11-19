@@ -69,7 +69,7 @@ pub use source::apply_source_layout;
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -77,7 +77,7 @@ pub const VERSION: u32 = 3;
 /// compile. A step works on the JSON because the shape it reads is one the
 /// current types no longer describe.
 const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] =
-    [move_chord_name_offsets, unchanged];
+    [move_chord_name_offsets, unchanged, unchanged];
 
 /// Which version of the format a document was read from, against this build's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

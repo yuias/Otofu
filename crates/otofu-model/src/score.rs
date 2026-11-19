@@ -957,6 +957,17 @@ impl NotePlacement {
     }
 }
 
+/// Finger numbers written against one note.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Fingering {
+    /// As the source spells it ("3", "12"). Never empty: the reader drops an
+    /// empty one.
+    pub text: String,
+    /// Set only when the source asked for a side.
+    #[serde(default)]
+    pub placement: Option<Placement>,
+}
+
 /// A single written note, always part of a [`Chord`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
@@ -982,6 +993,10 @@ pub struct Note {
     /// is not drawn at all but keeps its time; see [`Chord::is_hidden`].
     #[serde(default = "shown")]
     pub visible: bool,
+    /// The finger to play the note with. Only the first plain fingering of the
+    /// source is kept, so a note has one.
+    #[serde(default)]
+    pub fingering: Option<Fingering>,
 }
 
 impl Note {
@@ -1002,6 +1017,7 @@ impl Note {
             filled: None,
             accidental: None,
             visible: true,
+            fingering: None,
         }
     }
 }
@@ -1307,6 +1323,17 @@ pub struct Chord {
     /// of the chord is printed.
     #[serde(default = "shown")]
     pub spaced_when_hidden: bool,
+    /// Whether the chord is drawn at cue size. MusicXML writes this as `<cue/>`
+    /// (a cue note, which does not sound) or as `<type size="cue">` alone (a
+    /// sounding note drawn small); [`Chord::cue_sounds`] keeps which.
+    #[serde(default)]
+    pub cue: bool,
+    /// Whether a cue-sized chord still sounds: the source gave it a cue size
+    /// without marking it as a cue note. Kept so that writing the score out
+    /// again does not silence it. The engraver ignores it, and it means nothing
+    /// while `cue` is not set.
+    #[serde(default)]
+    pub cue_sounds: bool,
 }
 
 /// Where a syllable falls in the word it belongs to.
@@ -1370,6 +1397,8 @@ impl Chord {
             lyrics: Vec::new(),
             graces: Vec::new(),
             spaced_when_hidden: true,
+            cue: false,
+            cue_sounds: false,
         }
     }
 
@@ -1431,6 +1460,9 @@ pub struct Rest {
     /// See [`Chord::fermata`].
     #[serde(default)]
     pub fermata: Option<Fermata>,
+    /// Whether the rest is drawn at cue size; see [`Chord::cue`].
+    #[serde(default)]
+    pub cue: bool,
 }
 
 impl Rest {
@@ -1445,6 +1477,7 @@ impl Rest {
             directions: Vec::new(),
             clef_change: None,
             fermata: None,
+            cue: false,
         }
     }
 
@@ -2118,7 +2151,8 @@ eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.head == b.head
     && a.filled == b.filled
     && a.accidental == b.accidental
-    && a.visible == b.visible);
+    && a.visible == b.visible
+    && a.fingering == b.fingering);
 
 eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.notes == b.notes
@@ -2137,7 +2171,9 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.lyrics == b.lyrics
     && a.graces == b.graces
     && a.spaced_when_hidden == b.spaced_when_hidden
-    && a.staff_shift == b.staff_shift);
+    && a.staff_shift == b.staff_shift
+    && a.cue == b.cue
+    && a.cue_sounds == b.cue_sounds);
 
 eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
     && a.value == b.value
@@ -2151,7 +2187,8 @@ eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.tuplet_style == b.tuplet_style
     && a.directions == b.directions
     && a.clef_change == b.clef_change
-    && a.fermata == b.fermata);
+    && a.fermata == b.fermata
+    && a.cue == b.cue);
 
 eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.attributes == b.attributes
@@ -3131,6 +3168,90 @@ mod tests {
             serde_json::from_value(without_keys).expect("a chord without the keys reads back");
         assert_eq!(read.arpeggio, None);
         assert_eq!(read.tremolo, None);
+    }
+
+    #[test]
+    fn a_chord_saved_before_cue_notes_reads_full_size() {
+        let chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        let mut chord_json = serde_json::to_value(&chord).expect("a chord serialises to a value");
+        let object = chord_json.as_object_mut().expect("a chord is an object");
+        object.remove("cue");
+        object.remove("cue_sounds");
+        object["notes"][0]
+            .as_object_mut()
+            .expect("a note is an object")
+            .remove("fingering");
+        let read: Chord = serde_json::from_value(chord_json).expect("an older chord reads back");
+        assert!(!read.cue);
+        assert!(!read.cue_sounds);
+        assert_eq!(read.notes[0].fingering, None);
+
+        let rest = Rest::new(Duration::new(NoteValue::Quarter));
+        let mut rest_json = serde_json::to_value(&rest).expect("a rest serialises to a value");
+        rest_json
+            .as_object_mut()
+            .expect("a rest is an object")
+            .remove("cue");
+        let read: Rest = serde_json::from_value(rest_json).expect("an older rest reads back");
+        assert!(!read.cue);
+    }
+
+    #[test]
+    fn a_cue_chord_and_a_fingering_round_trip() {
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.cue = true;
+        chord.cue_sounds = true;
+        chord.notes[0].fingering = Some(Fingering {
+            text: "12".to_string(),
+            placement: Some(Placement::Below),
+        });
+        let json = serde_json::to_string(&chord).expect("a chord serialises");
+        let read: Chord = serde_json::from_str(&json).expect("a chord reads back");
+        assert_eq!(read, chord);
+        assert!(read.cue && read.cue_sounds);
+        assert_eq!(read.notes[0].fingering, chord.notes[0].fingering);
+
+        let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+        rest.cue = true;
+        let json = serde_json::to_string(&rest).expect("a rest serialises");
+        let read: Rest = serde_json::from_str(&json).expect("a rest reads back");
+        assert_eq!(read, rest);
+        assert!(read.cue);
+
+        // Equality has to see each new field, or a round trip would pass
+        // without checking it.
+        let plain = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        let cue = Chord {
+            cue: true,
+            ..plain.clone()
+        };
+        let sounding = Chord {
+            cue_sounds: true,
+            ..plain.clone()
+        };
+        assert_ne!(plain, cue);
+        assert_ne!(plain, sounding);
+        let plain_rest = Rest::new(Duration::new(NoteValue::Quarter));
+        assert_ne!(
+            plain_rest,
+            Rest {
+                cue: true,
+                ..plain_rest.clone()
+            }
+        );
+        let mut fingered = Note::new(Pitch::new(Step::C, 0, 4));
+        let unfingered = fingered.clone();
+        fingered.fingering = Some(Fingering {
+            text: "3".to_string(),
+            placement: None,
+        });
+        assert_ne!(fingered, unfingered);
+        let mut other_side = fingered.clone();
+        other_side.fingering = Some(Fingering {
+            text: "3".to_string(),
+            placement: Some(Placement::Above),
+        });
+        assert_ne!(fingered, other_side);
     }
 
     #[test]
