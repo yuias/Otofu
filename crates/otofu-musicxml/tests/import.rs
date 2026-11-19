@@ -7,7 +7,7 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol,
-    Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign, Note, NotePlacement, NoteValue,
+    Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, LyricAlign, Note, NotePlacement, NoteValue,
     NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection, Score,
     SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
     TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
@@ -3905,6 +3905,28 @@ fn fingerings_are_read_onto_their_notes() {
 }
 
 #[test]
+fn bowing_marks_are_read() {
+    let score = parse(include_str!("fixtures/bowing.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let marks: Vec<_> = events
+        .iter()
+        .map(|event| chord(event).articulations.clone())
+        .collect();
+    assert_eq!(
+        marks,
+        vec![
+            vec![Articulation::UpBow],
+            vec![Articulation::Staccato, Articulation::DownBow],
+            vec![],
+        ]
+    );
+
+    // A fingering beside a bowing mark in one `<technical>` is still read.
+    let fingering = chord(&events[1]).notes[0].fingering.as_ref();
+    assert_eq!(fingering.map(|f| f.text.as_str()), Some("2"));
+}
+
+#[test]
 fn breath_marks_and_caesuras_are_read() {
     let score = parse(include_str!("fixtures/breath_marks.musicxml"));
     let events = &score.parts[0].staves[0].measures[0].voices[0].events;
@@ -3923,6 +3945,61 @@ fn breath_marks_and_caesuras_are_read() {
             vec![Articulation::Caesura(CaesuraShape::Normal)],
             vec![Articulation::Caesura(CaesuraShape::Curved)],
         ]
+    );
+}
+
+#[test]
+fn line_brackets_are_read_as_directions() {
+    let score = parse(include_str!("fixtures/line_brackets.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+    let directions = |measure: usize, event: usize| {
+        chord(&measures[measure].voices[0].events[event])
+            .directions
+            .iter()
+            .map(|direction| (direction.kind.clone(), direction.placement))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        directions(0, 0),
+        vec![(
+            DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Down
+            },
+            Some(Placement::Above)
+        )]
+    );
+    assert_eq!(
+        directions(0, 2),
+        vec![(
+            DirectionKind::BracketStart {
+                number: 2,
+                end: LineEnd::Up
+            },
+            Some(Placement::Below)
+        )]
+    );
+    // `both` has no turned end to draw, so it reads as a plain one.
+    assert_eq!(
+        directions(1, 0),
+        vec![(
+            DirectionKind::BracketStop {
+                number: 2,
+                end: LineEnd::None
+            },
+            Some(Placement::Below)
+        )]
+    );
+    assert_eq!(
+        directions(1, 2),
+        vec![(
+            DirectionKind::BracketStop {
+                number: 1,
+                end: LineEnd::Down
+            },
+            Some(Placement::Above)
+        )]
     );
 }
 

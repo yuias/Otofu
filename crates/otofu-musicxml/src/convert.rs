@@ -7,11 +7,11 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
-    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure,
-    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
-    Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
-    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign,
+    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
+    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
+    SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
+    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -2802,6 +2802,38 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         relative,
                     ));
                 }
+                "bracket" => {
+                    let number = item
+                        .attribute("number")
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(1);
+                    // `both` and `arrow` have no turned end to draw, so they
+                    // read as a plain end, as an absent `line-end` does.
+                    let end = match item.attribute("line-end") {
+                        Some("up") => LineEnd::Up,
+                        Some("down") => LineEnd::Down,
+                        _ => LineEnd::None,
+                    };
+                    // `continue` marks a line carrying on across a system
+                    // break, which the engraver works out for itself.
+                    let kind = match item.attribute("type") {
+                        Some("start") => DirectionKind::BracketStart { number, end },
+                        Some("stop") => DirectionKind::BracketStop { number, end },
+                        _ => continue,
+                    };
+                    let (shift, relative) = read_shift(item, source_x);
+                    directions.push((
+                        Direction {
+                            kind,
+                            placement,
+                            source_height: None,
+                            offset: Beats::from_integer(0),
+                            shift,
+                            align: None,
+                        },
+                        relative,
+                    ));
+                }
                 "pedal" => {
                     // `continue` says the pedal is still down, which the
                     // engraver knows from the mark that put it down.
@@ -2976,9 +3008,17 @@ fn read_notation_dynamics(element: &Element) -> Vec<Direction> {
 fn read_articulations(element: &Element) -> Vec<Articulation> {
     let mut marks = Vec::new();
     for notations in element.children("notations") {
-        for group in notations.children("articulations") {
+        // Bowing is written in `<technical>`, but the model keeps it beside
+        // the other marks in the order the source lists them.
+        for group in notations
+            .children
+            .iter()
+            .filter(|group| matches!(group.name.as_str(), "articulations" | "technical"))
+        {
             for mark in &group.children {
                 let articulation = match mark.name.as_str() {
+                    "up-bow" => Articulation::UpBow,
+                    "down-bow" => Articulation::DownBow,
                     "staccato" => Articulation::Staccato,
                     "staccatissimo" => Articulation::Staccatissimo,
                     "accent" => Articulation::Accent,
