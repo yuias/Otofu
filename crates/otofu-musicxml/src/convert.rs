@@ -1503,7 +1503,7 @@ impl<'a> PartReader<'a> {
                     directions,
                     clef_change,
                     fermata: read_fermata(element),
-                    cue: false,
+                    cue: read_cue(element).0,
                 }));
                 let event = target.events.len() - 1;
                 self.align_landed(&mut target.events, event, onset, landed);
@@ -1596,6 +1596,7 @@ impl<'a> PartReader<'a> {
             .remove(&(staff, source_voice))
             .unwrap_or_default();
         let lyrics = read_lyrics(element);
+        let (cue, cue_sounds) = read_cue(element);
         let target = measures[staff].voice_mut(voice);
         pad(target, gap);
         target.events.push(Event::Chord(Chord {
@@ -1621,8 +1622,8 @@ impl<'a> PartReader<'a> {
             // one flag per chord, so the note that opens the chord decides
             // it, same as `stem` and the other chord-wide fields above.
             spaced_when_hidden: element.attribute("print-spacing") != Some("no"),
-            cue: false,
-            cue_sounds: false,
+            cue,
+            cue_sounds,
         }));
         let event = target.events.len() - 1;
         self.align_landed(&mut target.events, event, onset, landed);
@@ -2937,6 +2938,25 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
         }
     }
     marks
+}
+
+/// Whether a note or rest is drawn at cue size, and whether it still sounds.
+///
+/// MusicXML writes cue size two ways: `<cue/>`, a cue note that does not
+/// sound, and `<type size="cue">`, a sounding note drawn small. An explicit
+/// `size` decides the drawn size, so `size="full"` beside `<cue/>` stays full
+/// size, as the program that wrote it draws it. `sounds` is true only for the
+/// second form, which is what writing the score out again needs.
+fn read_cue(element: &Element) -> (bool, bool) {
+    let size = element
+        .child("type")
+        .and_then(|kind| kind.attribute("size"));
+    let cue_element = element.child("cue").is_some();
+    let cue = match size {
+        Some(size) => size == "cue",
+        None => cue_element,
+    };
+    (cue, size == Some("cue") && !cue_element)
 }
 
 /// The fermata over one note or rest, from `<notations><fermata>`.

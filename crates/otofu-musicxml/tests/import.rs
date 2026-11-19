@@ -3828,3 +3828,27 @@ fn no_print_or_an_explicit_no_leaves_the_break_unset() {
     assert_eq!(score.parts[0].staves[0].measures[1].source_break, None);
     assert_eq!(score.parts[0].staves[0].measures[2].source_break, None);
 }
+
+#[test]
+fn cue_notes_are_read_as_cue_sized() {
+    let score = parse(include_str!("fixtures/cue_notes.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 6);
+
+    // Two beamed eighths, a rest, a two-note chord: `<cue/>` makes each cue
+    // sized, and none of them sounds.
+    for index in [0, 1, 3] {
+        let cue = chord(&events[index]);
+        assert!(cue.cue && !cue.cue_sounds, "event {index}");
+    }
+    assert_eq!(chord(&events[3]).notes.len(), 2);
+    assert!(rest(&events[2]).cue);
+
+    // `size="cue"` alone is a sounding note drawn small.
+    let small = chord(&events[4]);
+    assert!(small.cue && small.cue_sounds);
+
+    // An explicit full size wins over `<cue/>`.
+    let full = chord(&events[5]);
+    assert!(!full.cue && !full.cue_sounds);
+}
