@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use otofu_document::{Document, DocumentError, apply_source_layout};
+use otofu_document::{Document, Opened, Origin, VERSION, apply_source_layout};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
@@ -413,26 +413,28 @@ fn main() -> Result<()> {
     }
 }
 
-/// Reads a saved document without refusing a broken one.
+/// Reads a saved document without refusing a broken one, and warns on stderr
+/// when it was written by a newer format version than this build's.
 ///
-/// `Document::from_json` refuses a score it cannot trust, which is right for a
+/// `Document::open` refuses a score it cannot trust, which is right for a
 /// program about to engrave it and wrong for the two commands whose whole
-/// purpose is to look at what is wrong. The version is still checked, since
-/// nothing here can say anything useful about a file it cannot parse.
-fn read_document(path: &Path) -> Result<Document> {
+/// purpose is to look at what is wrong. `Document::read` migrates the file to
+/// the current version without that check.
+fn read_document(path: &Path) -> Result<Opened> {
     let json = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    match Document::from_json(&json) {
-        Ok(document) => Ok(document),
-        // Every other refusal is about the score, which is what is being
-        // examined, so the document itself is read again and handed over.
-        Err(DocumentError::Invalid(_)) => Ok(serde_json::from_str(&json)?),
-        Err(error) => Err(error.into()),
+    let opened = Document::read(&json)?;
+    if let Origin::Newer { version } = opened.origin {
+        eprintln!(
+            "warning: {} is format version {version}, newer than this build's {VERSION}; what this build could not read was left out, so it may not be read correctly",
+            path.display()
+        );
     }
+    Ok(opened)
 }
 
 fn lint(args: LintArgs) -> Result<()> {
-    let document = read_document(&args.input)?;
+    let document = read_document(&args.input)?.document;
     let problems = otofu_document::lint(&document.score);
     if problems.is_empty() {
         println!("{}: nothing wrong", args.input.display());
@@ -460,7 +462,10 @@ fn fix(args: FixArgs) -> Result<()> {
         (None, true) => args.input.clone(),
     };
 
-    let mut document = read_document(&args.input)?;
+    let Opened {
+        mut document,
+        origin,
+    } = read_document(&args.input)?;
     let done = otofu_document::repair(&mut document.score);
     if done.is_empty() {
         println!("{}: nothing to put right", args.input.display());
@@ -471,6 +476,12 @@ fn fix(args: FixArgs) -> Result<()> {
     }
     std::fs::write(&output, document.to_json())
         .with_context(|| format!("failed to write {}", output.display()))?;
+    if matches!(origin, Origin::Older { .. }) {
+        eprintln!(
+            "warning: {} is now format version {VERSION}; older versions of Otofu may not open it correctly",
+            output.display()
+        );
+    }
     println!(
         "{}: {} repair(s) written to {}",
         args.input.display(),
