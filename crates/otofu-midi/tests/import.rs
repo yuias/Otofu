@@ -2471,3 +2471,53 @@ fn the_midi_format_reads_with_default_options() {
     assert_eq!(format!("{:?}", imported.score), format!("{direct:?}"));
     assert_eq!(imported.layout, SourceLayout::default());
 }
+
+/// A track that sounds `channels` and has one note on each.
+fn track_on(channels: &[u8]) -> Vec<TrackEvent<'static>> {
+    let mut events = Vec::new();
+    for &channel in channels {
+        events.extend(quarter(channel, 60));
+    }
+    events.push(end_of_track(0));
+    events
+}
+
+#[test]
+fn default_mapping_gives_a_format_zero_file_one_row_per_channel() {
+    let data = bytes(Format::SingleTrack, vec![track_on(&[0, 3])]);
+    let summary = otofu_midi::summary(&data).expect("a format 0 file");
+
+    let rows = otofu_midi::default_mapping(&summary);
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].tracks, vec![0]);
+    assert_eq!(rows[0].channels, vec![0]);
+    assert_eq!(rows[1].tracks, vec![0]);
+    assert_eq!(rows[1].channels, vec![3]);
+    assert!(rows.iter().all(|row| !row.percussion));
+}
+
+#[test]
+fn default_mapping_makes_a_channel_ten_track_percussion() {
+    let mut piano = vec![track_name(0, "Piano")];
+    piano.extend(track_on(&[0]));
+    let mut drums = vec![track_name(0, "Drums")];
+    drums.extend(track_on(&[9]));
+    let mut mixed = track_on(&[0, 9]);
+    mixed.insert(0, track_name(0, "Mixed"));
+    let data = bytes(Format::Parallel, vec![piano, drums, mixed]);
+    let summary = otofu_midi::summary(&data).expect("a three-track file");
+
+    let rows = otofu_midi::default_mapping(&summary);
+
+    assert_eq!(rows.len(), 3, "one row a track, channels left open");
+    assert_eq!(rows[0].name.as_deref(), Some("Piano"));
+    assert!(!rows[0].percussion);
+    assert_eq!(rows[1].tracks, vec![1]);
+    assert!(rows[1].channels.is_empty());
+    assert!(rows[1].percussion);
+    assert!(
+        !rows[2].percussion,
+        "channel 10 shared with another channel"
+    );
+}

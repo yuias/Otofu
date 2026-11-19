@@ -5,7 +5,6 @@
 
 import type {
   ClefChoice,
-  FileSummary,
   KeyChoice,
   MidiImportChoice,
   QuantiseSettings,
@@ -13,6 +12,8 @@ import type {
   StaffMapping,
   Transpose,
 } from './commands';
+
+export { defaultMapping } from './engine';
 
 const IMPORT_STORED = 'otofu.midiImport';
 const QUANT_STORED = 'otofu.quantisation';
@@ -138,38 +139,6 @@ export const CLEFS: Record<string, ClefChoice> = {
   bass_8vb: { Clef: { shape: 'F', line: 4, octave_change: -1 } },
   percussion: { Clef: { shape: 'Percussion', line: 3, octave_change: 0 } },
 };
-
-/// The rows the Track/Channel Mapping dialog opens with for a freshly
-/// summarised file: one row per track, no filter, split `None`, clef by
-/// register, percussion only when the track's notes are all on channel 10.
-/// A format-0 file has only one track carrying every channel, so it gets one
-/// row per channel instead, matching today's per-channel grouping of such
-/// files.
-export function defaultMapping(summary: FileSummary): StaffMapping[] {
-  const [only] = summary.tracks;
-  if (summary.tracks.length === 1 && only.channels.length > 1) {
-    return only.channels.map((channel) => ({
-      tracks: [only.index],
-      channels: [channel],
-      filter: null,
-      split: 'None',
-      name: only.name,
-      transpose: null,
-      clef: 'ByRegister',
-      percussion: channel === 9,
-    }));
-  }
-  return summary.tracks.map((track) => ({
-    tracks: [track.index],
-    channels: [],
-    filter: null,
-    split: 'None',
-    name: track.name,
-    transpose: null,
-    clef: 'ByRegister',
-    percussion: track.channels.length === 1 && track.channels[0] === 9,
-  }));
-}
 
 /// The options `importMidi` takes for a stored choice. `mapping` is the rows
 /// the Track/Channel Mapping dialog holds for the pending file; the list

@@ -669,6 +669,23 @@ pub fn midi_summary(_bytes: &[u8]) -> Result<String, JsError> {
     Err(JsError::new("this build does not read MIDI files"))
 }
 
+/// The rows the Track/Channel Mapping dialog opens with for a file summary
+/// (as [`midi_summary`] writes it), as JSON.
+#[cfg(feature = "midi")]
+#[wasm_bindgen(js_name = defaultMapping)]
+pub fn default_mapping(summary: &str) -> Result<String, JsError> {
+    let summary: otofu_midi::FileSummary = serde_json::from_str(summary).map_err(refused)?;
+    written(otofu_midi::default_mapping(&summary))
+}
+
+/// Stands in for [`default_mapping`], for the reason [`import_midi`]'s
+/// stand-in exists.
+#[cfg(not(feature = "midi"))]
+#[wasm_bindgen(js_name = defaultMapping)]
+pub fn default_mapping(_summary: &str) -> Result<String, JsError> {
+    Err(JsError::new("this build does not read MIDI files"))
+}
+
 /// The quantiser's own defaults, for the Quantization Settings dialog to open
 /// on before anything has been saved to local storage — kept here rather than
 /// duplicated in TypeScript, so the two never drift apart.

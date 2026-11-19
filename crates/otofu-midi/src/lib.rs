@@ -258,6 +258,9 @@ pub fn inferred_keys(
     ))
 }
 
+/// General MIDI's percussion channel (channel 10), 0-based.
+const PERCUSSION_CHANNEL: u8 = 9;
+
 /// What a file holds, for a mapping dialog to build its rows from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSummary {
@@ -322,4 +325,40 @@ pub fn summary(bytes: &[u8]) -> Result<FileSummary, MidiError> {
         })
         .collect();
     Ok(FileSummary { tracks })
+}
+
+/// The rows the Track/Channel Mapping dialog opens with for a freshly
+/// summarised file: one row per track, no filter, no split, clef by register,
+/// percussion only when the track's notes are all on channel 10.
+///
+/// A format-0 file has one track carrying every channel, so a lone track that
+/// uses several channels gets one row per channel instead, matching how such
+/// files are grouped when no rows are given.
+#[must_use]
+pub fn default_mapping(summary: &FileSummary) -> Vec<StaffMapping> {
+    if let [only] = summary.tracks.as_slice()
+        && only.channels.len() > 1
+    {
+        return only
+            .channels
+            .iter()
+            .map(|&channel| StaffMapping {
+                tracks: vec![only.index],
+                channels: vec![channel],
+                name: only.name.clone(),
+                percussion: channel == PERCUSSION_CHANNEL,
+                ..StaffMapping::default()
+            })
+            .collect();
+    }
+    summary
+        .tracks
+        .iter()
+        .map(|track| StaffMapping {
+            tracks: vec![track.index],
+            name: track.name.clone(),
+            percussion: track.channels == [PERCUSSION_CHANNEL],
+            ..StaffMapping::default()
+        })
+        .collect()
 }

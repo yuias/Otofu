@@ -5,6 +5,7 @@
 import init, {
   Otofu,
   blankDocument,
+  defaultMapping as defaultMappingBinding,
   formats as formatsBinding,
   importFile as importFileBinding,
   importMidi as importMidiBinding,
@@ -26,6 +27,7 @@ import type {
   MidiImportOptions,
   NewDocument,
   QuantiseSettings,
+  StaffMapping,
 } from './commands';
 
 export { Otofu };
@@ -128,6 +130,12 @@ export async function importMidi(bytes: Uint8Array, options: MidiImportOptions):
 export async function midiSummary(bytes: Uint8Array): Promise<FileSummary> {
   await ready();
   return JSON.parse(midiSummaryBinding(bytes));
+}
+
+/// The rows the Track/Channel Mapping dialog opens with for a summarised file.
+/// Synchronous because a summary can only exist once the engine has started.
+export function defaultMapping(summary: FileSummary): StaffMapping[] {
+  return JSON.parse(defaultMappingBinding(JSON.stringify(summary)));
 }
 
 /// The quantiser's own defaults, for the Quantization Settings dialog to open
