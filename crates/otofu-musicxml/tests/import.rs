@@ -4107,3 +4107,74 @@ fn part_name_displays_are_read() {
     assert_eq!(parts[2].name_display, None);
     assert_eq!(parts[2].abbreviation_display, None);
 }
+
+#[test]
+fn metronome_marks_are_read() {
+    let score = parse(include_str!("fixtures/metronome.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+    let directions = |measure: usize| {
+        chord(&measures[measure].voices[0].events[0])
+            .directions
+            .iter()
+            .map(|direction| direction.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |beat, dots, per_minute: &str, parentheses| DirectionKind::Metronome {
+        beat,
+        dots,
+        per_minute: per_minute.to_owned(),
+        parentheses,
+    };
+
+    assert_eq!(directions(0), vec![mark(NoteValue::Quarter, 0, "85", true)]);
+    assert_eq!(
+        directions(1),
+        vec![mark(NoteValue::Quarter, 1, "126", false)]
+    );
+    // Float noise from the exporter is rounded away.
+    assert_eq!(directions(2), vec![mark(NoteValue::Half, 0, "115", false)]);
+    // A metric modulation has no rate to show.
+    assert_eq!(directions(3), vec![]);
+}
+
+#[test]
+fn rehearsal_marks_are_read() {
+    let score = parse(include_str!("fixtures/rehearsal.musicxml"));
+    let measures = &score.parts[0].staves[0].measures;
+    let directions = |measure: usize| {
+        chord(&measures[measure].voices[0].events[0])
+            .directions
+            .iter()
+            .map(|direction| direction.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, boxed| DirectionKind::Rehearsal {
+        text: text.to_owned(),
+        boxed,
+    };
+
+    assert_eq!(directions(0), vec![mark("A", true)]);
+    assert_eq!(directions(1), vec![mark("B", false)]);
+    // A circle is drawn as a box.
+    assert_eq!(directions(2), vec![mark("C", true)]);
+    assert_eq!(directions(3), vec![]);
+}
+
+#[test]
+fn parenthesised_accidentals_are_read() {
+    let score = parse(include_str!("fixtures/accidental_parentheses.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let parentheses = |event: usize| {
+        chord(&events[event])
+            .notes
+            .iter()
+            .map(|note| note.accidental_parentheses)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(parentheses(0), vec![true]);
+    assert_eq!(parentheses(1), vec![false, true]);
+    assert_eq!(parentheses(2), vec![false]);
+    // `cautionary` alone does not enclose the accidental.
+    assert_eq!(parentheses(3), vec![false]);
+}

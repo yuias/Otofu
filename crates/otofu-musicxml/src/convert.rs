@@ -2336,7 +2336,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
-        accidental_parentheses: false,
+        accidental_parentheses: read_accidental_parentheses(element),
     })
 }
 
@@ -2362,7 +2362,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
-        accidental_parentheses: false,
+        accidental_parentheses: read_accidental_parentheses(element),
     })
 }
 
@@ -2436,6 +2436,14 @@ fn read_filled(element: &Element) -> Option<bool> {
 
 fn read_accidental(element: &Element) -> Option<Accidental> {
     parse_accidental(element.child_text("accidental")?)
+}
+
+/// Whether the source encloses the accidental in parentheses. `cautionary`
+/// alone does not: some editions print a cautionary accidental bare.
+fn read_accidental_parentheses(element: &Element) -> bool {
+    element
+        .child("accidental")
+        .is_some_and(|accidental| accidental.attribute("parentheses") == Some("yes"))
 }
 
 fn parse_accidental(text: &str) -> Option<Accidental> {
@@ -2909,6 +2917,41 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         relative,
                     ));
                 }
+                "metronome" => {
+                    if let Some(kind) = read_metronome(item) {
+                        let (shift, relative) = read_shift(item, source_x);
+                        directions.push((
+                            Direction {
+                                kind,
+                                placement,
+                                source_height: read_source_height(item),
+                                offset: Beats::from_integer(0),
+                                shift,
+                                align: read_align(item),
+                            },
+                            relative,
+                        ));
+                    }
+                }
+                "rehearsal" => {
+                    if let Some(text) = item.text() {
+                        let (shift, relative) = read_shift(item, source_x);
+                        directions.push((
+                            Direction {
+                                kind: DirectionKind::Rehearsal {
+                                    text: text.to_owned(),
+                                    boxed: item.attribute("enclosure") != Some("none"),
+                                },
+                                placement,
+                                source_height: read_source_height(item),
+                                offset: Beats::from_integer(0),
+                                shift,
+                                align: read_align(item),
+                            },
+                            relative,
+                        ));
+                    }
+                }
                 "words" => words.push(item),
                 _ => {}
             }
@@ -2938,6 +2981,43 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
         }
     }
     directions
+}
+
+/// A `<metronome>` of the form `beat-unit`, any `beat-unit-dot`s, `per-minute`.
+///
+/// Any other form (a metric modulation, a list of `metronome-note`s) is
+/// dropped: the model holds a note value and a rate, and a mark drawn from
+/// half of a modulation would say something else.
+fn read_metronome(element: &Element) -> Option<DirectionKind> {
+    let mut children = element.children_all();
+    let beat = NoteValue::parse(
+        children
+            .next()
+            .filter(|first| first.name() == "beat-unit")?
+            .text()?,
+    )?;
+    let mut dots = 0u8;
+    let mut per_minute = None;
+    for child in children {
+        match child.name() {
+            "beat-unit-dot" if per_minute.is_none() => dots = dots.saturating_add(1),
+            "per-minute" if per_minute.is_none() => per_minute = Some(child.text()?),
+            _ => return None,
+        }
+    }
+    let per_minute = per_minute?;
+    // An exporter that computes the rate from a tick count writes
+    // "115.00002875000719" for 115.
+    let per_minute = match per_minute.parse::<f64>() {
+        Ok(rate) if (rate - rate.round()).abs() < 0.001 => (rate.round() as i64).to_string(),
+        _ => per_minute.to_owned(),
+    };
+    Some(DirectionKind::Metronome {
+        beat,
+        dots,
+        per_minute,
+        parentheses: element.attribute("parentheses") == Some("yes"),
+    })
 }
 
 /// The height a direction element was drawn at, in tenths of a staff space
