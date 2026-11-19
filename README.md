@@ -145,9 +145,19 @@ wide for the line is split into even lines. `--clearance all-staves`,
 `--least-stretch 1` and `--system-breaks own` bring back the older behaviour,
 and `--no-source-layout` drops the source's page size, margins, staff size,
 lyric size and font, staff and system distances, first-system indent, verse
-positions, line widths, grace-note size and breaks. The source's lyric font is
-used only where its family is among the text fonts in the asset directory;
-otherwise lyrics are set in the document's text fonts.
+positions, line widths, grace-note size, measure-number choice and breaks. The
+source's lyric font is used only where its family is among the text fonts in
+the asset directory; otherwise lyrics are set in the document's text fonts.
+
+Two more settings come from a source file that states them. Where every staff
+of the score gives the same `<staff-size>` in its first measure, the whole score
+is set at that size, and the distances between staves, systems and parts grow
+with it. Where the file mirrors its margins, the even pages take their own left
+margin and keep the odd pages' line width. The score's choice of measure
+numbers (none, the first measure of each system, or every measure) is read from
+its first part. A staff size that differs between staves or changes later in the
+score, and margins that differ from page to page in more than the left side, are
+not read.
 
 Beside the systems stand the names: a part's outside whatever group symbols
 already reach past its staves, and a family's outside the part names it holds.
@@ -247,13 +257,27 @@ middle of a measure, in front of the note it applies to.
 Above and below the notes: octave lines with their dashes and closing hook,
 fermatas over notes and rests, arpeggio signs, tremolo strokes on one chord or
 between two, trills with their wavy line, mordents and turns with any
-accidental they carry, and chord names in the row nearest the staff. A run of
-silent measures is gathered into one multi-measure rest.
+accidental they carry, and chord names in the row nearest the staff. Finger
+numbers stand over or under the note, outside the staff and stacked in pitch
+order on a chord, and bowing marks stand outside them. A breath mark or caesura
+is set after its note, between it and the next one, and a glissando or slide is
+a straight or wavy line from one notehead to the next. A run of silent measures
+is gathered into one multi-measure rest.
+
+Segno and coda signs, metronome marks (a note, its dots and the rate, in
+parentheses where the source asks), rehearsal marks in a box and line brackets
+with their ends turned up or down share the rows of the dynamics and written
+instructions. A cue-sized note is drawn at three quarters of full size, with
+its accidental, dots, stem, flag, ledger lines and, when every note of the group
+is a cue, its beams; a rest stands where the source puts it rather than where
+the voice would, and an accidental the source puts in parentheses is drawn
+with them.
 
 A title block stands above the first system — title, subtitle, composer,
 arranger and lyricist, with the rights line at the foot of the page — and the
 parts are named beside the systems, in full on the first and abbreviated after
-it. Words sung to the music are set under their staff, one row per verse, with
+it. A name the source breaks over several lines is set over several, and a flat
+or sharp in it is drawn as the music glyph. Words sung to the music are set under their staff, one row per verse, with
 hyphens through a broken word and a line after a held syllable.
 
 Text is set out of the fonts the caller supplies: the run is first split by
@@ -262,8 +286,9 @@ font's own rules, so kerning pairs close up and ligatures are substituted. A
 marking keeps the italic or bold the source asked for. A glyph that stands for
 several letters still spells all of them when the text is copied out.
 
-Not yet: fingering and cue-sized notes. Playback, notation recognition and
-live MIDI input remain out of scope.
+Not yet: guitar tablature (fret and string numbers, the `TAB` clef, bends) and
+staff sizes or margins that change from page to page. Playback, notation
+recognition and live MIDI input remain out of scope.
 
 ## License
 
