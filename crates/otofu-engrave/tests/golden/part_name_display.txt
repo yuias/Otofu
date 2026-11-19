@@ -1,0 +1,87 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=24.641 right=111.429
+    line Barline x1=24.734 y1=11.429 x2=24.734 y2=47.429 w=0.188
+    text PartName "Clarinet in B" x=9.571 y=14.429 size=2.000 align=Start
+    glyph PartName csymAccidentalFlat x=22.571 y=14.429 scale=0.941
+    text PartName "1" x=23.641 y=29.283 size=2.000 align=End
+    text PartName "2" x=23.641 y=31.575 size=2.000 align=End
+    text PartName "Flute" x=23.641 y=46.429 size=2.000 align=End
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=24.641 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=24.641 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=24.641 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=24.641 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=24.641 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=24.641 right=111.429
+        glyph Clef gClef x=25.641 y=14.429 scale=1.000
+        glyph TimeSignature timeSig2 x=29.373 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=29.325 y=14.429 scale=1.000
+        glyph Notehead noteheadHalf x=32.705 y=14.429 scale=1.000
+        line Stem x1=33.843 y1=14.261 x2=33.843 y2=10.929 w=0.083
+        line Barline x1=111.335 y1=11.429 x2=111.335 y2=15.429 w=0.188
+    staff part=1 index=0 top=27.429
+      line StaffLine x1=24.641 y1=27.429 x2=111.429 y2=27.429 w=0.125
+      line StaffLine x1=24.641 y1=28.429 x2=111.429 y2=28.429 w=0.125
+      line StaffLine x1=24.641 y1=29.429 x2=111.429 y2=29.429 w=0.125
+      line StaffLine x1=24.641 y1=30.429 x2=111.429 y2=30.429 w=0.125
+      line StaffLine x1=24.641 y1=31.429 x2=111.429 y2=31.429 w=0.125
+      measure 1 left=24.641 right=111.429
+        glyph Clef gClef x=25.641 y=30.429 scale=1.000
+        glyph TimeSignature timeSig2 x=29.373 y=28.429 scale=1.000
+        glyph TimeSignature timeSig4 x=29.325 y=30.429 scale=1.000
+        glyph Notehead noteheadHalf x=32.705 y=30.429 scale=1.000
+        line Stem x1=33.843 y1=30.261 x2=33.843 y2=26.929 w=0.083
+        line Barline x1=111.335 y1=27.429 x2=111.335 y2=31.429 w=0.188
+    staff part=2 index=0 top=43.429
+      line StaffLine x1=24.641 y1=43.429 x2=111.429 y2=43.429 w=0.125
+      line StaffLine x1=24.641 y1=44.429 x2=111.429 y2=44.429 w=0.125
+      line StaffLine x1=24.641 y1=45.429 x2=111.429 y2=45.429 w=0.125
+      line StaffLine x1=24.641 y1=46.429 x2=111.429 y2=46.429 w=0.125
+      line StaffLine x1=24.641 y1=47.429 x2=111.429 y2=47.429 w=0.125
+      measure 1 left=24.641 right=111.429
+        glyph Clef gClef x=25.641 y=46.429 scale=1.000
+        glyph TimeSignature timeSig2 x=29.373 y=44.429 scale=1.000
+        glyph TimeSignature timeSig4 x=29.325 y=46.429 scale=1.000
+        glyph Notehead noteheadHalf x=32.705 y=46.429 scale=1.000
+        line Stem x1=33.843 y1=46.261 x2=33.843 y2=42.929 w=0.083
+        line Barline x1=111.335 y1=43.429 x2=111.335 y2=47.429 w=0.188
+  system 1 left=13.571 right=111.429
+    line Barline x1=13.665 y1=60.429 x2=13.665 y2=96.429 w=0.188
+    text PartName "Cl." x=12.571 y=63.429 size=2.000 align=End
+    text PartName "1" x=12.571 y=78.283 size=2.000 align=End
+    text PartName "2" x=12.571 y=80.575 size=2.000 align=End
+    text PartName "Fl." x=12.571 y=95.429 size=2.000 align=End
+    text MeasureNumber "2" x=15.671 y=58.529 size=1.700 align=Start
+    staff part=0 index=0 top=60.429
+      line StaffLine x1=13.571 y1=60.429 x2=111.429 y2=60.429 w=0.125
+      line StaffLine x1=13.571 y1=61.429 x2=111.429 y2=61.429 w=0.125
+      line StaffLine x1=13.571 y1=62.429 x2=111.429 y2=62.429 w=0.125
+      line StaffLine x1=13.571 y1=63.429 x2=111.429 y2=63.429 w=0.125
+      line StaffLine x1=13.571 y1=64.429 x2=111.429 y2=64.429 w=0.125
+      measure 2 left=13.571 right=111.429
+        glyph Clef gClef x=14.571 y=63.429 scale=1.000
+        glyph Notehead noteheadHalf x=18.755 y=63.429 scale=1.000
+        line Stem x1=19.894 y1=63.261 x2=19.894 y2=59.929 w=0.083
+        line Barline x1=111.335 y1=60.429 x2=111.335 y2=64.429 w=0.188
+    staff part=1 index=0 top=76.429
+      line StaffLine x1=13.571 y1=76.429 x2=111.429 y2=76.429 w=0.125
+      line StaffLine x1=13.571 y1=77.429 x2=111.429 y2=77.429 w=0.125
+      line StaffLine x1=13.571 y1=78.429 x2=111.429 y2=78.429 w=0.125
+      line StaffLine x1=13.571 y1=79.429 x2=111.429 y2=79.429 w=0.125
+      line StaffLine x1=13.571 y1=80.429 x2=111.429 y2=80.429 w=0.125
+      measure 2 left=13.571 right=111.429
+        glyph Clef gClef x=14.571 y=79.429 scale=1.000
+        glyph Notehead noteheadHalf x=18.755 y=79.429 scale=1.000
+        line Stem x1=19.894 y1=79.261 x2=19.894 y2=75.929 w=0.083
+        line Barline x1=111.335 y1=76.429 x2=111.335 y2=80.429 w=0.188
+    staff part=2 index=0 top=92.429
+      line StaffLine x1=13.571 y1=92.429 x2=111.429 y2=92.429 w=0.125
+      line StaffLine x1=13.571 y1=93.429 x2=111.429 y2=93.429 w=0.125
+      line StaffLine x1=13.571 y1=94.429 x2=111.429 y2=94.429 w=0.125
+      line StaffLine x1=13.571 y1=95.429 x2=111.429 y2=95.429 w=0.125
+      line StaffLine x1=13.571 y1=96.429 x2=111.429 y2=96.429 w=0.125
+      measure 2 left=13.571 right=111.429
+        glyph Clef gClef x=14.571 y=95.429 scale=1.000
+        glyph Notehead noteheadHalf x=18.755 y=95.429 scale=1.000
+        line Stem x1=19.894 y1=95.261 x2=19.894 y2=91.929 w=0.083
+        line Barline x1=111.335 y1=92.429 x2=111.335 y2=96.429 w=0.188

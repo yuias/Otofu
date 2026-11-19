@@ -104,6 +104,68 @@ fn odd_margins_when_no_both() {
     }
 }
 
+/// A letter page at 6.35 mm per 40 tenths, with `pairs` as its page margins.
+fn layout_with_page_margins(pairs: &[String]) -> SourceLayout {
+    let defaults = format!(
+        "<defaults>{}{}</defaults>",
+        scaling("6.35", "40"),
+        page_layout("1760", "1360", &pairs.concat())
+    );
+    layout_of(&score_with_defaults(&defaults))
+}
+
+#[test]
+fn mirrored_margins_are_read() {
+    let layout = layout_with_page_margins(&[
+        margins(Some("even"), "141", "115", "80", "80"),
+        margins(Some("odd"), "177", "79", "80", "80"),
+    ]);
+
+    let mm = |tenths: f32| tenths * 6.35 / 40.0;
+    let odd = layout.margins.expect("the odd margins stay the margins");
+    assert!((odd.left - mm(177.0)).abs() < 0.01);
+    assert!((odd.right - mm(79.0)).abs() < 0.01);
+    let even = layout.even_margins.expect("the even margins are mirrored");
+    assert!((even.left - mm(141.0)).abs() < 0.01);
+    assert!((even.right - mm(115.0)).abs() < 0.01);
+    assert!((even.top - odd.top).abs() < 0.01);
+    assert!((even.bottom - odd.bottom).abs() < 0.01);
+}
+
+#[test]
+fn mirrored_margins_of_another_line_width_are_dropped() {
+    // Even pages whose left and right margins sum to more than the odd ones'
+    // set their lines at another width, which one line width cannot follow.
+    let wider_sum = layout_with_page_margins(&[
+        margins(Some("even"), "141", "130", "80", "80"),
+        margins(Some("odd"), "177", "79", "80", "80"),
+    ]);
+    assert!(wider_sum.margins.is_some());
+    assert_eq!(wider_sum.even_margins, None);
+
+    // So do ones with another top margin.
+    let other_top = layout_with_page_margins(&[
+        margins(Some("even"), "141", "115", "100", "80"),
+        margins(Some("odd"), "177", "79", "80", "80"),
+    ]);
+    assert_eq!(other_top.even_margins, None);
+}
+
+#[test]
+fn both_side_margins_have_no_mirrored_margins() {
+    let layout = layout_with_page_margins(&[
+        margins(Some("both"), "80", "80", "80", "80"),
+        margins(Some("even"), "141", "115", "80", "80"),
+        margins(Some("odd"), "177", "79", "80", "80"),
+    ]);
+    assert!(layout.margins.is_some());
+    assert_eq!(layout.even_margins, None);
+
+    // Odd pages alone mirror nothing either.
+    let odd_only = layout_with_page_margins(&[margins(Some("odd"), "177", "79", "80", "80")]);
+    assert_eq!(odd_only.even_margins, None);
+}
+
 #[test]
 fn bad_scaling_drops_everything() {
     let defaults = format!(

@@ -1,8 +1,9 @@
 //! Reads the page size, margins, staff space and lyric size and family a
 //! MusicXML file's `<defaults>` declares, the distances it sets its staves and
 //! systems apart by, the widths it draws its lines at, the size of its grace
-//! notes, the size its staves are drawn at, which measures it numbers, and
-//! whether its measures carry system or page breaks of their own.
+//! notes, the size its staves are drawn at, which measures it numbers, how
+//! its even pages' margins differ, and whether its measures carry system or
+//! page breaks of their own.
 //!
 //! Everything else `<defaults>` can carry, such as the other fonts, is out of
 //! scope; see the crate documentation.
@@ -19,9 +20,12 @@ use crate::tree::Element;
 
 /// Reads the page size, margins and staff space from a document's
 /// `<defaults>`, plus the distances, the first system's left margin and the
-/// verse baselines, which need no scale. A `<print>` element in a measure can
-/// restate `<page-layout>` for a later page, but that restated size is ignored
-/// even though the break itself is read elsewhere (see
+/// verse baselines, which need no scale. Where `<defaults>` gives even and odd
+/// pages their own margins, `margins` is the odd pair and `even_margins` the
+/// even pair, if it only moves the page's text sideways (see
+/// [`read_even_margins`]). A `<print>` element in a measure can restate
+/// `<page-layout>` for a later page, but that restated size and its margins are
+/// ignored even though the break itself is read elsewhere (see
 /// `Measure::source_break`): honouring a later page's size without the break
 /// that puts it in force would misapply it to the wrong page. Only the first
 /// measure's `<print>` is read for the first system's margin.
@@ -84,6 +88,10 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let margins = defaults
         .child("page-layout")
         .and_then(|layout| read_margins(layout, mm_per_tenth, page));
+    let even_margins = defaults
+        .child("page-layout")
+        .zip(margins)
+        .and_then(|(layout, odd)| read_even_margins(layout, mm_per_tenth, page, odd));
 
     // Read from the measures, not from `<defaults>`, so it is set by the
     // caller once the score itself has been built; left `false` here.
@@ -102,6 +110,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         grace_size,
         staff_scale,
         measure_numbers,
+        even_margins,
     }
 }
 
@@ -483,7 +492,44 @@ fn read_margins(
     mm_per_tenth: f64,
     page: Option<SourcePage>,
 ) -> Option<SourceMargins> {
-    let chosen = choose_page_margins(layout)?;
+    parse_margins(choose_page_margins(layout)?, mm_per_tenth, page)
+}
+
+/// The margins of the even pages, where the file mirrors them: it gives `even`
+/// and `odd` pages their own `<page-margins>` and none for `both`, and the
+/// even pair has the odd pair's top, bottom and combined left and right.
+/// Such a page is the odd one moved sideways, which is what Otofu can draw;
+/// any other even page would need a line width of its own, so the odd pair
+/// stands for every page.
+fn read_even_margins(
+    layout: &Element,
+    mm_per_tenth: f64,
+    page: Option<SourcePage>,
+    odd: SourceMargins,
+) -> Option<SourceMargins> {
+    let with_type = |wanted: &str| {
+        layout
+            .children("page-margins")
+            .find(|element| element.attribute("type") == Some(wanted))
+    };
+    if with_type("both").is_some() || with_type("odd").is_none() {
+        return None;
+    }
+    let even = parse_margins(with_type("even")?, mm_per_tenth, page)?;
+    // The source states tenths to a fraction of a tenth at most.
+    let tolerance = (0.5 * mm_per_tenth) as f32;
+    let alike = |a: f32, b: f32| (a - b).abs() <= tolerance;
+    (alike(even.top, odd.top)
+        && alike(even.bottom, odd.bottom)
+        && alike(even.left + even.right, odd.left + odd.right))
+    .then_some(even)
+}
+
+fn parse_margins(
+    chosen: &Element,
+    mm_per_tenth: f64,
+    page: Option<SourcePage>,
+) -> Option<SourceMargins> {
     let left: f64 = chosen.child_text("left-margin")?.parse().ok()?;
     let right: f64 = chosen.child_text("right-margin")?.parse().ok()?;
     let top: f64 = chosen.child_text("top-margin")?.parse().ok()?;

@@ -4086,3 +4086,24 @@ fn glissandi_and_slides_pair_their_notes() {
         (chord(&events[4]).id, chord(&events[5]).id)
     );
 }
+
+#[test]
+fn part_name_displays_are_read() {
+    let score = parse(include_str!("fixtures/part_name_display.musicxml"));
+    let parts = &score.parts;
+
+    assert_eq!(
+        parts[0].name_display.as_deref(),
+        Some("Clarinet in B\u{266d}")
+    );
+    assert_eq!(parts[0].name.as_deref(), Some("Clarinet in Bb"));
+    assert_eq!(parts[0].abbreviation_display, None);
+
+    assert_eq!(parts[1].name_display.as_deref(), Some("1\n2"));
+    assert_eq!(parts[1].abbreviation_display.as_deref(), Some("1\n2"));
+    assert_eq!(parts[1].name.as_deref(), Some("1 2"));
+
+    // A name restated in `<print>` is not read.
+    assert_eq!(parts[2].name_display, None);
+    assert_eq!(parts[2].abbreviation_display, None);
+}

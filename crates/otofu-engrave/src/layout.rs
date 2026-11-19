@@ -353,21 +353,32 @@ impl SystemLayout {
     /// height is known, because how much room a system needs depends on what it
     /// happens to contain rather than on the number of staves alone.
     pub fn translate(&mut self, dy: f32) {
+        self.shift(0.0, dy);
+    }
+
+    /// Moves the whole system right by `dx`, its edges, measures and columns
+    /// along with its marks: where a page stands is only known once its
+    /// systems do, so a page that sits further across the paper is moved as a
+    /// whole at the end.
+    pub fn translate_x(&mut self, dx: f32) {
+        self.shift(dx, 0.0);
+    }
+
+    fn shift(&mut self, dx: f32, dy: f32) {
         for mark in self.marks_mut() {
-            match &mut mark.kind {
-                MarkKind::Glyph(glyph) => glyph.position.y += dy,
-                MarkKind::Line(line) => {
-                    line.from.y += dy;
-                    line.to.y += dy;
-                }
-                MarkKind::Path(shape) => {
-                    shape.path = shape.path.map_points(|point| point.translate(0.0, dy));
-                }
-                MarkKind::Text(text) => text.position.y += dy,
-            }
+            shift_mark(mark, dx, dy);
         }
+        self.left += dx;
+        self.right += dx;
         for staff in &mut self.staves {
             staff.top += dy;
+            for measure in &mut staff.measures {
+                measure.left += dx;
+                measure.right += dx;
+                for column in &mut measure.columns {
+                    column.x += dx;
+                }
+            }
         }
     }
 
@@ -382,6 +393,40 @@ impl SystemLayout {
                         .flat_map(|measure| measure.marks.iter_mut()),
                 )
             }))
+    }
+}
+
+fn shift_mark(mark: &mut Mark, dx: f32, dy: f32) {
+    match &mut mark.kind {
+        MarkKind::Glyph(glyph) => {
+            glyph.position.x += dx;
+            glyph.position.y += dy;
+        }
+        MarkKind::Line(line) => {
+            line.from.x += dx;
+            line.from.y += dy;
+            line.to.x += dx;
+            line.to.y += dy;
+        }
+        MarkKind::Path(shape) => {
+            shape.path = shape.path.map_points(|point| point.translate(dx, dy));
+        }
+        MarkKind::Text(text) => {
+            text.position.x += dx;
+            text.position.y += dy;
+        }
+    }
+}
+
+impl PageLayout {
+    /// Moves everything on the page right by `dx`.
+    pub fn translate_x(&mut self, dx: f32) {
+        for mark in &mut self.marks {
+            shift_mark(mark, dx, 0.0);
+        }
+        for system in &mut self.systems {
+            system.translate_x(dx);
+        }
     }
 }
 

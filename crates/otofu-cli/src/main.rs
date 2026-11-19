@@ -580,6 +580,8 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
             bottom: margin,
             left: margin,
         };
+        // One margin for every side leaves no mirrored pair to keep.
+        options.page.even_left = None;
     }
     if let Some(staff_size) = args.staff_size {
         options.staff.space_mm = staff_size;
@@ -910,6 +912,7 @@ mod tests {
             grace_size: None,
             staff_scale: None,
             measure_numbers: None,
+            even_margins: None,
         }
     }
 
@@ -947,6 +950,28 @@ mod tests {
         let options = layout_options(&args, &letter_source());
         assert_eq!(options.page.size, PageSize::A4);
         assert_eq!(options.page.margins.top, 12.7);
+    }
+
+    #[test]
+    fn a_margin_flag_clears_mirrored_margins() {
+        let source = SourceLayout {
+            even_margins: Some(SourceMargins {
+                top: 12.7,
+                right: 20.0,
+                bottom: 12.7,
+                left: 5.4,
+            }),
+            ..letter_source()
+        };
+        let options = layout_options(&LayoutArgs::default(), &source);
+        assert_eq!(options.page.even_left, Some(5.4));
+
+        let args = LayoutArgs {
+            margin: Some(10.0),
+            ..Default::default()
+        };
+        let options = layout_options(&args, &source);
+        assert_eq!(options.page.even_left, None);
     }
 
     #[test]

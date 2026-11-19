@@ -19,7 +19,7 @@ use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, GapFloors, HideEmptyStaves, Layout,
-    LeftOpenEnding, LyricStyle, Margins, MeasureWidthMode, PageStyle, Parts, StaffStyle,
+    LeftOpenEnding, LyricStyle, Margins, MeasureWidthMode, PageStyle, PartNames, Parts, StaffStyle,
     SystemBreaks, SystemStyle, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
@@ -12366,4 +12366,193 @@ fn a_line_bracket_across_a_system_break_hooks_only_its_true_ends() {
         lines[0].0.x > systems[1].left,
         "the line opens inside the system"
     );
+}
+
+/// Three one-staff parts over two systems (a break before bar 2), so that the
+/// names draw on the first and the abbreviations on the second: a name whose
+/// display carries a flat, one that is split over two lines, and a plain one.
+fn part_name_display_score() -> Score {
+    let part = |id: &str, name: &str, abbreviation: &str| {
+        let bar = |number: u32| {
+            let mut measure = Measure::new(number);
+            if number == 1 {
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.key = Some(Key::C_MAJOR);
+                measure.attributes.time = Some(TimeSignature::new(2, 4));
+            }
+            let mut voice = Voice::new(1);
+            voice.events.push(note(Step::G, 4, NoteValue::Half));
+            measure.voices.push(voice);
+            measure
+        };
+        let mut second = bar(2);
+        second.source_break = Some(SourceBreak::System);
+        Part {
+            source_id: id.into(),
+            name: Some(name.into()),
+            abbreviation: Some(abbreviation.into()),
+            staves: vec![Staff::new(vec![bar(1), second])],
+            ..Part::default()
+        }
+    };
+    let mut clarinet = part("P1", "Clarinet in Bb", "Cl.");
+    clarinet.name_display = Some("Clarinet in B\u{266d}".into());
+    let mut pair = part("P2", "1 2", "1 2");
+    pair.name_display = Some("1\n2".into());
+    pair.abbreviation_display = Some("1\n2".into());
+    let mut score = Score {
+        parts: vec![clarinet, pair, part("P3", "Flute", "Fl.")],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+fn part_name_display_options() -> EngraveOptions {
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    // A test that keeps one part would otherwise draw no name at all.
+    opts.part_names.show = PartNames::Always;
+    opts
+}
+
+/// The marks that make up one part's name on a system, in drawing order, as
+/// text content or glyph name with the position.
+fn name_marks(system: &SystemLayout, part: &Part, which: u16) -> Vec<(String, Point)> {
+    system
+        .marks()
+        .filter(|mark| mark.source == Some(Source::nth(part.id, which)))
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::PartName => {
+                Some((text.content.clone(), text.position))
+            }
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::PartName => {
+                Some((glyph.glyph.to_owned(), glyph.position))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn part_name_displays_engrave_as_expected() {
+    let font = font_or_skip!();
+    check_with(
+        "part_name_display",
+        &part_name_display_score(),
+        &font,
+        &part_name_display_options(),
+    );
+}
+
+#[test]
+fn a_two_line_part_name_draws_two_centred_lines() {
+    let font = font_or_skip!();
+    let opts = part_name_display_options();
+    let score = part_name_display_score();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let systems = &layout.pages[0].systems;
+    assert_eq!(
+        systems.len(),
+        2,
+        "premise: a name system and an abbreviation system"
+    );
+    let size = opts.part_names.size;
+
+    for (system, which) in [(&systems[0], Part::NAME), (&systems[1], Part::ABBREVIATION)] {
+        let lines = name_marks(system, &score.parts[1], which);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|(content, _)| content.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+        // Finale's step between the lines of a name, in sizes.
+        let step = lines[1].1.y - lines[0].1.y;
+        assert!((step - 1.146 * size).abs() < 1e-3, "step {step}");
+        assert_eq!(lines[0].1.x, lines[1].1.x, "both lines end at one edge");
+
+        // The middle of the two lines' capitals is the middle of the staff.
+        let staff = &system.staves[1];
+        let middle = 0.5 * (lines[0].1.y + lines[1].1.y) - 0.5 * size;
+        let staff_middle = staff.top + 2.0;
+        assert!(
+            (middle - staff_middle).abs() < 1e-3,
+            "centred on {middle}, the staff on {staff_middle}"
+        );
+    }
+}
+
+#[test]
+fn a_flat_in_a_part_name_draws_as_a_glyph() {
+    let font = font_or_skip!();
+    let opts = part_name_display_options();
+    let score = part_name_display_score();
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let name = name_marks(&layout.pages[0].systems[0], &score.parts[0], Part::NAME);
+    assert_eq!(
+        name.iter()
+            .map(|(content, _)| content.as_str())
+            .collect::<Vec<_>>(),
+        ["Clarinet in B", "csymAccidentalFlat"]
+    );
+    // The glyph starts where the text ends, on the same baseline.
+    let advance = NominalText.width("Clarinet in B", false, false) * opts.part_names.size;
+    assert!((name[1].1.x - (name[0].1.x + advance)).abs() < 1e-3);
+    assert_eq!(name[0].1.y, name[1].1.y);
+
+    // The abbreviation has no display and stays text.
+    let abbreviation = name_marks(
+        &layout.pages[0].systems[1],
+        &score.parts[0],
+        Part::ABBREVIATION,
+    );
+    assert_eq!(abbreviation.len(), 1);
+    assert_eq!(abbreviation[0].0, "Cl.");
+}
+
+/// What the first indent is measured from is the label's widest line, so a
+/// name of two lines asks no more than its longer line would alone.
+#[test]
+fn a_part_name_display_sets_the_indent_by_its_widest_line() {
+    let font = font_or_skip!();
+    let mut opts = part_name_display_options();
+    opts.part_names.first_indent = 0.0;
+
+    let indent_of = |display: &str| {
+        let mut score = part_name_display_score();
+        score.parts.truncate(1);
+        score.parts[0].name_display = Some(display.into());
+        engrave(&score, &font, &NominalText, &opts).pages[0].systems[0].left
+    };
+    let one_line = indent_of("Wide name");
+    assert_eq!(indent_of("Wide name\nab"), one_line);
+    assert_eq!(indent_of("ab\nWide name"), one_line);
+    assert_eq!(indent_of("Wide name\nab\ncd"), one_line);
+    assert!(indent_of("Wide") < one_line);
+}
+
+#[test]
+fn every_part_name_accidental_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    let mut score = part_name_display_score();
+    score.parts.truncate(1);
+    score.parts[0].name_display = Some("\u{266d}\u{266f}\u{266e}\u{1d12a}\u{1d12b}".into());
+    let layout = engrave(&score, &font, &NominalText, &part_name_display_options());
+    let name = name_marks(&layout.pages[0].systems[0], &score.parts[0], Part::NAME);
+    let glyphs: Vec<&str> = name.iter().map(|(glyph, _)| glyph.as_str()).collect();
+    assert_eq!(
+        glyphs,
+        [
+            "csymAccidentalFlat",
+            "csymAccidentalSharp",
+            "csymAccidentalNatural",
+            "csymAccidentalDoubleSharp",
+            "csymAccidentalDoubleFlat"
+        ]
+    );
+    for glyph in glyphs {
+        assert!(font.glyph_id(glyph).is_ok(), "{glyph} is not in the font");
+    }
 }

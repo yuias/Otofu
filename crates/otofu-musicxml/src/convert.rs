@@ -134,6 +134,31 @@ fn prints(element: &Element, tag: &str) -> bool {
         .is_none_or(|child| child.attribute("print-object") != Some("no"))
 }
 
+/// The printed form of a part's name, from the `display` child of its
+/// `score-part`: the pieces in the order written, with a flat, sharp or natural
+/// spelled as the sign a plain-text name cannot hold.
+///
+/// The text is taken as written, so a line break or a space at the end of a
+/// piece (one before an accidental, say) is kept.
+fn read_display(element: &Element, display: &str) -> Option<String> {
+    let mut printed = String::new();
+    for piece in element.child(display)?.children_all() {
+        match piece.name() {
+            "display-text" => printed.push_str(piece.raw_text()),
+            "accidental-text" => printed.push(match piece.text() {
+                Some("flat") => '\u{266d}',
+                Some("sharp") => '\u{266f}',
+                Some("natural") => '\u{266e}',
+                Some("double-sharp") => '\u{1d12a}',
+                Some("flat-flat") => '\u{1d12b}',
+                _ => continue,
+            }),
+            _ => {}
+        }
+    }
+    (!printed.is_empty()).then_some(printed)
+}
+
 /// The parts named by `part-list`, in the order the score presents them.
 fn declared_parts(root: &Element) -> Vec<Part> {
     let Some(list) = root.child("part-list") else {
@@ -145,8 +170,8 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             source_id: element.attribute("id").unwrap_or_default().to_owned(),
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
-            name_display: None,
-            abbreviation_display: None,
+            name_display: read_display(element, "part-name-display"),
+            abbreviation_display: read_display(element, "part-abbreviation-display"),
             print_name: prints(element, "part-name"),
             print_abbreviation: prints(element, "part-abbreviation"),
             staves: Vec::new(),

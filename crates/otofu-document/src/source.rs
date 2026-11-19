@@ -52,9 +52,10 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 
 /// Replaces the page size, margins, staff space, lyric size and font, staff
 /// and system distances, first-system indent, verse positions, line widths,
-/// grace-note size, staff scale, measure numbering and system breaks in `options` with the ones the source
-/// file declared, where it declared them. Fields the file did not state, or did not break a
-/// system on, are left as they are.
+/// grace-note size, staff scale, measure numbering, mirrored margins and
+/// system breaks in `options` with the ones the source file declared, where it
+/// declared them. Fields the file did not state, or did not break a system on,
+/// are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
     if let Some(page) = layout.page {
         options.page.size = snap_to_named_size(page.width_mm, page.height_mm).unwrap_or(PageSize {
@@ -133,6 +134,10 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     lines.octave_line = stated.octave_line.or(lines.octave_line);
     lines.pedal = stated.pedal.or(lines.pedal);
     options.graces.size = layout.grace_size.or(options.graces.size);
+    options.page.even_left = layout
+        .even_margins
+        .map(|margins| margins.left)
+        .or(options.page.even_left);
     if let Some(numbers) = layout.measure_numbers {
         options.measure_numbers.show = match numbers {
             SourceMeasureNumbers::None => MeasureNumbers::None,
@@ -226,6 +231,7 @@ mod tests {
             grace_size: None,
             staff_scale: None,
             measure_numbers: None,
+            even_margins: None,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);
@@ -452,6 +458,36 @@ mod tests {
         options.graces.size = Some(0.5);
         apply_source_layout(&mut options, &SourceLayout::default());
         assert_eq!(options.graces.size, Some(0.5));
+    }
+
+    #[test]
+    fn mirrored_margins_set_the_even_left() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            margins: Some(SourceMargins {
+                top: 10.0,
+                right: 14.0,
+                bottom: 10.0,
+                left: 30.0,
+            }),
+            even_margins: Some(SourceMargins {
+                top: 10.0,
+                right: 30.0,
+                bottom: 10.0,
+                left: 14.0,
+            }),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.page.margins.left, 30.0);
+        assert_eq!(options.page.even_left, Some(14.0));
+
+        // A source that mirrors nothing leaves the field as it was.
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.page.even_left, Some(14.0));
+        let mut options = EngraveOptions::default();
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.page.even_left, None);
     }
 
     #[test]

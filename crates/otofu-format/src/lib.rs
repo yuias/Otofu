@@ -102,6 +102,11 @@ pub struct SourceLayout {
     /// Which measures the file numbers, as its first part states it. `None`
     /// where the file says nothing.
     pub measure_numbers: Option<SourceMeasureNumbers>,
+    /// The margins of the even pages, where the file mirrors them: `margins`
+    /// is then the odd pages' pair, and the even pages' pair has the same top,
+    /// bottom and combined left and right, so only the left margin differs.
+    /// `None` where the pages share their margins or differ in more.
+    pub even_margins: Option<SourceMargins>,
 }
 
 /// Which measures a file numbers: MusicXML `<measure-numbering>`.

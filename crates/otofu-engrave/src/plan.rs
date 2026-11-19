@@ -25,6 +25,7 @@ use otofu_model::{
 };
 
 use crate::beam;
+use crate::harmony::SymbolRun;
 use crate::hit::{self, path_points};
 use crate::key;
 use otofu_font::TextMetrics;
@@ -796,6 +797,10 @@ const REPEAT_SIGN_SCALE: f32 = 1.0;
 const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
 /// Space between the chord-name row and the row of words above it.
 const HARMONY_ROW_GAP: f32 = 0.5;
+
+/// Distance from one line of a part name to the next, in multiples of the
+/// name's size. Finale's value, from its two-line labels.
+const PART_NAME_LINE_STEP: f32 = 1.146;
 
 /// How far a hairpin opens at its wide end.
 const HAIRPIN_SPREAD: f32 = 1.5;
@@ -1917,6 +1922,15 @@ fn engrave_pass(
     }
 
     layout.pages.push(page);
+    // Lines were broken and pages filled at the odd pages' margins; an even
+    // page keeps that line width and only stands further across the paper, so
+    // it is moved once it is final.
+    if let Some(even_left) = options.page.even_left {
+        let shift = (even_left - options.page.margins.left) / space_mm;
+        for page in layout.pages.iter_mut().skip(1).step_by(2) {
+            page.translate_x(shift);
+        }
+    }
     Pass {
         layout,
         floors: needs_by_system,
@@ -7211,7 +7225,11 @@ fn plan_labels(
                  first: usize,
                  last: usize,
                  out: f32| {
-        reach[first..=last].fill(out + metrics.text.width(&text, false, false) * style.size);
+        let width = label_lines(&text)
+            .iter()
+            .map(|line| label_line_width(metrics, line, style.size))
+            .fold(0.0f32, f32::max);
+        reach[first..=last].fill(out + width);
         labels.push(Label {
             source: Source::nth(owner, which),
             role,
@@ -7234,10 +7252,15 @@ fn plan_labels(
         // falls back to the other name, so a hidden one cannot leak through.
         let text = named.and_then(|part| {
             written(
-                &part.name.clone().filter(|_| part.print_name),
                 &part
-                    .abbreviation
+                    .name_display
                     .clone()
+                    .or_else(|| part.name.clone())
+                    .filter(|_| part.print_name),
+                &part
+                    .abbreviation_display
+                    .clone()
+                    .or_else(|| part.abbreviation.clone())
                     .filter(|_| part.print_abbreviation),
             )
         });
@@ -7305,6 +7328,50 @@ fn plan_labels(
     (labels, reach)
 }
 
+/// The lines of a name, each split into the text and the accidental glyphs it
+/// is set from. A flat or sharp in a name is a music glyph, as in a chord
+/// name, because a text face does not hold one that matches the music.
+fn label_lines(text: &str) -> Vec<Vec<SymbolRun>> {
+    text.split('\n')
+        .map(|line| {
+            let mut runs = Vec::new();
+            let mut plain = String::new();
+            for character in line.chars() {
+                let glyph = match character {
+                    '\u{266d}' => "csymAccidentalFlat",
+                    '\u{266f}' => "csymAccidentalSharp",
+                    '\u{266e}' => "csymAccidentalNatural",
+                    '\u{1d12a}' => "csymAccidentalDoubleSharp",
+                    '\u{1d12b}' => "csymAccidentalDoubleFlat",
+                    _ => {
+                        plain.push(character);
+                        continue;
+                    }
+                };
+                if !plain.is_empty() {
+                    runs.push(SymbolRun::Text(std::mem::take(&mut plain)));
+                }
+                runs.push(SymbolRun::Glyph(glyph));
+            }
+            if !plain.is_empty() {
+                runs.push(SymbolRun::Text(plain));
+            }
+            runs
+        })
+        .collect()
+}
+
+/// How wide a line of a name is set, in staff spaces. A glyph is scaled with
+/// the text beside it, from the size at which a chord name sets the same glyph.
+fn label_line_width(metrics: &Metrics, line: &[SymbolRun], size: f32) -> f32 {
+    line.iter()
+        .map(|run| match run {
+            SymbolRun::Text(content) => metrics.text.width(content, false, false) * size,
+            SymbolRun::Glyph(glyph) => metrics.width(glyph) * size / HARMONY_SIZE,
+        })
+        .sum()
+}
+
 /// Writes the part and group names beside a system.
 #[allow(clippy::too_many_arguments)]
 fn emit_labels(
@@ -7320,23 +7387,68 @@ fn emit_labels(
     several: bool,
 ) {
     let size = options.part_names.size;
+    let left = system.left;
     let mut marks = Marks::new(&mut system.marks);
     for label in plan_labels(
         score, staves, unfiltered, offsets, metrics, options, is_first, several,
     )
     .0
     {
-        marks.on(label.source).push(TextMark {
-            role: label.role,
-            content: label.text,
-            // Set on the baseline that puts the middle of its capitals on the
-            // middle of the staves it covers.
-            position: Point::new(system.left - label.out, top + label.middle + size * 0.5),
-            size,
-            align: TextAlign::End,
-            style: FontStyle::REGULAR,
-            family: None,
-        });
+        let right = left - label.out;
+        let lines = label_lines(&label.text);
+        let step = PART_NAME_LINE_STEP * size;
+        // Set on the baseline that puts the middle of its capitals on the
+        // middle of the staves it covers; the lines of a name stand about
+        // that middle together.
+        let first_baseline =
+            top + label.middle + size * 0.5 - 0.5 * step * (lines.len() - 1) as f32;
+        for (row, line) in lines.iter().enumerate() {
+            let baseline = first_baseline + step * row as f32;
+            // Every line ends where a one-line name does.
+            match line.as_slice() {
+                [] => {}
+                [SymbolRun::Text(content)] => marks.on(label.source).push(TextMark {
+                    role: label.role,
+                    content: content.clone(),
+                    position: Point::new(right, baseline),
+                    size,
+                    align: TextAlign::End,
+                    style: FontStyle::REGULAR,
+                    family: None,
+                }),
+                runs => {
+                    let mut cursor = right - label_line_width(metrics, runs, size);
+                    for run in runs {
+                        match run {
+                            SymbolRun::Text(content) => {
+                                let advance = metrics.text.width(content, false, false) * size;
+                                marks.on(label.source).push(TextMark {
+                                    role: label.role,
+                                    content: content.clone(),
+                                    position: Point::new(cursor, baseline),
+                                    size,
+                                    align: TextAlign::Start,
+                                    style: FontStyle::REGULAR,
+                                    family: None,
+                                });
+                                cursor += advance;
+                            }
+                            SymbolRun::Glyph(glyph) => {
+                                let scale = size / HARMONY_SIZE;
+                                marks.on(label.source).push(GlyphMark {
+                                    role: label.role,
+                                    glyph,
+                                    position: Point::new(cursor, baseline),
+                                    scale,
+                                    rotation: 0,
+                                });
+                                cursor += metrics.width(glyph) * scale;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -29837,5 +29949,198 @@ mod tests {
         let back: EngraveOptions = serde_json::from_str(&json).expect("options deserialise");
         assert_eq!(back.page.even_left, Some(22.5));
         assert_ne!(back.page, PageStyle::default());
+    }
+
+    /// Six whole-note bars under a name, a dynamic and a slur, one system per
+    /// source break and one system per page: three pages that differ in what
+    /// they hold, so a mark could not move by accident and still look alike.
+    fn three_page_score() -> Score {
+        let measures = (0..6)
+            .map(|index| {
+                let mut measure = Measure::new(index as u32 + 1);
+                if index == 0 {
+                    measure.attributes.clef = Some(Clef::TREBLE);
+                }
+                if index == 2 || index == 4 {
+                    measure.source_break = Some(SourceBreak::System);
+                }
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::B, 0, 3 + (index % 3) as i8),
+                    Duration::new(NoteValue::Whole),
+                )));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        let mut part = part_of("P1", vec![measures]);
+        part.name = Some("Violin".into());
+        part.abbreviation = Some("Vn.".into());
+        score_of(vec![part])
+    }
+
+    fn mirrored_options(even_left: Option<f32>) -> EngraveOptions {
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        options.system.per_page = SystemsPerPage::AtMost(1);
+        options.part_names.show = PartNames::Always;
+        options.page.even_left = even_left;
+        options
+    }
+
+    /// The left margin a mirrored layout takes for its even pages: the odd
+    /// pages' plus 5 mm.
+    fn five_millimetres_in() -> Option<f32> {
+        Some(EngraveOptions::default().page.margins.left + 5.0)
+    }
+
+    /// Every x the page holds, with the y that goes with it: its marks' points
+    /// and the edges and columns of its systems.
+    fn page_coordinates(page: &PageLayout) -> Vec<(f32, f32)> {
+        let mut points = Vec::new();
+        for mark in Layout::page_marks(page) {
+            match &mark.kind {
+                MarkKind::Glyph(glyph) => points.push((glyph.position.x, glyph.position.y)),
+                MarkKind::Line(line) => {
+                    points.push((line.from.x, line.from.y));
+                    points.push((line.to.x, line.to.y));
+                }
+                MarkKind::Path(shape) => {
+                    for command in &shape.path.commands {
+                        points.extend(
+                            path_points(command)
+                                .into_iter()
+                                .map(|point| (point.x, point.y)),
+                        );
+                    }
+                }
+                MarkKind::Text(text) => points.push((text.position.x, text.position.y)),
+            }
+        }
+        for system in &page.systems {
+            points.push((system.left, 0.0));
+            points.push((system.right, 0.0));
+            for measure in system.staves.iter().flat_map(|staff| &staff.measures) {
+                points.push((measure.left, 0.0));
+                points.push((measure.right, 0.0));
+                points.extend(measure.columns.iter().map(|column| (column.x, 0.0)));
+            }
+        }
+        points
+    }
+
+    #[test]
+    fn mirrored_margins_move_the_even_pages() {
+        with_test_font(|font| {
+            let score = three_page_score();
+            let draw = |even_left: Option<f32>| {
+                engrave(
+                    &score,
+                    font,
+                    &otofu_font::NominalText,
+                    &mirrored_options(even_left),
+                )
+            };
+            let alike = draw(None);
+            let mirrored = draw(five_millimetres_in());
+            assert_eq!(mirrored.pages.len(), 3, "premise: one system per page");
+            let left = |layout: &Layout, page: usize| layout.pages[page].systems[0].left;
+            let shift = 5.0 / mirrored.pages[0].staff_space_mm;
+            assert!((left(&mirrored, 1) - left(&alike, 1) - shift).abs() < 1e-3);
+            // Only the even page moved. Pages 2 and 3 carry no first system,
+            // so they share an indent and differ by the shift alone.
+            assert_eq!(left(&mirrored, 0), left(&alike, 0));
+            assert_eq!(left(&mirrored, 2), left(&alike, 2));
+            assert!((left(&mirrored, 1) - left(&mirrored, 2) - shift).abs() < 1e-3);
+        });
+    }
+
+    #[test]
+    fn mirrored_margins_keep_every_line_width() {
+        with_test_font(|font| {
+            let score = three_page_score();
+            let width = |even_left: Option<f32>| -> Vec<f32> {
+                engrave(
+                    &score,
+                    font,
+                    &otofu_font::NominalText,
+                    &mirrored_options(even_left),
+                )
+                .pages
+                .iter()
+                .flat_map(|page| &page.systems)
+                .map(|system| system.right - system.left)
+                .collect()
+            };
+            let alike = width(None);
+            let mirrored = width(five_millimetres_in());
+            assert_eq!(alike.len(), 3);
+            for (alike, mirrored) in alike.iter().zip(&mirrored) {
+                assert!(
+                    (alike - mirrored).abs() < 1e-3,
+                    "{alike} against {mirrored}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn mirrored_margins_move_every_mark_of_an_even_page() {
+        with_test_font(|font| {
+            let score = three_page_score();
+            let draw = |even_left: Option<f32>| {
+                engrave(
+                    &score,
+                    font,
+                    &otofu_font::NominalText,
+                    &mirrored_options(even_left),
+                )
+            };
+            let alike = draw(None);
+            let mirrored = draw(five_millimetres_in());
+            let shift = 5.0 / alike.pages[1].staff_space_mm;
+
+            for (page, moved) in [(0, 0.0), (1, shift), (2, 0.0)] {
+                let before = page_coordinates(&alike.pages[page]);
+                let after = page_coordinates(&mirrored.pages[page]);
+                assert!(before.len() > 20, "premise: the page holds marks");
+                assert_eq!(
+                    before.len(),
+                    after.len(),
+                    "page {page} holds the same marks"
+                );
+                for ((x, y), (moved_x, moved_y)) in before.into_iter().zip(after) {
+                    assert!(
+                        (moved_x - x - moved).abs() < 1e-3 && (moved_y - y).abs() < 1e-3,
+                        "page {page}: ({x}, {y}) became ({moved_x}, {moved_y})"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn no_mirrored_margins_leave_the_pages_alike() {
+        with_test_font(|font| {
+            let score = three_page_score();
+            let draw = |even_left: Option<f32>| {
+                engrave(
+                    &score,
+                    font,
+                    &otofu_font::NominalText,
+                    &mirrored_options(even_left),
+                )
+            };
+            let alike = draw(None);
+            // The later systems stand at one indent; only the first system's
+            // is wider, for the names written there.
+            assert_eq!(
+                alike.pages[1].systems[0].left,
+                alike.pages[2].systems[0].left
+            );
+            // Naming the odd pages' own margin mirrors nothing either.
+            let same = draw(Some(EngraveOptions::default().page.margins.left));
+            assert_eq!(same, alike);
+        });
     }
 }
