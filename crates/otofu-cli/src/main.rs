@@ -56,7 +56,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RenderArgs {
-    /// MusicXML or MIDI file to engrave.
+    /// A file in any format this build reads, to engrave.
     input: PathBuf,
     /// Output file. The format is taken from its extension unless
     /// `--format` says otherwise.
@@ -83,7 +83,7 @@ struct RenderArgs {
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-    /// MusicXML or MIDI file to read.
+    /// A file in any format this build reads.
     input: PathBuf,
     /// Print how the engraver spent each system's and measure's width,
     /// for comparing a layout against another program's.
@@ -144,7 +144,7 @@ impl From<Staves> for Instrument {
 
 #[derive(Debug, Args)]
 struct SaveArgs {
-    /// MusicXML file to read.
+    /// A file in any format this build reads.
     input: PathBuf,
     /// Where to write the document.
     #[arg(short, long)]
@@ -665,24 +665,31 @@ fn parse_time(written: &str) -> Result<TimeSignature> {
     Ok(TimeSignature::new(beats, unit))
 }
 
-/// Reads a score from a MusicXML or a MIDI file, told apart by extension,
-/// along with the page, margins and staff size the file itself declares.
+/// Reads a score from a file in any format this build reads, found by the
+/// file's extension, along with the page, margins and staff size the file
+/// itself declares.
 ///
-/// `otofu-musicxml` reads MusicXML only, so a `.mid`/`.midi` file is read
-/// through `otofu-midi` instead, with the importer's own defaults — there is
-/// no way yet for the command line to choose Tracks/Channels Become Staves or
-/// override the file's key or time signature. MIDI has nothing to say about
-/// page layout, so it always comes back with [`SourceLayout::default()`].
+/// A format that states no layout (MIDI) comes back with
+/// [`SourceLayout::default()`]. MIDI is read with the importer's own defaults:
+/// there is no way yet for the command line to choose Tracks/Channels Become
+/// Staves or override the file's key or time signature.
 fn read_score(path: &Path) -> Result<(Score, SourceLayout)> {
-    let is_midi = path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("mid") || extension.eq_ignore_ascii_case("midi")
-    });
-    if is_midi {
-        let bytes = std::fs::read(path)?;
-        let score = otofu_midi::import(&bytes, &otofu_midi::ImportOptions::default())?;
-        return Ok((score, SourceLayout::default()));
-    }
-    let imported = otofu_musicxml::read_file_with_layout(path)?;
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    let Some(format) = otofu_formats::reader(extension) else {
+        let readable = otofu_formats::all()
+            .iter()
+            .flat_map(|format| format.reads())
+            .map(|extension| format!(".{extension}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("no format in this build reads .{extension} files; it reads: {readable}");
+    };
+    let imported = format
+        .read(&std::fs::read(path)?)
+        .map_err(anyhow::Error::from_boxed)?;
     Ok((imported.score, imported.layout))
 }
 

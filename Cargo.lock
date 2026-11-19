@@ -459,9 +459,8 @@ dependencies = [
  "otofu-engrave",
  "otofu-font",
  "otofu-format",
- "otofu-midi",
+ "otofu-formats",
  "otofu-model",
- "otofu-musicxml",
  "otofu-render-pdf",
  "otofu-render-svg",
  "serde_json",
@@ -519,6 +518,15 @@ name = "otofu-format"
 version = "0.1.0"
 dependencies = [
  "otofu-model",
+]
+
+[[package]]
+name = "otofu-formats"
+version = "0.1.0"
+dependencies = [
+ "otofu-format",
+ "otofu-midi",
+ "otofu-musicxml",
 ]
 
 [[package]]

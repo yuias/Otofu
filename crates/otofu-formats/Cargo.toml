@@ -1,0 +1,16 @@
+[package]
+name = "otofu-formats"
+description = "The file formats a build of Otofu reads and writes, chosen by cargo features"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["musicxml", "midi"]
+musicxml = ["dep:otofu-musicxml"]
+midi = ["dep:otofu-midi"]
+
+[dependencies]
+otofu-format.workspace = true
+otofu-midi = { workspace = true, optional = true }
+otofu-musicxml = { workspace = true, optional = true }
