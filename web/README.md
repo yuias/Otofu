@@ -88,8 +88,9 @@ differ, and only those are asked for again.
 
 Keys are matched by the physical key rather than the character it types, so they
 work with a Japanese input method switched on, which reports every letter as
-`Process`. The bindings live in one table, `src/lib/shortcuts.ts`, which the
-menus, the tooltips and the status line read as well.
+`Process`. The bindings live in one table, `shortcuts.json`, which
+`src/lib/shortcuts.ts` reads; it is kept outside `src/` so a desktop build can
+read it too. The menus, the tooltips and the status line use it as well.
 
 The palette's **enter** tool, or `e`, switches to putting notes in, and escape
 switches back. While entering, a digit picks the value the next click enters. A click then asks where on the
