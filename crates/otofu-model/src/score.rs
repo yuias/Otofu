@@ -2078,7 +2078,8 @@ eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.ornament == b.ornament
     && a.lyrics == b.lyrics
     && a.graces == b.graces
-    && a.spaced_when_hidden == b.spaced_when_hidden);
+    && a.spaced_when_hidden == b.spaced_when_hidden
+    && a.staff_shift == b.staff_shift);
 
 eq_ignoring_id!(Grace, |a, b| a.notes == b.notes
     && a.value == b.value
@@ -2104,7 +2105,8 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.multiple_rest == b.multiple_rest
     && a.repeat_times == b.repeat_times
     && a.hidden_in_source == b.hidden_in_source
-    && a.source_break == b.source_break);
+    && a.source_break == b.source_break
+    && a.closing_clef == b.closing_clef);
 
 eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
 
@@ -2125,6 +2127,8 @@ eq_ignoring_id!(ScoreInfo, |a, b| a.title == b.title
 eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.name == b.name
     && a.abbreviation == b.abbreviation
+    && a.print_name == b.print_name
+    && a.print_abbreviation == b.print_abbreviation
     && a.staves == b.staves
     && a.transpose == b.transpose
     && a.spanning() == b.spanning());
@@ -2138,6 +2142,39 @@ mod identity_tests {
     use super::*;
     use crate::duration::NoteValue;
     use crate::pitch::Step;
+
+    #[test]
+    fn equality_sees_a_staff_shift_a_closing_clef_and_whether_names_print() {
+        let chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+        let shifted = Chord {
+            staff_shift: 1,
+            ..chord.clone()
+        };
+        assert_ne!(chord, shifted);
+
+        let measure = Measure::new(1);
+        let closing = Measure {
+            closing_clef: Some(Clef::BASS),
+            ..measure.clone()
+        };
+        assert_ne!(measure, closing);
+
+        let part = Part::default();
+        assert_ne!(
+            part,
+            Part {
+                print_name: false,
+                ..part.clone()
+            }
+        );
+        assert_ne!(
+            part,
+            Part {
+                print_abbreviation: false,
+                ..part.clone()
+            }
+        );
+    }
 
     fn sung(step: Step) -> Event {
         Event::Chord(Chord::single(
