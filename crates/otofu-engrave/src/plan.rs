@@ -1474,8 +1474,9 @@ fn engrave_pass(
     space_mm: f32,
     ink_budget: f32,
 ) -> Pass {
-    let metrics =
-        Metrics::with_lines(font, text, &options.lines).with_grace_size(options.graces.size);
+    let metrics = Metrics::with_lines(font, text, &options.lines)
+        .with_grace_size(options.graces.size)
+        .with_cue_size(options.cues.size);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
         return Pass {
@@ -5979,8 +5980,9 @@ pub fn spacing_report(
         return SpacingReport::default();
     };
 
-    let metrics =
-        Metrics::with_lines(font, text, &options.lines).with_grace_size(options.graces.size);
+    let metrics = Metrics::with_lines(font, text, &options.lines)
+        .with_grace_size(options.graces.size)
+        .with_cue_size(options.cues.size);
     let staves = staff_keys(score, &options.parts);
     let attributes = resolve_attributes(score, &staves);
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
@@ -9188,7 +9190,13 @@ fn emit_chord(
     } = *placement;
     let staff_top = reading.staff_top;
     let glyph = chord_head(metrics, chord);
-    let head_width = metrics.width(glyph);
+    // A cue chord keeps the column of a full-sized one, with its smaller
+    // head centred in it.
+    let scale = chord_scale(metrics, chord);
+    let column_width = metrics.width(glyph);
+    let head_width = column_width * scale;
+    let left = head_left(metrics, glyph, x, scale);
+    let centre = x + column_width * 0.5;
 
     let positions: Vec<i32> = chord
         .notes
@@ -9213,17 +9221,24 @@ fn emit_chord(
 
     // A displaced notehead crosses the stem, sharing its edge with it.
     let displaced = second_displacements(&positions, stem_up);
+    let stem_thickness = metrics.stem * scale;
     let across = if stem_up {
-        head_width - metrics.stem
+        head_width - stem_thickness
     } else {
-        metrics.stem - head_width
+        stem_thickness - head_width
     };
-    let note_x = |index: usize| if displaced[index] { x + across } else { x };
+    let note_x = |index: usize| {
+        if displaced[index] {
+            left + across
+        } else {
+            left
+        }
+    };
     let dot_column = positions
         .iter()
         .enumerate()
         .map(|(index, _)| note_x(index) + head_width)
-        .fold(x + head_width, f32::max);
+        .fold(left + head_width, f32::max);
     let dot_column = if chord.duration.dots() > 0 {
         dot_column.max(dot_edge)
     } else {
@@ -9238,7 +9253,8 @@ fn emit_chord(
             // The last dot's own right edge, not `dots_width`'s spacing width
             // (which folds in the gap before the first dot).
             let right_edge = dot_column
-                + f32::from(chord.duration.dots()) * (metrics.width("augmentationDot") + DOT_GAP);
+                + f32::from(chord.duration.dots())
+                    * (metrics.width("augmentationDot") * scale + DOT_GAP);
             let next_x = event_end_x(
                 placement.columns,
                 placement.next_onset,
@@ -9261,7 +9277,7 @@ fn emit_chord(
             role: MarkRole::Notehead,
             glyph,
             position: Point::new(head_x, y),
-            scale: 1.0,
+            scale,
             rotation: 0,
         });
         for (spanner, _, starts) in curves.ends.touching(note.id, SpannerKind::Tie) {
@@ -9289,7 +9305,7 @@ fn emit_chord(
             } else {
                 position
             };
-            let advance = metrics.width("augmentationDot") + DOT_GAP;
+            let advance = metrics.width("augmentationDot") * scale + DOT_GAP;
             marks.push(GlyphMark {
                 role: MarkRole::AugmentationDot,
                 glyph: "augmentationDot",
@@ -9299,13 +9315,13 @@ fn emit_chord(
                     dot_column + DOT_GAP + f32::from(dot) * advance,
                     staff_top + staffpos::offset(dot_position),
                 ),
-                scale: 1.0,
+                scale,
                 rotation: 0,
             });
         }
     }
 
-    let head = metrics.width(glyph);
+    let head = column_width;
     collect_directions(
         curves,
         chord.id,
@@ -9333,14 +9349,14 @@ fn emit_chord(
         None
     } else {
         stem_end(
-            metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
+            metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
         )
     };
     let articulation_ink = emit_articulations(
         marks,
         metrics,
         chord,
-        x + head_width * 0.5,
+        centre,
         staff_top,
         if curve_below { lowest } else { highest },
         !curve_below,
@@ -9353,7 +9369,7 @@ fn emit_chord(
             starts,
             placement,
             below: curve_below,
-            x: x + head_width * 0.5,
+            x: centre,
             top: staff_top + staffpos::offset(highest) - 0.5,
             bottom: staff_top + staffpos::offset(lowest) + 0.5,
             stem_up,
@@ -9366,7 +9382,7 @@ fn emit_chord(
             spanner,
             starts,
             octaves,
-            x: if starts { x } else { x + head_width },
+            x: if starts { x } else { x + column_width },
         });
     }
 
@@ -9376,14 +9392,14 @@ fn emit_chord(
         .iter()
         .enumerate()
         .map(|(index, _)| note_x(index))
-        .fold(x, f32::min);
+        .fold(left, f32::min);
     let ledger_right = dot_column;
     for &ledger in &ledgers {
         let y = staff_top + staffpos::offset(ledger);
         marks.push(LineMark {
             role: MarkRole::LedgerLine,
-            from: Point::new(ledger_left - metrics.leger_extension, y),
-            to: Point::new(ledger_right + metrics.leger_extension, y),
+            from: Point::new(ledger_left - metrics.leger_extension * scale, y),
+            to: Point::new(ledger_right + metrics.leger_extension * scale, y),
             thickness: metrics.leger_line,
         });
     }
@@ -9407,7 +9423,7 @@ fn emit_chord(
             - displacement
             - placement.accidental_inset
             - ACCIDENTAL_GAP
-            - metrics.width(glyph)
+            - metrics.width(glyph) * scale
             - column as f32 * step;
         accidental_left =
             Some(accidental_left.map_or(accidental_x, |left: f32| left.min(accidental_x)));
@@ -9417,7 +9433,7 @@ fn emit_chord(
                 role: MarkRole::Accidental,
                 glyph,
                 position: Point::new(accidental_x, staff_top + staffpos::offset(position)),
-                scale: 1.0,
+                scale,
                 rotation: 0,
             });
     }
@@ -9444,7 +9460,6 @@ fn emit_chord(
     ));
 
     if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
-        let centre = x + head_width * 0.5;
         let ink = chord_ink(
             metrics,
             chord,
@@ -9457,6 +9472,7 @@ fn emit_chord(
             stem_up,
             None,
             articulation_ink,
+            scale,
         );
         let ornament_ink = emit_ornament(
             marks,
@@ -9493,23 +9509,14 @@ fn emit_chord(
         );
         if !tremolo_pair {
             emit_tremolo(
-                marks,
-                metrics,
-                chord,
-                x + head_width * 0.5,
-                staff_top,
-                highest,
-                lowest,
-                None,
-                stem_up,
+                marks, metrics, chord, centre, staff_top, highest, lowest, None, stem_up,
             );
         }
         return;
     }
     emit_stem(
-        marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip,
+        marks, metrics, chord, glyph, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
     );
-    let centre = x + head_width * 0.5;
     let ink = chord_ink(
         metrics,
         chord,
@@ -9522,6 +9529,7 @@ fn emit_chord(
         stem_up,
         beam_tip,
         articulation_ink,
+        scale,
     );
     let ornament_ink = emit_ornament(
         marks,
@@ -9558,15 +9566,7 @@ fn emit_chord(
     );
     if !tremolo_pair {
         emit_tremolo(
-            marks,
-            metrics,
-            chord,
-            x + head_width * 0.5,
-            staff_top,
-            highest,
-            lowest,
-            stem_tip,
-            stem_up,
+            marks, metrics, chord, centre, staff_top, highest, lowest, stem_tip, stem_up,
         );
     }
 }
@@ -10010,8 +10010,10 @@ fn chord_ink(
     stem_up: bool,
     beam_tip: Option<BeamTip>,
     articulation_ink: (f32, f32),
+    scale: f32,
 ) -> (f32, f32) {
     let (head_above, head_below) = metrics.vertical_extent(glyph);
+    let (head_above, head_below) = (head_above * scale, head_below * scale);
     let mut top = f32::MAX;
     let mut bottom = f32::MIN;
     for note in &chord.notes {
@@ -10026,6 +10028,7 @@ fn chord_ink(
     }
     if chord.duration.dots() > 0 {
         let (dot_above, dot_below) = metrics.vertical_extent("augmentationDot");
+        let (dot_above, dot_below) = (dot_above * scale, dot_below * scale);
         for &position in positions {
             // A dot never sits on a staff line; see the loop that draws them.
             let dot_position = if position % 2 == 0 {
@@ -10048,8 +10051,9 @@ fn chord_ink(
         {
             let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
             if let Some((_, ay)) = metrics.anchor(flag, flag_anchor) {
-                let flag_y = tip.y - ay;
+                let flag_y = tip.y - ay * scale;
                 let (flag_above, flag_below) = metrics.vertical_extent(flag);
+                let (flag_above, flag_below) = (flag_above * scale, flag_below * scale);
                 top = top.min(flag_y + flag_above);
                 bottom = bottom.max(flag_y + flag_below);
             }
@@ -10501,6 +10505,7 @@ fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize
                 lowest,
                 stem_up,
                 None,
+                chord_scale(metrics, chord),
             ) else {
                 continue;
             };
@@ -10528,13 +10533,7 @@ fn tremolo_stem_point(
     tip: BeamTip,
 ) -> Option<(f32, f32)> {
     let glyph = chord_head(metrics, chord);
-    let anchor = if tip.stem_up {
-        "stemUpSE"
-    } else {
-        "stemDownNW"
-    };
-    let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
-    let sx = stem_x(metrics, anchor_x, x, tip.stem_up);
+    let sx = stem_x(metrics, glyph, x, tip.stem_up, chord_scale(metrics, chord))?;
     let positions: Vec<i32> = chord
         .notes
         .iter()
@@ -15191,16 +15190,34 @@ struct BeamTip {
     y: f32,
 }
 
-/// The centre line of the stem attached at `anchor_x`.
+/// How large a chord's heads, stem and flag are drawn: a cue chord's size, or
+/// 1.0.
+fn chord_scale(metrics: &Metrics, chord: &Chord) -> f32 {
+    if chord.cue { metrics.cue_scale } else { 1.0 }
+}
+
+/// Where a notehead drawn at `scale` starts in the column `x`, which is
+/// reserved for it at full size. A smaller head stands centred in the column,
+/// so what hangs on the column's centre stays where it was.
+fn head_left(metrics: &Metrics, notehead: &str, x: f32, scale: f32) -> f32 {
+    x + metrics.width(notehead) * (1.0 - scale) * 0.5
+}
+
+/// The centre line of the stem of a notehead drawn at `scale` in the column
+/// `x`.
 ///
 /// The anchor marks the corner of the stem that touches the notehead, so the
 /// centre sits half a stem thickness inside it.
-fn stem_x(metrics: &Metrics, anchor_x: f32, x: f32, stem_up: bool) -> f32 {
-    if stem_up {
-        x + anchor_x - metrics.stem * 0.5
+fn stem_x(metrics: &Metrics, notehead: &str, x: f32, stem_up: bool, scale: f32) -> Option<f32> {
+    let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
+    let (anchor_x, _) = metrics.anchor(notehead, anchor)?;
+    let half_stem = metrics.stem * scale * 0.5;
+    let left = head_left(metrics, notehead, x, scale) + anchor_x * scale;
+    Some(if stem_up {
+        left - half_stem
     } else {
-        x + anchor_x + metrics.stem * 0.5
-    }
+        left + half_stem
+    })
 }
 
 /// The parts of a voice's beam geometry that do not change from group to
@@ -15248,9 +15265,7 @@ fn beam_geometry(
         };
         let reading = readings.get(*index)?;
         let stem_up = stems_up[slot];
-        let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
         let glyph = chord_head(metrics, chord);
-        let (anchor_x, _) = metrics.anchor(glyph, anchor)?;
         // The beam has to clear the note furthest along the stem, so that is
         // the one its distance is measured from.
         let outer = chord.notes.iter().map(|note| reading.position(note)).fold(
@@ -15264,7 +15279,13 @@ fn beam_geometry(
             },
         );
         stems.push(beam::Stem {
-            x: stem_x(metrics, anchor_x, positions[*index], stem_up),
+            x: stem_x(
+                metrics,
+                glyph,
+                positions[*index],
+                stem_up,
+                chord_scale(metrics, chord),
+            )?,
             // From this stem's own reading rather than the context's shared
             // one: a chord drawn on the other staff needs its own top.
             reference_y: reading.staff_top + staffpos::offset(outer),
@@ -15793,19 +15814,19 @@ fn stem_end(
     lowest: i32,
     stem_up: bool,
     beam_tip: Option<BeamTip>,
+    scale: f32,
 ) -> Option<Point> {
-    let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
-    let (anchor_x, _) = metrics.anchor(notehead, anchor)?;
     let middle_y = staff_top + staffpos::offset(MIDDLE_POSITION);
+    let length = STEM_LENGTH * scale;
     let tip_y = if stem_up {
         // A stem that stops short of the middle line looks clipped, so a note
         // below the staff keeps growing until it reaches it.
-        (staff_top + staffpos::offset(highest) - STEM_LENGTH).min(middle_y)
+        (staff_top + staffpos::offset(highest) - length).min(middle_y)
     } else {
-        (staff_top + staffpos::offset(lowest) + STEM_LENGTH).max(middle_y)
+        (staff_top + staffpos::offset(lowest) + length).max(middle_y)
     };
     Some(Point::new(
-        stem_x(metrics, anchor_x, x, stem_up),
+        stem_x(metrics, notehead, x, stem_up, scale)?,
         beam_tip.map_or(tip_y, |tip| tip.y),
     ))
 }
@@ -15822,11 +15843,13 @@ fn emit_stem(
     lowest: i32,
     stem_up: bool,
     beam_tip: Option<BeamTip>,
+    scale: f32,
 ) {
     let anchor = if stem_up { "stemUpSE" } else { "stemDownNW" };
     let Some((_, anchor_y)) = metrics.anchor(notehead, anchor) else {
         return;
     };
+    let anchor_y = anchor_y * scale;
 
     let root_y = if stem_up {
         staff_top + staffpos::offset(lowest) + anchor_y
@@ -15834,17 +15857,18 @@ fn emit_stem(
         staff_top + staffpos::offset(highest) + anchor_y
     };
     let Some(tip) = stem_end(
-        metrics, notehead, x, staff_top, highest, lowest, stem_up, beam_tip,
+        metrics, notehead, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
     ) else {
         return;
     };
     let (stem_x, tip_y) = (tip.x, tip.y);
+    let thickness = metrics.stem * scale;
 
     marks.push(LineMark {
         role: MarkRole::Stem,
         from: Point::new(stem_x, root_y),
         to: Point::new(stem_x, tip_y),
-        thickness: metrics.stem,
+        thickness,
     });
 
     // A beam replaces the flag it would otherwise have carried.
@@ -15854,14 +15878,14 @@ fn emit_stem(
     let Some(flag) = flag_glyph(drawn_value(&chord.duration), stem_up) else {
         return;
     };
-    let stem_left = stem_x - metrics.stem * 0.5;
+    let stem_left = stem_x - thickness * 0.5;
     let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
     let (ax, ay) = metrics.anchor(flag, flag_anchor).unwrap_or((0.0, 0.0));
     marks.push(GlyphMark {
         role: MarkRole::Flag,
         glyph: flag,
-        position: Point::new(stem_left - ax, tip_y - ay),
-        scale: 1.0,
+        position: Point::new(stem_left - ax * scale, tip_y - ay * scale),
+        scale,
         rotation: 0,
     });
 }
@@ -15882,6 +15906,8 @@ fn emit_rest(
         return;
     }
     let glyph = rest_glyph(rest, fills_measure);
+    let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
+    let width = metrics.width(glyph) * scale;
     // A whole rest hangs below the second line from the top; every other rest
     // is centred on the middle line.
     let y = shift
@@ -15893,38 +15919,39 @@ fn emit_rest(
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.
-        0.5 * (content_start + right - metrics.width(glyph))
+        0.5 * (content_start + right - width)
     } else {
-        x
+        head_left(metrics, glyph, x, scale)
     };
     marks.push(GlyphMark {
         role: MarkRole::Rest,
         glyph,
         position: Point::new(position_x, y),
-        scale: 1.0,
+        scale,
         rotation: 0,
     });
     for dot in 0..rest.duration.dots() {
-        let advance = metrics.width("augmentationDot") + DOT_GAP;
+        let advance = metrics.width("augmentationDot") * scale + DOT_GAP;
         marks.push(GlyphMark {
             role: MarkRole::AugmentationDot,
             glyph: "augmentationDot",
             position: Point::new(
-                position_x + metrics.width(glyph) + DOT_GAP + f32::from(dot) * advance,
+                position_x + width + DOT_GAP + f32::from(dot) * advance,
                 staff_top + staffpos::offset(MIDDLE_POSITION + 1),
             ),
-            scale: 1.0,
+            scale,
             rotation: 0,
         });
     }
 
     let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    let (glyph_above, glyph_below) = (glyph_above * scale, glyph_below * scale);
     emit_fermata(
         marks,
         metrics,
         rest.id,
         rest.fermata,
-        position_x + metrics.width(glyph) * 0.5,
+        position_x + width * 0.5,
         staff_top,
         (y + glyph_above, y + glyph_below),
         false,

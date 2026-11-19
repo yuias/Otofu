@@ -42,6 +42,8 @@ pub struct Metrics<'a> {
     pub repeat_ending_line: f32,
     /// How large a grace note is drawn beside a full-sized one.
     pub grace_scale: f32,
+    /// How large a cue note is drawn beside a full-sized one.
+    pub cue_scale: f32,
 }
 
 /// Line thicknesses the reference engraver draws, in staff spaces, measured
@@ -70,6 +72,11 @@ const SMART_LINE: f32 = 0.0833;
 /// for a source that states none: no reference to hand carries a grace note to
 /// measure against.
 const GRACE_SCALE: f32 = 0.6;
+
+/// How large the reference engraver draws a cue note, measured in its PDFs and
+/// its file's note-entry sizes. Its MusicXML states the cue size as the grace
+/// size, so reading that would draw every cue note at the wrong one.
+const CUE_SCALE: f32 = 0.75;
 
 impl<'a> Metrics<'a> {
     pub fn new(font: &'a SmuflFont, text: &'a dyn TextMetrics) -> Self {
@@ -109,6 +116,7 @@ impl<'a> Metrics<'a> {
             repeat_dot_separation: defaults.repeat_dot_separation(),
             repeat_ending_line: defaults.repeat_ending_line(),
             grace_scale: GRACE_SCALE,
+            cue_scale: CUE_SCALE,
         }
     }
 
@@ -116,6 +124,13 @@ impl<'a> Metrics<'a> {
     /// or at the engraver's own size where it is `None`.
     pub fn with_grace_size(mut self, size: Option<f32>) -> Self {
         self.grace_scale = size.unwrap_or(GRACE_SCALE);
+        self
+    }
+
+    /// These metrics with cue notes drawn at `size` of a full-sized note's,
+    /// or at the engraver's own size where it is `None`.
+    pub fn with_cue_size(mut self, size: Option<f32>) -> Self {
+        self.cue_scale = size.unwrap_or(CUE_SCALE);
         self
     }
 

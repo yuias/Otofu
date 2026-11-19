@@ -1600,6 +1600,52 @@ fn grace_score() -> Score {
     }
 }
 
+/// Cue notes of several kinds in one bar, none of them beamed: a cue eighth
+/// stands before a rest, so metrical beaming joins nothing and it keeps its
+/// flag. The last eighth is full size, as a control.
+fn cue_score() -> Score {
+    let cue = |step: Step, alter: i8, octave: i8, duration: Duration| {
+        let mut chord = Chord::single(Pitch::new(step, alter, octave), duration);
+        chord.cue = true;
+        chord
+    };
+    let mut sharpened = cue(Step::C, 1, 5, Duration::new(NoteValue::Quarter));
+    sharpened.notes[0].accidental = Some(Accidental::Sharp);
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(sharpened));
+    voice.events.push(Event::Chord(cue(
+        Step::A,
+        0,
+        5,
+        Duration::new(NoteValue::Eighth),
+    )));
+    voice.events.push(Event::Rest(Rest {
+        cue: true,
+        ..Rest::new(Duration::new(NoteValue::Eighth))
+    }));
+    voice.events.push(Event::Chord(cue(
+        Step::C,
+        0,
+        6,
+        Duration::dotted(NoteValue::Quarter, 1),
+    )));
+    voice.events.push(note(Step::E, 4, NoteValue::Eighth));
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// A rest the source declares the length of, over measures it left empty.
 ///
 /// An exporter that writes `multiple-rest` often does not write the rests it
@@ -3977,6 +4023,92 @@ fn graces_stand_left_of_their_note_and_right_of_the_music_start() {
             notes.iter().any(|(note, _)| note > x),
             "a grace at {x} has no note after it"
         );
+    }
+}
+
+#[test]
+fn cue_notes_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("cue_notes", &cue_score(), &font);
+}
+
+/// Everything a cue note is made of is drawn at the cue size, and the control
+/// beside them is not.
+#[test]
+fn a_cue_note_draws_at_cue_size() {
+    let font = font_or_skip!();
+    let mut score = cue_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let full = Metrics::new(&font, &NominalText);
+    let scale = full.cue_scale;
+    // The engraver's stem length for a full-sized note, which is private.
+    let stem_length = 3.5 * scale;
+    let stem_thickness = full.stem * scale;
+
+    let glyph_scale = |mark: &Mark| match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.scale,
+        _ => panic!("expected a glyph mark"),
+    };
+    let sharp = chord_at(&score, 0, 0, 0, 0);
+    let flagged = chord_at(&score, 0, 0, 0, 1);
+    let control = chord_at(&score, 0, 0, 0, 4);
+    for chord in [sharp, flagged, chord_at(&score, 0, 0, 0, 3)] {
+        let head = mark_of(staff, MarkRole::Notehead, chord.notes[0].id);
+        assert!((glyph_scale(head) - scale).abs() < 1e-3);
+    }
+    let control_head = mark_of(staff, MarkRole::Notehead, control.notes[0].id);
+    assert_eq!(glyph_scale(control_head), 1.0);
+
+    let accidental = mark_of(staff, MarkRole::Accidental, sharp.notes[0].id);
+    assert!((glyph_scale(accidental) - scale).abs() < 1e-3);
+    let flag = mark_of(staff, MarkRole::Flag, flagged.id);
+    assert!((glyph_scale(flag) - scale).abs() < 1e-3);
+    let dot = mark_of(
+        staff,
+        MarkRole::AugmentationDot,
+        chord_at(&score, 0, 0, 0, 3).notes[0].id,
+    );
+    assert!((glyph_scale(dot) - scale).abs() < 1e-3);
+    let rest = mark_of(staff, MarkRole::Rest, rest_at(&score, 0, 0, 0, 2).id);
+    assert!((glyph_scale(rest) - scale).abs() < 1e-3);
+
+    // The C sharp's stem is the one whose natural length is not stretched to
+    // the middle line.
+    let MarkKind::Line(stem) = &mark_of(staff, MarkRole::Stem, sharp.id).kind else {
+        panic!("a stem is a line");
+    };
+    let head_y = match &mark_of(staff, MarkRole::Notehead, sharp.notes[0].id).kind {
+        MarkKind::Glyph(glyph) => glyph.position.y,
+        _ => unreachable!(),
+    };
+    assert!(
+        ((stem.to.y - head_y).abs() - stem_length).abs() < 1e-3,
+        "the stem runs {} from its head",
+        (stem.to.y - head_y).abs()
+    );
+    assert!((stem.thickness - stem_thickness).abs() < 1e-3);
+}
+
+/// A source that states the cue size takes it over the engraver's own.
+#[test]
+fn a_source_cue_size_sets_the_scale() {
+    let font = font_or_skip!();
+    let mut score = cue_score();
+    score.assign_ids();
+    let mut opts = options();
+    opts.cues.size = Some(0.66);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let head = mark_of(
+        staff,
+        MarkRole::Notehead,
+        chord_at(&score, 0, 0, 0, 0).notes[0].id,
+    );
+    match &head.kind {
+        MarkKind::Glyph(glyph) => assert!((glyph.scale - 0.66).abs() < 1e-3),
+        _ => panic!("expected a glyph mark"),
     }
 }
 
