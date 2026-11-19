@@ -9594,7 +9594,7 @@ fn collect_trill_anchors(
         // stop — sits: the wiggle's own row, exactly where a `tr` would have
         // gone had one been written.
         let bare_middle = || {
-            let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+            let limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
             let (_, extent) =
                 place_outside(metrics, "wiggleTrill", 1.0, above, limit, ORNAMENT_GAP);
             (extent.0 + extent.1) * 0.5
@@ -10070,7 +10070,6 @@ fn chord_ink(
 /// The beam itself is drawn only after every chord, so its thickness at this
 /// stem is not yet reflected in `ink`.
 fn outward_limit(
-    metrics: &Metrics,
     above: bool,
     staff_top: f32,
     ink: (f32, f32),
@@ -10078,10 +10077,9 @@ fn outward_limit(
     beam_tip: Option<BeamTip>,
 ) -> f32 {
     let (top, bottom) = ink;
-    let beam_clearance = if beam_tip.is_some() && stem_up == above {
-        metrics.beam
-    } else {
-        0.0
+    let beam_clearance = match beam_tip {
+        Some(tip) if stem_up == above => tip.thickness,
+        _ => 0.0,
     };
     if above {
         staff_top.min(top - beam_clearance)
@@ -10107,7 +10105,7 @@ fn outside_y(
     beam_tip: Option<BeamTip>,
     gap: f32,
 ) -> f32 {
-    let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+    let limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
     place_outside(metrics, glyph, 1.0, above, limit, gap).0
 }
 
@@ -10257,7 +10255,7 @@ fn emit_ornament(
     };
     let above = ornament.placement != Some(Placement::Below);
     let glyph = ornament.kind.glyph_name();
-    let limit = outward_limit(metrics, above, staff_top, ink, stem_up, beam_tip);
+    let limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
     let (near, far) = if above {
         (ornament.accidental_below, ornament.accidental_above)
     } else {
@@ -10515,6 +10513,7 @@ fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize
                     stem_up,
                     x: tip.x,
                     y: tip.y,
+                    thickness: metrics.beam,
                 },
             );
         }
@@ -13733,7 +13732,6 @@ fn emit_trill_lines(
 
     for span in passing_through {
         let limit = outward_limit(
-            metrics,
             span.above,
             staff_top,
             (staff_top, staff_top + STAFF_SPAN),
@@ -15188,6 +15186,8 @@ struct BeamTip {
     stem_up: bool,
     x: f32,
     y: f32,
+    /// One beam's thickness, which a cue group draws smaller.
+    thickness: f32,
 }
 
 /// How large a chord's heads, stem and flag are drawn: a cue chord's size, or
@@ -15239,6 +15239,10 @@ struct BeamGeometry {
     stems_up: Vec<bool>,
     line: beam::BeamLine,
     stems: Vec<beam::Stem>,
+    /// How large the group's beams are drawn: the cue size where every chord
+    /// is a cue, otherwise 1.0. A mixed group keeps full beams, since its full
+    /// notes set the size the eye reads them at.
+    scale: f32,
 }
 
 /// Works out where a group's beams sit, and therefore where its stems end.
@@ -15293,10 +15297,20 @@ fn beam_geometry(
         });
     }
 
-    let beam_step = metrics.beam + metrics.beam_gap;
+    let scale = if group
+        .events
+        .iter()
+        .all(|&index| matches!(voice.events.get(index), Some(Event::Chord(chord)) if chord.cue))
+    {
+        metrics.cue_scale
+    } else {
+        1.0
+    };
+    let beam_step = (metrics.beam + metrics.beam_gap) * scale;
+    let min_stem = STEM_LENGTH * scale;
     let unanimous = stems_up.iter().all(|&up| up == stems_up[0]);
     let line = if unanimous {
-        beam::place(&stems, stems_up[0], STEM_LENGTH, beam_step)
+        beam::place(&stems, stems_up[0], min_stem, beam_step)
     } else {
         // The beam hangs from the up-stems, which stand on the lower staff.
         let lower_staff_top = group
@@ -15310,9 +15324,9 @@ fn beam_geometry(
         beam::place_between(
             &stems,
             &stems_up,
-            STEM_LENGTH,
+            min_stem,
             beam_step,
-            metrics.beam,
+            metrics.beam * scale,
             lower_staff_top,
         )
     };
@@ -15320,6 +15334,7 @@ fn beam_geometry(
         stems_up,
         line,
         stems,
+        scale,
     })
 }
 
@@ -15341,6 +15356,7 @@ fn plan_beams(
                     stem_up: geometry.stems_up[slot],
                     x: geometry.stems[slot].x,
                     y: geometry.line.y_at(geometry.stems[slot].x),
+                    thickness: metrics.beam * geometry.scale,
                 },
             );
         }
@@ -15363,8 +15379,8 @@ fn emit_beams(
         return;
     };
 
-    let thickness = metrics.beam;
-    let step = thickness + metrics.beam_gap;
+    let thickness = metrics.beam * geometry.scale;
+    let step = thickness + metrics.beam_gap * geometry.scale;
     // Deeper beams stack towards the noteheads, so the outermost one always
     // stays flush with the stem ends. A cross-staff group stacks on the side
     // of its up-stems whichever way its first stem points, as the reference does.
@@ -15373,7 +15389,7 @@ fn emit_beams(
     } else {
         -1.0
     };
-    let half_stem = metrics.stem * 0.5;
+    let half_stem = metrics.stem * geometry.scale * 0.5;
 
     for segment in beam::segments(&geometry.stems) {
         let offset = inward * f32::from(segment.level) * step;

@@ -1646,6 +1646,61 @@ fn cue_score() -> Score {
     }
 }
 
+/// Three beamed groups in one bar of five beats: four cue sixteenths, four
+/// full eighths, and two cue eighths joined to two full ones.
+fn cue_beams_score() -> Score {
+    let group = |notes: &[(Step, i8, NoteValue, bool)]| -> Vec<Event> {
+        notes
+            .iter()
+            .enumerate()
+            .map(|(index, &(step, octave, value, cue))| {
+                let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+                chord.cue = cue;
+                chord.beams = vec![match index {
+                    0 => BeamAction::Begin,
+                    last if last == notes.len() - 1 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                }];
+                Event::Chord(chord)
+            })
+            .collect()
+    };
+    let (sixteenth, eighth) = (NoteValue::Sixteenth, NoteValue::Eighth);
+
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(5, 4));
+    measure.right_barline = Barline::Final;
+
+    let mut voice = Voice::new(1);
+    voice.events.extend(group(&[
+        (Step::C, 5, sixteenth, true),
+        (Step::D, 5, sixteenth, true),
+        (Step::E, 5, sixteenth, true),
+        (Step::F, 5, sixteenth, true),
+    ]));
+    voice.events.extend(group(&[
+        (Step::G, 4, eighth, false),
+        (Step::A, 4, eighth, false),
+        (Step::B, 4, eighth, false),
+        (Step::C, 5, eighth, false),
+    ]));
+    voice.events.extend(group(&[
+        (Step::E, 5, eighth, true),
+        (Step::F, 5, eighth, true),
+        (Step::G, 4, eighth, false),
+        (Step::A, 4, eighth, false),
+    ]));
+    measure.voices.push(voice);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
 /// A rest the source declares the length of, over measures it left empty.
 ///
 /// An exporter that writes `multiple-rest` often does not write the rests it
@@ -4110,6 +4165,72 @@ fn a_source_cue_size_sets_the_scale() {
         MarkKind::Glyph(glyph) => assert!((glyph.scale - 0.66).abs() < 1e-3),
         _ => panic!("expected a glyph mark"),
     }
+}
+
+#[test]
+fn cue_beams_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("cue_beams", &cue_beams_score(), &font);
+}
+
+/// The vertical thickness of a beam's filled quadrilateral, and the y of its
+/// first corner, which is where one beam level starts.
+fn beam_thickness_and_start(mark: &Mark) -> (f32, f32) {
+    let MarkKind::Path(path) = &mark.kind else {
+        panic!("a beam is a path");
+    };
+    let points: Vec<Point> = path
+        .path
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PathCommand::MoveTo(point) | PathCommand::LineTo(point) => Some(*point),
+            _ => None,
+        })
+        .collect();
+    ((points[3].y - points[0].y).abs(), points[0].y)
+}
+
+/// A group of cue notes draws each beam, and the gap between two, at the cue
+/// size; the group of full eighths beside it keeps the full values.
+#[test]
+fn a_group_of_cue_notes_draws_cue_sized_beams() {
+    let font = font_or_skip!();
+    let mut score = cue_beams_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let full = Metrics::new(&font, &NominalText);
+    let scale = full.cue_scale;
+
+    let cue_beams = marks_of(staff, MarkRole::Beam, chord_at(&score, 0, 0, 0, 0).id);
+    assert_eq!(cue_beams.len(), 2, "four sixteenths carry two beams");
+    let (thickness, first_start) = beam_thickness_and_start(cue_beams[0]);
+    let (_, second_start) = beam_thickness_and_start(cue_beams[1]);
+    assert!((thickness - full.beam * scale).abs() < 1e-3);
+    let gap = (second_start - first_start).abs() - thickness;
+    assert!((gap - full.beam_gap * scale).abs() < 1e-3, "gap {gap}");
+
+    let full_beams = marks_of(staff, MarkRole::Beam, chord_at(&score, 0, 0, 0, 4).id);
+    assert_eq!(full_beams.len(), 1);
+    let (thickness, _) = beam_thickness_and_start(full_beams[0]);
+    assert!((thickness - full.beam).abs() < 1e-3);
+}
+
+/// A group that holds a full-sized note as well keeps full beams.
+#[test]
+fn a_group_mixing_cue_and_full_notes_draws_full_beams() {
+    let font = font_or_skip!();
+    let mut score = cue_beams_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let full = Metrics::new(&font, &NominalText);
+
+    let beams = marks_of(staff, MarkRole::Beam, chord_at(&score, 0, 0, 0, 8).id);
+    assert_eq!(beams.len(), 1);
+    let (thickness, _) = beam_thickness_and_start(beams[0]);
+    assert!((thickness - full.beam).abs() < 1e-3);
 }
 
 #[test]
