@@ -45,32 +45,25 @@
   import {
     after,
     fraction,
-    isChord,
     isGrace,
     isNote,
     spelled,
     HEADS,
-    STEMS,
     type Accidental,
     type Changed,
     type Command,
-    type Duration,
     type Entry,
-    // Aliased: the DOM has an `Event` too, and both are used here.
-    type Event as Sounded,
     type FileSummary,
     type FormatInfo,
+    type Held,
     type MidiImportChoice,
     type NewDocument,
-    type NotePlacement,
     type Origin,
     type NoteheadShape,
     type QuantiseSettings,
     type Reading,
     type ScoreInfo,
-    type Spot,
     type StaffMapping,
-    type StemDirection,
   } from './lib/commands';
 
   /// One thing the selection holds: the ink it colours, the id it was read
@@ -199,34 +192,35 @@
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
   const selected = $derived(new Set(picks.map((pick) => pick.key)));
-  const notes = $derived(
-    picks.filter((pick) => pick.reading && isNote(pick.reading)).map((pick) => pick.id),
-  );
+  // Every gesture below takes the ids of what is picked and lets the engine
+  // resolve them.
+  const pickedIds = $derived(JSON.stringify(picks.map((pick) => pick.id)));
+  // What the picks resolve to — a note answers for its chord, and two notes of
+  // one chord are one stem and one duration. A grace group is its own list
+  // because its value is set by a different command: a grace takes no dots and
+  // joins no tuplet.
+  //
+  // Reads `picks` rather than `pickedIds`: an undo leaves the same ids picked
+  // but may have removed what they name, and an unchanged string would not
+  // ask the engine again. `settle` assigns `picks` after every edit.
+  const holding: Held = $derived.by(() => {
+    const answer = engine?.held(JSON.stringify(picks.map((pick) => pick.id)));
+    return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [] };
+  });
+  const notes = $derived(holding.notes);
+  const chords = $derived(holding.chords);
+  const graces = $derived(holding.graces);
   /// `dragged`, as `PageView` wants it: a note's notehead and accidental are
   /// drawn under separate sources that share only the id.
   const draggedNotes = $derived(new Set(dragged));
-  // One chord however many of its notes are held: two notes of a chord are one
-  // stem and one duration, not two commands that undo separately.
-  const chords = $derived([
-    ...new Set(picks.map(chordOf).filter((id): id is number => id !== null)),
-  ]);
-  // The same rule for a group of ornaments, which is a separate list because
-  // its value is set by a different command: a grace takes no dots and joins
-  // no tuplet, so what it has is a value rather than a duration.
-  const graces = $derived([
-    ...new Set(picks.map(graceOf).filter((id): id is number => id !== null)),
-  ]);
   // What the context menu's "Delete" and "Note ↔ Rest" items are gated on —
   // the same kinds `hints` offers the keys for. A grace takes no rest, so it
   // is left out of the second.
   const canDelete = $derived(
-    notes.length > 0 ||
-      chords.length > 0 ||
-      graces.length > 0 ||
-      picks.some((pick) => pick.role === 'Rest'),
+    notes.length > 0 || chords.length > 0 || graces.length > 0 || holding.rests.length > 0,
   );
   const canRestToggle = $derived(
-    notes.length > 0 || chords.length > 0 || picks.some((pick) => pick.role === 'Rest'),
+    notes.length > 0 || chords.length > 0 || holding.rests.length > 0,
   );
   /// The head the context menu's Notehead submenu marks as current: the first
   /// selected note's, since `setHead` sets every selected note to the one
@@ -278,23 +272,9 @@
     // staff line, a slur — is not a selection a deletion or a toggle touches,
     // so the keys are offered only where a rest is actually among what is
     // held.
-    if (picks.some((pick) => pick.role === 'Rest')) return [nav, del, rest];
+    if (holding.rests.length > 0) return [nav, del, rest];
     return [];
   });
-
-  function chordOf(pick: Picked): number | null {
-    if (!pick.reading || isGrace(pick.reading)) return null;
-    return isNote(pick.reading) ? pick.reading.Note.chord : pick.id;
-  }
-
-  /// The group of ornaments a pick belongs to, or is. A grace note names its
-  /// group rather than the chord it hangs off, because the group is what
-  /// carries the value and the stem.
-  function graceOf(pick: Picked): number | null {
-    if (!pick.reading) return null;
-    if (isGrace(pick.reading)) return pick.id;
-    return isNote(pick.reading) ? pick.reading.Note.grace : null;
-  }
 
   async function choose(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
@@ -861,31 +841,10 @@
   /// click means and the reason the engine answers both separately.
   function place(x: number, y: number, value: Enterable) {
     if (!engine) return;
-    const found = engine.spot(index, x, y);
-    if (!found) {
-      status = m.status_nothing();
-      return;
-    }
-    const spot: Spot = JSON.parse(found);
-    const written = engine.placementAt(JSON.stringify(spot));
-    if (!written) {
-      status = m.status_nothing();
-      return;
-    }
-    const event: Sounded = {
-      Chord: {
-        duration: { Written: { value } },
-        notes: [{ placement: JSON.parse(written) as NotePlacement }],
-      },
-    };
     // Where it lands and what putting it there takes are the engine's, not
     // this end's: entering into silence rewrites the rests around the note,
     // which is several commands and one thing the user did.
-    const going = engine.entry(
-      JSON.stringify(spot),
-      voice ?? undefined,
-      JSON.stringify(event),
-    );
+    const going = engine.placing(index, x, y, value, voice ?? undefined);
     if (!going) {
       status = m.status_nothing();
       return;
@@ -1151,12 +1110,7 @@
     }
     if (value !== undefined && (chords.length > 0 || graces.length > 0)) {
       event.preventDefault();
-      edit([
-        ...chords.map((chord) => ({
-          SetDuration: { event: chord, duration: { Written: { value } } },
-        })),
-        ...graces.map((grace) => ({ SetGraceValue: { grace, value } })),
-      ]);
+      carryOut(engine?.revaluing(pickedIds, value));
       return;
     }
 
@@ -1195,15 +1149,11 @@
   /// misplaced sharp comes off with the key that put it there rather than a
   /// separate one.
   function accidental(sign: Accidental) {
-    const already = notes.every((note) => {
-      const reading = readingOf(note);
-      return !!reading && isNote(reading) && reading.Note.accidental === sign;
-    });
-    edit(notes.map((note) => ({ SetAccidental: { note, accidental: already ? null : sign } })));
+    carryOut(engine?.accidentalToggle(pickedIds, sign));
   }
 
-  /// What each accidental action sets, before `accidental()` decides whether
-  /// that means taking it off instead.
+  /// What each accidental action sets, before the engine decides whether that
+  /// means taking it off instead.
   const ACCIDENTALS: Partial<Record<Action, Accidental>> = {
     sharp: 'Sharp',
     flat: 'Flat',
@@ -1235,78 +1185,40 @@
   /// panel that will set a tuplet, and a key that cycles 0, 1, 2 makes the
   /// common case cost two presses.
   function dot() {
-    const first = readingOf(chords[0]);
-    if (!first || !isChord(first)) return;
-    const was = written(first.Chord.duration);
-    if (!was) return;
-    const dots = was.dots ? 0 : 1;
-    const commands: Command[] = [];
-    for (const chord of chords) {
-      const what = readingOf(chord);
-      if (!what || !isChord(what)) continue;
-      // A whole-measure rest and a captured length have no value to dot.
-      const value = written(what.Chord.duration);
-      if (!value) continue;
-      commands.push({ SetDuration: { event: chord, duration: { Written: { ...value, dots } } } });
-    }
-    edit(commands);
-  }
-
-  function written(duration: Duration) {
-    return typeof duration === 'object' && 'Written' in duration ? duration.Written : null;
+    carryOut(engine?.dotToggle(pickedIds));
   }
 
   /// Flips every selected chord's stem to the direction opposite the first of
   /// them, all to the one that first leaves. Flipping each from its own would
   /// scatter a selection rather than settle it.
-  ///
-  /// `Automatic` names no direction of its own until the engraver draws one,
-  /// so the direction to flip away from is read off the drawn stem rather
-  /// than off the stored value.
   function turn() {
-    const first = readingOf(chords[0]);
-    if (!first || !isChord(first)) return;
-    const stem = flipped(chords[0], first.Chord.stem);
-    if (!stem) return;
-    edit(chords.map((chord) => ({ SetStem: { chord, stem } })));
-  }
-
-  /// The direction opposite the one a chord's stem shows now, or null where
-  /// there is nothing to flip: a stem drawn `None`, or `Automatic` over a
-  /// chord with no stem drawn at all (a whole note).
-  function flipped(chord: number, stem: StemDirection): StemDirection | null {
-    if (stem === 'Up') return 'Down';
-    if (stem === 'Down') return 'Up';
-    if (stem === 'None') return null;
-    // The stem and its chord's ledger lines share one source, so the vertical
-    // line among them — a ledger line runs level — is the stem to read.
-    const drawn = [
-      ...document.querySelectorAll<SVGLineElement>(`line[data-source="${chord}.0"]`),
-    ].find((line) => line.x1.baseVal.value === line.x2.baseVal.value);
-    if (!drawn) return null;
-    // The near end sits at the notehead and the far end at the tip; SVG y
-    // grows downward, so a tip above the notehead is a stem drawn up.
-    return drawn.y2.baseVal.value < drawn.y1.baseVal.value ? 'Down' : 'Up';
+    carryOut(engine?.stemFlip(pickedIds));
   }
 
   /// Sets every selected chord's stem back to automatic, rather than round to
   /// whatever `turn()` would cycle to next.
   function autoStem() {
-    edit(chords.map((chord) => ({ SetStem: { chord, stem: STEMS[0] } })));
+    carryOut(engine?.stemAuto(pickedIds));
   }
 
   /// The same, for the notehead every selected note takes.
   function shape() {
     const first = readingOf(notes[0]);
     if (!first || !isNote(first)) return;
-    const head = after(HEADS, first.Note.head);
-    edit(notes.map((note) => ({ SetNotehead: { note, head } })));
+    setHead(after(HEADS, first.Note.head));
   }
 
   /// Sets every selected note's head to the one chosen from the context
   /// menu's Notehead submenu — a pick rather than a cycle, unlike `shape()`.
   function setHead(head: NoteheadShape) {
-    edit(notes.map((note) => ({ SetNotehead: { note, head } })));
+    carryOut(engine?.reheading(pickedIds, head));
+  }
+
+  /// Sends what a gesture method of the engine answered, as one batch. It
+  /// answers nothing where the gesture would change nothing, and nothing is
+  /// sent then.
+  function carryOut(answer: string | undefined): Changed | null {
+    return answer ? edit(JSON.parse(answer)) : null;
   }
 </script>
 

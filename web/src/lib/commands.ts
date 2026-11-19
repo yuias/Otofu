@@ -187,6 +187,11 @@ export type Command =
   | { SetDirections: { event: number; directions: Direction[] } }
   | { SetInfo: { info: ScoreInfo } };
 
+/// What a selection resolves to, as `Otofu.held` answers: the ids of its notes,
+/// of the chords and grace groups those belong to, and of its rests, each id
+/// once.
+export type Held = { notes: number[]; chords: number[]; graces: number[]; rests: number[] };
+
 /// What putting an event in at a spot takes, as `Otofu.entry` answers: where
 /// it lands, and the batch that puts it there. The commands go straight back
 /// to `apply` unread — entering into silence rewrites the rests around the new
