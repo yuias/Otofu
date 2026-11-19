@@ -359,6 +359,77 @@ pub fn text_fonts_in(dir: &FsPath) -> Vec<TextFont> {
         .collect()
 }
 
+/// The families a score is set in when the caller names none.
+///
+/// A serif, as a score conventionally is, and the Japanese face designed
+/// alongside it, so that a line mixing the two scripts holds together. Both
+/// are optional — a document whose text is plain ASCII needs neither.
+pub const DEFAULT_TEXT_FAMILIES: [&str; 2] = ["Source Serif 4", "Source Han Serif JP"];
+
+/// The weight a face has to be to stand for its family.
+const REGULAR_WEIGHT: u16 = 400;
+
+/// Picks the faces a document is set in out of `available`, in the order of
+/// `wanted`.
+///
+/// A family that is not there is passed over and named in the second answer:
+/// text fonts are not shipped with Otofu, and a score whose text is plain
+/// ASCII sets perfectly well without them. Whether that is worth saying
+/// depends on whether the caller chose the family, so the caller decides.
+///
+/// `lyric_family` is the family the source sets its lyrics in. Its faces go
+/// after the document's, so that titles and the like keep the document's own
+/// fonts while the engraver can still put a lyric run in this family first.
+/// A lyric family that is not there is not reported: it is the source's
+/// choice, not the caller's.
+pub fn choose_text_faces(
+    mut available: Vec<TextFont>,
+    wanted: &[&str],
+    lyric_family: Option<&str>,
+) -> (Vec<TextFont>, Vec<String>) {
+    let mut chosen = Vec::new();
+    let mut missing = Vec::new();
+    for family in wanted {
+        // Every face of a family comes along, since which cut a run wants is
+        // decided where it is drawn. They all report the same family name, so
+        // the upright regular is put first: that is what a run gets when the
+        // cut it asked for is not among them.
+        let mut faces = take_family(&mut available, |font| {
+            font.family().eq_ignore_ascii_case(family)
+        });
+        if faces.is_empty() {
+            missing.push((*family).to_owned());
+        }
+        chosen.append(&mut faces);
+    }
+    // A lyric family the document stack already holds is found there, so it
+    // is not loaded a second time.
+    if let Some(family) = lyric_family
+        && !chosen.iter().any(|font| font.answers_to(family))
+    {
+        chosen.extend(take_family(&mut available, |font| font.answers_to(family)));
+    }
+    (chosen, missing)
+}
+
+/// Removes the faces `matches` accepts from `available`, upright regular first.
+fn take_family(
+    available: &mut Vec<TextFont>,
+    matches: impl Fn(&TextFont) -> bool,
+) -> Vec<TextFont> {
+    let mut faces: Vec<TextFont> = Vec::new();
+    let mut index = 0;
+    while index < available.len() {
+        if matches(&available[index]) {
+            faces.push(available.remove(index));
+        } else {
+            index += 1;
+        }
+    }
+    faces.sort_by_key(|font| (font.is_italic(), font.weight().abs_diff(REGULAR_WEIGHT)));
+    faces
+}
+
 /// One stretch of a text run set in a single font.
 pub struct TextRun {
     /// Index into the fallback order.

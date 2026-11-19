@@ -826,16 +826,6 @@ fn format_from_extension(path: &Path) -> Result<Format> {
     }
 }
 
-/// The families a score is set in when the caller names none.
-///
-/// A serif, as a score conventionally is, and the Japanese face designed
-/// alongside it, so that a line mixing the two scripts holds together. Both
-/// are optional — a document whose text is plain ASCII needs neither.
-const DEFAULT_TEXT_FONTS: [&str; 2] = ["Source Serif 4", "Source Han Serif JP"];
-
-/// The weight a face has to be to stand for its family.
-const REGULAR_WEIGHT: u16 = 400;
-
 fn assets_dir(assets: Option<&Path>) -> Result<PathBuf> {
     match assets {
         Some(dir) => Ok(dir.to_path_buf()),
@@ -849,66 +839,24 @@ fn load_font(assets: &Path) -> Result<SmuflFont> {
         .with_context(|| format!("failed to load Bravura from {}", assets.display()))
 }
 
-/// Picks the text fonts out of the asset directory, in the order asked for.
+/// Loads the text fonts from the asset directory, in the order asked for.
 ///
-/// A family that is not there is passed over rather than reported: text fonts
-/// are not shipped with Otofu, and a score whose text is plain ASCII sets
-/// perfectly well without them.
-///
-/// `lyric_family` is the family the source sets its lyrics in. Its faces go
-/// after the document's, so that titles and the like keep the document's own
-/// fonts while the engraver can still put a lyric run in this family first.
-/// A family that is not there is skipped without a word: it is the source's
-/// choice, not the caller's.
+/// The defaults are only a suggestion, so a missing one is not mentioned; but
+/// a family the caller named and did not get is worth saying, or the score
+/// comes out in a face they never asked for.
 fn text_fonts(assets: &Path, wanted: &[String], lyric_family: Option<&str>) -> Vec<TextFont> {
-    let mut available = otofu_font::text_fonts_in(assets);
     let asked = !wanted.is_empty();
     let wanted: Vec<&str> = match asked {
         true => wanted.iter().map(String::as_str).collect(),
-        false => DEFAULT_TEXT_FONTS.to_vec(),
+        false => otofu_font::DEFAULT_TEXT_FAMILIES.to_vec(),
     };
-    let mut chosen = Vec::new();
-    for family in wanted {
-        // Every face of a family comes along, since which cut a run wants is
-        // decided where it is drawn. They all report the same family name, so
-        // the upright regular is put first: that is what a run gets when the
-        // cut it asked for is not among them.
-        let mut faces = take_family(&mut available, |font| {
-            font.family().eq_ignore_ascii_case(family)
-        });
-        // Silence for the defaults, which are only a suggestion; but a family
-        // the caller named and did not get is worth saying, or the score comes
-        // out in a face they never asked for.
-        if faces.is_empty() && asked {
+    let (faces, missing) =
+        otofu_font::choose_text_faces(otofu_font::text_fonts_in(assets), &wanted, lyric_family);
+    if asked {
+        for family in missing {
             eprintln!("no font named {family} in {}", assets.display());
         }
-        chosen.append(&mut faces);
     }
-    // A lyric family the document stack already holds is found there, so it
-    // is not loaded a second time.
-    if let Some(family) = lyric_family
-        && !chosen.iter().any(|font| font.answers_to(family))
-    {
-        chosen.extend(take_family(&mut available, |font| font.answers_to(family)));
-    }
-    chosen
-}
-
-/// Removes the faces `matches` accepts from `available`, upright regular first.
-fn take_family(
-    available: &mut Vec<TextFont>,
-    matches: impl Fn(&TextFont) -> bool,
-) -> Vec<TextFont> {
-    let mut faces: Vec<TextFont> = Vec::new();
-    let mut index = 0;
-    while index < available.len() {
-        if matches(&available[index]) {
-            faces.push(available.remove(index));
-        } else {
-            index += 1;
-        }
-    }
-    faces.sort_by_key(|font| (font.is_italic(), font.weight().abs_diff(REGULAR_WEIGHT)));
     faces
 }
 
@@ -976,65 +924,6 @@ mod tests {
         assert_eq!(options.system.staff_gap, 7.0);
         assert_eq!(options.system.part_gap, 8.0);
         assert_eq!(options.lyrics.family.as_deref(), Some("Times New Roman"));
-    }
-
-    /// The Grotesk family's name, read from its upright face rather than
-    /// written out here.
-    fn grotesk_family(assets: &Path) -> Option<String> {
-        TextFont::load(&assets.join("OverusedGrotesk-Roman.otf"))
-            .ok()
-            .map(|font| font.family().to_owned())
-    }
-
-    fn families(fonts: &[TextFont]) -> Vec<(String, bool, u16)> {
-        fonts
-            .iter()
-            .map(|font| (font.family().to_owned(), font.is_italic(), font.weight()))
-            .collect()
-    }
-
-    #[test]
-    fn the_lyric_family_is_loaded_after_the_document_fonts() {
-        let Some(assets) = otofu_font::assets_dir() else {
-            eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
-            return;
-        };
-        let Some(grotesk) = grotesk_family(&assets) else {
-            eprintln!("skipping: no Overused Grotesk in the assets");
-            return;
-        };
-
-        let stack = text_fonts(&assets, &[], None);
-        let with_lyrics = text_fonts(&assets, &[], Some(&grotesk));
-        assert!(
-            with_lyrics.len() > stack.len(),
-            "the lyric faces must come along"
-        );
-        assert_eq!(families(&with_lyrics[..stack.len()]), families(&stack));
-
-        let added = &with_lyrics[stack.len()..];
-        assert!(added.iter().all(|font| font.answers_to(&grotesk)));
-        let first = &added[0];
-        assert!(!first.is_italic());
-        assert!(
-            added.iter().all(
-                |font| first.weight().abs_diff(400) <= font.weight().abs_diff(400)
-                    || font.is_italic()
-            ),
-            "the regular face must come first"
-        );
-    }
-
-    #[test]
-    fn an_absent_lyric_family_loads_nothing_more() {
-        let Some(assets) = otofu_font::assets_dir() else {
-            eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
-            return;
-        };
-        assert_eq!(
-            families(&text_fonts(&assets, &[], Some("No Such Family"))),
-            families(&text_fonts(&assets, &[], None))
-        );
     }
 
     #[test]

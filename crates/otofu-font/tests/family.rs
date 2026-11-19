@@ -1,7 +1,10 @@
 //! A run that names a family is set in it first, with the usual stack behind.
 
 use otofu_drawlist::{FontId, FontKind, FontSpec, FontStyle, Ink, Point, Text, TextAlign};
-use otofu_font::{FontLibrary, NominalText, TextFont, TextMetrics};
+use otofu_font::{
+    DEFAULT_TEXT_FAMILIES, FontLibrary, NominalText, TextFont, TextMetrics, choose_text_faces,
+    text_fonts_in,
+};
 
 const SERIF: [&str; 4] = [
     "SourceSerif4-Regular.otf",
@@ -275,4 +278,88 @@ fn sizes_a_mixed_script_run_by_the_first_face() {
             .place_text(&run, &spec("serif"))
             .is_empty()
     );
+}
+
+/// The Grotesk family's name as its upright face records it. `None` skips the
+/// test, as everywhere here, when the assets are not fetched.
+fn grotesk_family() -> Option<String> {
+    let dir = otofu_font::assets_dir()?;
+    let Ok(font) = TextFont::load(&dir.join(GROTESK[0])) else {
+        eprintln!("skipping: no Overused Grotesk in the assets");
+        return None;
+    };
+    Some(font.family().to_owned())
+}
+
+/// Every face the asset directory holds. Read again per call, as a face is
+/// consumed by the choice.
+fn available() -> Vec<TextFont> {
+    text_fonts_in(&otofu_font::assets_dir().expect("checked by the caller"))
+}
+
+fn describe(fonts: &[TextFont]) -> Vec<(String, bool, u16)> {
+    fonts
+        .iter()
+        .map(|font| (font.family().to_owned(), font.is_italic(), font.weight()))
+        .collect()
+}
+
+#[test]
+fn puts_the_upright_regular_first() {
+    if grotesk_family().is_none() {
+        return;
+    }
+    let (faces, missing) = choose_text_faces(available(), &["Source Serif 4"], None);
+    assert!(missing.is_empty());
+    assert!(faces.len() > 1, "every face of the family comes along");
+    assert!(faces.iter().all(|font| font.family() == "Source Serif 4"));
+    let first = &faces[0];
+    assert!(!first.is_italic());
+    assert!(
+        faces.iter().all(
+            |font| first.weight().abs_diff(400) <= font.weight().abs_diff(400) || font.is_italic()
+        ),
+        "the regular face must come first"
+    );
+}
+
+#[test]
+fn adds_the_lyric_family_after_the_stack() {
+    let Some(grotesk) = grotesk_family() else {
+        return;
+    };
+    let (stack, _) = choose_text_faces(available(), &DEFAULT_TEXT_FAMILIES, None);
+    let (with_lyrics, missing) =
+        choose_text_faces(available(), &DEFAULT_TEXT_FAMILIES, Some(&grotesk));
+    assert!(missing.is_empty());
+    assert!(
+        with_lyrics.len() > stack.len(),
+        "the lyric faces must come along"
+    );
+    assert_eq!(describe(&with_lyrics[..stack.len()]), describe(&stack));
+    let added = &with_lyrics[stack.len()..];
+    assert!(added.iter().all(|font| font.answers_to(&grotesk)));
+    assert!(!added[0].is_italic());
+
+    // A family the stack already holds is not loaded a second time.
+    let (again, _) = choose_text_faces(available(), &DEFAULT_TEXT_FAMILIES, Some("Source Serif 4"));
+    assert_eq!(describe(&again), describe(&stack));
+
+    // A lyric family that is not there adds nothing and is not reported.
+    let (absent, missing) =
+        choose_text_faces(available(), &DEFAULT_TEXT_FAMILIES, Some("No Such Family"));
+    assert_eq!(describe(&absent), describe(&stack));
+    assert!(missing.is_empty());
+}
+
+#[test]
+fn reports_a_wanted_family_that_is_missing() {
+    if grotesk_family().is_none() {
+        return;
+    }
+    let (faces, missing) =
+        choose_text_faces(available(), &["No Such Family", "Source Serif 4"], None);
+    assert_eq!(missing, ["No Such Family"]);
+    assert!(!faces.is_empty());
+    assert!(faces.iter().all(|font| font.family() == "Source Serif 4"));
 }

@@ -24,7 +24,10 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
 pub use metadata::{EngravingDefaults, FontMetadata, GlyphBBox};
-pub use text::{NominalText, ShapedGlyph, TextFont, TextMetrics, TextRun, text_fonts_in};
+pub use text::{
+    DEFAULT_TEXT_FAMILIES, NominalText, ShapedGlyph, TextFont, TextMetrics, TextRun,
+    choose_text_faces, text_fonts_in,
+};
 
 /// How many staff spaces one em of a SMuFL font spans.
 ///
