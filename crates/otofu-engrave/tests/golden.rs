@@ -25,13 +25,13 @@ use otofu_engrave::{
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape, Chord,
-    ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
-    Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin,
-    Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
-    NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection,
-    Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
+    CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
+    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -4635,6 +4635,163 @@ fn a_breath_mark_does_not_move_the_marks_over_its_note() {
         ]),
         plain
     );
+}
+
+/// Four quarters: a staccato note with a comma, a caesura, a bare note, and a
+/// tick on the last note of the bar.
+fn breath_score() -> Score {
+    let note = |marks: Vec<Articulation>| {
+        let mut chord = Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+        chord.articulations = marks;
+        Event::Chord(chord)
+    };
+    let measure = treble_measure(
+        TimeSignature::new(4, 4),
+        vec![
+            note(vec![
+                Articulation::Staccato,
+                Articulation::BreathMark(BreathShape::Comma),
+            ]),
+            note(vec![Articulation::Caesura(CaesuraShape::Normal)]),
+            note(vec![]),
+            note(vec![Articulation::BreathMark(BreathShape::Tick)]),
+        ],
+    );
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn breath_marks_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("breath_marks", &breath_score(), &font);
+}
+
+/// The marks of a chord that stand after it, wherever on `staff` they were drawn.
+fn following_marks(staff: &StaffLayout, id: Id) -> Vec<&Mark> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| {
+            mark.role() == MarkRole::BreathMark && mark.source.is_some_and(|source| source.id == id)
+        })
+        .collect()
+}
+
+#[test]
+fn a_breath_mark_stands_between_its_note_and_the_next() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = breath_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let head_width = metrics.width("noteheadBlack");
+    let first = chord_at(&score, 0, 0, 0, 0);
+    let next = chord_at(&score, 0, 0, 0, 1);
+    let right = notehead_position(staff, first.notes[0].id).x + head_width;
+    let next_left = notehead_position(staff, next.notes[0].id).x;
+
+    let marks = following_marks(staff, first.id);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(glyph_name(marks[0]), "breathMarkComma");
+    let ink = bounds(marks[0], &metrics);
+    assert!(
+        ink.left > right && ink.right < next_left,
+        "the breath mark spans {}..{} between {right} and {next_left}",
+        ink.left,
+        ink.right
+    );
+    assert!(
+        (ink.bottom - (staff.top - 0.5)).abs() < 1e-3,
+        "the breath mark's ink bottom is {}, not half a space over the top line {}",
+        ink.bottom,
+        staff.top
+    );
+}
+
+#[test]
+fn a_breath_mark_on_the_last_note_stands_before_the_barline() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = breath_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let last = chord_at(&score, 0, 0, 0, 3);
+    let right = notehead_position(staff, last.notes[0].id).x + metrics.width("noteheadBlack");
+    let barline_left = marks_of(
+        staff,
+        MarkRole::Barline,
+        staff_of(&score, 0, 0).measures[0].id,
+    )
+    .iter()
+    .map(|mark| bounds(mark, &metrics).left)
+    .fold(f32::MAX, f32::min);
+    let marks = following_marks(staff, last.id);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(glyph_name(marks[0]), "breathMarkTick");
+    let ink = bounds(marks[0], &metrics);
+    assert!(
+        ink.left > right && ink.right < barline_left,
+        "the tick spans {}..{} between {right} and the barline {barline_left}",
+        ink.left,
+        ink.right
+    );
+}
+
+#[test]
+fn a_caesura_crosses_the_top_line() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = breath_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = following_marks(staff, chord_at(&score, 0, 0, 0, 1).id);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(glyph_name(marks[0]), "caesura");
+    let ink = bounds(marks[0], &metrics);
+    assert!(
+        ink.top < staff.top && ink.bottom > staff.top,
+        "the caesura spans {}..{} and misses the top line {}",
+        ink.top,
+        ink.bottom,
+        staff.top
+    );
+    assert!(
+        (ink.bottom - (staff.top + 1.0)).abs() < 1e-3,
+        "the caesura's ink bottom is {}, not a space under the top line {}",
+        ink.bottom,
+        staff.top
+    );
+}
+
+#[test]
+fn every_breath_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    let shapes = [
+        Articulation::BreathMark(BreathShape::Comma),
+        Articulation::BreathMark(BreathShape::Tick),
+        Articulation::BreathMark(BreathShape::UpBow),
+        Articulation::BreathMark(BreathShape::Salzedo),
+        Articulation::Caesura(CaesuraShape::Normal),
+        Articulation::Caesura(CaesuraShape::Thick),
+        Articulation::Caesura(CaesuraShape::Short),
+        Articulation::Caesura(CaesuraShape::Curved),
+        Articulation::Caesura(CaesuraShape::Single),
+    ];
+    for shape in shapes {
+        let name = shape.glyph_name(true);
+        assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+    }
 }
 
 #[test]
@@ -9982,6 +10139,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),
         ("fingerings", fingering_score()),
+        ("breath marks", breath_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -10058,7 +10216,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 36] = [
+const ALL_ROLES: [MarkRole; 37] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -10095,6 +10253,7 @@ const ALL_ROLES: [MarkRole; 36] = [
     MarkRole::ChordSymbol,
     MarkRole::TrillLine,
     MarkRole::Fingering,
+    MarkRole::BreathMark,
 ];
 
 /// What the first mark with this role says it draws.

@@ -16,11 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Barline, Beats, Chord, Clef, Direction, DirectionAlign, DirectionKind,
-    Duration, EndingStop, Event, EventAt, Fermata, Fingering, Grace, GroupSymbol, Hairpin, Id, Key,
-    Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part,
-    PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
-    StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Direction, DirectionAlign,
+    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering, Grace, GroupSymbol,
+    Hairpin, Id, Key, Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue,
+    OrnamentKind, Part, PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner,
+    SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber,
+    Voice,
 };
 
 use crate::beam;
@@ -9252,24 +9253,27 @@ fn emit_chord(
         dot_column
     };
 
-    // A delayed ornament sits between the chord and the next onset rather
-    // than over it, so its centre is not the notehead's; computed once here
-    // (dot_column just settled) for both the stemmed and stemless paths below.
-    let delayed_ornament_centre = chord.ornament.and_then(|ornament| {
-        ornament.kind.is_delayed().then(|| {
-            // The last dot's own right edge, not `dots_width`'s spacing width
-            // (which folds in the gap before the first dot).
-            let right_edge = dot_column
-                + f32::from(chord.duration.dots())
-                    * (metrics.width("augmentationDot") * scale + DOT_GAP);
-            let next_x = event_end_x(
-                placement.columns,
-                placement.next_onset,
-                placement.last_in_measure,
-            );
-            (right_edge + next_x) * 0.5
-        })
-    });
+    // A delayed ornament, a breath mark and a caesura sit between the chord and
+    // the next onset rather than over it, so their centre is not the
+    // notehead's; computed once here (dot_column just settled) for both the
+    // stemmed and stemless paths below.
+    let after_centre = {
+        // The last dot's own right edge, not `dots_width`'s spacing width
+        // (which folds in the gap before the first dot).
+        let right_edge = dot_column
+            + f32::from(chord.duration.dots())
+                * (metrics.width("augmentationDot") * scale + DOT_GAP);
+        let next_x = event_end_x(
+            placement.columns,
+            placement.next_onset,
+            placement.last_in_measure,
+        );
+        (right_edge + next_x) * 0.5
+    };
+    let delayed_ornament_centre = chord
+        .ornament
+        .is_some_and(|ornament| ornament.kind.is_delayed())
+        .then_some(after_centre);
 
     let mut ledgers: Vec<i32> = Vec::new();
     for (index, position) in positions.iter().copied().enumerate() {
@@ -9518,6 +9522,7 @@ fn emit_chord(
             ornament_ink,
             placement,
         );
+        emit_following_mark(marks, metrics, chord, after_centre, staff_top);
         emit_fermata(
             marks,
             metrics,
@@ -9590,6 +9595,7 @@ fn emit_chord(
         ornament_ink,
         placement,
     );
+    emit_following_mark(marks, metrics, chord, after_centre, staff_top);
     emit_fermata(
         marks,
         metrics,
@@ -10024,6 +10030,50 @@ fn emit_articulations(
         position += 2 * step;
     }
     (top, bottom)
+}
+
+/// Distance from the top line up to the ink bottom of a breath mark.
+const BREATH_LIFT: f32 = 0.5;
+/// Distance from the top line down to the ink bottom of a caesura, which puts
+/// it across the top two spaces.
+const CAESURA_DROP: f32 = 1.0;
+
+/// Draws the first breath mark or caesura of a chord, centred at `centre`
+/// between the chord and the next onset. Both belong to the staff rather than
+/// to the note, so they stand at fixed heights from the top line whatever the
+/// note does; the rest of the marks that follow the note are ignored.
+fn emit_following_mark(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+) {
+    let Some((index, articulation)) = chord
+        .articulations
+        .iter()
+        .enumerate()
+        .find(|(_, articulation)| articulation.follows_the_note())
+    else {
+        return;
+    };
+    let glyph = articulation.glyph_name(true);
+    let (_, ink_bottom) = metrics.vertical_extent(glyph);
+    let y = staff_top
+        + match articulation {
+            Articulation::Caesura(_) => CAESURA_DROP,
+            _ => -BREATH_LIFT,
+        }
+        - ink_bottom;
+    marks
+        .on(Source::nth(chord.id, index as u16))
+        .push(GlyphMark {
+            role: MarkRole::BreathMark,
+            glyph,
+            position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+            scale: 1.0,
+            rotation: 0,
+        });
 }
 
 /// Glyph scale of a fingering: the font's design size.
