@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering, GlissandoLine, Grace,
-    GroupSymbol, Hairpin, Id, Key, Located, LyricAlign, Measure, MeasureAttributes, Note,
-    NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo,
-    Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket,
-    TupletNumber, Voice,
+    Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, ClefShape, Direction,
+    DirectionAlign, DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, Located, LyricAlign, Measure,
+    MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
+    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
+    TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -8849,6 +8849,7 @@ fn emit_measure(
                             content_start,
                             music_right,
                             fills,
+                            &readings[voice_index][index].clef,
                             rest_shift(rank, voice_count),
                         );
                     }
@@ -16342,7 +16343,8 @@ fn emit_rest(
     content_start: f32,
     right: f32,
     fills_measure: bool,
-    shift: f32,
+    clef: &Clef,
+    voice_shift: f32,
 ) {
     if !rest.visible {
         return;
@@ -16352,12 +16354,29 @@ fn emit_rest(
     let width = metrics.width(glyph) * scale;
     // A whole rest hangs below the second line from the top; every other rest
     // is centred on the middle line.
-    let y = shift
+    let anchor = staff_top
         + if glyph == NoteValue::Whole.rest_glyph() {
-            staff_top + 1.0
+            1.0
         } else {
-            staff_top + staffpos::offset(MIDDLE_POSITION)
+            staffpos::offset(MIDDLE_POSITION)
         };
+    // A position the source states replaces the voice shift: it already says
+    // where this rest stands among the other voices.
+    let y = match rest.position {
+        Some((step, octave)) => {
+            // A percussion staff has no pitches to read a rest against, so, as
+            // for an unpitched note, it is read as if the staff were a treble.
+            let clef = if clef.shape == ClefShape::Percussion {
+                &Clef::TREBLE
+            } else {
+                clef
+            };
+            let position =
+                i32::from(octave) * 7 + step.diatonic_index() - clef.bottom_line_position();
+            staff_top + staffpos::offset(position)
+        }
+        None => anchor + voice_shift,
+    };
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
         // the position its duration would give it.
@@ -16379,7 +16398,11 @@ fn emit_rest(
             glyph: "augmentationDot",
             position: Point::new(
                 position_x + width + DOT_GAP + f32::from(dot) * advance,
-                staff_top + staffpos::offset(MIDDLE_POSITION + 1),
+                // A rest the source moved takes its dots along; the voice shift
+                // has never moved them.
+                staff_top
+                    + staffpos::offset(MIDDLE_POSITION + 1)
+                    + rest.position.map_or(0.0, |_| y - anchor),
             ),
             scale,
             rotation: 0,

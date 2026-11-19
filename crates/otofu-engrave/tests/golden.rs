@@ -11835,3 +11835,159 @@ fn a_narrower_lyric_family_narrows_lyric_bound_measures() {
         "narrow lyrics should need less room, {narrow} against {plain}"
     );
 }
+
+/// Rests with a source position. Bar 1: quarter rests at B4 (the middle line,
+/// its anchor), at A5 and unplaced, then a note. Bar 2: a whole-measure rest at
+/// D5 (the fourth line, its anchor). Bar 3: two voices, the second opening with
+/// a quarter rest at D4 that the voice shift must not move.
+fn rest_positions_score() -> Score {
+    let placed = |duration: Duration, position: Option<(Step, i8)>| {
+        Event::Rest(Rest {
+            position,
+            ..Rest::new(duration)
+        })
+    };
+    let quarter = Duration::new(NoteValue::Quarter);
+
+    let mut first = Measure::new(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(placed(quarter, Some((Step::B, 4))));
+    voice.events.push(placed(quarter, Some((Step::A, 5))));
+    voice.events.push(placed(quarter, None));
+    voice.events.push(note(Step::C, 5, NoteValue::Quarter));
+    first.voices.push(voice);
+
+    let mut second = Measure::new(2);
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(placed(Duration::Measure, Some((Step::D, 5))));
+    second.voices.push(voice);
+
+    let mut third = Measure::new(3);
+    third.right_barline = Barline::Final;
+    let mut upper = Voice::new(1);
+    for _ in 0..4 {
+        upper.events.push(note(Step::G, 5, NoteValue::Quarter));
+    }
+    let mut lower = Voice::new(2);
+    lower.events.push(placed(quarter, Some((Step::D, 4))));
+    lower.events.push(placed(quarter, None));
+    lower
+        .events
+        .push(placed(Duration::new(NoteValue::Half), None));
+    third.voices.push(upper);
+    third.voices.push(lower);
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third])],
+        ..Score::default()
+    }
+}
+
+/// Where the rest at (measure, voice, event) of a one-staff score stands: the
+/// y of its glyph below the staff's top line.
+fn rest_depth(
+    score: &mut Score,
+    font: &SmuflFont,
+    measure: usize,
+    voice: usize,
+    event: usize,
+) -> f32 {
+    score.assign_ids();
+    let layout = engrave(score, font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let id = rest_at(score, 0, measure, voice, event).id;
+    match &mark_of(staff, MarkRole::Rest, id).kind {
+        MarkKind::Glyph(glyph) => glyph.position.y - staff.top,
+        _ => panic!("a rest is a glyph"),
+    }
+}
+
+#[test]
+fn rest_positions_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("rest_positions", &rest_positions_score(), &font);
+}
+
+/// One staff with a rest of `duration`, standing where `position` says, and a
+/// note after it so that a lone quarter rest does not stand for the bar.
+fn lone_rest_score(clef: Clef, duration: Duration, position: Option<(Step, i8)>) -> Score {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(clef);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Rest(Rest {
+        position,
+        ..Rest::new(duration)
+    }));
+    if duration != Duration::Measure {
+        voice.events.push(note(Step::C, 4, NoteValue::Half));
+        voice.events.push(note(Step::C, 4, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+/// A position that is the rest's own anchor is the position it has without
+/// one, so a source that states it changes nothing.
+#[test]
+fn a_rest_at_its_anchor_draws_where_an_unplaced_one_does() {
+    let font = font_or_skip!();
+    let quarter = Duration::new(NoteValue::Quarter);
+    for (clef, duration, position) in [
+        (Clef::TREBLE, quarter, (Step::B, 4)),
+        (Clef::TREBLE, Duration::Measure, (Step::D, 5)),
+        (Clef::BASS, quarter, (Step::D, 3)),
+    ] {
+        let unplaced = rest_depth(&mut lone_rest_score(clef, duration, None), &font, 0, 0, 0);
+        let placed = rest_depth(
+            &mut lone_rest_score(clef, duration, Some(position)),
+            &font,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(placed, unplaced, "{duration:?} at {position:?} on {clef:?}");
+    }
+}
+
+/// Each step the source puts a rest above the middle line lifts it half a
+/// staff space; A5 is six steps above B4.
+#[test]
+fn a_placed_rest_moves_by_its_steps() {
+    let font = font_or_skip!();
+    let mut score = rest_positions_score();
+    let unplaced = rest_depth(&mut score, &font, 0, 0, 2);
+    let placed = rest_depth(&mut score, &font, 0, 0, 1);
+    assert!(
+        (unplaced - placed - 3.0).abs() < 1e-3,
+        "the A5 rest stands {} above the unplaced one",
+        unplaced - placed
+    );
+}
+
+/// The position already says where the rest stands among the voices, so the
+/// shift that keeps an unplaced second-voice rest off the first voice's does
+/// not apply.
+#[test]
+fn a_placed_rest_in_a_second_voice_takes_no_voice_shift() {
+    let font = font_or_skip!();
+    let mut score = rest_positions_score();
+    let placed = rest_depth(&mut score, &font, 2, 1, 0);
+    // D4 is one step below the bottom line, which is 4 spaces down.
+    assert!((placed - 4.5).abs() < 1e-3, "the rest stands {placed} down");
+    let unplaced = rest_depth(&mut score, &font, 2, 1, 1);
+    assert!(
+        (unplaced - 3.0).abs() < 1e-3,
+        "premise: an unplaced second-voice rest is shifted {unplaced} down"
+    );
+}
