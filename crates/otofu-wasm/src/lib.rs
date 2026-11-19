@@ -28,7 +28,7 @@
 //! to register and the cap height the sizes in the drawing list were measured
 //! against.
 
-use otofu_document::Document;
+use otofu_document::{Document, Origin};
 use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
@@ -42,6 +42,9 @@ use wasm_bindgen::prelude::*;
 pub struct Otofu {
     session: Session,
     text: Vec<TextFace>,
+    /// Which format version the document was read from. It describes the
+    /// file, not the edit history, so the session does not hold it.
+    origin: Origin,
 }
 
 /// One text face the engine was opened with, as the browser needs it.
@@ -97,7 +100,7 @@ impl Otofu {
         glyphnames: &str,
         text_fonts: Vec<js_sys::Uint8Array>,
     ) -> Result<Otofu, JsError> {
-        let document = Document::from_json(document).map_err(refused)?;
+        let opened = Document::open(document).map_err(refused)?;
         let font = SmuflFont::from_parts(
             font,
             metadata,
@@ -115,8 +118,9 @@ impl Otofu {
         }
         let text = library.text().iter().map(TextFace::of).collect();
         Ok(Self {
-            session: Session::open(document, font, Box::new(library)),
+            session: Session::open(opened.document, font, Box::new(library)),
             text,
+            origin: opened.origin,
         })
     }
 
@@ -125,6 +129,12 @@ impl Otofu {
     #[wasm_bindgen(js_name = textFonts)]
     pub fn text_fonts(&self) -> Result<String, JsError> {
         written(&self.text)
+    }
+
+    /// Which version of the format the document was read from:
+    /// `"Current"`, `{"Older":{"version":n}}` or `{"Newer":{"version":n}}`.
+    pub fn origin(&self) -> Result<String, JsError> {
+        written(self.origin)
     }
 
     /// The document as it would be saved.
