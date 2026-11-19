@@ -3854,6 +3854,28 @@ fn cue_notes_are_read_as_cue_sized() {
 }
 
 #[test]
+fn rest_positions_are_read() {
+    let score = parse(include_str!("fixtures/rest_positions.musicxml"));
+    let treble = &score.parts[0].staves[0].measures;
+    let bass = &score.parts[1].staves[0].measures;
+
+    assert_eq!(
+        rest(&treble[0].voices[0].events[0]).position,
+        Some((Step::A, 5))
+    );
+    // A step without its octave is no position.
+    assert_eq!(rest(&treble[0].voices[0].events[1]).position, None);
+    assert_eq!(rest(&treble[0].voices[0].events[2]).position, None);
+    let whole = rest(&treble[1].voices[0].events[0]);
+    assert_eq!(whole.duration, Duration::Measure);
+    assert_eq!(whole.position, Some((Step::D, 5)));
+    assert_eq!(
+        rest(&bass[0].voices[0].events[0]).position,
+        Some((Step::D, 3))
+    );
+}
+
+#[test]
 fn fingerings_are_read_onto_their_notes() {
     let score = parse(include_str!("fixtures/fingering.musicxml"));
     let events = &score.parts[0].staves[0].measures[0].voices[0].events;

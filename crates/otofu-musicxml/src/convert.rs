@@ -1508,7 +1508,7 @@ impl<'a> PartReader<'a> {
                     clef_change,
                     fermata: read_fermata(element),
                     cue: read_cue(element).0,
-                    position: None,
+                    position: read_display_position(rest),
                 }));
                 let event = target.events.len() - 1;
                 self.align_landed(&mut target.events, event, onset, landed);
@@ -2286,19 +2286,26 @@ fn read_note(element: &Element) -> Option<Note> {
     read_pitched_note(element).or_else(|| read_unpitched_note(element))
 }
 
+/// The `<display-step>` and `<display-octave>` of an `<unpitched>` or `<rest>`.
+/// Both or neither: a half-stated position is no position, and the source
+/// means the engraver's own place (the middle line for a drum) when it says
+/// nothing.
+fn read_display_position(element: &Element) -> Option<(Step, i8)> {
+    let step = element.child_text("display-step").and_then(Step::parse)?;
+    let octave = element
+        .child_text("display-octave")
+        .and_then(|text| text.parse::<i8>().ok())?;
+    Some((step, octave))
+}
+
 /// An unpitched note: a drum, and the line the source puts it on.
 fn read_unpitched_note(element: &Element) -> Option<Note> {
     let unpitched = element.child("unpitched")?;
-    let step = unpitched.child_text("display-step").and_then(Step::parse);
-    let octave = unpitched
-        .child_text("display-octave")
-        .and_then(|text| text.parse::<i8>().ok());
-    // Both or neither: a half-stated position is no position, and the middle
-    // line is what the source means when it says nothing.
-    let display = step.zip(octave);
     Some(Note {
         id: Id::UNASSIGNED,
-        placement: NotePlacement::Unpitched { display },
+        placement: NotePlacement::Unpitched {
+            display: read_display_position(unpitched),
+        },
         head: read_head(element),
         filled: read_filled(element),
         accidental: read_accidental(element),
