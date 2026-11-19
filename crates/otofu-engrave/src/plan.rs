@@ -18,7 +18,7 @@ use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, ClefShape, Direction,
     DirectionAlign, DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering,
-    GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, Located, LyricAlign, Measure,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign, Measure,
     MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
     RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
     TimeSymbol, TupletBracket, TupletNumber, Voice,
@@ -859,6 +859,9 @@ const DASHES_CLEARANCE: f32 = HAIRPIN_CLEARANCE;
 /// Height of the hook that turns an octave line's end towards the staff.
 const OCTAVE_HOOK: f32 = 0.75;
 
+/// Length of the end a line bracket turns up or down.
+const BRACKET_HOOK: f32 = 1.0;
+
 /// How far a slur may arch to clear the notes underneath it.
 ///
 /// Past this the curve stops being read as one gesture, and the answer a real
@@ -1513,7 +1516,7 @@ fn engrave_pass(
     let attributes = resolve_attributes(score, &staves);
     let (octaves, octave_spans) = octave_displacements(score, &staves, &attributes);
     let trill_spans = trill_spans(score, &staves, &attributes);
-    let dashes_spans = dashes_spans(score, &staves, &attributes);
+    let line_spans = line_spans(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     let page_width = options.page.size.width_mm / space_mm;
@@ -1594,7 +1597,7 @@ fn engrave_pass(
             &octaves,
             &shown.octave_spans,
             &shown.trill_spans,
-            &dashes_spans,
+            &line_spans,
             &plans_here,
             &metrics,
             opts,
@@ -3404,19 +3407,21 @@ fn trill_side(score: &Score, spanner: &Spanner, earlier: EventAt) -> bool {
     !below
 }
 
-/// One line of dashes by measure range, for drawing it on the systems that do
-/// not hold its start.
+/// One line of dashes or line bracket by measure range, for drawing it on the
+/// systems that do not hold its start.
 ///
 /// A line is paired within one system by [`pair_line_ends`], which cannot see
 /// a start on an earlier system. This list is what lets `emit_system` carry
 /// such a start onto a later system, so the line continues there and keeps its
 /// side.
-struct DashesSpan {
+struct LineSpan {
     /// Matched against the staves a system shows, not by index: a system that
     /// hides a staff renumbers them.
     staff: StaffKey,
-    number: u8,
-    /// The start direction, which every dash of the line names.
+    /// The start as a later system sees it. A bracket's carried start has no
+    /// turned end: that end is on the system the line opened on.
+    opens: DirectionKind,
+    /// The start direction, which every mark of the line names.
     source: Source,
     /// The side the start was placed on; no placement is above, as for words.
     below: bool,
@@ -3427,23 +3432,24 @@ struct DashesSpan {
     end: Option<usize>,
 }
 
-/// Every line of dashes of every staff: each start takes the first unused
-/// stop of its number after it, in the order the directions sound.
-/// [`pair_line_ends`] pairs within a system in the order the anchors were
-/// collected (voice by voice), which only differs when two voices of one
-/// measure hold a start and an earlier-sounding stop of the same number.
-fn dashes_spans(
+/// Every line of dashes and line bracket of every staff: each start takes the
+/// first unused stop of its kind and number after it, in the order the
+/// directions sound. [`pair_line_ends`] pairs within a system in the order the
+/// anchors were collected (voice by voice), which only differs when two voices
+/// of one measure hold a start and an earlier-sounding stop of the same number.
+fn line_spans(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-) -> Vec<DashesSpan> {
-    /// One start or stop of a line of dashes.
+) -> Vec<LineSpan> {
+    /// One start or stop of a line.
     struct End {
         measure: usize,
         moment: Beats,
+        line: DirectionLine,
         number: u8,
-        /// The start's source and side; `None` for a stop.
-        start: Option<(Source, bool)>,
+        /// The start's source, side and carried form; `None` for a stop.
+        start: Option<(Source, bool, DirectionKind)>,
     }
 
     let mut spans = Vec::new();
@@ -3473,19 +3479,31 @@ fn dashes_spans(
                         Event::Rest(rest) => (rest.id, &rest.directions),
                     };
                     for (index, direction) in directions.iter().enumerate() {
-                        let Some((DirectionLine::Dashes, number, opens)) =
-                            line_end(&direction.kind)
-                        else {
+                        let Some((line, number, opens)) = line_end(&direction.kind) else {
                             continue;
                         };
+                        if line == DirectionLine::Hairpin {
+                            continue;
+                        }
                         ends.push(End {
                             measure: measure_index,
                             moment: onset + direction.offset,
+                            line,
                             number,
                             start: opens.then(|| {
+                                let carried = match direction.kind {
+                                    DirectionKind::BracketStart { number, .. } => {
+                                        DirectionKind::BracketStart {
+                                            number,
+                                            end: LineEnd::None,
+                                        }
+                                    }
+                                    _ => direction.kind.clone(),
+                                };
                                 (
                                     Source::nth(id, index as u16),
                                     direction.placement == Some(Placement::Below),
+                                    carried,
                                 )
                             }),
                         });
@@ -3497,18 +3515,21 @@ fn dashes_spans(
         ends.sort_by_key(|end| (end.measure, end.moment));
         let mut used = vec![false; ends.len()];
         for (index, end) in ends.iter().enumerate() {
-            let Some((source, below)) = end.start else {
+            let Some((source, below, opens)) = end.start.clone() else {
                 continue;
             };
             let stop = (index + 1..ends.len()).find(|&other| {
-                !used[other] && ends[other].number == end.number && ends[other].start.is_none()
+                !used[other]
+                    && ends[other].line == end.line
+                    && ends[other].number == end.number
+                    && ends[other].start.is_none()
             });
             if let Some(stop) = stop {
                 used[stop] = true;
             }
-            spans.push(DashesSpan {
+            spans.push(LineSpan {
                 staff: *key,
-                number: end.number,
+                opens,
                 source,
                 below,
                 start: end.measure,
@@ -6602,7 +6623,7 @@ fn emit_system(
     octaves: &HashMap<Id, i8>,
     octave_spans: &[OctaveSpan],
     trill_spans: &[TrillSpan],
-    dashes_spans: &[DashesSpan],
+    line_spans: &[LineSpan],
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -6735,22 +6756,20 @@ fn emit_system(
             sung: staff_is_sung(score, *key),
             ..Spans::default()
         };
-        // A line of dashes opened on an earlier system and not yet closed
-        // starts here as a start of its own at the music's left, so that it
+        // A line of dashes or a bracket opened on an earlier system and not
+        // yet closed starts here as a start of its own at the music's left, so that it
         // pairs with this system's stop, or runs to the right edge where
         // there is none. Pushed before any measure so that a stop without a
         // placement finds the side the line opened on.
         let first_measure = plans.first().map_or(0, |plan| plan.index);
-        for span in dashes_spans.iter().filter(|span| {
+        for span in line_spans.iter().filter(|span| {
             span.staff == *key
                 && span.start < first_measure
                 && span.end.is_none_or(|end| end >= first_measure)
         }) {
             spans.directions.push(DirectionAnchor {
                 source: span.source,
-                kind: DirectionKind::DashesStart {
-                    number: span.number,
-                },
+                kind: span.opens.clone(),
                 x: music_left,
                 moment: music_left,
                 shift: 0.0,
@@ -8807,6 +8826,7 @@ fn emit_measure(
                                     .map_or(key, |target| staves[target])
                                     .staff
                                     > 0,
+                                bowing_below: rank > 0 && voice_count > 1,
                                 graces: &graces,
                                 columns: &columns_layout,
                             },
@@ -9214,6 +9234,9 @@ struct ChordPlacement<'a> {
     /// Whether the chord is drawn on a staff after the first of its part,
     /// where a fingering with no side of its own goes below the notes.
     lower_staff: bool,
+    /// Whether the chord is in a lower voice of a staff that holds more than
+    /// one, where its bowing goes below the notes.
+    bowing_below: bool,
     /// How each of the chord's graces is read: its own staff's clef and top
     /// where it is drawn on another staff than the chord, `reading` otherwise.
     graces: &'a [Reading],
@@ -9550,7 +9573,7 @@ fn emit_chord(
             articulation_ink,
             scale,
         );
-        let ink = with_fingerings(
+        let ink = with_reach(
             ink,
             emit_fingerings(
                 marks,
@@ -9563,6 +9586,20 @@ fn emit_chord(
                 stem_up,
                 None,
                 placement.lower_staff,
+            ),
+        );
+        let ink = with_reach(
+            ink,
+            emit_bowing(
+                marks,
+                metrics,
+                chord,
+                centre,
+                staff_top,
+                ink,
+                stem_up,
+                None,
+                placement.bowing_below,
             ),
         );
         let ornament_ink = emit_ornament(
@@ -9623,7 +9660,7 @@ fn emit_chord(
         articulation_ink,
         scale,
     );
-    let ink = with_fingerings(
+    let ink = with_reach(
         ink,
         emit_fingerings(
             marks,
@@ -9636,6 +9673,20 @@ fn emit_chord(
             stem_up,
             beam_tip,
             placement.lower_staff,
+        ),
+    );
+    let ink = with_reach(
+        ink,
+        emit_bowing(
+            marks,
+            metrics,
+            chord,
+            centre,
+            staff_top,
+            ink,
+            stem_up,
+            beam_tip,
+            placement.bowing_below,
         ),
     );
     let ornament_ink = emit_ornament(
@@ -10290,10 +10341,56 @@ fn emit_fingerings(
     reach
 }
 
-/// `ink` widened by the reach of a chord's fingerings, which the fermata and
-/// ornament over the chord have to clear as well.
-fn with_fingerings(ink: (f32, f32), fingerings: (f32, f32)) -> (f32, f32) {
-    (ink.0.min(fingerings.0), ink.1.max(fingerings.1))
+/// `ink` widened by the reach of what was drawn outside it (fingerings,
+/// bowing), which the marks stacked further out have to clear as well.
+fn with_reach(ink: (f32, f32), reach: (f32, f32)) -> (f32, f32) {
+    (ink.0.min(reach.0), ink.1.max(reach.1))
+}
+
+/// Gap between the chord's outer ink, fingerings included, and a bowing mark.
+const BOWING_GAP: f32 = 0.5;
+
+/// Draws the bowing marks of a chord, returning their vertical reach in the
+/// shape [`emit_articulations`] does.
+///
+/// Bowing is the string player's own layer over the staff, so it stands outside
+/// the notes and their fingerings, never between them, and keeps its glyph
+/// upright below the staff too. `below` is set for a lower voice of a shared
+/// staff, whose bowing would otherwise collide with the upper voice's.
+#[allow(clippy::too_many_arguments)]
+fn emit_bowing(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    centre: f32,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+    below: bool,
+) -> (f32, f32) {
+    let above = !below;
+    let mut reach = (f32::MAX, f32::MIN);
+    let mut limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
+    for (index, articulation) in chord.articulations.iter().enumerate() {
+        if !articulation.is_bowing() {
+            continue;
+        }
+        let glyph = articulation.glyph_name(above);
+        let (y, (top, bottom)) = place_outside(metrics, glyph, 1.0, above, limit, BOWING_GAP);
+        marks
+            .on(Source::nth(chord.id, index as u16))
+            .push(GlyphMark {
+                role: MarkRole::Articulation,
+                glyph,
+                position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+                scale: 1.0,
+                rotation: 0,
+            });
+        reach = (reach.0.min(top), reach.1.max(bottom));
+        limit = if above { top } else { bottom };
+    }
+    reach
 }
 
 /// Clearance between a fermata's ink and whatever it sits over.
@@ -11282,6 +11379,13 @@ impl DirectionAnchor {
     fn position(&self) -> f32 {
         self.moment + self.shift
     }
+
+    /// The right edge of the event's head, moved as [`Self::position`] moves
+    /// the direction: where a line that closes on the event ends. `middle` is
+    /// half a head from `x`, so the head's right edge is as far again.
+    fn head_right(&self) -> f32 {
+        self.middle * 2.0 - self.x + (self.position() - self.x)
+    }
 }
 
 /// A shifted chord's marks, waiting to move from the home staff they were
@@ -11995,14 +12099,13 @@ fn emit_rows(
             | DirectionKind::HairpinStop { .. }
             | DirectionKind::DashesStart { .. }
             | DirectionKind::DashesStop { .. }
+            | DirectionKind::BracketStart { .. }
+            | DirectionKind::BracketStop { .. }
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
             // The engraver does not draw these yet.
-            DirectionKind::Metronome { .. }
-            | DirectionKind::Rehearsal { .. }
-            | DirectionKind::BracketStart { .. }
-            | DirectionKind::BracketStop { .. } => {}
+            DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. } => {}
             DirectionKind::Harmony(harmony) => {
                 let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
@@ -12065,6 +12168,15 @@ fn emit_rows(
         raised_over,
         right,
     );
+    emit_brackets(
+        &mut marks,
+        metrics,
+        staff_anchors,
+        under,
+        over,
+        raised_over,
+        right,
+    );
     for below in [true, false] {
         let row = if below { under } else { raised_over };
         let offset = pedal_offset(metrics, staff_anchors, below);
@@ -12115,11 +12227,14 @@ fn row_parts(anchors: &[DirectionAnchor]) -> Vec<(Cow<'_, [DirectionAnchor]>, bo
     vec![(Cow::Owned(rest), false), (Cow::Owned(dashes), true)]
 }
 
-/// Whether `kind` is an end of a line of dashes.
+/// Whether `kind` is an end of a line of dashes or of a line bracket.
 fn is_dashes(kind: &DirectionKind) -> bool {
     matches!(
         kind,
-        DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. }
+        DirectionKind::DashesStart { .. }
+            | DirectionKind::DashesStop { .. }
+            | DirectionKind::BracketStart { .. }
+            | DirectionKind::BracketStop { .. }
     )
 }
 
@@ -12190,7 +12305,12 @@ fn footprint_of(
         .collect();
     let lines: Vec<Option<Source>> = side
         .iter()
-        .filter(|anchor| matches!(anchor.kind, DirectionKind::DashesStart { .. }))
+        .filter(|anchor| {
+            matches!(
+                anchor.kind,
+                DirectionKind::DashesStart { .. } | DirectionKind::BracketStart { .. }
+            )
+        })
         .map(|anchor| Some(anchor.source))
         .collect();
     if side.is_empty() || (dashes && lines.is_empty()) {
@@ -13792,6 +13912,63 @@ fn emit_dashes(
     }
 }
 
+/// Joins the bracket ends of one staff's rows into line brackets.
+///
+/// A bracket is a solid line on its row's baseline from its start to the right
+/// edge of the head its stop is written on, or to `right` where the stop is on
+/// another system. Each end turns up or down as its source wrote it, and the
+/// end of a line that goes on across a system break has nothing to turn.
+fn emit_brackets(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    under: f32,
+    over: f32,
+    raised_over: f32,
+    right: f32,
+) {
+    let hook_of = |kind: &DirectionKind| match kind {
+        DirectionKind::BracketStart { end, .. } | DirectionKind::BracketStop { end, .. } => *end,
+        _ => LineEnd::None,
+    };
+    for (index, stop) in pair_line_ends(anchors, DirectionLine::Bracket) {
+        let start = &anchors[index];
+        let from = start.position();
+        let to = stop.map_or(right, |stop| anchors[stop].head_right());
+        if to <= from {
+            continue;
+        }
+        let baseline = undodged_baseline(start, under, over, raised_over);
+        let mut marks = marks.on(start.source);
+        marks.push(LineMark {
+            role: MarkRole::Direction,
+            from: Point::new(from, baseline),
+            to: Point::new(to, baseline),
+            thickness: metrics.line_bracket,
+        });
+        let ends = [
+            (from, hook_of(&start.kind)),
+            (
+                to,
+                stop.map_or(LineEnd::None, |stop| hook_of(&anchors[stop].kind)),
+            ),
+        ];
+        for (x, end) in ends {
+            let reach = match end {
+                LineEnd::Up => -BRACKET_HOOK,
+                LineEnd::Down => BRACKET_HOOK,
+                LineEnd::None => continue,
+            };
+            marks.push(LineMark {
+                role: MarkRole::Direction,
+                from: Point::new(x, baseline),
+                to: Point::new(x, baseline + reach),
+                thickness: metrics.line_bracket,
+            });
+        }
+    }
+}
+
 /// Moves a hairpin end at `position` clear of the boxes in `dynamics` on its
 /// outer side: a start right of every dynamic at or before `moment`, a stop
 /// left of every one at or after it, `HAIRPIN_GAP` from the letters. Only the
@@ -13826,6 +14003,7 @@ fn trim_to_dynamics(
 enum DirectionLine {
     Hairpin,
     Dashes,
+    Bracket,
 }
 
 /// Which line `kind` opens or closes, its number, and whether it opens it.
@@ -13836,6 +14014,8 @@ fn line_end(kind: &DirectionKind) -> Option<(DirectionLine, u8, bool)> {
         DirectionKind::HairpinStop { number } => Some((DirectionLine::Hairpin, number, false)),
         DirectionKind::DashesStart { number } => Some((DirectionLine::Dashes, number, true)),
         DirectionKind::DashesStop { number } => Some((DirectionLine::Dashes, number, false)),
+        DirectionKind::BracketStart { number, .. } => Some((DirectionLine::Bracket, number, true)),
+        DirectionKind::BracketStop { number, .. } => Some((DirectionLine::Bracket, number, false)),
         _ => None,
     }
 }
@@ -13846,8 +14026,8 @@ fn line_end(kind: &DirectionKind) -> Option<(DirectionLine, u8, bool)> {
 ///
 /// Paired by number alone: a source may put a placement on the closing mark
 /// that it did not put on the opening one, and which side the line belongs
-/// on is settled where it opens. [`emit_hairpins`] and [`emit_dashes`] draw
-/// these pairs and [`assign_tiers`] keeps words off the hairpins, so they must
+/// on is settled where it opens. [`emit_hairpins`], [`emit_dashes`] and
+/// [`emit_brackets`] draw these pairs and [`assign_tiers`] keeps words off the hairpins, so they must
 /// read the same ones.
 fn pair_line_ends(anchors: &[DirectionAnchor], line: DirectionLine) -> Vec<(usize, Option<usize>)> {
     let mut used = vec![false; anchors.len()];
@@ -14670,11 +14850,18 @@ fn row_extent(
                     let (above, under) = metrics.vertical_extent(glyph);
                     vec![REPEAT_SIGN_SCALE * if rising { -above } else { under }]
                 }
+                // The line is the baseline itself; a turned end reaches
+                // from it up or down as the source wrote it.
+                DirectionKind::BracketStart { end, .. }
+                | DirectionKind::BracketStop { end, .. } => {
+                    let hook = match (end, rising) {
+                        (LineEnd::Up, true) | (LineEnd::Down, false) => BRACKET_HOOK,
+                        _ => 0.0,
+                    };
+                    vec![hook + metrics.line_bracket * 0.5]
+                }
                 // Nothing is drawn yet, so there is no ink to clear.
-                DirectionKind::Metronome { .. }
-                | DirectionKind::Rehearsal { .. }
-                | DirectionKind::BracketStart { .. }
-                | DirectionKind::BracketStop { .. } => Vec::new(),
+                DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. } => Vec::new(),
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)
@@ -14890,10 +15077,12 @@ fn collect_directions(
                             | DirectionKind::Coda
                             | DirectionKind::DashesStart { .. }
                             | DirectionKind::DashesStop { .. }
+                            | DirectionKind::BracketStart { .. }
+                            | DirectionKind::BracketStop { .. }
                     )
             }
         };
-        // A hairpin or line of dashes is drawn on the side it opened on, so
+        // A hairpin, line of dashes or bracket is drawn on the side it opened on, so
         // its closing mark belongs there too whatever the source says: taking
         // that mark at its word reserves room on a row nothing is ever drawn
         // on. One closing with nothing open began on an earlier system and
@@ -14906,6 +15095,10 @@ fn collect_directions(
             }
             DirectionKind::DashesStop { number } => {
                 opening_side(&curves.spans.directions, DirectionLine::Dashes, number)
+                    .unwrap_or(asked)
+            }
+            DirectionKind::BracketStop { number, .. } => {
+                opening_side(&curves.spans.directions, DirectionLine::Bracket, number)
                     .unwrap_or(asked)
             }
             _ => asked,
@@ -21690,7 +21883,7 @@ mod tests {
         let attributes = resolve_attributes(&score, &staves);
         let (octaves, octave_spans) = octave_displacements(&score, &staves, &attributes);
         let trills = trill_spans(&score, &staves, &attributes);
-        let dashes = dashes_spans(&score, &staves, &attributes);
+        let dashes = line_spans(&score, &staves, &attributes);
         let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
 
         let (_, _, cross) = emit_system(

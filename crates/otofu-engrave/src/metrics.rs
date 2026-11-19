@@ -33,6 +33,8 @@ pub struct Metrics<'a> {
     pub octave_line: f32,
     pub pedal_line: f32,
     pub glissando_line: f32,
+    /// A line bracket takes the smart-line width as a glissando does.
+    pub line_bracket: f32,
     pub h_bar: f32,
     pub bracket: f32,
     pub sub_bracket: f32,
@@ -109,6 +111,7 @@ impl<'a> Metrics<'a> {
             octave_line: lines.octave_line.unwrap_or(smart),
             pedal_line: lines.pedal.unwrap_or(smart),
             glissando_line: smart,
+            line_bracket: smart,
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),
             sub_bracket: defaults.sub_bracket(),

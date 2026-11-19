@@ -1,0 +1,40 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=70.919
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=22.335 y=15.429 scale=1.000
+        line Stem x1=23.474 y1=15.261 x2=23.474 y2=11.929 w=0.083
+        glyph Articulation stringsDownBow x=22.301 y=10.929 scale=1.000
+        glyph Notehead noteheadBlack x=34.209 y=12.929 scale=1.000
+        line Stem x1=34.251 y1=13.097 x2=34.251 y2=16.429 w=0.083
+        glyph Articulation stringsUpBow x=34.299 y=10.933 scale=1.000
+        glyph Notehead noteheadBlack x=46.084 y=14.429 scale=1.000
+        line Stem x1=47.222 y1=14.261 x2=47.222 y2=10.929 w=0.083
+        glyph Fingering fingering2 x=46.190 y=10.667 scale=1.000
+        glyph Articulation stringsDownBow x=46.050 y=9.155 scale=1.000
+        glyph Rest restQuarter x=57.958 y=13.429 scale=1.000
+        line Barline x1=69.925 y1=11.429 x2=69.925 y2=15.429 w=0.188
+        line Barline x1=70.669 y1=11.429 x2=70.669 y2=15.429 w=0.500
+      measure 2 left=70.919 right=111.429
+        glyph Notehead noteheadHalf x=71.919 y=12.929 scale=1.000
+        line Stem x1=73.057 y1=12.761 x2=73.057 y2=9.429 w=0.083
+        glyph Articulation stringsUpBow x=72.009 y=8.933 scale=1.000
+        glyph Notehead noteheadHalf x=91.130 y=12.929 scale=1.000
+        line Stem x1=92.268 y1=12.761 x2=92.268 y2=9.429 w=0.083
+        glyph Articulation stringsUpBow x=91.220 y=8.933 scale=1.000
+        glyph Notehead noteheadHalf x=71.919 y=15.429 scale=1.000
+        line Stem x1=71.961 y1=15.597 x2=71.961 y2=18.929 w=0.083
+        glyph Articulation stringsDownBow x=71.885 y=20.701 scale=1.000
+        glyph Notehead noteheadHalf x=91.130 y=15.429 scale=1.000
+        line Stem x1=91.172 y1=15.597 x2=91.172 y2=18.929 w=0.083
+        glyph Articulation stringsDownBow x=91.096 y=20.701 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

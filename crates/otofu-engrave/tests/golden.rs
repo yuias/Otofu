@@ -28,10 +28,11 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
     DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
-    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
-    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign,
+    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner,
+    SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
+    TupletRatio, Voice,
 };
 
 /// Options pinned for the tests, independent of whatever the defaults become.
@@ -11989,5 +11990,380 @@ fn a_placed_rest_in_a_second_voice_takes_no_voice_shift() {
     assert!(
         (unplaced - 3.0).abs() < 1e-3,
         "premise: an unplaced second-voice rest is shifted {unplaced} down"
+    );
+}
+
+/// A quarter or half chord on one pitch with the marks given.
+fn marked_note(step: Step, octave: i8, value: NoteValue, marks: Vec<Articulation>) -> Chord {
+    let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));
+    chord.articulations = marks;
+    chord
+}
+
+/// Bar one: a bowed note with its stem up, one with its stem down, a bowed
+/// note with a finger number, and a rest. Bar two: two voices, each with a
+/// bowed half note twice.
+fn bowing_score() -> Score {
+    let quarter = NoteValue::Quarter;
+    let mut fingered = marked_note(Step::G, 4, quarter, vec![Articulation::DownBow]);
+    fingered.notes[0].fingering = Some(Fingering {
+        text: "2".into(),
+        placement: None,
+    });
+    let first = treble_measure(
+        TimeSignature::new(4, 4),
+        vec![
+            Event::Chord(marked_note(
+                Step::E,
+                4,
+                quarter,
+                vec![Articulation::DownBow],
+            )),
+            Event::Chord(marked_note(Step::C, 5, quarter, vec![Articulation::UpBow])),
+            Event::Chord(fingered),
+            Event::Rest(Rest::new(Duration::new(quarter))),
+        ],
+    );
+    let voice = |id: u8, step: Step, octave: i8, mark: Articulation| {
+        let mut voice = Voice::new(id);
+        voice.events = (0..2)
+            .map(|_| Event::Chord(marked_note(step, octave, NoteValue::Half, vec![mark])))
+            .collect();
+        voice
+    };
+    let mut second = Measure::new(2);
+    second.right_barline = Barline::Final;
+    second.voices = vec![
+        voice(2, Step::C, 5, Articulation::UpBow),
+        voice(3, Step::E, 4, Articulation::DownBow),
+    ];
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn bowing_engraves_as_expected() {
+    let font = font_or_skip!();
+    check("bowing", &bowing_score(), &font);
+}
+
+/// The bowing glyphs drawn for one chord, wherever on `staff` they were drawn.
+fn bowing_marks(staff: &StaffLayout, id: Id) -> Vec<&Mark> {
+    staff
+        .measures
+        .iter()
+        .flat_map(|measure| measure.marks.iter())
+        .filter(|mark| {
+            mark.role() == MarkRole::Articulation
+                && mark.source.is_some_and(|source| source.id == id)
+                && glyph_name(mark).starts_with("strings")
+        })
+        .collect()
+}
+
+#[test]
+fn a_bowing_mark_stands_above_the_staff() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = bowing_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // The first note's stem goes up and the second's down, so the mark clears
+    // the staff edge in one case and a stem tip in the other.
+    for (event, glyph) in [(0, "stringsDownBow"), (1, "stringsUpBow")] {
+        let marks = bowing_marks(staff, chord_at(&score, 0, 0, 0, event).id);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(glyph_name(marks[0]), glyph);
+        let ink = bounds(marks[0], &metrics);
+        assert!(
+            ink.bottom < staff.top,
+            "the bowing mark's ink bottom {} is not above the top line {}",
+            ink.bottom,
+            staff.top
+        );
+    }
+}
+
+#[test]
+fn a_bowing_mark_stands_outside_a_fingering() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = bowing_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let chord = chord_at(&score, 0, 0, 0, 2);
+    let finger = marks_of(staff, MarkRole::Fingering, chord.notes[0].id);
+    let marks = bowing_marks(staff, chord.id);
+    assert_eq!((finger.len(), marks.len()), (1, 1));
+    let (finger_top, _) = glyph_ink(&metrics, finger[0]);
+    let bow = bounds(marks[0], &metrics);
+    assert!(
+        (bow.bottom - (finger_top - 0.5)).abs() < 1e-3,
+        "the bowing mark's ink bottom {} is not half a space over the fingering {finger_top}",
+        bow.bottom
+    );
+}
+
+#[test]
+fn a_bowing_mark_in_a_lower_voice_goes_below() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = bowing_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let bottom_line = staff.top + 4.0;
+    for event in 0..2 {
+        let upper = bowing_marks(staff, chord_at(&score, 0, 1, 0, event).id);
+        let lower = bowing_marks(staff, chord_at(&score, 0, 1, 1, event).id);
+        assert_eq!((upper.len(), lower.len()), (1, 1));
+        assert!(bounds(upper[0], &metrics).bottom < staff.top);
+        let ink = bounds(lower[0], &metrics);
+        assert!(
+            ink.top > bottom_line,
+            "the lower voice's bowing mark starts at {}, not under the staff {bottom_line}",
+            ink.top
+        );
+    }
+}
+
+#[test]
+fn every_bowing_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    for mark in [Articulation::UpBow, Articulation::DownBow] {
+        for above in [true, false] {
+            let name = mark.glyph_name(above);
+            assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+        }
+    }
+}
+
+/// Two bars of quarter notes holding two overlapping line brackets: number 1
+/// above the staff, turned down at both ends, from the first note to the
+/// third of bar two; number 2 below it, turned up where it opens and plain
+/// where it closes, from the third note to the first of bar two.
+fn line_brackets_score() -> Score {
+    let bracket = |kind: DirectionKind, placement: Placement| Direction {
+        kind,
+        placement: Some(placement),
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    };
+    let notes = |steps: [(Step, i8); 4], marks: [Option<Direction>; 4]| -> Vec<Event> {
+        steps
+            .into_iter()
+            .zip(marks)
+            .map(|((step, octave), mark)| {
+                let mut chord = Chord::single(
+                    Pitch::new(step, 0, octave),
+                    Duration::new(NoteValue::Quarter),
+                );
+                chord.directions.extend(mark);
+                Event::Chord(chord)
+            })
+            .collect()
+    };
+    let first = treble_measure(
+        TimeSignature::new(4, 4),
+        notes(
+            [(Step::C, 4), (Step::D, 4), (Step::E, 4), (Step::F, 4)],
+            [
+                Some(bracket(
+                    DirectionKind::BracketStart {
+                        number: 1,
+                        end: LineEnd::Down,
+                    },
+                    Placement::Above,
+                )),
+                None,
+                Some(bracket(
+                    DirectionKind::BracketStart {
+                        number: 2,
+                        end: LineEnd::Up,
+                    },
+                    Placement::Below,
+                )),
+                None,
+            ],
+        ),
+    );
+    let mut second = Measure::new(2);
+    second.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events = notes(
+        [(Step::G, 4), (Step::A, 4), (Step::B, 4), (Step::C, 5)],
+        [
+            Some(bracket(
+                DirectionKind::BracketStop {
+                    number: 2,
+                    end: LineEnd::None,
+                },
+                Placement::Below,
+            )),
+            None,
+            Some(bracket(
+                DirectionKind::BracketStop {
+                    number: 1,
+                    end: LineEnd::Down,
+                },
+                Placement::Above,
+            )),
+            None,
+        ],
+    );
+    second.voices.push(voice);
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn line_brackets_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("line_brackets", &line_brackets_score(), &font);
+}
+
+/// The lines one bracket draws on a system as `(from, to)`, the bracket named
+/// by its start direction: first its own line, then its turned ends.
+fn bracket_lines(system: &SystemLayout, start: Source) -> Vec<(Point, Point)> {
+    system
+        .marks()
+        .filter(|mark| mark.role() == MarkRole::Direction && mark.source == Some(start))
+        .map(|mark| match &mark.kind {
+            MarkKind::Line(line) => (line.from, line.to),
+            _ => panic!("a bracket is drawn in lines"),
+        })
+        .collect()
+}
+
+/// The start directions of the two brackets of [`line_brackets_score`].
+fn bracket_starts(score: &Score) -> (Source, Source) {
+    (
+        Source::nth(chord_at(score, 0, 0, 0, 0).id, 0),
+        Source::nth(chord_at(score, 0, 0, 0, 2).id, 0),
+    )
+}
+
+/// The length of a turned end, which is Finale's.
+const BRACKET_HOOK: f32 = 1.0;
+
+#[test]
+fn a_line_bracket_turns_its_hooks_as_written() {
+    let font = font_or_skip!();
+    let mut score = line_brackets_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let (above, below) = bracket_starts(&score);
+
+    // Turned down at both ends: the line, then one hook at each end.
+    let lines = bracket_lines(system, above);
+    assert_eq!(lines.len(), 3);
+    let (line_from, line_to) = lines[0];
+    assert!((line_from.y - line_to.y).abs() < 1e-3);
+    for (hook, x) in lines[1..].iter().zip([line_from.x, line_to.x]) {
+        assert!((hook.0.x - x).abs() < 1e-3 && (hook.1.x - x).abs() < 1e-3);
+        assert!(
+            (hook.1.y - hook.0.y - BRACKET_HOOK).abs() < 1e-3,
+            "the hook runs {} down the page",
+            hook.1.y - hook.0.y
+        );
+    }
+
+    // Turned up where it opens, and drawn plain where it closes.
+    let lines = bracket_lines(system, below);
+    assert_eq!(lines.len(), 2, "the plain end has no hook");
+    let (line_from, _) = lines[0];
+    assert!((lines[1].0.x - line_from.x).abs() < 1e-3);
+    assert!(
+        (lines[1].0.y - lines[1].1.y - BRACKET_HOOK).abs() < 1e-3,
+        "the hook runs up the page"
+    );
+}
+
+#[test]
+fn a_line_bracket_runs_from_its_start_to_its_stop() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = line_brackets_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let staff = &system.staves[0];
+    let head = metrics.width("noteheadBlack");
+
+    let ends = |from: (usize, usize), to: (usize, usize)| {
+        (
+            notehead_position(staff, chord_at(&score, 0, from.0, 0, from.1).notes[0].id).x,
+            notehead_position(staff, chord_at(&score, 0, to.0, 0, to.1).notes[0].id).x + head,
+        )
+    };
+    let (above, below) = bracket_starts(&score);
+    for (source, (left, right)) in [(above, ends((0, 0), (1, 2))), (below, ends((0, 2), (1, 0)))] {
+        let (from, to) = bracket_lines(system, source)[0];
+        assert!(
+            (from.x - left).abs() < 1e-3 && (to.x - right).abs() < 1e-3,
+            "the line runs {}..{}, not from the start head {left} to the stop head's right edge {right}",
+            from.x,
+            to.x
+        );
+    }
+
+    // A bracket above the staff stands over it, and one below stands under it.
+    assert!(bracket_lines(system, above)[0].0.y < staff.top);
+    assert!(bracket_lines(system, below)[0].0.y > staff.top + 4.0);
+}
+
+#[test]
+fn a_line_bracket_across_a_system_break_hooks_only_its_true_ends() {
+    let font = font_or_skip!();
+    let mut score = line_brackets_score();
+    score.assign_ids();
+    let layout = engrave(
+        &score,
+        &font,
+        &NominalText,
+        &one_measure_per_system_options(),
+    );
+    let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
+    assert_eq!(systems.len(), 2, "one bar per system");
+    let (above, _) = bracket_starts(&score);
+
+    // The first system holds the start and its hook, and the line runs on to
+    // the system's edge with nothing turned there.
+    let lines = bracket_lines(systems[0], above);
+    assert_eq!(lines.len(), 2);
+    assert!(
+        (lines[1].0.x - lines[0].0.x).abs() < 1e-3,
+        "the hook is at the start"
+    );
+    assert!(
+        lines[0].1.x > lines[1].0.x,
+        "the line runs on past its start"
+    );
+
+    // The second system picks the line up at its left, with no hook there,
+    // and turns the stop's end.
+    let lines = bracket_lines(systems[1], above);
+    assert_eq!(lines.len(), 2);
+    assert!(
+        (lines[1].0.x - lines[0].1.x).abs() < 1e-3,
+        "the only hook is at the stop"
+    );
+    assert!(
+        lines[0].0.x > systems[1].left,
+        "the line opens inside the system"
     );
 }
