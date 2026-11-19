@@ -5,7 +5,8 @@
 import init, {
   Otofu,
   blankDocument,
-  importMusicXml as importMusicXmlBinding,
+  formats as formatsBinding,
+  importFile as importFileBinding,
   importMidi as importMidiBinding,
   midiSummary as midiSummaryBinding,
   quantisationDefaults as quantisationDefaultsBinding,
@@ -19,7 +20,13 @@ import serifItalic from '../../../assets/fonts/SourceSerif4-It.otf?url';
 import serifBoldItalic from '../../../assets/fonts/SourceSerif4-BoldIt.otf?url';
 import japanese from '../../../assets/fonts/SourceHanSerifJP-Regular.otf?url';
 import type { TextFace } from './drawlist';
-import type { FileSummary, MidiImportOptions, NewDocument, QuantiseSettings } from './commands';
+import type {
+  FileSummary,
+  FormatInfo,
+  MidiImportOptions,
+  NewDocument,
+  QuantiseSettings,
+} from './commands';
 
 export { Otofu };
 
@@ -96,16 +103,21 @@ export async function blank(settings: NewDocument): Promise<string> {
   return blankDocument(JSON.stringify(settings));
 }
 
-/// A document read from a MusicXML file, compressed `.mxl` or plain text, as
-/// the text a save would have produced. Hand it to `open`, the same as
-/// `blank`'s.
-export async function importMusicXml(bytes: Uint8Array): Promise<string> {
+/// The formats this build of the engine reads and writes.
+export async function formats(): Promise<FormatInfo[]> {
   await ready();
-  return importMusicXmlBinding(bytes);
+  return JSON.parse(formatsBinding());
+}
+
+/// A document read from a file of `extension` (no dot), as the text a save
+/// would have produced. Hand it to `open`, the same as `blank`'s.
+export async function importFile(bytes: Uint8Array, extension: string): Promise<string> {
+  await ready();
+  return importFileBinding(bytes, extension);
 }
 
 /// A document read from a Standard MIDI File, as the text a save would have
-/// produced. Hand it to `open`, the same as `blank`'s and `importMusicXml`'s.
+/// produced. Hand it to `open`, the same as `blank`'s and `importFile`'s.
 export async function importMidi(bytes: Uint8Array, options: MidiImportOptions): Promise<string> {
   await ready();
   return importMidiBinding(bytes, JSON.stringify(options));

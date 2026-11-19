@@ -440,21 +440,51 @@ pub fn blank_document(settings: &str) -> Result<String, JsError> {
     Ok(settings.document().to_json())
 }
 
-/// A document read from a MusicXML file, compressed or not, as text a save
-/// would produce.
+/// A format in this build, as the front end lists it.
+#[derive(Serialize)]
+struct FormatInfo {
+    id: &'static str,
+    name: &'static str,
+    reads: &'static [&'static str],
+    writes: &'static [&'static str],
+}
+
+/// The formats this build reads and writes, as JSON:
+/// `[{"id","name","reads":[…],"writes":[…]}]`.
+///
+/// The front end builds its file pickers and menus from this, so a format
+/// turned off at build time disappears from the editor without the front end
+/// being built differently.
+#[wasm_bindgen]
+pub fn formats() -> Result<String, JsError> {
+    let formats: Vec<FormatInfo> = otofu_formats::all()
+        .iter()
+        .map(|format| FormatInfo {
+            id: format.id(),
+            name: format.name(),
+            reads: format.reads(),
+            writes: format.writes(),
+        })
+        .collect();
+    written(formats)
+}
+
+/// A document read from a file of `extension`, as text a save would produce.
 ///
 /// Not a constructor, for the same reason [`blank_document`] is not one: this
 /// answers the file and the caller opens it the way it opens a file off disk.
 /// Laid out with [`otofu_engrave::EngraveOptions::default`] folded with the
-/// page size, margins, staff size, lyric size and font, staff and system
-/// distances and system breaks the file's `<defaults>` and measures declare, the same as
-/// `otofu save` uses when nothing on its command line says otherwise.
+/// page settings the file declares, the same as `otofu save` uses when nothing
+/// on its command line says otherwise.
 ///
-/// A compressed `.mxl` container and plain text in UTF-8 or UTF-16 are told
-/// apart by [`otofu_musicxml::parse_bytes_with_layout`].
-#[wasm_bindgen(js_name = importMusicXml)]
-pub fn import_music_xml(bytes: &[u8]) -> Result<String, JsError> {
-    let imported = otofu_musicxml::parse_bytes_with_layout(bytes).map_err(refused)?;
+/// The format is the one in this build that reads `extension`; the format
+/// itself tells its containers apart from the bytes.
+#[wasm_bindgen(js_name = importFile)]
+pub fn import_file(bytes: &[u8], extension: &str) -> Result<String, JsError> {
+    let format = otofu_formats::reader(extension).ok_or_else(|| {
+        JsError::new(&format!("no format in this build reads .{extension} files"))
+    })?;
+    let imported = format.read(bytes).map_err(refused)?;
     let mut options = otofu_engrave::EngraveOptions::default();
     otofu_document::apply_source_layout(&mut options, &imported.layout);
     Ok(Document::new(imported.score, options).to_json())
@@ -463,9 +493,10 @@ pub fn import_music_xml(bytes: &[u8]) -> Result<String, JsError> {
 /// A document read from a Standard MIDI File, as text a save would produce.
 ///
 /// Not a constructor, for the same reason [`blank_document`] and
-/// [`import_music_xml`] are not one. `options` is the JSON an
+/// [`import_file`] are not one. `options` is the JSON an
 /// [`otofu_midi::ImportOptions`] deserialises from — the front end's Import
 /// MIDI File Options dialog, quantisation settings included.
+#[cfg(feature = "midi")]
 #[wasm_bindgen(js_name = importMidi)]
 pub fn import_midi(bytes: &[u8], options: &str) -> Result<String, JsError> {
     let options: otofu_midi::ImportOptions = serde_json::from_str(options).map_err(refused)?;
@@ -473,11 +504,29 @@ pub fn import_midi(bytes: &[u8], options: &str) -> Result<String, JsError> {
     Ok(Document::new(score, otofu_engrave::EngraveOptions::default()).to_json())
 }
 
+/// Stands in for [`import_midi`] so that the exported names, and with them the
+/// generated bindings, are the same whichever formats are built. The editor
+/// hides MIDI when it is absent and never gets here.
+#[cfg(not(feature = "midi"))]
+#[wasm_bindgen(js_name = importMidi)]
+pub fn import_midi(_bytes: &[u8], _options: &str) -> Result<String, JsError> {
+    Err(JsError::new("this build does not read MIDI files"))
+}
+
 /// What a Standard MIDI File holds, as JSON, for the Track/Channel Mapping
 /// dialog to build its rows from.
+#[cfg(feature = "midi")]
 #[wasm_bindgen(js_name = midiSummary)]
 pub fn midi_summary(bytes: &[u8]) -> Result<String, JsError> {
     written(otofu_midi::summary(bytes).map_err(refused)?)
+}
+
+/// Stands in for [`midi_summary`], for the reason [`import_midi`]'s stand-in
+/// exists.
+#[cfg(not(feature = "midi"))]
+#[wasm_bindgen(js_name = midiSummary)]
+pub fn midi_summary(_bytes: &[u8]) -> Result<String, JsError> {
+    Err(JsError::new("this build does not read MIDI files"))
 }
 
 /// The quantiser's own defaults, for the Quantization Settings dialog to open

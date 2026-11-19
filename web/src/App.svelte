@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
@@ -18,8 +18,9 @@
   import { focusPage } from './lib/focus';
   import {
     blank,
+    formats,
+    importFile,
     importMidi,
-    importMusicXml,
     midiSummary,
     open,
     quantisationDefaults,
@@ -58,6 +59,7 @@
     // Aliased: the DOM has an `Event` too, and both are used here.
     type Event as Sounded,
     type FileSummary,
+    type FormatInfo,
     type MidiImportChoice,
     type NewDocument,
     type NotePlacement,
@@ -139,6 +141,17 @@
   // wants, and what a single-voice score wants everywhere.
   let voice: number | null = $state(null);
   let status: string = $state(m.status_start());
+
+  /// The formats this build of the engine reads, which decide what the file
+  /// pickers accept, what a chosen file is read as, and which menus exist.
+  /// Empty until the engine has been asked.
+  let formatList: FormatInfo[] = $state([]);
+  const readable = $derived(formatList.flatMap((format) => format.reads));
+  const musicxml = $derived(formatList.find((format) => format.id === 'musicxml'));
+  const midi = $derived(formatList.find((format) => format.id === 'midi'));
+  onMount(async () => {
+    formatList = await formats();
+  });
 
   let opening: HTMLInputElement | null = $state(null);
   /// The picker File › Import › MusicXML opens, limited to MusicXML files so
@@ -293,9 +306,9 @@
     // dialog, not a later File › Open of another MIDI file.
     const forced = forceMidiDialog;
     forceMidiDialog = false;
-    if (isMusicXml(file.name)) {
-      await importXml(file);
-    } else if (isMidi(file.name)) {
+    const extension = extensionOf(file.name);
+    const format = formatList.find((candidate) => candidate.reads.includes(extension));
+    if (format?.id === 'midi') {
       const stored = recallMidiImport();
       if (stored.skipDialog && !forced) {
         // Don't show this during File Open: import at once with the
@@ -321,6 +334,8 @@
           // while the rows stay empty.
         }
       }
+    } else if (format) {
+      await importScore(file, extension);
     } else {
       status = m.status_opening({ name: file.name });
       await began(await file.text(), file.name);
@@ -335,31 +350,24 @@
     choose(event);
   }
 
-  /// Whether a file name is one `importMusicXml` reads rather than a saved
-  /// document.
-  function isMusicXml(name: string): boolean {
+  /// The extension of a file name, lowercase and without the dot, or nothing
+  /// when it has none.
+  function extensionOf(name: string): string {
     const dot = name.lastIndexOf('.');
-    const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
-    return extension === 'musicxml' || extension === 'xml' || extension === 'mxl';
+    return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
   }
 
-  /// Whether a file name is one `importMidi` reads.
-  function isMidi(name: string): boolean {
-    const dot = name.lastIndexOf('.');
-    const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
-    return extension === 'mid' || extension === 'midi';
-  }
-
-  /// Imports a MusicXML file and opens the document it converts to.
+  /// Imports a file of one of the engine's formats other than MIDI and opens
+  /// the document it converts to.
   ///
   /// A failure here happens before anything already open is touched, so it is
   /// reported without closing that document — unlike `began`'s own catch,
   /// which is reached only once a document was actually being opened.
-  async function importXml(file: File) {
+  async function importScore(file: File, extension: string) {
     status = m.status_opening({ name: file.name });
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const document = await importMusicXml(bytes);
+      const document = await importFile(bytes, extension);
       await began(document, otofuName(file.name));
     } catch (error) {
       status = `${error}`;
@@ -1322,7 +1330,7 @@
   bind:this={opening}
   class="hidden"
   type="file"
-  accept=".otofu,.json,.musicxml,.xml,.mxl,.mid,.midi"
+  accept={['otofu', 'json', ...readable].map((extension) => `.${extension}`).join(',')}
   onchange={choose}
 />
 
@@ -1334,7 +1342,7 @@
   bind:this={importing}
   class="hidden"
   type="file"
-  accept=".musicxml,.xml,.mxl"
+  accept={musicxml?.reads.map((extension) => `.${extension}`).join(',')}
   onchange={choose}
 />
 
@@ -1345,7 +1353,7 @@
   bind:this={importingMidi}
   class="hidden"
   type="file"
-  accept=".mid,.midi"
+  accept={midi?.reads.map((extension) => `.${extension}`).join(',')}
   onchange={chooseMidiFromMenu}
 />
 
@@ -1356,6 +1364,7 @@
       ready={engine !== null}
       {undoable}
       {redoable}
+      formats={formatList}
       {index}
       {pages}
       {percent}

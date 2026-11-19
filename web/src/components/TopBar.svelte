@@ -9,6 +9,7 @@
   import { keysFor } from '../lib/shortcuts';
   import { focusPage } from '../lib/focus';
   import { PAPERS, type Paper } from '../lib/paper';
+  import type { FormatInfo } from '../lib/commands';
   import Icon, { type IconName } from './Icon.svelte';
   import Tip from './Tip.svelte';
 
@@ -17,6 +18,7 @@
     ready,
     undoable,
     redoable,
+    formats,
     index,
     pages,
     percent,
@@ -41,6 +43,9 @@
     ready: boolean;
     undoable: boolean;
     redoable: boolean;
+    /// The formats this build reads. A menu for one that is absent is not
+    /// shown.
+    formats: FormatInfo[];
     index: number;
     pages: number;
     /// The zoom against the page's printed size.
@@ -77,6 +82,9 @@
     white: m.paper_white,
   };
 
+  const hasMusicXml = $derived(formats.some((format) => format.id === 'musicxml'));
+  const hasMidi = $derived(formats.some((format) => format.id === 'midi'));
+
   const PERCENTS = [50, 75, 100, 150, 200];
   const chosen = $derived(fit ?? (PERCENTS.includes(percent) ? `${percent}` : ''));
 </script>
@@ -110,15 +118,17 @@
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_new(), false, onnew)}
           {@render item(m.menu_open(), false, onopen)}
-          <Menubar.Sub>
-            <Menubar.SubTrigger class="menu-item">
-              <span>{m.menu_import()}</span>
-              <Icon name="right" size={14} />
-            </Menubar.SubTrigger>
-            <Menubar.SubContent class="menu">
-              {@render item(m.menu_import_musicxml(), false, onimport)}
-            </Menubar.SubContent>
-          </Menubar.Sub>
+          {#if hasMusicXml}
+            <Menubar.Sub>
+              <Menubar.SubTrigger class="menu-item">
+                <span>{m.menu_import()}</span>
+                <Icon name="right" size={14} />
+              </Menubar.SubTrigger>
+              <Menubar.SubContent class="menu">
+                {@render item(m.menu_import_musicxml(), false, onimport)}
+              </Menubar.SubContent>
+            </Menubar.Sub>
+          {/if}
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
           {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
         </Menubar.Content>
@@ -133,15 +143,17 @@
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>
-    <Menubar.Menu>
-      <Menubar.Trigger class="menu-trigger">{m.menu_midi()}</Menubar.Trigger>
-      <Menubar.Portal>
-        <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
-          {@render item(m.menu_import_midi(), false, onimportmidi)}
-          {@render item(m.menu_quantisation(), false, onquantisation)}
-        </Menubar.Content>
-      </Menubar.Portal>
-    </Menubar.Menu>
+    {#if hasMidi}
+      <Menubar.Menu>
+        <Menubar.Trigger class="menu-trigger">{m.menu_midi()}</Menubar.Trigger>
+        <Menubar.Portal>
+          <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
+            {@render item(m.menu_import_midi(), false, onimportmidi)}
+            {@render item(m.menu_quantisation(), false, onquantisation)}
+          </Menubar.Content>
+        </Menubar.Portal>
+      </Menubar.Menu>
+    {/if}
     <Menubar.Menu>
       <Menubar.Trigger class="menu-trigger">{m.menu_view()}</Menubar.Trigger>
       <Menubar.Portal>

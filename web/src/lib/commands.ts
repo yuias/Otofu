@@ -261,6 +261,16 @@ export type StaffLayout =
 /// percussion staff with drum-set noteheads, rather than as pitched notes.
 export type PercussionOptions = { create: boolean; channels: number[] };
 
+/// One file format the engine was built with.
+export type FormatInfo = {
+  id: string;
+  name: string;
+  /// Extensions it reads, lowercase and without the dot.
+  reads: string[];
+  /// Extensions it writes; empty for a format that is only read.
+  writes: string[];
+};
+
 /// One track that has notes, as `midiSummary` reports it.
 export type TrackSummary = {
   index: number;
