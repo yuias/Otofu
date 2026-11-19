@@ -96,6 +96,12 @@ pub struct PageStyle {
     pub size: PageSize,
     pub margins: Margins,
     pub overflow: Overflow,
+    /// The left margin of even-numbered pages, in millimetres, where the
+    /// pages are mirrored. An even page keeps the odd pages' line width and
+    /// top and bottom margins, so its right margin follows from this.
+    /// `None`: every page takes `margins`.
+    #[serde(default)]
+    pub even_left: Option<f32>,
 }
 
 impl Default for PageStyle {
@@ -104,6 +110,7 @@ impl Default for PageStyle {
             size: PageSize::A4,
             margins: Margins::default(),
             overflow: Overflow::default(),
+            even_left: None,
         }
     }
 }
@@ -29591,5 +29598,28 @@ mod tests {
         let json = serde_json::to_string(&options).expect("options serialise");
         let back: EngraveOptions = serde_json::from_str(&json).expect("options deserialise");
         assert_eq!(back.cues.size, Some(0.75));
+    }
+
+    #[test]
+    fn options_saved_before_mirrored_margins_read_none() {
+        let mut value = serde_json::to_value(EngraveOptions::default()).expect("options serialise");
+        value["page"]
+            .as_object_mut()
+            .expect("the page style is an object")
+            .remove("even_left");
+        let old: EngraveOptions = serde_json::from_value(value).expect("an older save is read");
+        assert_eq!(old.page.even_left, None);
+
+        let options = EngraveOptions {
+            page: PageStyle {
+                even_left: Some(22.5),
+                ..PageStyle::default()
+            },
+            ..EngraveOptions::default()
+        };
+        let json = serde_json::to_string(&options).expect("options serialise");
+        let back: EngraveOptions = serde_json::from_str(&json).expect("options deserialise");
+        assert_eq!(back.page.even_left, Some(22.5));
+        assert_ne!(back.page, PageStyle::default());
     }
 }

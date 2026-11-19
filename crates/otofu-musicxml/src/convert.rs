@@ -145,6 +145,8 @@ fn declared_parts(root: &Element) -> Vec<Part> {
             source_id: element.attribute("id").unwrap_or_default().to_owned(),
             name: element.child_text("part-name").map(str::to_owned),
             abbreviation: element.child_text("part-abbreviation").map(str::to_owned),
+            name_display: None,
+            abbreviation_display: None,
             print_name: prints(element, "part-name"),
             print_abbreviation: prints(element, "part-abbreviation"),
             staves: Vec::new(),
@@ -1506,6 +1508,7 @@ impl<'a> PartReader<'a> {
                     clef_change,
                     fermata: read_fermata(element),
                     cue: read_cue(element).0,
+                    position: None,
                 }));
                 let event = target.events.len() - 1;
                 self.align_landed(&mut target.events, event, onset, landed);
@@ -2301,6 +2304,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
+        accidental_parentheses: false,
     })
 }
 
@@ -2326,6 +2330,7 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
         fingering: read_fingering(element),
+        accidental_parentheses: false,
     })
 }
 

@@ -1036,6 +1036,11 @@ pub struct Note {
     /// source is kept, so a note has one.
     #[serde(default)]
     pub fingering: Option<Fingering>,
+    /// Whether the accidental is drawn between parentheses, which is how a
+    /// source marks a reminder or an editorial suggestion. Without an
+    /// accidental it means nothing.
+    #[serde(default)]
+    pub accidental_parentheses: bool,
 }
 
 impl Note {
@@ -1057,6 +1062,7 @@ impl Note {
             accidental: None,
             visible: true,
             fingering: None,
+            accidental_parentheses: false,
         }
     }
 }
@@ -1502,6 +1508,11 @@ pub struct Rest {
     /// Whether the rest is drawn at cue size; see [`Chord::cue`].
     #[serde(default)]
     pub cue: bool,
+    /// Where the source put the rest, as a step and octave read through the
+    /// staff's clef in force (on a percussion staff, as an unpitched note's
+    /// display is read). `None`: the engraver's own position.
+    #[serde(default)]
+    pub position: Option<(Step, i8)>,
 }
 
 impl Rest {
@@ -1517,6 +1528,7 @@ impl Rest {
             clef_change: None,
             fermata: None,
             cue: false,
+            position: None,
         }
     }
 
@@ -1917,6 +1929,14 @@ pub struct Part {
     pub name: Option<String>,
     #[serde(default)]
     pub abbreviation: Option<String>,
+    /// The name as printed, where the source prints it differently from
+    /// `name`: lines are split at '\n', and ♭ ♯ ♮ 𝄪 𝄫 are drawn as music
+    /// glyphs. `name` keeps the plain text for lists and the editor.
+    #[serde(default)]
+    pub name_display: Option<String>,
+    /// The same for `abbreviation`.
+    #[serde(default)]
+    pub abbreviation_display: Option<String>,
     /// Whether `name` is drawn beside the first system. A source may name a
     /// part without printing the name; the text is kept for the editor and the
     /// part list.
@@ -1955,6 +1975,8 @@ impl Default for Part {
             source_id: String::new(),
             name: None,
             abbreviation: None,
+            name_display: None,
+            abbreviation_display: None,
             print_name: true,
             print_abbreviation: true,
             staves: Vec::new(),
@@ -2191,7 +2213,8 @@ eq_ignoring_id!(Note, |a, b| a.placement == b.placement
     && a.filled == b.filled
     && a.accidental == b.accidental
     && a.visible == b.visible
-    && a.fingering == b.fingering);
+    && a.fingering == b.fingering
+    && a.accidental_parentheses == b.accidental_parentheses);
 
 eq_ignoring_id!(Chord, |a, b| a.duration == b.duration
     && a.notes == b.notes
@@ -2227,7 +2250,8 @@ eq_ignoring_id!(Rest, |a, b| a.duration == b.duration
     && a.directions == b.directions
     && a.clef_change == b.clef_change
     && a.fermata == b.fermata
-    && a.cue == b.cue);
+    && a.cue == b.cue
+    && a.position == b.position);
 
 eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.attributes == b.attributes
@@ -2261,6 +2285,8 @@ eq_ignoring_id!(ScoreInfo, |a, b| a.title == b.title
 eq_ignoring_id!(Part, |a, b| a.source_id == b.source_id
     && a.name == b.name
     && a.abbreviation == b.abbreviation
+    && a.name_display == b.name_display
+    && a.abbreviation_display == b.abbreviation_display
     && a.print_name == b.print_name
     && a.print_abbreviation == b.print_abbreviation
     && a.staves == b.staves
@@ -3291,6 +3317,84 @@ mod tests {
             placement: Some(Placement::Above),
         });
         assert_ne!(fingered, other_side);
+    }
+
+    #[test]
+    fn fields_saved_before_the_additions_read_as_before() {
+        let note = Note::new(Pitch::new(Step::C, 0, 4));
+        let mut json = serde_json::to_value(&note).expect("a note serialises to a value");
+        json.as_object_mut()
+            .expect("a note is an object")
+            .remove("accidental_parentheses");
+        let read: Note = serde_json::from_value(json).expect("an older note reads back");
+        assert!(!read.accidental_parentheses);
+
+        let rest = Rest::new(Duration::new(NoteValue::Quarter));
+        let mut json = serde_json::to_value(&rest).expect("a rest serialises to a value");
+        json.as_object_mut()
+            .expect("a rest is an object")
+            .remove("position");
+        let read: Rest = serde_json::from_value(json).expect("an older rest reads back");
+        assert_eq!(read.position, None);
+
+        let part = Part::default();
+        let mut json = serde_json::to_value(&part).expect("a part serialises to a value");
+        let object = json.as_object_mut().expect("a part is an object");
+        object.remove("name_display");
+        object.remove("abbreviation_display");
+        let read: Part = serde_json::from_value(json).expect("an older part reads back");
+        assert_eq!(read.name_display, None);
+        assert_eq!(read.abbreviation_display, None);
+    }
+
+    #[test]
+    fn the_addition_fields_round_trip() {
+        let mut note = Note::new(Pitch::new(Step::F, 1, 4));
+        note.accidental_parentheses = true;
+        let json = serde_json::to_string(&note).expect("a note serialises");
+        let read: Note = serde_json::from_str(&json).expect("a note reads back");
+        assert_eq!(read, note);
+        assert!(read.accidental_parentheses);
+        assert_ne!(read, Note::new(Pitch::new(Step::F, 1, 4)));
+
+        let mut rest = Rest::new(Duration::new(NoteValue::Whole));
+        rest.position = Some((Step::D, 5));
+        let json = serde_json::to_string(&rest).expect("a rest serialises");
+        let read: Rest = serde_json::from_str(&json).expect("a rest reads back");
+        assert_eq!(read, rest);
+        assert_eq!(read.position, Some((Step::D, 5)));
+        let plain = Rest::new(Duration::new(NoteValue::Whole));
+        assert_ne!(read, plain);
+        let other = Rest {
+            position: Some((Step::D, 4)),
+            ..rest.clone()
+        };
+        assert_ne!(read, other);
+
+        let part = Part {
+            name_display: Some("Clarinets in B\u{266d}\nI, II".to_string()),
+            abbreviation_display: Some("Cl.".to_string()),
+            ..Part::default()
+        };
+        let json = serde_json::to_string(&part).expect("a part serialises");
+        let read: Part = serde_json::from_str(&json).expect("a part reads back");
+        assert_eq!(read, part);
+        assert_eq!(read.name_display, part.name_display);
+        assert_eq!(read.abbreviation_display, part.abbreviation_display);
+        assert_ne!(
+            read,
+            Part {
+                name_display: None,
+                ..part.clone()
+            }
+        );
+        assert_ne!(
+            read,
+            Part {
+                abbreviation_display: None,
+                ..part.clone()
+            }
+        );
     }
 
     #[test]
