@@ -10479,7 +10479,14 @@ fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize
             ) else {
                 continue;
             };
-            tips.insert(chord_index, BeamTip { stem_up, y: tip.y });
+            tips.insert(
+                chord_index,
+                BeamTip {
+                    stem_up,
+                    x: tip.x,
+                    y: tip.y,
+                },
+            );
         }
     }
     tips
@@ -15149,6 +15156,7 @@ fn push_curve(
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BeamTip {
     stem_up: bool,
+    x: f32,
     y: f32,
 }
 
@@ -15279,6 +15287,7 @@ fn plan_beams(
                 *index,
                 BeamTip {
                     stem_up: geometry.stems_up[slot],
+                    x: geometry.stems[slot].x,
                     y: geometry.line.y_at(geometry.stems[slot].x),
                 },
             );
@@ -15382,22 +15391,9 @@ fn emit_tuplet(
     let number_width: f32 = digits
         .iter()
         .map(|digit| metrics.width(tuplet_digit_glyph(*digit)))
-        .sum();
+        .sum::<f32>()
+        * TUPLET_NUMBER_SCALE;
     let centre = 0.5 * (left + right);
-    let mut digit_x = centre - number_width * 0.5;
-    for digit in &digits {
-        let glyph = tuplet_digit_glyph(*digit);
-        marks.push(GlyphMark {
-            role: MarkRole::Tuplet,
-            glyph,
-            // The digits are drawn upwards from their origin, so centring them
-            // on the bracket means dropping the origin by half their height.
-            position: Point::new(digit_x, y + TUPLET_DIGIT_HEIGHT * 0.5),
-            scale: 1.0,
-            rotation: 0,
-        });
-        digit_x += metrics.width(glyph);
-    }
 
     let fully_beamed = beams
         .iter()
@@ -15407,6 +15403,93 @@ fn emit_tuplet(
         TupletBracket::Auto => !fully_beamed,
         TupletBracket::Hidden => false,
     };
+
+    // Without a bracket, a number over notes that are all beamed with their
+    // stems towards it stands a fixed distance from the beam's outer edge at
+    // its own x, rather than a bracket's distance from the notes. The edge is
+    // the line through the group's first and last chord stem tips, which is
+    // the beam itself for one run. Runs at different heights are not on that
+    // line, so the edge is then moved out to the outermost run the number's
+    // ink stands across: the run under the number's centre read at the centre,
+    // any other across its overlap with the ink.
+    let ink_span = (centre - number_width * 0.5, centre + number_width * 0.5);
+    let beam_edge = (!bracketed)
+        .then(|| {
+            let mut tips_of_chords = Vec::new();
+            for index in &group.events {
+                if !matches!(context.voice.events.get(*index), Some(Event::Chord(_))) {
+                    continue;
+                }
+                let tip = tips.get(index)?;
+                if tip.stem_up != above || !beams.iter().any(|beam| beam.events.contains(index)) {
+                    return None;
+                }
+                tips_of_chords.push(tip);
+            }
+            let [first, .., last] = tips_of_chords[..] else {
+                return None;
+            };
+            let outer = |a: f32, b: f32| if above { a.min(b) } else { a.max(b) };
+            let mut edge = first.y + (last.y - first.y) * (centre - first.x) / (last.x - first.x);
+            let half_stem = metrics.stem * 0.5;
+            for run in beams
+                .iter()
+                .filter(|run| run.events.iter().any(|index| group.events.contains(index)))
+            {
+                let run_tips: Vec<&BeamTip> = run
+                    .events
+                    .iter()
+                    .filter_map(|index| tips.get(index))
+                    .collect();
+                let [start, .., end] = run_tips[..] else {
+                    continue;
+                };
+                let (left, right) = (start.x - half_stem, end.x + half_stem);
+                let (from, to) = if (left..=right).contains(&centre) {
+                    (centre, centre)
+                } else {
+                    (ink_span.0.max(left), ink_span.1.min(right))
+                };
+                if from > to {
+                    continue;
+                }
+                let y_at = |x: f32| start.y + (end.y - start.y) * (x - start.x) / (end.x - start.x);
+                edge = outer(edge, outer(y_at(from), y_at(to)));
+            }
+            Some(edge)
+        })
+        .flatten();
+    let origin_y = match beam_edge {
+        Some(edge) => {
+            let extents = digits
+                .iter()
+                .map(|digit| metrics.vertical_extent(tuplet_digit_glyph(*digit)));
+            if above {
+                let ink_bottom = extents.map(|(_, bottom)| bottom).fold(f32::MIN, f32::max);
+                edge - TUPLET_NUMBER_OVER_BEAM - ink_bottom * TUPLET_NUMBER_SCALE
+            } else {
+                let ink_top = extents.map(|(top, _)| top).fold(f32::MAX, f32::min);
+                edge + TUPLET_NUMBER_UNDER_BEAM - ink_top * TUPLET_NUMBER_SCALE
+            }
+        }
+        // The digits are drawn upwards from their origin, so centring them
+        // on the bracket means dropping the origin by half their height.
+        None => y + TUPLET_DIGIT_HEIGHT * TUPLET_NUMBER_SCALE * 0.5,
+    };
+
+    let mut digit_x = centre - number_width * 0.5;
+    for digit in &digits {
+        let glyph = tuplet_digit_glyph(*digit);
+        marks.push(GlyphMark {
+            role: MarkRole::Tuplet,
+            glyph,
+            position: Point::new(digit_x, origin_y),
+            scale: TUPLET_NUMBER_SCALE,
+            rotation: 0,
+        });
+        digit_x += metrics.width(glyph) * TUPLET_NUMBER_SCALE;
+    }
+
     if !bracketed {
         return Some(above);
     }
@@ -15439,6 +15522,18 @@ fn emit_tuplet(
 
 /// Height of a SMuFL tuplet digit above its origin.
 const TUPLET_DIGIT_HEIGHT: f32 = 1.5;
+/// Size of a tuplet number against the font's own digits. Finale sets it in
+/// Times New Roman 10 pt at 24 EVPU per space (134 of 148 sample documents),
+/// whose digits are 1.146 spaces tall against Bravura's 1.532; the median ratio
+/// over the 22 numbers in the reference PDFs is the same.
+const TUPLET_NUMBER_SCALE: f32 = 0.748;
+/// Clearance from a beam's outer edge to the near ink of a tuplet number set
+/// above it: the median over the ten such numbers in the reference PDFs, taken
+/// at the number's own x.
+const TUPLET_NUMBER_OVER_BEAM: f32 = 0.345;
+/// The same for a number set below its beam: the median over the three numbers
+/// under a level beam in the reference PDFs (0.165, 0.207 and 0.374).
+const TUPLET_NUMBER_UNDER_BEAM: f32 = 0.207;
 
 /// Which side of the notes a tuplet's bracket goes (`true` above), and how far
 /// out the notes already reach on that side.
@@ -26070,6 +26165,393 @@ mod tests {
         assert!(
             head_top - above.bottom < 1.0,
             "{above:?} floats far above {head_top}"
+        );
+    }
+
+    /// Engraves a beamed triplet of eighths on C D E of `octave` (stems up
+    /// below the middle line, down above it) with `bracket`, and returns the
+    /// font with every mark of the staff.
+    fn beamed_triplet_marks(
+        octave: i8,
+        bracket: TupletBracket,
+    ) -> Option<(otofu_font::SmuflFont, Vec<Mark>)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let ratio = TupletRatio::new(3, 2);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, step) in [Step::C, Step::D, Step::E].into_iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Eighth).with_tuplet(ratio),
+            );
+            chord.beams = vec![match index {
+                0 => BeamAction::Begin,
+                2 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            if index == 0 {
+                chord.tuplet_style.bracket = bracket;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let marks = layout.pages[0].systems[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| measure.marks.iter().cloned())
+            .collect();
+        Some((font, marks))
+    }
+
+    /// The tuplet number of a beamed triplet: its glyph and ink, and the
+    /// beam's outer edge at the number's centre x.
+    fn number_and_beam_edge(octave: i8) -> Option<(f32, Rect)> {
+        let (font, marks) = beamed_triplet_marks(octave, TupletBracket::Auto)?;
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let digit = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Tuplet => Some((glyph, mark)),
+                _ => None,
+            })
+            .expect("the triplet draws its number");
+        let centre = digit.0.position.x + 0.5 * metrics.width(digit.0.glyph) * digit.0.scale;
+        let beam = marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Path(path) if path.role == MarkRole::Beam => Some(path),
+                _ => None,
+            })
+            .expect("the eighths are beamed");
+        // The beam's first edge runs along the stem tips.
+        let [
+            otofu_drawlist::PathCommand::MoveTo(from),
+            otofu_drawlist::PathCommand::LineTo(to),
+            ..,
+        ] = beam.path.commands[..]
+        else {
+            unreachable!("a beam is a quadrilateral");
+        };
+        assert!(
+            (to.y - from.y).abs() > 0.05,
+            "premise: the beam should slope, so the centre x matters ({from:?} {to:?})"
+        );
+        let edge = from.y + (to.y - from.y) * (centre - from.x) / (to.x - from.x);
+        Some((edge, hit::bounds(digit.1, &metrics)))
+    }
+
+    #[test]
+    fn a_tuplet_number_is_drawn_at_the_reference_size() {
+        let Some((font, marks)) = beamed_triplet_marks(5, TupletBracket::Shown) else {
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let digits: Vec<&GlyphMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Tuplet => Some(glyph),
+                _ => None,
+            })
+            .collect();
+        assert!(!digits.is_empty(), "premise: the triplet draws its number");
+        for digit in &digits {
+            assert_eq!(digit.scale, TUPLET_NUMBER_SCALE);
+            let (above, below) = metrics.vertical_extent(digit.glyph);
+            let ink = hit::glyph_bounds(digit, &metrics);
+            assert!(
+                (ink.bottom - ink.top - TUPLET_NUMBER_SCALE * (below - above)).abs() < 1e-4,
+                "the digit's ink should be {TUPLET_NUMBER_SCALE} of the glyph's, got {ink:?}"
+            );
+        }
+
+        // The bracket breaks the gap either side of the scaled number.
+        let number_left = digits[0].position.x;
+        let number_right = number_left
+            + digits
+                .iter()
+                .map(|digit| metrics.width(digit.glyph) * digit.scale)
+                .sum::<f32>();
+        let level: Vec<&LineMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line)
+                    if line.role == MarkRole::Tuplet && line.from.y == line.to.y =>
+                {
+                    Some(line)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            level.len(),
+            2,
+            "premise: the bracket breaks round its number"
+        );
+        assert!((level[0].to.x - (number_left - TUPLET_NUMBER_GAP)).abs() < 1e-4);
+        assert!((level[1].from.x - (number_right + TUPLET_NUMBER_GAP)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_tuplet_number_over_its_beam_keeps_its_clearance() {
+        // Stems up, so the number stands above the rising beam.
+        let Some((edge, ink)) = number_and_beam_edge(4) else {
+            return;
+        };
+        assert!(
+            (edge - ink.bottom - TUPLET_NUMBER_OVER_BEAM).abs() < 1e-3,
+            "the number's ink bottom {} should stand {TUPLET_NUMBER_OVER_BEAM} above the beam at {edge}",
+            ink.bottom
+        );
+    }
+
+    #[test]
+    fn a_tuplet_number_under_its_beam_keeps_its_clearance() {
+        // Stems down, so the number stands below the rising beam.
+        let Some((edge, ink)) = number_and_beam_edge(5) else {
+            return;
+        };
+        assert!(
+            (ink.top - edge - TUPLET_NUMBER_UNDER_BEAM).abs() < 1e-3,
+            "the number's ink top {} should stand {TUPLET_NUMBER_UNDER_BEAM} below the beam at {edge}",
+            ink.top
+        );
+    }
+
+    /// Engraves a sextuplet of sixteenths on `pitches`, beamed in a run of two
+    /// and a run of four, with its bracket hidden. Returns the number's ink and
+    /// the outer edge `(from, to)` of every beam drawn, or `None` when the
+    /// font assets are missing.
+    fn two_runs_under_a_number(pitches: [(Step, i8); 6]) -> Option<(Rect, Vec<(Point, Point)>)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let ratio = TupletRatio::new(6, 4);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for (index, (step, octave)) in pitches.into_iter().enumerate() {
+            let mut chord = Chord::single(
+                Pitch::new(step, 0, octave),
+                Duration::new(NoteValue::Sixteenth).with_tuplet(ratio),
+            );
+            let action = match index {
+                0 | 2 => BeamAction::Begin,
+                1 | 5 => BeamAction::End,
+                _ => BeamAction::Continue,
+            };
+            chord.beams = vec![action, action];
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 5;
+            if index == 0 {
+                chord.tuplet_style.bracket = TupletBracket::Hidden;
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let marks: Vec<&Mark> = layout.pages[0].systems[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .collect();
+        let ink = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .reduce(rect_union)
+            .expect("the sextuplet draws its number");
+        let edges = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(path) if path.role == MarkRole::Beam => {
+                    let [
+                        otofu_drawlist::PathCommand::MoveTo(from),
+                        otofu_drawlist::PathCommand::LineTo(to),
+                        ..,
+                    ] = path.path.commands[..]
+                    else {
+                        unreachable!("a beam is a quadrilateral");
+                    };
+                    Some((from, to))
+                }
+                _ => None,
+            })
+            .collect();
+        Some((ink, edges))
+    }
+
+    /// The least gap, over the beams the number's ink stands across, between
+    /// the ink and the beam's outer edge on the side `above` names (negative
+    /// when they overlap).
+    fn least_gap_to_beams(ink: Rect, edges: &[(Point, Point)], above: bool) -> f32 {
+        let mut least = f32::MAX;
+        for &(from, to) in edges {
+            let (left, right) = (ink.left.max(from.x), ink.right.min(to.x));
+            if left > right {
+                continue;
+            }
+            let y_at = |x: f32| from.y + (to.y - from.y) * (x - from.x) / (to.x - from.x);
+            for y in [y_at(left), y_at(right)] {
+                least = least.min(if above { y - ink.bottom } else { ink.top - y });
+            }
+        }
+        least
+    }
+
+    #[test]
+    fn a_tuplet_number_over_runs_at_two_heights_clears_the_higher_one() {
+        let Some((ink, edges)) = two_runs_under_a_number([
+            (Step::C, 4),
+            (Step::C, 4),
+            (Step::A, 4),
+            (Step::A, 4),
+            (Step::A, 4),
+            (Step::A, 4),
+        ]) else {
+            return;
+        };
+        let gap = least_gap_to_beams(ink, &edges, true);
+        assert!(
+            gap >= TUPLET_NUMBER_OVER_BEAM - 1e-3,
+            "the number {ink:?} should keep {TUPLET_NUMBER_OVER_BEAM} from every beam it stands across, got {gap}"
+        );
+    }
+
+    #[test]
+    fn a_tuplet_number_under_runs_at_two_heights_clears_the_lower_one() {
+        let Some((ink, edges)) = two_runs_under_a_number([
+            (Step::A, 5),
+            (Step::A, 5),
+            (Step::C, 5),
+            (Step::C, 5),
+            (Step::C, 5),
+            (Step::C, 5),
+        ]) else {
+            return;
+        };
+        let gap = least_gap_to_beams(ink, &edges, false);
+        assert!(
+            gap >= TUPLET_NUMBER_UNDER_BEAM - 1e-3,
+            "the number {ink:?} should keep {TUPLET_NUMBER_UNDER_BEAM} from every beam it stands across, got {gap}"
+        );
+    }
+
+    #[test]
+    fn a_tuplet_number_over_a_rising_and_a_falling_run_clears_both() {
+        let Some((ink, edges)) = two_runs_under_a_number([
+            (Step::C, 4),
+            (Step::E, 4),
+            (Step::G, 4),
+            (Step::G, 4),
+            (Step::E, 4),
+            (Step::C, 4),
+        ]) else {
+            return;
+        };
+        let gap = least_gap_to_beams(ink, &edges, true);
+        assert!(
+            gap >= 0.0,
+            "the number {ink:?} should not touch the beams it stands across, got {gap}"
+        );
+    }
+
+    #[test]
+    fn a_tuplet_number_over_two_beams_and_a_rest_keeps_its_clearance() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // A sextuplet of sixteenths: a rest, then two beamed runs of notes at
+        // one pitch, with the bracket hidden as a source may ask.
+        let ratio = TupletRatio::new(6, 4);
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(1, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        let mut rest = Rest::new(Duration::new(NoteValue::Sixteenth).with_tuplet(ratio));
+        rest.tuplet_start = true;
+        rest.tuplet_style.bracket = TupletBracket::Hidden;
+        voice.events.push(Event::Rest(rest));
+        for index in 1..6 {
+            let mut chord = Chord::single(
+                Pitch::new(Step::C, 0, 4),
+                Duration::new(NoteValue::Sixteenth).with_tuplet(ratio),
+            );
+            chord.beams = vec![
+                match index {
+                    1 | 3 => BeamAction::Begin,
+                    2 | 5 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                },
+                match index {
+                    1 | 3 => BeamAction::Begin,
+                    2 | 5 => BeamAction::End,
+                    _ => BeamAction::Continue,
+                },
+            ];
+            chord.tuplet_stop = index == 5;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        let score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let marks: Vec<&Mark> = layout.pages[0].systems[0].staves[0]
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .collect();
+        let ink = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Tuplet)
+            .map(|mark| hit::bounds(mark, &metrics))
+            .reduce(rect_union)
+            .expect("the sextuplet draws its number");
+        let beam_tops: Vec<f32> = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Beam)
+            .map(|mark| hit::bounds(mark, &metrics).top)
+            .collect();
+        let beam_top = beam_tops.iter().copied().fold(f32::MAX, f32::min);
+        assert!(
+            beam_tops.len() >= 2 && beam_tops.iter().all(|top| *top >= beam_top - 1e-3),
+            "premise: two runs of beams, each at least as low as the outer one"
+        );
+        assert!(
+            (beam_top - ink.bottom - TUPLET_NUMBER_OVER_BEAM).abs() < 1e-3,
+            "the number's ink bottom {} should stand {TUPLET_NUMBER_OVER_BEAM} above the beams at {beam_top}",
+            ink.bottom
         );
     }
 
