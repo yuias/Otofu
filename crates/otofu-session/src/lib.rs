@@ -1960,26 +1960,25 @@ impl Session {
     /// The first page that draws it, where a thing spans several. `None` where
     /// nothing drawn answers to the id.
     pub fn drawn_at(&self, id: Id) -> Option<(usize, Rect)> {
+        // Finding the page from the marks first spares building every other
+        // page's hit boxes, which on a long score is most of the layout.
+        let (index, page) = self.layout.pages.iter().enumerate().find(|(_, page)| {
+            Layout::page_marks(page).any(|mark| mark.source.is_some_and(|source| source.id == id))
+        })?;
         let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
-        self.layout
-            .pages
-            .iter()
-            .enumerate()
-            .find_map(|(index, page)| {
-                hit::targets(page, &metrics)
-                    .into_iter()
-                    .filter(|target| target.source.id == id)
-                    .map(|target| target.rect)
-                    .reduce(|union, rect| {
-                        Rect::new(
-                            union.left.min(rect.left),
-                            union.top.min(rect.top),
-                            union.right.max(rect.right),
-                            union.bottom.max(rect.bottom),
-                        )
-                    })
-                    .map(|rect| (index, rect))
+        hit::targets(page, &metrics)
+            .into_iter()
+            .filter(|target| target.source.id == id)
+            .map(|target| target.rect)
+            .reduce(|union, rect| {
+                Rect::new(
+                    union.left.min(rect.left),
+                    union.top.min(rect.top),
+                    union.right.max(rect.right),
+                    union.bottom.max(rect.bottom),
+                )
             })
+            .map(|rect| (index, rect))
     }
 
     /// A note and the event it belongs to, which is what says where to read

@@ -4322,6 +4322,41 @@ fn a_dot_follows_the_first_chord() {
 }
 
 #[test]
+fn a_dot_comes_off_a_later_chord_while_the_first_is_dotted() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+    ]]);
+    let ids: Vec<Id> = (0..3).map(|index| chord_ids(&score, 0, index).0).collect();
+    let mut session = opened(score, font);
+
+    let dot = |event, duration| Command::SetDuration { event, duration };
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+    session
+        .apply(vec![dot(ids[0], dotted), dot(ids[2], dotted)])
+        .expect("the edit applies");
+
+    // The first is dotted, so the dot comes off the later one as well; the
+    // chord between them has none to lose.
+    assert_eq!(
+        session.dot_toggle(&ids),
+        Some(vec![
+            dot(ids[0], Duration::new(NoteValue::Quarter)),
+            dot(ids[2], Duration::new(NoteValue::Quarter)),
+        ])
+    );
+
+    // Started from an undotted chord, the selection is dotted, and a chord
+    // that already is dotted is left as it is.
+    assert_eq!(
+        session.dot_toggle(&ids[1..]),
+        Some(vec![dot(ids[1], dotted)])
+    );
+}
+
+#[test]
 fn an_automatic_stem_flips_away_from_how_it_is_drawn() {
     let font = font_or_skip!();
     let mut explicit = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
@@ -4549,4 +4584,25 @@ fn a_note_is_found_on_the_page_it_is_drawn_on() {
 
     // Nothing drawn answers to an id that names nothing.
     assert_eq!(session.drawn_at(Id::UNASSIGNED), None);
+}
+
+#[test]
+fn a_rest_is_found_where_it_is_drawn() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![quarter_at(Step::C), rest_of(NoteValue::Quarter)]]);
+    let rest = score.parts[0].staves[0].measures[0].voices[0].events[1].id();
+    let session = opened(score, font);
+
+    let (page, rect) = session.drawn_at(rest).expect("a drawn rest is found");
+    assert_eq!(page, 0);
+
+    // A rest is one glyph, so the answer is that glyph's own box.
+    let everything = Rect::new(-1e4, -1e4, 1e4, 1e4);
+    let boxes: Vec<Rect> = session
+        .within(0, everything)
+        .into_iter()
+        .filter(|target| target.source.id == rest)
+        .map(|target| target.rect)
+        .collect();
+    assert_eq!(boxes, vec![rect]);
 }

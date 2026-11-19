@@ -30,11 +30,13 @@
 
 use otofu_document::{Document, Origin};
 use otofu_drawlist::{Point, Rect};
-use otofu_engrave::layout::MarkRole;
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
-use otofu_session::{NewDocument, Session, Toward};
-use serde::{Serialize, de::DeserializeOwned};
+use otofu_session::{NewDocument, Session};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, IntoDeserializer},
+};
 use wasm_bindgen::prelude::*;
 
 /// A document being edited, held by the engine.
@@ -319,7 +321,7 @@ impl Otofu {
     pub fn wording(&self, id: f64, nth: u16, role: &str) -> Result<Option<String>, JsError> {
         Ok(self
             .session
-            .wording(read_id(id)?, nth, read_role(role)?)
+            .wording(read_id(id)?, nth, read_name(role)?)
             .map(str::to_owned))
     }
 
@@ -336,7 +338,7 @@ impl Otofu {
         text: &str,
     ) -> Result<Option<String>, JsError> {
         self.session
-            .rewording(read_id(id)?, nth, read_role(role)?, text)
+            .rewording(read_id(id)?, nth, read_name(role)?, text)
             .as_ref()
             .map(written)
             .transpose()
@@ -421,7 +423,7 @@ impl Otofu {
     /// nowhere to go in that direction.
     pub fn adjacent(&self, id: f64, toward: &str) -> Result<Option<String>, JsError> {
         self.session
-            .adjacent(read_id(id)?, read_toward(toward)?)
+            .adjacent(read_id(id)?, read_name(toward)?)
             .as_ref()
             .map(written)
             .transpose()
@@ -688,24 +690,14 @@ fn read_id(number: f64) -> Result<Id, JsError> {
     serde_json::from_str(&format!("{}", number as u64)).map_err(refused)
 }
 
-/// A mark role arriving from the front end, which got it from a click.
+/// A bare name arriving from the front end — a mark role, `"Next"`, `"Sharp"`,
+/// `"Eighth"` — read as the unit variant of that name.
 ///
-/// It crosses as the bare name rather than as JSON, since that is what a
-/// caller holds after reading one out of a hit.
-fn read_role(role: &str) -> Result<MarkRole, JsError> {
-    serde_json::from_str(&serde_json::to_string(role).map_err(refused)?).map_err(refused)
-}
-
-/// A direction arriving from the front end as a bare name — `"Next"`,
-/// `"Up"`, and so on — the way a role does.
-fn read_toward(toward: &str) -> Result<Toward, JsError> {
-    serde_json::from_str(&serde_json::to_string(toward).map_err(refused)?).map_err(refused)
-}
-
-/// A bare name arriving from the front end — `"Sharp"`, `"Eighth"` — the way a
-/// role or a direction does.
+/// It crosses as the name rather than as JSON, since that is what a caller
+/// holds after reading one out of a hit or off a key binding.
 fn read_name<T: DeserializeOwned>(name: &str) -> Result<T, JsError> {
-    serde_json::from_str(&serde_json::to_string(name).map_err(refused)?).map_err(refused)
+    T::deserialize(name.into_deserializer())
+        .map_err(|error: serde::de::value::Error| refused(error))
 }
 
 fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {
@@ -714,4 +706,22 @@ fn written<T: serde::Serialize>(value: T) -> Result<String, JsError> {
 
 fn refused(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `drawnAt`'s answer is read by the front end by these names.
+    #[test]
+    fn where_an_id_is_drawn_crosses_as_a_page_and_a_box() {
+        let drawn = DrawnAt {
+            page: 2,
+            rect: Rect::new(1.0, 2.5, 3.0, 4.0),
+        };
+        assert_eq!(
+            serde_json::to_string(&drawn).expect("an answer is writable"),
+            r#"{"page":2,"rect":{"left":1.0,"top":2.5,"right":3.0,"bottom":4.0}}"#
+        );
+    }
 }
