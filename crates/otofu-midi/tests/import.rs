@@ -4,6 +4,7 @@
 use midly::num::{u4, u7, u15, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
+use otofu_format::{Format as _, SourceLayout};
 use otofu_midi::{
     ClefChoice, ImportOptions, KeyChoice, KeyRange, MidiError, PercussionOptions, Split,
     StaffLayout, StaffMapping, TimeChoice,
@@ -2452,4 +2453,21 @@ fn a_hand_width_row_under_by_register_is_treble_over_bass_whatever_the_notes() {
         Some(Clef::BASS),
         "the empty left staff still reads bass, unlike the other splits' empty-staff rule"
     );
+}
+
+#[test]
+fn the_midi_format_reads_with_default_options() {
+    let mut events = quarter(0, 60);
+    events.push(end_of_track(0));
+    let data = bytes(Format::SingleTrack, vec![events]);
+
+    assert_eq!(otofu_midi::FORMAT.reads(), ["mid", "midi"]);
+    assert!(otofu_midi::FORMAT.writes().is_empty());
+
+    let imported = otofu_midi::FORMAT
+        .read(&data)
+        .expect("the format should read the file");
+    let direct = otofu_midi::import(&data, &ImportOptions::default()).expect("a readable file");
+    assert_eq!(format!("{:?}", imported.score), format!("{direct:?}"));
+    assert_eq!(imported.layout, SourceLayout::default());
 }

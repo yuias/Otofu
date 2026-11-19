@@ -28,6 +28,7 @@ mod percussion;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use otofu_format::{Format, FormatError, Imported, SourceLayout};
 use otofu_model::{Clef, Key, Score, TimeSignature, Transpose};
 use serde::{Deserialize, Serialize};
 
@@ -205,6 +206,35 @@ pub enum MidiError {
 pub fn import(bytes: &[u8], options: &ImportOptions) -> Result<Score, MidiError> {
     let parsed = parse::parse(bytes)?;
     build::build(parsed, options)
+}
+
+/// MIDI as a [`Format`] a front end can find through a registry. It reads with
+/// [`ImportOptions::default`]; a front end that asks the user for options calls
+/// [`import`] itself.
+pub struct Midi;
+
+/// The one [`Midi`] a registry holds.
+pub static FORMAT: Midi = Midi;
+
+impl Format for Midi {
+    fn id(&self) -> &'static str {
+        "midi"
+    }
+
+    fn name(&self) -> &'static str {
+        "MIDI"
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["mid", "midi"]
+    }
+
+    fn read(&self, bytes: &[u8]) -> Result<Imported, FormatError> {
+        Ok(Imported {
+            score: import(bytes, &ImportOptions::default())?,
+            layout: SourceLayout::default(),
+        })
+    }
 }
 
 /// The key changes Key Signature: Infer from the File would write for this

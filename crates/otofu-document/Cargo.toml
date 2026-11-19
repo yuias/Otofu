@@ -8,12 +8,13 @@ rust-version.workspace = true
 [dependencies]
 otofu-drawlist.workspace = true
 otofu-engrave.workspace = true
+otofu-format.workspace = true
 otofu-model.workspace = true
-otofu-musicxml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+otofu-musicxml.workspace = true
 serde_json.workspace = true

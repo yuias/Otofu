@@ -1,4 +1,4 @@
-//! Folding an imported MusicXML source layout into [`EngraveOptions`].
+//! Folding the page settings an imported file declared into [`EngraveOptions`].
 //!
 //! This lives on the save-format crate, not in the CLI or the web crate,
 //! because both must fold a source layout the same way (`otofu save` and the
@@ -7,7 +7,7 @@
 
 use otofu_drawlist::PageSize;
 use otofu_engrave::{EngraveOptions, SystemBreaks};
-use otofu_musicxml::SourceLayout;
+use otofu_format::SourceLayout;
 
 /// Named paper sizes to snap an imported page to, each tried in both
 /// portrait and landscape.
@@ -142,7 +142,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
 #[cfg(test)]
 mod tests {
     use otofu_engrave::LineStyle;
-    use otofu_musicxml::{SourceDistances, SourceLineWidths, SourceMargins, SourcePage};
+    use otofu_format::{SourceDistances, SourceLineWidths, SourceMargins, SourcePage};
 
     use super::*;
 

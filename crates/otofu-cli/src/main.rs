@@ -11,8 +11,8 @@ use otofu_engrave::{
     SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
+use otofu_format::SourceLayout;
 use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
-use otofu_musicxml::SourceLayout;
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -923,7 +923,7 @@ fn page_path(output: &Path, index: usize, total: usize) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use otofu_musicxml::{SourceDistances, SourceMargins, SourcePage};
+    use otofu_format::{SourceDistances, SourceMargins, SourcePage};
 
     use super::*;
 

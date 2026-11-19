@@ -3,7 +3,8 @@
 
 use std::io::Cursor;
 
-use otofu_musicxml::{MusicXmlError, parse_bytes, parse_score};
+use otofu_format::Format as _;
+use otofu_musicxml::{FORMAT, MusicXmlError, parse_bytes, parse_bytes_with_layout, parse_score};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -50,4 +51,31 @@ fn reads_a_compressed_container() {
 fn rejects_bytes_that_are_not_text() {
     let error = parse_bytes(&[0x3C, 0xFF, 0xFF, 0x3E]).expect_err("not UTF-8");
     assert!(matches!(error, MusicXmlError::Encoding));
+}
+
+#[test]
+fn the_musicxml_format_reads_what_parse_bytes_reads() {
+    assert_eq!(FORMAT.reads(), ["musicxml", "xml", "mxl"]);
+
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("score.musicxml", SimpleFileOptions::default())
+        .expect("start entry");
+    std::io::Write::write_all(&mut writer, SCORE.as_bytes()).expect("write entry");
+    let container = writer.finish().expect("finish archive").into_inner();
+
+    // Credits fixture: the only tracked one whose `<defaults>` state a layout,
+    // so the layout comparison is not between two empty values.
+    let with_layout = include_str!("fixtures/untyped_credits.musicxml");
+    for bytes in [SCORE.as_bytes(), &container, with_layout.as_bytes()] {
+        let through_trait = FORMAT
+            .read(bytes)
+            .expect("the format should read the bytes");
+        let direct = parse_bytes_with_layout(bytes).expect("the bytes should be readable");
+        assert_eq!(
+            format!("{:?}", through_trait.score),
+            format!("{:?}", direct.score)
+        );
+        assert_eq!(through_trait.layout, direct.layout);
+    }
 }

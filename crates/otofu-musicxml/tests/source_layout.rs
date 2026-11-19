@@ -2,9 +2,8 @@
 //! reads from `<defaults>`, and the staff and system distances it reads from
 //! there and from each system's `<print>`.
 
-use otofu_musicxml::{
-    SourceDistances, SourceLayout, SourceLineWidths, parse_score, parse_score_with_layout,
-};
+use otofu_format::{SourceDistances, SourceLayout, SourceLineWidths};
+use otofu_musicxml::{parse_score, parse_score_with_layout};
 
 /// A minimal score-partwise document with one part-list, one part and one
 /// note, with `<defaults>` set to `defaults` (or omitted, when empty).

@@ -9,7 +9,7 @@
 //! size a file's `<defaults>` declares, and the
 //! distances it sets its staves and systems apart by, are the exception: the
 //! `*_with_layout` functions return them beside the score, as
-//! [`SourceLayout`], for a caller to fold into its own layout settings.
+//! [`otofu_format::SourceLayout`], for a caller to fold into its own layout settings.
 //!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {
@@ -75,12 +75,34 @@ mod tree;
 
 use std::path::Path;
 
+use otofu_format::{Format, FormatError, Imported};
 use otofu_model::Score;
 
 pub use error::MusicXmlError;
-pub use otofu_format::{
-    Imported, SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourcePage,
-};
+
+/// MusicXML as a [`Format`] a front end can find through a registry.
+pub struct MusicXml;
+
+/// The one [`MusicXml`] a registry holds.
+pub static FORMAT: MusicXml = MusicXml;
+
+impl Format for MusicXml {
+    fn id(&self) -> &'static str {
+        "musicxml"
+    }
+
+    fn name(&self) -> &'static str {
+        "MusicXML"
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["musicxml", "xml", "mxl"]
+    }
+
+    fn read(&self, bytes: &[u8]) -> Result<Imported, FormatError> {
+        Ok(parse_bytes_with_layout(bytes)?)
+    }
+}
 
 /// Reads a MusicXML document held in memory.
 ///
