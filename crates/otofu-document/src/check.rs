@@ -20,8 +20,8 @@ use otofu_model::{Event, EventAt, Id, Located, Score, SpannerKind};
 pub enum DocumentError {
     #[error("the document is not valid JSON: {0}")]
     Malformed(#[from] serde_json::Error),
-    #[error("the document is version {found}; this build reads version {understood}")]
-    Version { found: u32, understood: u32 },
+    #[error("the file is not an Otofu document: it carries no format version")]
+    NotADocument,
     #[error("the document does not hold a usable score:\n{}", Problems(.0))]
     Invalid(Vec<Problem>),
 }

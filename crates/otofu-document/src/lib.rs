@@ -38,6 +38,8 @@
 //! would only let a file disagree with itself, and the way it would disagree is
 //! by handing out an id twice.
 
+use std::cmp::Ordering;
+
 use otofu_engrave::EngraveOptions;
 use otofu_model::Score;
 use serde::{Deserialize, Serialize};
@@ -50,12 +52,42 @@ pub use check::{DocumentError, Problem, Trouble, lint, pointer};
 pub use repair::{Done, Repair, repair};
 pub use source::apply_source_layout;
 
-/// The format this build reads and writes.
+/// The format this build writes.
 ///
-/// Checked before anything else is read. A file from a version this build does
-/// not know is refused rather than guessed at, and there is no migration
-/// machinery until there is a version to migrate from.
-pub const VERSION: u32 = 1;
+/// A file of an older version is migrated step by step when it is read, and one
+/// of a newer version is read as far as this build can.
+pub const VERSION: u32 = 2;
+
+/// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
+///
+/// The length is tied to [`VERSION`], so a bump that forgets its step does not
+/// compile. A step works on the JSON because the shape it reads is one the
+/// current types no longer describe.
+const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [move_chord_name_offsets];
+
+/// Which version of the format a document was read from, against this build's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Origin {
+    Current,
+    /// Migrated on reading. Saving it writes [`VERSION`].
+    Older {
+        version: u32,
+    },
+    /// Read as far as this build could. Saving it writes [`VERSION`].
+    Newer {
+        version: u32,
+    },
+}
+
+/// A document as read from a file, and which version that file was.
+///
+/// `document.version` is always [`VERSION`]; the file's own number is in
+/// `origin`.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub document: Document,
+    pub origin: Origin,
+}
 
 /// A score and the settings it is engraved with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,34 +117,57 @@ impl Document {
         serde_json::to_string_pretty(self).expect("a score is plain data")
     }
 
-    /// Reads a document, refusing one this build cannot trust.
+    /// Parses a document, migrates it to this build's version and
+    /// deserialises it. Does not check the score.
     ///
-    /// The version is checked before the rest is interpreted, and what comes
-    /// back is checked before it is handed over: this is the boundary where a
-    /// bad file should be caught, rather than the engraver.
-    pub fn from_json(json: &str) -> Result<Self, DocumentError> {
-        let version: Versioned = serde_json::from_str(json)?;
-        if version.version != VERSION {
-            return Err(DocumentError::Version {
-                found: version.version,
-                understood: VERSION,
-            });
-        }
+    /// For `otofu lint` and `otofu fix`, which exist to look at a broken score.
+    pub fn read(json: &str) -> Result<Opened, DocumentError> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
-        move_chord_name_offsets(&mut value);
-        let mut document: Self = serde_json::from_value(value)?;
-        let problems = check::lint(&document.score);
+        let found = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|version| u32::try_from(version).ok())
+            .filter(|&version| version >= 1)
+            .ok_or(DocumentError::NotADocument)?;
+        let origin = match found.cmp(&VERSION) {
+            Ordering::Equal => Origin::Current,
+            Ordering::Less => Origin::Older { version: found },
+            Ordering::Greater => Origin::Newer { version: found },
+        };
+        for step in &STEPS[found.min(VERSION) as usize - 1..] {
+            step(&mut value);
+        }
+        // What makes a re-saved older or newer file carry this build's number.
+        // Indexing is safe: only an object has a `version` to have found.
+        value["version"] = VERSION.into();
+        let document = serde_json::from_value(value)?;
+        Ok(Opened { document, origin })
+    }
+
+    /// [`read`](Self::read), then the checks an engraver needs.
+    ///
+    /// What comes back is checked before it is handed over: this is the
+    /// boundary where a bad file should be caught, rather than the engraver.
+    pub fn open(json: &str) -> Result<Opened, DocumentError> {
+        let mut opened = Self::read(json)?;
+        let problems = check::lint(&opened.document.score);
         if !problems.is_empty() {
             return Err(DocumentError::Invalid(problems));
         }
         // The counter is not in the file; `assign_ids` recovers it from the
         // ids that are, and mints nothing, since everything already has one.
-        document.score.assign_ids();
-        Ok(document)
+        opened.document.score.assign_ids();
+        Ok(opened)
+    }
+
+    /// [`open`](Self::open), without the origin.
+    pub fn from_json(json: &str) -> Result<Self, DocumentError> {
+        Self::open(json).map(|opened| opened.document)
     }
 }
 
-/// Moves a chord name's offset from inside the chord name to its direction.
+/// The step from version 1 to 2: moves a chord name's offset from inside the
+/// chord name to its direction.
 ///
 /// Documents saved before the offset became a field of every direction kept it
 /// in the chord name, and the current model would ignore it there, snapping
@@ -134,14 +189,4 @@ fn move_chord_name_offsets(value: &mut serde_json::Value) {
         serde_json::Value::Array(items) => items.iter_mut().for_each(move_chord_name_offsets),
         _ => {}
     }
-}
-
-/// Just enough of a document to read its version.
-///
-/// Read first and on its own, so that a file from a later version is refused
-/// for being one rather than for whatever it holds that this build cannot
-/// parse.
-#[derive(Deserialize)]
-struct Versioned {
-    version: u32,
 }
