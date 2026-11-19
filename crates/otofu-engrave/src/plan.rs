@@ -781,6 +781,10 @@ const HAIRPIN_CLEARANCE: f32 = 0.55;
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
 
+/// Scale of the segno and coda glyphs, which Finale sets at the font's design
+/// size.
+const REPEAT_SIGN_SCALE: f32 = 1.0;
+
 /// The chord name's text size, a cap height in staff spaces like `WORDS_SIZE`.
 const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
 /// Space between the chord-name row and the row of words above it.
@@ -11255,7 +11259,7 @@ struct DirectionAnchor {
     source_height: Option<i32>,
     /// How far further from the staff than its row's baseline this direction
     /// stands, in staff spaces: 0 on the row itself, more on a tier further
-    /// out. Only dynamics and words are ever lifted.
+    /// out. Only dynamics, segni, codas and words are ever lifted.
     lift: f32,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
@@ -11961,12 +11965,15 @@ fn emit_rows(
             .map(|(_, baseline, _)| baseline)
             .unwrap_or_else(|| undodged_baseline(anchor, under, over, raised_over));
         match &anchor.kind {
-            DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => {
+            DirectionKind::Dynamic(_)
+            | DirectionKind::Segno
+            | DirectionKind::Coda
+            | DirectionKind::Words { .. } => {
                 let reference = dodged[anchor_index]
                     .map(|(reference, _, _)| reference)
                     .unwrap_or_else(|| {
                         direction_reference(anchor)
-                            .expect("Dynamic and Words both answer a reference")
+                            .expect("Dynamic, Segno, Coda and Words all answer a reference")
                     });
                 for mark in direction_marks(metrics, anchor, reference, baseline)
                     .into_iter()
@@ -11983,8 +11990,6 @@ fn emit_rows(
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
-            // Not drawn yet.
-            DirectionKind::Segno | DirectionKind::Coda => {}
             DirectionKind::Harmony(harmony) => {
                 let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
@@ -12657,15 +12662,20 @@ fn need_ink(
 /// or a pedal line's position, a chord name's cursor — names a beat rather
 /// than a box, and moving it would misname what it marks.
 ///
-/// A dynamic the source gave no alignment stays centred on its note's head,
-/// carried by its offset and shift; one with an alignment stands at its
-/// position, as does every line of words.
+/// A dynamic, segno or coda the source gave no alignment stays centred on its
+/// note's head, carried by its offset and shift; one with an alignment stands
+/// at its position, as does every line of words.
 fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
     match &anchor.kind {
-        DirectionKind::Dynamic(_) if anchor.align.is_none() => {
+        DirectionKind::Dynamic(_) | DirectionKind::Segno | DirectionKind::Coda
+            if anchor.align.is_none() =>
+        {
             Some(anchor.middle + (anchor.moment - anchor.x) + anchor.shift)
         }
-        DirectionKind::Dynamic(_) | DirectionKind::Words { .. } => Some(anchor.position()),
+        DirectionKind::Dynamic(_)
+        | DirectionKind::Segno
+        | DirectionKind::Coda
+        | DirectionKind::Words { .. } => Some(anchor.position()),
         _ => None,
     }
 }
@@ -12691,14 +12701,14 @@ fn direction_marks(
     reference: f32,
     baseline: f32,
 ) -> Option<Vec<Mark>> {
+    let share = match anchor.align {
+        Some(DirectionAlign::Left) => 0.0,
+        Some(DirectionAlign::Right) => 1.0,
+        Some(DirectionAlign::Center) | None => 0.5,
+    };
     match &anchor.kind {
         DirectionKind::Dynamic(text) => {
             let mut marks = Vec::new();
-            let share = match anchor.align {
-                Some(DirectionAlign::Left) => 0.0,
-                Some(DirectionAlign::Right) => 1.0,
-                Some(DirectionAlign::Center) | None => 0.5,
-            };
             let mut cursor = reference
                 - text
                     .chars()
@@ -12717,6 +12727,23 @@ fn direction_marks(
                 cursor += metrics.width(glyph);
             }
             Some(marks)
+        }
+        DirectionKind::Segno | DirectionKind::Coda => {
+            let glyph = if anchor.kind == DirectionKind::Segno {
+                "segno"
+            } else {
+                "coda"
+            };
+            Some(vec![Mark::from(GlyphMark {
+                role: MarkRole::Direction,
+                glyph,
+                position: Point::new(
+                    reference - metrics.width(glyph) * REPEAT_SIGN_SCALE * share,
+                    baseline,
+                ),
+                scale: REPEAT_SIGN_SCALE,
+                rotation: 0,
+            })])
         }
         DirectionKind::Words { text, italic, bold } => Some(vec![Mark::from(TextMark {
             role: MarkRole::Direction,
@@ -14615,8 +14642,15 @@ fn row_extent(
                 } else {
                     0.0
                 }],
-                // Not drawn yet, so it takes no room.
-                DirectionKind::Segno | DirectionKind::Coda => Vec::new(),
+                DirectionKind::Segno | DirectionKind::Coda => {
+                    let glyph = if anchor.kind == DirectionKind::Segno {
+                        "segno"
+                    } else {
+                        "coda"
+                    };
+                    let (above, under) = metrics.vertical_extent(glyph);
+                    vec![REPEAT_SIGN_SCALE * if rising { -above } else { under }]
+                }
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)
@@ -14820,13 +14854,16 @@ fn collect_directions(
             // Dynamics sit below a staff and words above it, unless the staff
             // is sung on: then the words underneath are the singer's and
             // everything else goes above them. A chord name follows words:
-            // it is always read above the staff it names.
+            // it is always read above the staff it names. So do the segno and
+            // coda, which are read as signposts over the music.
             None => {
                 !curves.spans.sung
                     && !matches!(
                         direction.kind,
                         DirectionKind::Words { .. }
                             | DirectionKind::Harmony(_)
+                            | DirectionKind::Segno
+                            | DirectionKind::Coda
                             | DirectionKind::DashesStart { .. }
                             | DirectionKind::DashesStop { .. }
                     )

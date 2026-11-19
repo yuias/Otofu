@@ -907,8 +907,8 @@ pub struct Direction {
     #[serde(default)]
     pub shift: i32,
     /// Which part of the direction stands at its position (MusicXML
-    /// `halign`). `None` keeps the kind's own convention: a dynamic centred
-    /// on its note's head, words starting at the note.
+    /// `halign`). `None` keeps the kind's own convention: a dynamic, segno or
+    /// coda centred on its note's head, words starting at the note.
     #[serde(default)]
     pub align: Option<DirectionAlign>,
 }

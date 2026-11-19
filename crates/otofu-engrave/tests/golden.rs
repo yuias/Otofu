@@ -4946,6 +4946,135 @@ fn a_glissando_into_the_next_bar_crosses_the_barline() {
     );
 }
 
+/// Three bars of four quarters: a segno with no side, a coda placed above, and
+/// in the third bar a dynamic on the first beat and words on the third.
+fn segno_coda_score() -> Score {
+    let direction = |kind: DirectionKind, placement: Option<Placement>| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    };
+    let bar = |number: u32, directions: Vec<(usize, Direction)>| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        for beat in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+            chord.directions = directions
+                .iter()
+                .filter(|(at, _)| *at == beat)
+                .map(|(_, direction)| direction.clone())
+                .collect();
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measure
+    };
+    let mut first = bar(1, vec![(0, direction(DirectionKind::Segno, None))]);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+    let second = bar(
+        2,
+        vec![(0, direction(DirectionKind::Coda, Some(Placement::Above)))],
+    );
+    let mut third = bar(
+        3,
+        vec![
+            (0, direction(DirectionKind::Dynamic("p".into()), None)),
+            (
+                2,
+                direction(
+                    DirectionKind::Words {
+                        text: "D.S. al Coda".into(),
+                        italic: false,
+                        bold: false,
+                    },
+                    None,
+                ),
+            ),
+        ],
+    );
+    third.right_barline = Barline::Final;
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn segno_and_coda_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("segno_coda", &segno_coda_score(), &font);
+}
+
+/// The marks a staff holds that a direction drew, in layout order.
+fn direction_marks_of(staff: &StaffLayout) -> Vec<&Mark> {
+    staff
+        .marks
+        .iter()
+        .chain(staff.measures.iter().flat_map(|measure| &measure.marks))
+        .filter(|mark| mark.role() == MarkRole::Direction)
+        .collect()
+}
+
+#[test]
+fn a_segno_goes_above_the_staff_by_default() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = segno_coda_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let signs: Vec<&Mark> = direction_marks_of(staff)
+        .into_iter()
+        .filter(|mark| matches!(&mark.kind, MarkKind::Glyph(g) if g.glyph == "segno" || g.glyph == "coda"))
+        .collect();
+    assert_eq!(signs.len(), 2);
+    for sign in signs {
+        let ink = bounds(sign, &metrics);
+        assert!(
+            ink.bottom < staff.top,
+            "the {} ends at {}, not above the top line {}",
+            glyph_name(sign),
+            ink.bottom,
+            staff.top
+        );
+    }
+}
+
+#[test]
+fn a_segno_shares_the_row_baseline_with_words() {
+    let font = font_or_skip!();
+    let score = segno_coda_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = direction_marks_of(staff);
+    let segno = marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.glyph == "segno" => Some(glyph.position.y),
+            _ => None,
+        })
+        .expect("the segno was not drawn");
+    let words = marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) => Some(text.position.y),
+            _ => None,
+        })
+        .expect("the words were not drawn");
+    assert!(
+        (segno - words).abs() < 1e-3,
+        "the segno stands on {segno}, not on the words' baseline {words}"
+    );
+}
+
 #[test]
 fn key_changes_engrave_as_expected() {
     let font = font_or_skip!();
@@ -10293,6 +10422,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("fingerings", fingering_score()),
         ("breath marks", breath_score()),
         ("glissandi", glissando_score()),
+        ("segno and coda", segno_coda_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
