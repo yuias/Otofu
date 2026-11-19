@@ -30,6 +30,11 @@ A MIDI file is a performance rather than a score, so it is quantised on the way
 in. What that decides, and every default it decides it with, is in
 [docs/midi-import.md](docs/midi-import.md).
 
+A `.otofu` file carries a format version. Older files are migrated when they
+are opened and newer ones are read as far as this build can. How, and what to
+do when changing the model, is in
+[docs/document-versions.md](docs/document-versions.md).
+
 ## Crates
 
 | Crate | Role |

@@ -9,6 +9,9 @@
 //! Layout is deliberately absent. Positions, stem lengths and line breaks are
 //! computed from this model by the engraver and cached separately, so that the
 //! same score can be laid out for different page sizes without being modified.
+//!
+//! The save format is these types as `serde` writes them, so a change to what
+//! is serialised changes the save format; see `docs/document-versions.md`.
 
 mod accidentals;
 pub mod duration;

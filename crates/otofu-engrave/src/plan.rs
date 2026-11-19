@@ -387,6 +387,9 @@ pub struct EndingStyle {
 /// left out is one the file has nothing to say about, and the answer to that is
 /// the default rather than a refusal: these are how a score is drawn, not what
 /// it says, and a file written before a setting existed is not a broken one.
+///
+/// The save format includes these settings as they are serialised, so a change
+/// to what is serialised changes it; see `docs/document-versions.md`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngraveOptions {

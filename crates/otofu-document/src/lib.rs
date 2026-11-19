@@ -30,6 +30,19 @@
 //! published interchange format, and the version number is the licence to
 //! change it.
 //!
+//! # Versions
+//!
+//! The file carries the version of the format it was written in. An older file
+//! is migrated to [`VERSION`] step by step as it is read, and [`Origin`] says
+//! that it was. A newer file is not refused: it is read as far as this build
+//! can, leaving out what it cannot read, and stops with
+//! [`DocumentError::Unreadable`] only where leaving something out would lose
+//! music.
+//!
+//! Saving always writes [`VERSION`]. What a developer does when changing the
+//! model, and exactly what a newer file loses, is in
+//! `docs/document-versions.md`.
+//!
 //! # What is not written
 //!
 //! Ids are, because a spanner names its ends by one and a file that dropped
