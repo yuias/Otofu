@@ -11,6 +11,7 @@
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
   import TrackMappingDialog from './components/TrackMappingDialog.svelte';
+  import VersionNoticeDialog from './components/VersionNoticeDialog.svelte';
   import Icon from './components/Icon.svelte';
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
@@ -60,6 +61,7 @@
     type MidiImportChoice,
     type NewDocument,
     type NotePlacement,
+    type Origin,
     type NoteheadShape,
     type QuantiseSettings,
     type Reading,
@@ -170,6 +172,12 @@
   let mappingRows: StaffMapping[] = $state([]);
   let mappingOpen = $state(false);
   let quantOpen = $state(false);
+  let versionOpen = $state(false);
+  let versionKind: 'newer' | 'older' = $state('newer');
+  /// Whether the user already agreed to write the current format over a
+  /// document read from an older one. The engine's origin describes the file
+  /// and never changes, so asking once per opened document is tracked here.
+  let olderConfirmed = false;
   /// The quantisation settings `QuantisationDialog` opens with, read fresh
   /// each time it is asked to open, the same as `editingInfo`. Nothing while
   /// nothing has fetched them from local storage or the engine yet.
@@ -426,6 +434,12 @@
       undoable = false;
       redoable = false;
       status = m.status_opened({ name, count: pages });
+      olderConfirmed = false;
+      const origin: Origin = JSON.parse(engine.origin());
+      if (typeof origin === 'object' && 'Newer' in origin) {
+        versionKind = 'newer';
+        versionOpen = true;
+      }
     } catch (error) {
       engine = null;
       page = null;
@@ -1015,6 +1029,12 @@
   /// it opened.
   function save() {
     if (!engine) return;
+    const origin: Origin = JSON.parse(engine.origin());
+    if (typeof origin === 'object' && 'Older' in origin && !olderConfirmed) {
+      versionKind = 'older';
+      versionOpen = true;
+      return;
+    }
     const url = URL.createObjectURL(new Blob([engine.save()], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
@@ -1041,7 +1061,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || midiOpen || quantOpen || mappingOpen || typing) return;
+    if (creating || infoOpen || versionOpen || midiOpen || quantOpen || mappingOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1487,6 +1507,14 @@
   {#if editingInfo}
     <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
   {/if}
+  <VersionNoticeDialog
+    bind:open={versionOpen}
+    kind={versionKind}
+    onsave={() => {
+      olderConfirmed = true;
+      save();
+    }}
+  />
   <MidiImportDialog
     bind:open={midiOpen}
     mapping={mappingRows}

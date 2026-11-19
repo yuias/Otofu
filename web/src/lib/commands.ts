@@ -165,6 +165,10 @@ export type ScoreInfo = {
   copyright: string | null;
 };
 
+/// Which version of the save format the open document was read from, as the
+/// engine's `origin()` writes it.
+export type Origin = 'Current' | { Older: { version: number } } | { Newer: { version: number } };
+
 /// Which voice of which measure an event belongs to.
 export type VoiceRef = { measure: number; number: number };
 
