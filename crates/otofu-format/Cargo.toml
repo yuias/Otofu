@@ -1,0 +1,9 @@
+[package]
+name = "otofu-format"
+description = "The boundary between Otofu's front ends and its file format crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-model.workspace = true

@@ -513,6 +513,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "otofu-format"
+version = "0.1.0"
+dependencies = [
+ "otofu-model",
+]
+
+[[package]]
 name = "otofu-midi"
 version = "0.1.0"
 dependencies = [
@@ -539,6 +546,7 @@ name = "otofu-musicxml"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "otofu-format",
  "otofu-model",
  "quick-xml",
  "thiserror",

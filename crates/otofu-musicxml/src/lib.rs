@@ -78,7 +78,7 @@ use std::path::Path;
 use otofu_model::Score;
 
 pub use error::MusicXmlError;
-pub use layout::{
+pub use otofu_format::{
     Imported, SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourcePage,
 };
 
