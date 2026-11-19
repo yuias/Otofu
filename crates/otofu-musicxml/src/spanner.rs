@@ -17,9 +17,10 @@
 //! of the score.
 //!
 //! What is paired: ties (`<tied>`), octave lines (`<octave-shift>`), slurs
-//! (`<slur>`) and a trill's wavy line (`<wavy-line>`), each kept apart from
-//! the others by its own `EndKey` variant even where a source reuses the
-//! same `number` across them.
+//! (`<slur>`), a trill's wavy line (`<wavy-line>`) and glissandi
+//! (`<glissando>`, `<slide>`), each kept apart from the others by its own
+//! `EndKey` variant even where a source reuses the same `number` across them.
+//! A glissando's ends are notes, as a tie's are, where a slur's are chords.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -59,6 +60,10 @@ pub(crate) enum EndKey {
     /// it. Kept apart from `Number`, so a wavy line and a slur sharing a
     /// number never pair with each other.
     Trill(u8),
+    /// A glissando or slide, and the `number` the source gave it. Kept apart
+    /// from `Number` for the same reason, which matters most here: a note can
+    /// open a slur and a glissando together, both numbered 1.
+    Glissando(u8),
 }
 
 /// Where an end sits inside a part.

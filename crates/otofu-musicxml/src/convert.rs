@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
-    Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    Lyric, LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
-    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
-    ScoreInfo, SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
-    TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
+    Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
+    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure,
+    MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
+    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, SpannerKind,
+    Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol, Transpose, Tremolo,
+    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -1277,10 +1278,9 @@ impl<'a> PartReader<'a> {
                     grace: Some(within.0),
                     note: Some(within.1),
                 };
-                bar.grace_ends
-                    .entry((staff, voice))
-                    .or_default()
-                    .extend(tie_end(element, &note, at));
+                let ends = bar.grace_ends.entry((staff, voice)).or_default();
+                ends.extend(tie_end(element, &note, at));
+                ends.extend(read_glissandi(element, at));
             }
             return Ok(());
         }
@@ -1350,6 +1350,7 @@ impl<'a> PartReader<'a> {
                         note: Some(chord.notes.len() - 1),
                     };
                     self.ends.extend(tie_end(element, note, at));
+                    self.ends.extend(read_glissandi(element, at));
                     return Ok(());
                 }
                 // Nothing there to join (a rest) — falls through to the
@@ -1410,6 +1411,7 @@ impl<'a> PartReader<'a> {
                                 note: Some(chord.notes.len() - 1),
                             };
                             self.ends.extend(tie_end(element, note, at));
+                            self.ends.extend(read_glissandi(element, at));
                             return Ok(());
                         }
                         // A rest at that onset does not qualify — try placing
@@ -1640,18 +1642,16 @@ impl<'a> PartReader<'a> {
                 }
             })
             .or_insert((voice, event, onset));
-        self.ends.extend(tie_end(
-            element,
-            note,
-            Place {
-                measure,
-                staff,
-                voice,
-                event,
-                grace: None,
-                note: Some(0),
-            },
-        ));
+        let note_place = Place {
+            measure,
+            staff,
+            voice,
+            event,
+            grace: None,
+            note: Some(0),
+        };
+        self.ends.extend(tie_end(element, note, note_place));
+        self.ends.extend(read_glissandi(element, note_place));
         self.ends.extend(read_slurs(
             element,
             Place {
@@ -2300,7 +2300,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
-        fingering: None,
+        fingering: read_fingering(element),
     })
 }
 
@@ -2325,8 +2325,34 @@ fn read_pitched_note(element: &Element) -> Option<Note> {
         filled: read_filled(element),
         accidental: read_accidental(element),
         visible: element.attribute("print-object") != Some("no"),
-        fingering: None,
+        fingering: read_fingering(element),
     })
+}
+
+/// The finger numbers written against one note, from `notations/technical`.
+///
+/// The model keeps one fingering per note, so the first plain one wins: a
+/// substitution or an alternate fingering is a second number for the same
+/// note, and an empty element names no finger at all.
+fn read_fingering(element: &Element) -> Option<Fingering> {
+    element
+        .children("notations")
+        .flat_map(|notations| notations.children("technical"))
+        .flat_map(|technical| technical.children("fingering"))
+        .filter(|fingering| {
+            fingering.attribute("substitution") != Some("yes")
+                && fingering.attribute("alternate") != Some("yes")
+        })
+        .find_map(|fingering| {
+            Some(Fingering {
+                text: fingering.text()?.to_owned(),
+                placement: match fingering.attribute("placement") {
+                    Some("above") => Some(Placement::Above),
+                    Some("below") => Some(Placement::Below),
+                    _ => None,
+                },
+            })
+        })
 }
 
 /// A tie is spelled twice in MusicXML: `<tie>` for playback and `<tied>` inside
@@ -2793,6 +2819,27 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         relative,
                     ));
                 }
+                // A `smufl` attribute names a variant glyph, which the model
+                // does not hold; the standard sign is drawn.
+                "segno" | "coda" => {
+                    let kind = if item.name == "segno" {
+                        DirectionKind::Segno
+                    } else {
+                        DirectionKind::Coda
+                    };
+                    let (shift, relative) = read_shift(item, source_x);
+                    directions.push((
+                        Direction {
+                            kind,
+                            placement,
+                            source_height: read_source_height(item),
+                            offset: Beats::from_integer(0),
+                            shift,
+                            align: read_align(item),
+                        },
+                        relative,
+                    ));
+                }
                 "words" => words.push(item),
                 _ => {}
             }
@@ -2931,6 +2978,21 @@ fn read_articulations(element: &Element) -> Vec<Articulation> {
                         marks.push(Articulation::Staccato);
                         Articulation::Tenuto
                     }
+                    // Empty content is the comma, MusicXML's default, and so
+                    // is any value the model has no shape for.
+                    "breath-mark" => Articulation::BreathMark(match mark.text() {
+                        Some("tick") => BreathShape::Tick,
+                        Some("upbow") => BreathShape::UpBow,
+                        Some("salzedo") => BreathShape::Salzedo,
+                        _ => BreathShape::Comma,
+                    }),
+                    "caesura" => Articulation::Caesura(match mark.text() {
+                        Some("thick") => CaesuraShape::Thick,
+                        Some("short") => CaesuraShape::Short,
+                        Some("curved") => CaesuraShape::Curved,
+                        Some("single") => CaesuraShape::Single,
+                        _ => CaesuraShape::Normal,
+                    }),
                     _ => continue,
                 };
                 marks.push(articulation);
@@ -3203,6 +3265,49 @@ fn read_slurs(element: &Element, at: Place) -> Vec<SpannerEnd> {
                     Some("below") => Some(Placement::Below),
                     _ => None,
                 },
+                at,
+            });
+        }
+    }
+    ends
+}
+
+/// The glissando and slide ends attached to one note.
+///
+/// A glissando joins two noteheads, so its ends are read per note, as a
+/// tie's are, not per chord like a slur's. `<slide>` is the same line with a
+/// different default: MusicXML draws a glissando wavy and a slide straight
+/// unless `line-type` says otherwise, and a dashed or dotted line is drawn
+/// solid. `continue` carries no geometry, so only starts and stops are kept.
+fn read_glissandi(element: &Element, at: Place) -> Vec<SpannerEnd> {
+    let mut ends = Vec::new();
+    for notations in element.children("notations") {
+        for mark in notations.children_all() {
+            let default_line = match mark.name() {
+                "glissando" => GlissandoLine::Wavy,
+                "slide" => GlissandoLine::Straight,
+                _ => continue,
+            };
+            let starts = match mark.attribute("type") {
+                Some("start") => true,
+                Some("stop") => false,
+                _ => continue,
+            };
+            let line = match mark.attribute("line-type") {
+                Some("wavy") => GlissandoLine::Wavy,
+                Some("solid" | "dashed" | "dotted") => GlissandoLine::Straight,
+                _ => default_line,
+            };
+            ends.push(SpannerEnd {
+                kind: SpannerKind::Glissando { line },
+                starts,
+                stops: !starts,
+                key: EndKey::Glissando(
+                    mark.attribute("number")
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(1),
+                ),
+                placement: None,
                 at,
             });
         }

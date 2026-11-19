@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef,
-    ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Duration, EndingStop,
-    Event, Fermata, FermataShape, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign,
-    Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement,
-    Rest, RollDirection, Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
-    TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber,
-    TupletStyle,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
+    Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol,
+    Hairpin, Harmony, HarmonyNote, Id, Key, LyricAlign, Note, NotePlacement, NoteValue,
+    NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection, Score,
+    SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
+    TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -3851,4 +3851,139 @@ fn cue_notes_are_read_as_cue_sized() {
     // An explicit full size wins over `<cue/>`.
     let full = chord(&events[5]);
     assert!(!full.cue && !full.cue_sounds);
+}
+
+#[test]
+fn fingerings_are_read_onto_their_notes() {
+    let score = parse(include_str!("fixtures/fingering.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 4);
+    fn fingering(note: &Note) -> Option<(&str, Option<Placement>)> {
+        note.fingering
+            .as_ref()
+            .map(|fingering| (fingering.text.as_str(), fingering.placement))
+    }
+
+    assert_eq!(
+        fingering(&chord(&events[0]).notes[0]),
+        Some(("3", Some(Placement::Above)))
+    );
+
+    // Each note of a chord keeps its own finger.
+    let fingered_chord: Vec<_> = chord(&events[1]).notes.iter().map(fingering).collect();
+    assert_eq!(
+        fingered_chord,
+        vec![Some(("1", None)), Some(("3", None)), Some(("5", None))]
+    );
+
+    // A substitution is a second number for the same note and is not kept.
+    assert_eq!(fingering(&chord(&events[2]).notes[0]), Some(("2", None)));
+
+    assert_eq!(fingering(&chord(&events[3]).notes[0]), None);
+}
+
+#[test]
+fn breath_marks_and_caesuras_are_read() {
+    let score = parse(include_str!("fixtures/breath_marks.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let marks: Vec<_> = events
+        .iter()
+        .map(|event| chord(event).articulations.clone())
+        .collect();
+    assert_eq!(
+        marks,
+        vec![
+            vec![
+                Articulation::Staccato,
+                Articulation::BreathMark(BreathShape::Comma)
+            ],
+            vec![Articulation::BreathMark(BreathShape::Tick)],
+            vec![Articulation::Caesura(CaesuraShape::Normal)],
+            vec![Articulation::Caesura(CaesuraShape::Curved)],
+        ]
+    );
+}
+
+#[test]
+fn segno_and_coda_are_read_as_directions() {
+    let score = parse(include_str!("fixtures/segno_coda.musicxml"));
+    let staff = &score.parts[0].staves[0];
+
+    let segno = &chord(&staff.measures[0].voices[0].events[0]).directions;
+    assert_eq!(segno.len(), 1);
+    assert_eq!(segno[0].kind, DirectionKind::Segno);
+    assert_eq!(segno[0].placement, Some(Placement::Above));
+
+    // The words beside a coda stay words: "D.S." is not read as a jump.
+    let coda = &chord(&staff.measures[1].voices[0].events[0]).directions;
+    assert_eq!(coda.len(), 2);
+    assert_eq!(coda[0].kind, DirectionKind::Coda);
+    assert_eq!(coda[0].placement, None);
+    assert_eq!(
+        coda[1].kind,
+        DirectionKind::Words {
+            text: "D.S. al Coda".to_owned(),
+            italic: false,
+            bold: false,
+        }
+    );
+}
+
+#[test]
+fn glissandi_and_slides_pair_their_notes() {
+    let score = parse(include_str!("fixtures/glissando.musicxml"));
+    let part = &score.parts[0];
+    let events = &part.staves[0].measures[0].voices[0].events;
+    assert_eq!(events.len(), 6);
+    let note_id = |index: usize| chord(&events[index]).notes[0].id;
+
+    let mut glissandi: Vec<_> = part
+        .spanners
+        .iter()
+        .filter(|spanner| matches!(spanner.kind, SpannerKind::Glissando { .. }))
+        .collect();
+    glissandi.sort_by_key(|spanner| spanner.from);
+    let found: Vec<_> = glissandi
+        .iter()
+        .map(|spanner| (spanner.kind, spanner.from, spanner.to))
+        .collect();
+    // An explicit wavy line, a slide (straight by default), and a glissando
+    // (wavy by default) that shares its first note and its number with a slur.
+    assert_eq!(
+        found,
+        vec![
+            (
+                SpannerKind::Glissando {
+                    line: GlissandoLine::Wavy
+                },
+                note_id(0),
+                note_id(1)
+            ),
+            (
+                SpannerKind::Glissando {
+                    line: GlissandoLine::Straight
+                },
+                note_id(2),
+                note_id(3)
+            ),
+            (
+                SpannerKind::Glissando {
+                    line: GlissandoLine::Wavy
+                },
+                note_id(4),
+                note_id(5)
+            ),
+        ]
+    );
+
+    let slurs: Vec<_> = part
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
+        .collect();
+    assert_eq!(slurs.len(), 1);
+    assert_eq!(
+        (slurs[0].from, slurs[0].to),
+        (chord(&events[4]).id, chord(&events[5]).id)
+    );
 }
