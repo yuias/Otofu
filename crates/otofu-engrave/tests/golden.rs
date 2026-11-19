@@ -27,8 +27,8 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
+    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
     Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff,
     StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
@@ -4792,6 +4792,158 @@ fn every_breath_glyph_is_in_the_font() {
         let name = shape.glyph_name(true);
         assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
     }
+}
+
+/// Two half-note bars: C4 to C5 in a straight line, then C5 to the next bar's
+/// E4 in another, and E4 to A flat 4 in a wavy one that arrives behind its
+/// accidental.
+fn glissando_score() -> Score {
+    let first = treble_measure(
+        TimeSignature::new(2, 2),
+        vec![
+            note(Step::C, 4, NoteValue::Half),
+            note(Step::C, 5, NoteValue::Half),
+        ],
+    );
+    let mut flat = Chord::single(Pitch::new(Step::A, -1, 4), Duration::new(NoteValue::Half));
+    flat.notes[0].accidental = Some(Accidental::Flat);
+    let mut second = Measure::new(2);
+    second.right_barline = Barline::Final;
+    let mut voice = Voice::new(2);
+    voice.events = vec![note(Step::E, 4, NoteValue::Half), Event::Chord(flat)];
+    second.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second])],
+        ..Score::default()
+    };
+    let straight = SpannerKind::Glissando {
+        line: GlissandoLine::Straight,
+    };
+    span(&mut score, straight, (0, 0, 0, 0), (0, 0, 0, 1));
+    span(&mut score, straight, (0, 0, 0, 1), (0, 1, 0, 0));
+    span(
+        &mut score,
+        SpannerKind::Glissando {
+            line: GlissandoLine::Wavy,
+        },
+        (0, 1, 0, 0),
+        (0, 1, 0, 1),
+    );
+    score
+}
+
+#[test]
+fn glissandi_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("glissandi", &glissando_score(), &font);
+}
+
+/// The lines drawn for one glissando, which belong to the staff rather than to
+/// a measure.
+fn glissando_marks(staff: &StaffLayout, id: Id) -> Vec<&Mark> {
+    staff
+        .marks
+        .iter()
+        .filter(|mark| mark.role() == MarkRole::Glissando && mark.source == Some(Source::new(id)))
+        .collect()
+}
+
+/// How far a glissando's line stands from the notehead (or accidental) it
+/// joins, which the reference engraver measures as 8 EVPU.
+const GLISSANDO_GAP: f32 = 0.33;
+
+#[test]
+fn a_glissando_runs_from_head_to_head() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let score = glissando_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let start = notehead_position(staff, chord_at(&score, 0, 0, 0, 0).notes[0].id);
+    let end = notehead_position(staff, chord_at(&score, 0, 0, 0, 1).notes[0].id);
+    let marks = glissando_marks(staff, score.parts[0].spanners[0].id);
+    assert_eq!(marks.len(), 1);
+    let MarkKind::Line(line) = &marks[0].kind else {
+        panic!("a straight glissando is a line");
+    };
+    let head_width = metrics.width("noteheadHalf");
+    assert!(
+        (line.from.x - (start.x + head_width + GLISSANDO_GAP)).abs() < 1e-3
+            && (line.to.x - (end.x - GLISSANDO_GAP)).abs() < 1e-3,
+        "the line spans {}..{}, not a gap outside the heads at {}..{}",
+        line.from.x,
+        line.to.x,
+        start.x + head_width,
+        end.x
+    );
+    assert!(
+        (line.from.y - start.y).abs() < 1e-3 && (line.to.y - end.y).abs() < 1e-3,
+        "the line runs {} to {}, not between the head centres {} and {}",
+        line.from.y,
+        line.to.y,
+        start.y,
+        end.y
+    );
+}
+
+#[test]
+fn a_glissando_stops_short_of_the_accidental() {
+    let font = font_or_skip!();
+    let score = glissando_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let target = chord_at(&score, 0, 1, 0, 1).notes[0].id;
+    let flat = marks_of(staff, MarkRole::Accidental, target);
+    assert_eq!(flat.len(), 1);
+    let MarkKind::Glyph(flat) = &flat[0].kind else {
+        panic!("an accidental is a glyph");
+    };
+    let marks = glissando_marks(staff, score.parts[0].spanners[2].id);
+    assert_eq!(marks.len(), 1);
+    let MarkKind::Path(wave) = &marks[0].kind else {
+        panic!("a wavy glissando is a path");
+    };
+    let Some(PathCommand::LineTo(last)) = wave.path.commands.last() else {
+        panic!("a wave is a polyline");
+    };
+    assert!(
+        (last.x - (flat.position.x - GLISSANDO_GAP)).abs() < 1e-3,
+        "the wave ends at {}, not a gap before the accidental at {}",
+        last.x,
+        flat.position.x
+    );
+    assert!(
+        (last.y - flat.position.y).abs() < 1e-3,
+        "the wave ends at height {}, not the note's {}",
+        last.y,
+        flat.position.y
+    );
+}
+
+#[test]
+fn a_glissando_into_the_next_bar_crosses_the_barline() {
+    let font = font_or_skip!();
+    let score = glissando_score();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let start = notehead_position(staff, chord_at(&score, 0, 0, 0, 1).notes[0].id);
+    let end = notehead_position(staff, chord_at(&score, 0, 1, 0, 0).notes[0].id);
+    let marks = glissando_marks(staff, score.parts[0].spanners[1].id);
+    assert_eq!(marks.len(), 1);
+    let MarkKind::Line(line) = &marks[0].kind else {
+        panic!("a straight glissando is a line");
+    };
+    assert!(
+        line.from.x > start.x && line.to.x < end.x && line.to.y > line.from.y,
+        "the line runs {:?} to {:?}, not down from the C5 at {start:?} to the E4 at {end:?}",
+        line.from,
+        line.to
+    );
 }
 
 #[test]
@@ -10140,6 +10292,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("chord names", chord_names_score()),
         ("fingerings", fingering_score()),
         ("breath marks", breath_score()),
+        ("glissandi", glissando_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -10216,7 +10369,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 37] = [
+const ALL_ROLES: [MarkRole; 38] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -10254,6 +10407,7 @@ const ALL_ROLES: [MarkRole; 37] = [
     MarkRole::TrillLine,
     MarkRole::Fingering,
     MarkRole::BreathMark,
+    MarkRole::Glissando,
 ];
 
 /// What the first mark with this role says it draws.

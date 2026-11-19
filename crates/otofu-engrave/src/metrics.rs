@@ -27,10 +27,12 @@ pub struct Metrics<'a> {
     /// Words dashes, octave lines and pedal lines each have a width of their
     /// own because a source states them apart from the hairpin; without one
     /// they take the source's smart-line width, and without that the
-    /// engraver's own smart-line width.
+    /// engraver's own smart-line width. A glissando has no width of its own
+    /// to state, so it always takes the smart-line width.
     pub dashes_line: f32,
     pub octave_line: f32,
     pub pedal_line: f32,
+    pub glissando_line: f32,
     pub h_bar: f32,
     pub bracket: f32,
     pub sub_bracket: f32,
@@ -106,6 +108,7 @@ impl<'a> Metrics<'a> {
             dashes_line: lines.dashes.unwrap_or(smart),
             octave_line: lines.octave_line.unwrap_or(smart),
             pedal_line: lines.pedal.unwrap_or(smart),
+            glissando_line: smart,
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),
             sub_bracket: defaults.sub_bracket(),

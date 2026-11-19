@@ -17,11 +17,11 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering, Grace, GroupSymbol,
-    Hairpin, Id, Key, Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue,
-    OrnamentKind, Part, PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner,
-    SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber,
-    Voice,
+    DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering, GlissandoLine, Grace,
+    GroupSymbol, Hairpin, Id, Key, Located, LyricAlign, Measure, MeasureAttributes, Note,
+    NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo,
+    Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket,
+    TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -485,6 +485,7 @@ pub enum BrokenWordHyphen {
 /// engraver's own value. They are split from `hairpin` because a source states
 /// them separately; Finale's `ending` width is its smart-line width. Octave and
 /// pedal lines share `smart_line` by assumption: no source states them.
+/// Glissando lines draw at `smart_line` and have no width of their own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LineStyle {
@@ -733,6 +734,18 @@ const GROUP_GAP: f32 = 0.4;
 const TIE_GAP: f32 = 0.2;
 /// How far a tie stub reaches when its partner is on another system.
 const TIE_STUB: f32 = 1.5;
+
+/// Space between a notehead (or the accidental in front of it) and the end of
+/// a glissando line: the reference engraver's connect distance, measured from
+/// its exports.
+const GLISSANDO_GAP: f32 = 0.33;
+/// Height and length of one wave of a wavy glissando, which holds a whole
+/// number of them. Not measured: the reference engraver sets it as a line of
+/// font characters, so this only stands in for that glyph's shape.
+const GLISSANDO_AMPLITUDE: f32 = 0.2;
+const GLISSANDO_WAVELENGTH: f32 = 0.75;
+/// Points sampled per wave, enough for the polyline to read as a sine.
+const GLISSANDO_SAMPLES: f32 = 8.0;
 
 /// Distance from a notehead to the end of a slur.
 const SLUR_GAP: f32 = 0.5;
@@ -6629,6 +6642,7 @@ fn emit_system(
     // leave one staff of a part and land on another, so neither end can be
     // joined until both staves have been placed.
     let mut ties: Vec<Vec<TieAnchor>> = Vec::with_capacity(staves.len());
+    let mut glissandi: Vec<Vec<GlissandoAnchor>> = Vec::with_capacity(staves.len());
     let mut slurs: Vec<Vec<SlurAnchor>> = Vec::with_capacity(staves.len());
     // A shifted chord's marks are gathered here as each staff is emitted, and
     // moved to their target staff once every staff exists to move them into.
@@ -6763,6 +6777,7 @@ fn emit_system(
             carried,
         });
         ties.push(std::mem::take(&mut spans.ties));
+        glissandi.push(std::mem::take(&mut spans.glissandi));
         slurs.push(std::mem::take(&mut spans.slurs));
         directions.push(std::mem::take(&mut spans.directions));
         in_staff.push(std::mem::take(&mut spans.in_staff));
@@ -6831,10 +6846,11 @@ fn emit_system(
     // drawn after the lyrics: with the stacked rule the verses simply sit below
     // whatever is already there. So where verses are fixed the curves are drawn
     // here and measured, and attached where they always were.
-    let early_curves = options
-        .lyrics
-        .first_baseline
-        .map(|_| curve_marks(&system, metrics, staves, &ties, &slurs, left, right));
+    let early_curves = options.lyrics.first_baseline.map(|_| {
+        curve_marks(
+            &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
+        )
+    });
     for (index, (staff, pending)) in system.staves.iter_mut().zip(lyrics_by_staff).enumerate() {
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
@@ -6931,7 +6947,9 @@ fn emit_system(
     };
     let curves = match early_curves {
         Some(curves) => curves,
-        None => curve_marks(&system, metrics, staves, &ties, &slurs, left, right),
+        None => curve_marks(
+            &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
+        ),
     };
     clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
     attach_curves(&mut system, curves);
@@ -8271,6 +8289,24 @@ impl Ends {
             .map(|(spanner, _, placement, starts)| (*spanner, *placement, *starts))
     }
 
+    /// Every glissando touching `id`: its spanner id, how its line is drawn
+    /// and whether `id` is its start. Separate from [`Ends::touching`]
+    /// because a glissando's kind carries its line, so a caller cannot know
+    /// which one to filter by.
+    fn touching_glissando(&self, id: Id) -> impl Iterator<Item = (Id, GlissandoLine, bool)> + '_ {
+        self.at
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(spanner, of, _, starts)| {
+                let SpannerKind::Glissando { line } = of else {
+                    return None;
+                };
+                Some((*spanner, *line, *starts))
+            })
+    }
+
     /// Every valid octave line touching `id`: its spanner id, how many
     /// octaves it displaces, and whether `id` is its ordered start.
     ///
@@ -9419,6 +9455,7 @@ fn emit_chord(
     // can stand against the same edge they were drawn at, rather than
     // recomputing it from the column/step arithmetic a second time.
     let mut accidental_left: Option<f32> = None;
+    let mut note_accidental_left: Vec<Option<f32>> = vec![None; chord.notes.len()];
     for &(index, column) in placement.accidentals {
         let Some(accidental) = chord.notes[index].accidental else {
             continue;
@@ -9438,6 +9475,7 @@ fn emit_chord(
             - column as f32 * step;
         accidental_left =
             Some(accidental_left.map_or(accidental_x, |left: f32| left.min(accidental_x)));
+        note_accidental_left[index] = Some(accidental_x);
         marks
             .on(Source::new(chord.notes[index].id))
             .push(GlyphMark {
@@ -9447,6 +9485,21 @@ fn emit_chord(
                 scale,
                 rotation: 0,
             });
+    }
+
+    for (index, note) in chord.notes.iter().enumerate() {
+        for (spanner, line, starts) in curves.ends.touching_glissando(note.id) {
+            curves.spans.glissandi.push(GlissandoAnchor {
+                spanner,
+                staff: curves.staff,
+                left: note_x(index),
+                right: note_x(index) + head_width,
+                y: reading.y(note),
+                accidental_left: note_accidental_left[index],
+                line,
+                starts,
+            });
+        }
     }
 
     emit_arpeggio(
@@ -9974,6 +10027,28 @@ struct TieAnchor {
     below: bool,
     starts: bool,
     stops: bool,
+}
+
+/// One end of a glissando, remembered while the measures are laid out.
+///
+/// A glissando may start in one measure and end in the next, so like a tie it
+/// is joined once the whole staff of a system is placed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GlissandoAnchor {
+    /// Both ends name the glissando, so joining them is a lookup.
+    spanner: Id,
+    /// Which staff of the system the end is drawn on. A glissando is drawn
+    /// only where both ends are on one staff.
+    staff: usize,
+    /// Left and right edges of the notehead.
+    left: f32,
+    right: f32,
+    y: f32,
+    /// Left edge of the note's own accidental, which the line stops short of
+    /// when it arrives.
+    accidental_left: Option<f32>,
+    line: GlissandoLine,
+    starts: bool,
 }
 
 /// Gap between a notehead and the first articulation beyond it.
@@ -11233,6 +11308,7 @@ struct Spans {
     sung: bool,
     lyrics: Vec<LyricAnchor>,
     ties: Vec<TieAnchor>,
+    glissandi: Vec<GlissandoAnchor>,
     slurs: Vec<SlurAnchor>,
     directions: Vec<DirectionAnchor>,
     /// Words the source set inside the staff, with how far below the top line
@@ -11381,6 +11457,73 @@ fn emit_ties(
             to,
             anchor.below,
         );
+    }
+}
+
+/// Joins the collected glissando ends into lines from one notehead to the
+/// next, each drawn on the staff both ends stand on.
+///
+/// A glissando with an end on another system or another staff is not drawn:
+/// a line reaching across a system break or between staves has no shape to
+/// take from its notes.
+fn emit_glissandi(curves: &mut [Vec<Mark>], metrics: &Metrics, anchors: &[GlissandoAnchor]) {
+    for start in anchors.iter().filter(|anchor| anchor.starts) {
+        let Some(end) = anchors
+            .iter()
+            .find(|anchor| !anchor.starts && anchor.spanner == start.spanner)
+        else {
+            continue;
+        };
+        if end.staff != start.staff {
+            continue;
+        }
+        let from = Point::new(start.right + GLISSANDO_GAP, start.y);
+        let to = Point::new(
+            end.accidental_left.unwrap_or(end.left) - GLISSANDO_GAP,
+            end.y,
+        );
+        // Two notes of one chord, or a line named backwards, leave no room.
+        if to.x <= from.x {
+            continue;
+        }
+        let length = (to.x - from.x).hypot(to.y - from.y);
+        let mut marks = Marks::of(&mut curves[start.staff], Source::new(start.spanner));
+        match start.line {
+            GlissandoLine::Straight => marks.push(LineMark {
+                role: MarkRole::Glissando,
+                from,
+                to,
+                thickness: metrics.glissando_line,
+            }),
+            GlissandoLine::Wavy => {
+                // A whole number of waves, so both ends of the line stand on
+                // the notes' own height rather than at some point of a wave.
+                let waves = (length / GLISSANDO_WAVELENGTH).round().max(1.0);
+                let steps = waves * GLISSANDO_SAMPLES;
+                let mut path = otofu_drawlist::Path::new();
+                for step in 0..=steps as u32 {
+                    let along = step as f32 / steps;
+                    let offset =
+                        GLISSANDO_AMPLITUDE * (std::f32::consts::TAU * waves * along).sin();
+                    // Offset along the normal, so a slanted line waves across
+                    // its own direction.
+                    let (x, y) = (
+                        from.x + (to.x - from.x) * along - (to.y - from.y) / length * offset,
+                        from.y + (to.y - from.y) * along + (to.x - from.x) / length * offset,
+                    );
+                    if step == 0 {
+                        path.move_to(x, y);
+                    } else {
+                        path.line_to(x, y);
+                    }
+                }
+                marks.push(PathMark {
+                    role: MarkRole::Glissando,
+                    path,
+                    stroke: Some(metrics.glissando_line),
+                });
+            }
+        }
     }
 }
 
@@ -14898,11 +15041,13 @@ fn emit_slurs(
 /// staff's lyrics or its other marks, so they come out the same whenever they
 /// are drawn once the shifted chords have moved. That is what lets a fixed verse
 /// be measured against them before they are attached.
+#[allow(clippy::too_many_arguments)]
 fn curve_marks(
     system: &SystemLayout,
     metrics: &Metrics,
     staves: &[StaffKey],
     ties: &[Vec<TieAnchor>],
+    glissandi: &[Vec<GlissandoAnchor>],
     slurs: &[Vec<SlurAnchor>],
     left: f32,
     right: f32,
@@ -14920,6 +15065,7 @@ fn curve_marks(
         // Pairing does not depend on it: both ends name their curve.
         let part_ties = ties[slot..end].concat();
         emit_ties(&mut curves, metrics, &part_ties, left, right);
+        emit_glissandi(&mut curves, metrics, &glissandi[slot..end].concat());
 
         let part_slurs = slurs[slot..end].concat();
         emit_slurs(
