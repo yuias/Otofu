@@ -10088,8 +10088,8 @@ fn emit_articulations(
     let mut top = f32::MAX;
     let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
-        // The index still counts these, so `Source::nth` matches the list.
-        if articulation.follows_the_note() {
+        // The index still counts the skipped marks, so `Source::nth` matches the list.
+        if articulation.follows_the_note() || articulation.is_bowing() {
             continue;
         }
         let glyph = articulation.glyph_name(above);
@@ -11990,6 +11990,11 @@ fn emit_rows(
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
+            // The engraver does not draw these yet.
+            DirectionKind::Metronome { .. }
+            | DirectionKind::Rehearsal { .. }
+            | DirectionKind::BracketStart { .. }
+            | DirectionKind::BracketStop { .. } => {}
             DirectionKind::Harmony(harmony) => {
                 let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
@@ -14559,9 +14564,15 @@ impl Reach {
 /// How close one kind of direction stands to the ink beside its row.
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
-        DirectionKind::Words { .. } | DirectionKind::Harmony(_) => DIRECTION_GAP,
+        DirectionKind::Words { .. }
+        | DirectionKind::Harmony(_)
+        | DirectionKind::Metronome { .. }
+        | DirectionKind::Rehearsal { .. } => DIRECTION_GAP,
         DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => HAIRPIN_CLEARANCE,
-        DirectionKind::DashesStart { .. } | DirectionKind::DashesStop { .. } => DASHES_CLEARANCE,
+        DirectionKind::DashesStart { .. }
+        | DirectionKind::DashesStop { .. }
+        | DirectionKind::BracketStart { .. }
+        | DirectionKind::BracketStop { .. } => DASHES_CLEARANCE,
         DirectionKind::Dynamic(_)
         | DirectionKind::Segno
         | DirectionKind::Coda
@@ -14651,6 +14662,11 @@ fn row_extent(
                     let (above, under) = metrics.vertical_extent(glyph);
                     vec![REPEAT_SIGN_SCALE * if rising { -above } else { under }]
                 }
+                // Nothing is drawn yet, so there is no ink to clear.
+                DirectionKind::Metronome { .. }
+                | DirectionKind::Rehearsal { .. }
+                | DirectionKind::BracketStart { .. }
+                | DirectionKind::BracketStop { .. } => Vec::new(),
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)

@@ -463,6 +463,15 @@ pub enum CaesuraShape {
     Single,
 }
 
+/// Which way the end of a line bracket turns: MusicXML `<bracket line-end>`.
+/// The ends `both` and `arrow` have no counterpart and read as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LineEnd {
+    None,
+    Up,
+    Down,
+}
+
 /// A mark on a single note saying how it is to be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Articulation {
@@ -478,6 +487,10 @@ pub enum Articulation {
     /// A break in the sound after the note. Placed as a breath mark is, but
     /// standing on the staff's top lines.
     Caesura(CaesuraShape),
+    /// An up-bow: MusicXML `up-bow`, the bow moving from the tip to the frog.
+    UpBow,
+    /// A down-bow: MusicXML `down-bow`, the bow moving from the frog to the tip.
+    DownBow,
 }
 
 impl Articulation {
@@ -488,8 +501,15 @@ impl Articulation {
         matches!(self, Self::BreathMark(_) | Self::Caesura(_))
     }
 
+    /// Whether the mark is a bowing. A bowing stands outside the staff, clear
+    /// of any fingering, instead of against the notehead.
+    pub const fn is_bowing(self) -> bool {
+        matches!(self, Self::UpBow | Self::DownBow)
+    }
+
     /// The SMuFL glyph for this mark on the given side of the note. Breath
-    /// marks and caesuras have one shape for both sides.
+    /// marks, caesuras and bowings have one shape for both sides: a bowing is
+    /// never turned over below the staff.
     pub const fn glyph_name(self, above: bool) -> &'static str {
         match (self, above) {
             (Self::Staccato, true) => "articStaccatoAbove",
@@ -511,6 +531,8 @@ impl Articulation {
             (Self::Caesura(CaesuraShape::Short), _) => "caesuraShort",
             (Self::Caesura(CaesuraShape::Curved), _) => "caesuraCurved",
             (Self::Caesura(CaesuraShape::Single), _) => "caesuraSingleStroke",
+            (Self::UpBow, _) => "stringsUpBow",
+            (Self::DownBow, _) => "stringsDownBow",
         }
     }
 }
@@ -645,6 +667,23 @@ pub enum DirectionKind {
     Segno,
     /// The sign that marks a coda, and where "to coda" leaves from.
     Coda,
+    /// A metronome mark: `beat` with `dots` augmentation dots equals
+    /// `per_minute`. The rate is text because sources write "c. 120" and
+    /// "120-132" as well as plain numbers.
+    Metronome {
+        beat: NoteValue,
+        dots: u8,
+        per_minute: String,
+        parentheses: bool,
+    },
+    /// A rehearsal mark, such as "A" or "12". `boxed` is false only where the
+    /// source asked for no enclosure, because MusicXML's default is a square.
+    Rehearsal { text: String, boxed: bool },
+    /// Where a line bracket opens. The `number` tells overlapping brackets
+    /// apart, as a hairpin's does; `end` is how the opening end turns.
+    BracketStart { number: u8, end: LineEnd },
+    /// Where the line bracket of that number closes, and how its end turns.
+    BracketStop { number: u8, end: LineEnd },
 }
 
 /// A chord name printed above the music: the harmony from this point on,
@@ -3452,6 +3491,146 @@ mod tests {
             let read: DirectionKind = serde_json::from_str(&json).expect("it reads back");
             assert_eq!(read, kind);
         }
+    }
+
+    #[test]
+    fn bowing_marks_round_trip() {
+        for (mark, expected) in [
+            (Articulation::UpBow, r#""UpBow""#),
+            (Articulation::DownBow, r#""DownBow""#),
+        ] {
+            let json = serde_json::to_string(&mark).expect("an articulation serialises");
+            assert_eq!(json, expected);
+            let read: Articulation = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(read, mark);
+            assert!(mark.is_bowing());
+            assert!(!mark.follows_the_note());
+            assert_eq!(mark.glyph_name(true), mark.glyph_name(false));
+        }
+        assert_eq!(Articulation::UpBow.glyph_name(true), "stringsUpBow");
+        assert_eq!(Articulation::DownBow.glyph_name(true), "stringsDownBow");
+        assert!(!Articulation::Tenuto.is_bowing());
+        assert!(!Articulation::BreathMark(BreathShape::Comma).is_bowing());
+    }
+
+    #[test]
+    fn metronome_and_rehearsal_round_trip() {
+        let metronome = DirectionKind::Metronome {
+            beat: NoteValue::Quarter,
+            dots: 1,
+            per_minute: "126".to_string(),
+            parentheses: true,
+        };
+        let rehearsal = DirectionKind::Rehearsal {
+            text: "A".to_string(),
+            boxed: true,
+        };
+        for (kind, expected) in [
+            (
+                &metronome,
+                r#"{"Metronome":{"beat":"Quarter","dots":1,"per_minute":"126","parentheses":true}}"#,
+            ),
+            (&rehearsal, r#"{"Rehearsal":{"text":"A","boxed":true}}"#),
+        ] {
+            let json = serde_json::to_string(kind).expect("a direction kind serialises");
+            assert_eq!(json, expected);
+            let read: DirectionKind = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(&read, kind);
+        }
+        // Each field is part of the mark's identity.
+        let DirectionKind::Metronome {
+            beat,
+            dots,
+            per_minute,
+            parentheses,
+        } = metronome.clone()
+        else {
+            unreachable!()
+        };
+        for other in [
+            DirectionKind::Metronome {
+                beat: NoteValue::Half,
+                dots,
+                per_minute: per_minute.clone(),
+                parentheses,
+            },
+            DirectionKind::Metronome {
+                beat,
+                dots: 0,
+                per_minute: per_minute.clone(),
+                parentheses,
+            },
+            DirectionKind::Metronome {
+                beat,
+                dots,
+                per_minute: "120".to_string(),
+                parentheses,
+            },
+            DirectionKind::Metronome {
+                beat,
+                dots,
+                per_minute,
+                parentheses: false,
+            },
+        ] {
+            assert_ne!(other, metronome);
+        }
+        assert_ne!(
+            rehearsal,
+            DirectionKind::Rehearsal {
+                text: "A".to_string(),
+                boxed: false
+            }
+        );
+        assert_ne!(
+            rehearsal,
+            DirectionKind::Rehearsal {
+                text: "B".to_string(),
+                boxed: true
+            }
+        );
+    }
+
+    #[test]
+    fn line_brackets_round_trip() {
+        for (kind, expected) in [
+            (
+                DirectionKind::BracketStart {
+                    number: 1,
+                    end: LineEnd::Down,
+                },
+                r#"{"BracketStart":{"number":1,"end":"Down"}}"#,
+            ),
+            (
+                DirectionKind::BracketStop {
+                    number: 2,
+                    end: LineEnd::Up,
+                },
+                r#"{"BracketStop":{"number":2,"end":"Up"}}"#,
+            ),
+            (
+                DirectionKind::BracketStop {
+                    number: 1,
+                    end: LineEnd::None,
+                },
+                r#"{"BracketStop":{"number":1,"end":"None"}}"#,
+            ),
+        ] {
+            let json = serde_json::to_string(&kind).expect("a direction kind serialises");
+            assert_eq!(json, expected);
+            let read: DirectionKind = serde_json::from_str(&json).expect("it reads back");
+            assert_eq!(read, kind);
+        }
+        assert_ne!(
+            DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Up
+            },
+            DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Down
+            }
+        );
     }
 
     #[test]

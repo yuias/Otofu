@@ -26,7 +26,7 @@ pub use score::{
     Arpeggio, Articulation, Barline, BeamAction, Blank, BreathShape, CaesuraShape, Chord,
     ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
     EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine, Grace, GroupSymbol,
-    Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, Lyric, LyricAlign, Measure,
+    Hairpin, Harmony, HarmonyNote, Id, Instrument, Key, LineEnd, Lyric, LyricAlign, Measure,
     MeasureAttributes, Note, NotePlacement, Ornament, OrnamentKind, Part, PartGroup, Placement,
     Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection,
     Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket,
