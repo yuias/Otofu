@@ -12,7 +12,7 @@ use otofu_drawlist::{
     DrawItem, DrawList, Glyph, Ink, Line, LineCap, Page, Paint, Path, PathCommand, Point, Text,
     TextAlign,
 };
-use otofu_font::{FontLibrary, TextRun};
+use otofu_font::FontLibrary;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SvgError {
@@ -196,21 +196,11 @@ fn write_text(
     fonts: &FontLibrary,
 ) -> Result<(), SvgError> {
     let spec = font_spec(list, text.font)?;
-    // `Text::size` is a cap-to-baseline height, and an em is what a font's
-    // outlines and its `font-size` are both measured in, so the two differ by
-    // however tall the font draws a capital. The whole run takes the first
-    // font's of its order, or a line mixing scripts would step up and down
-    // mid-word. A family the library holds goes first in that order; any other
-    // name (the generic `serif`) leaves it as it is.
-    let family = Some(spec.family.as_str());
-    let size = match fonts.cap_height_in(family) {
-        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
-        _ => text.size,
-    };
-    if !fonts.text().is_empty() {
-        return write_outlined_text(body, defs, text, fonts, family, spec.style, size);
+    if fonts.text().is_empty() {
+        return write_named_text(body, text, fonts, spec);
     }
-    write_named_text(body, text, fonts, spec, size)
+    write_outlined_text(body, defs, text, fonts, spec);
+    Ok(())
 }
 
 /// Draws a run as shapes, which is how the music glyphs are already drawn.
@@ -224,43 +214,26 @@ fn write_outlined_text(
     defs: &mut BTreeMap<String, Path>,
     text: &Text,
     fonts: &FontLibrary,
-    family: Option<&str>,
-    style: otofu_drawlist::FontStyle,
-    size: f32,
-) -> Result<(), SvgError> {
-    let runs = fonts.plan_in(family, &text.content, style.italic, style.bold);
-    let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
-    let shift = match text.align {
-        TextAlign::Start => 0.0,
-        TextAlign::Center => advance / 2.0,
-        TextAlign::End => advance,
-    };
-
-    let Point { x, y } = text.origin;
-    let mut cursor = x - shift;
-    for run in &runs {
-        let font = &fonts.text()[run.font];
-        for glyph in &run.glyphs {
-            let key = format!("t{}-{:04X}", run.font, glyph.id.0);
-            let outline = defs
-                .entry(key.clone())
-                .or_insert_with(|| font.outline_of(glyph.id));
-            // A space has no contours, and a `<use>` of an empty path is one
-            // element saying nothing.
-            if !outline.is_empty() {
-                let at_x = cursor + glyph.offset.0 * size;
-                let at_y = y - glyph.offset.1 * size;
-                let _ = writeln!(
-                    body,
-                    "<use xlink:href=\"#{key}\" href=\"#{key}\" \
-                     transform=\"translate({at_x:.4} {at_y:.4}) scale({size:.4})\"{}/>",
-                    paint_attr(text.ink)
-                );
-            }
-            cursor += glyph.advance * size;
+    spec: &otofu_drawlist::FontSpec,
+) {
+    for glyph in fonts.place_text(text, spec) {
+        let key = format!("t{}-{:04X}", glyph.font, glyph.id.0);
+        let outline = defs
+            .entry(key.clone())
+            .or_insert_with(|| fonts.text()[glyph.font].outline_of(glyph.id));
+        // A space has no contours, and a `<use>` of an empty path is one
+        // element saying nothing.
+        if !outline.is_empty() {
+            let Point { x, y } = glyph.origin;
+            let size = glyph.size;
+            let _ = writeln!(
+                body,
+                "<use xlink:href=\"#{key}\" href=\"#{key}\" \
+                 transform=\"translate({x:.4} {y:.4}) scale({size:.4})\"{}/>",
+                paint_attr(text.ink)
+            );
         }
     }
-    Ok(())
 }
 
 /// Draws a run as text in whatever the viewer has, for a caller that supplied
@@ -270,7 +243,6 @@ fn write_named_text(
     text: &Text,
     fonts: &FontLibrary,
     spec: &otofu_drawlist::FontSpec,
-    size: f32,
 ) -> Result<(), SvgError> {
     // The run names a generic family; the fonts the caller actually supplied
     // go in front of it, so a viewer that has them uses them and one that does
@@ -303,7 +275,7 @@ fn write_named_text(
         text.origin.x,
         text.origin.y,
         escape(&family),
-        size,
+        text.size,
         paint_attr(text.ink),
         escape(&text.content)
     );

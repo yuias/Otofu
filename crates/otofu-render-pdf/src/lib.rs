@@ -26,7 +26,7 @@ use otofu_drawlist::{
     DrawItem, DrawList, FontId, FontSpec, Glyph, Ink, Line, LineCap, MM_PER_POINT, Page, Paint,
     Path, PathCommand, Point, Text, TextAlign, rotate_quarter_turns,
 };
-use otofu_font::{FontLibrary, STAFF_SPACES_PER_EM, TextRun};
+use otofu_font::{FontLibrary, PlacedGlyph, STAFF_SPACES_PER_EM};
 use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
@@ -474,66 +474,42 @@ fn write_text(
     fonts: &FontLibrary,
     text_embedded: &[Option<EmbeddedFont>],
 ) -> Result<(), PdfError> {
-    // A family the library holds goes first in the fallback order; any other
-    // name (the generic `serif`) leaves the order as it is. The id is resolved
-    // either way so that a stale reference is reported the same way it is for
-    // a glyph.
+    // The id is resolved either way so that a stale reference is reported the
+    // same way it is for a glyph.
     let spec = font_spec(list, text.font)?;
-    let style = spec.style;
-    let family = Some(spec.family.as_str());
     if fonts.text().is_empty() {
         return write_standard_text(content, text);
     }
 
-    // `Text::size` is a cap-to-baseline height, so the size a font must be set
-    // at to honour it depends on how tall that font draws a capital. The whole
-    // run takes the first font's of its order, or a line mixing scripts would
-    // step up and down mid-word.
-    let size = match fonts.cap_height_in(family) {
-        Some(cap_height) if cap_height > 0.0 => text.size / cap_height,
-        _ => text.size,
-    };
-
-    let runs = fonts.plan_in(family, &text.content, style.italic, style.bold);
-    let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
-    let shift = match text.align {
-        TextAlign::Start => 0.0,
-        TextAlign::Center => advance / 2.0,
-        TextAlign::End => advance,
-    };
-
-    let Point { x, y } = text.origin;
-    let mut cursor = x - shift;
-    for run in runs {
-        let Some(font) = text_embedded.get(run.font).and_then(Option::as_ref) else {
+    // Consecutive glyphs of one font are one shaped run, since the library
+    // splits runs wherever the font changes.
+    for run in fonts
+        .place_text(text, spec)
+        .chunk_by(|a, b| a.font == b.font)
+    {
+        let font = run[0].font;
+        let Some(embedded) = text_embedded.get(font).and_then(Option::as_ref) else {
             continue;
         };
-        content.set_font(Name(text_resource_name(run.font).as_bytes()), 1.0);
-        cursor += write_shaped(content, font, &run, cursor, y, size);
+        content.set_font(Name(text_resource_name(font).as_bytes()), 1.0);
+        write_shaped(content, embedded, run, text.origin.y);
     }
     Ok(())
 }
 
-/// Shows one shaped run, returning how far it moved the pen.
+/// Shows one run of glyphs set in a single font.
 ///
 /// A viewer advances the pen by the width the font records, so wherever
 /// shaping moved a glyph somewhere else — a kerned pair, a mark placed against
 /// its letter — the difference has to be written out. Kerning is an adjustment
 /// inside a single show operation, which is what `TJ` is for; a glyph shifted
 /// off the baseline needs a text matrix of its own.
-fn write_shaped(
-    content: &mut Content,
-    font: &EmbeddedFont,
-    run: &TextRun,
-    left: f32,
-    baseline: f32,
-    size: f32,
-) -> f32 {
+fn write_shaped(content: &mut Content, font: &EmbeddedFont, run: &[PlacedGlyph], baseline: f32) {
     // As for glyphs, the size rides in the text matrix, whose negative `d`
     // cancels the page transform's mirroring, which would otherwise flip the
     // glyphs upside down.
+    let size = run[0].size;
     let matrix = |x: f32, y: f32| [size, 0.0, 0.0, -size, x, y];
-    let mut pen = 0.0f32;
     let mut pending: Vec<(Vec<u8>, f32)> = Vec::new();
     let mut start = 0.0f32;
 
@@ -541,7 +517,7 @@ fn write_shaped(
         if pending.is_empty() {
             return;
         }
-        content.set_text_matrix(matrix(left + start * size, baseline));
+        content.set_text_matrix(matrix(start, baseline));
         let mut show = content.show_positioned();
         let mut items = show.items();
         for (bytes, adjust) in pending.iter() {
@@ -555,24 +531,19 @@ fn write_shaped(
         pending.clear();
     };
 
-    for glyph in &run.glyphs {
+    for glyph in run {
         let cid = font.cid_for(glyph.id.0);
         let natural = font.natural_advance(glyph.id.0);
         // A glyph the font moved off the pen cannot be shown alongside its
         // neighbours, so it is placed on its own and the run resumes after it.
         if glyph.offset != (0.0, 0.0) {
             flush(content, &mut pending, start);
-            content.set_text_matrix(matrix(
-                left + (pen + glyph.offset.0) * size,
-                baseline - glyph.offset.1 * size,
-            ));
+            content.set_text_matrix(matrix(glyph.origin.x, glyph.origin.y));
             content.show(Str(&cid.to_be_bytes()));
-            pen += glyph.advance;
-            start = pen;
             continue;
         }
         if pending.is_empty() {
-            start = pen;
+            start = glyph.origin.x;
         }
         // Positive moves the pen back, so the difference is taken this way
         // round; it is in thousandths of the text space unit, which the font
@@ -581,10 +552,8 @@ fn write_shaped(
             cid.to_be_bytes().to_vec(),
             (natural - glyph.advance) * PDF_TEXT_UNITS_PER_EM,
         ));
-        pen += glyph.advance;
     }
     flush(content, &mut pending, start);
-    pen * size
 }
 
 /// The same in one of the standard 14 fonts, for a caller that supplied none

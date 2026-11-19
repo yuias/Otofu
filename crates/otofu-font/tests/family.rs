@@ -1,5 +1,6 @@
 //! A run that names a family is set in it first, with the usual stack behind.
 
+use otofu_drawlist::{FontId, FontKind, FontSpec, FontStyle, Ink, Point, Text, TextAlign};
 use otofu_font::{FontLibrary, NominalText, TextFont, TextMetrics};
 
 const SERIF: [&str; 4] = [
@@ -198,5 +199,80 @@ fn nominal_text_has_no_ink_of_its_own() {
     assert_eq!(
         NominalText.ink_descent_in(None, "we", false, false),
         NominalText.descent()
+    );
+}
+
+fn text(content: &str, align: TextAlign) -> Text {
+    Text {
+        ink: Ink::Black,
+        font: FontId(0),
+        content: content.to_owned(),
+        origin: Point { x: 50.0, y: 10.0 },
+        size: 1.5,
+        align,
+    }
+}
+
+fn spec(family: &str) -> FontSpec {
+    FontSpec {
+        kind: FontKind::Text,
+        family: family.to_owned(),
+        style: FontStyle::REGULAR,
+    }
+}
+
+#[test]
+fn places_a_centred_run_about_its_origin() {
+    let Some(setup) = setup() else {
+        return;
+    };
+    let library = &setup.library;
+    let spec = spec("serif");
+    let first_x = |align| {
+        let placed = library.place_text(&text("Ave Maria", align), &spec);
+        assert!(!placed.is_empty());
+        for glyph in &placed {
+            assert_eq!(glyph.origin.y, 10.0);
+        }
+        placed[0].origin.x
+    };
+    // `width_in` counts cap heights, which is what `Text::size` is in.
+    let width = library.width("Ave Maria", false, false) * 1.5;
+
+    assert!((first_x(TextAlign::Start) - 50.0).abs() < 1e-4);
+    assert!((first_x(TextAlign::Center) - (50.0 - width / 2.0)).abs() < 1e-3);
+    assert!((first_x(TextAlign::End) - (50.0 - width)).abs() < 1e-3);
+
+    let placed = library.place_text(&text("Ave Maria", TextAlign::Start), &spec);
+    assert!(
+        placed
+            .windows(2)
+            .all(|pair| pair[0].origin.x < pair[1].origin.x)
+    );
+}
+
+#[test]
+fn sizes_a_mixed_script_run_by_the_first_face() {
+    let Some(setup) = setup() else {
+        return;
+    };
+    let library = &setup.library;
+    let run = text("Ave あ", TextAlign::Start);
+
+    let placed = library.place_text(&run, &spec("serif"));
+    assert!(placed.iter().any(|glyph| glyph.font == setup.han));
+    let by_first = 1.5 / library.text()[0].cap_height();
+    assert!(placed.iter().all(|glyph| glyph.size == by_first));
+
+    // A family the library holds is the first face of its own order.
+    let named = library.place_text(&run, &spec(&setup.grotesk));
+    let by_grotesk = 1.5 / library.cap_height_in(Some(&setup.grotesk)).unwrap();
+    assert!(named.iter().all(|glyph| glyph.size == by_grotesk));
+    assert_ne!(by_first, by_grotesk);
+
+    assert!(
+        FontLibrary::new()
+            .place_text(&run, &spec("serif"))
+            .is_empty()
     );
 }

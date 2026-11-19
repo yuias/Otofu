@@ -19,7 +19,7 @@ pub mod text;
 
 use std::path::{Path as FsPath, PathBuf};
 
-use otofu_drawlist::{Path, Point};
+use otofu_drawlist::{FontSpec, Path, Point, Text, TextAlign};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
@@ -223,6 +223,25 @@ impl SmuflFont {
     }
 }
 
+/// One glyph of a drawing list's text item, placed on the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedGlyph {
+    /// Index into [`FontLibrary::text`].
+    pub font: usize,
+    pub id: GlyphId,
+    /// Where the glyph's origin goes, in staff spaces with `y` down: the pen
+    /// position moved by the glyph's own shaping offset.
+    pub origin: Point,
+    /// One em in staff spaces; [`TextFont::outline_of`] answers in ems.
+    pub size: f32,
+    /// How far shaping moves the pen after this glyph, in ems, for a backend
+    /// that sets text with its own pen and has to be told where that differs.
+    pub advance: f32,
+    /// Where shaping put the glyph relative to the pen, in ems with `y` up,
+    /// already included in `origin`. Zero for a glyph that sits on the pen.
+    pub offset: (f32, f32),
+}
+
 /// The fonts a render backend may draw with.
 ///
 /// Music fonts are looked up by the family a draw list names. Text fonts are
@@ -303,6 +322,56 @@ impl FontLibrary {
     pub fn cap_height_in(&self, family: Option<&str>) -> Option<f32> {
         let first = *self.order(family).first()?;
         Some(self.text[first].cap_height())
+    }
+
+    /// Where every glyph of `text` goes: sized so that its capitals stand
+    /// `text.size` tall by the first face of its order, shifted by its
+    /// alignment, advanced by shaping. Empty where the library holds no text
+    /// faces; the caller then falls back to named text.
+    ///
+    /// Every backend places text through this, so that they agree about where
+    /// a run starts and how wide it is.
+    pub fn place_text(&self, text: &Text, spec: &FontSpec) -> Vec<PlacedGlyph> {
+        let family = Some(spec.family.as_str());
+        let Some(cap_height) = self.cap_height_in(family) else {
+            return Vec::new();
+        };
+        // A run names a cap height, but outlines and advances are measured in
+        // ems. The whole run takes the first face's, or a line mixing scripts
+        // would step up and down mid-word.
+        let size = if cap_height > 0.0 {
+            text.size / cap_height
+        } else {
+            text.size
+        };
+
+        let runs = self.plan_in(family, &text.content, spec.style.italic, spec.style.bold);
+        let advance: f32 = runs.iter().map(TextRun::advance).sum::<f32>() * size;
+        let shift = match text.align {
+            TextAlign::Start => 0.0,
+            TextAlign::Center => advance / 2.0,
+            TextAlign::End => advance,
+        };
+
+        let mut cursor = text.origin.x - shift;
+        let mut placed = Vec::new();
+        for run in &runs {
+            for glyph in &run.glyphs {
+                placed.push(PlacedGlyph {
+                    font: run.font,
+                    id: glyph.id,
+                    origin: Point {
+                        x: cursor + glyph.offset.0 * size,
+                        y: text.origin.y - glyph.offset.1 * size,
+                    },
+                    size,
+                    advance: glyph.advance,
+                    offset: glyph.offset,
+                });
+                cursor += glyph.advance * size;
+            }
+        }
+        placed
     }
 
     /// Indexes into `text`: faces answering to `family` first, in their own
