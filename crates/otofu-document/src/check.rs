@@ -22,6 +22,16 @@ pub enum DocumentError {
     Malformed(#[from] serde_json::Error),
     #[error("the file is not an Otofu document: it carries no format version")]
     NotADocument,
+    /// `at` is a JSON Pointer into the document.
+    #[error(
+        "the document is format version {found}, newer than this build's {understood}, and what is at {} cannot be left out without losing the music around it",
+        if .at.is_empty() { "/" } else { .at.as_str() }
+    )]
+    Unreadable {
+        found: u32,
+        understood: u32,
+        at: String,
+    },
     #[error("the document does not hold a usable score:\n{}", Problems(.0))]
     Invalid(Vec<Problem>),
 }

@@ -3,9 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use otofu_document::{Document, DocumentError, Origin, VERSION};
-use otofu_engrave::EngraveOptions;
-use otofu_model::{Beats, Event, Score};
+use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves};
+use otofu_model::{Beats, Chord, DirectionKind, Event, Score};
+use serde_json::{Value, json};
 
 /// A real score, read from the importer's own fixture rather than built by
 /// hand, so that what is saved is the shape the rest of the program produces.
@@ -111,4 +112,162 @@ fn the_origin_crosses_as_its_variant_names_it() {
         serde_json::to_string(&Origin::Older { version: 1 }).expect("serialises"),
         r#"{"Older":{"version":1}}"#
     );
+}
+
+const FIRST_CHORD: &str = "/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord";
+
+/// A fixture saved as a newer version and then edited as JSON, the way a later
+/// build's output would differ from this one's, and opened.
+fn open_newer(fixture: &str, edit: impl FnOnce(&mut Value)) -> Result<Opened, DocumentError> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures")
+        .join(format!("{fixture}.musicxml"));
+    let mut score =
+        otofu_musicxml::parse_score(&fs::read_to_string(path).expect("a readable fixture"))
+            .expect("the fixture should be readable");
+    score.assign_ids();
+    let mut value = serde_json::to_value(Document::new(score, EngraveOptions::default()))
+        .expect("a document serialises");
+    value["version"] = (VERSION + 1).into();
+    edit(&mut value);
+    Document::open(&value.to_string())
+}
+
+fn first_chord(opened: &Opened) -> &Chord {
+    let Event::Chord(chord) =
+        &opened.document.score.parts[0].staves[0].measures[0].voices[0].events[0]
+    else {
+        unreachable!("a chord opens the fixture")
+    };
+    chord
+}
+
+fn unreadable_at(result: Result<Opened, DocumentError>) -> String {
+    match result {
+        Err(DocumentError::Unreadable { at, .. }) => at,
+        other => panic!("expected an unreadable document, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_newer_document_drops_a_direction_it_cannot_read() {
+    let opened = open_newer("directions", |value| {
+        *value
+            .pointer_mut(&format!("{FIRST_CHORD}/directions/0/kind"))
+            .expect("the first chord carries a direction") = json!({"Fingering": {"finger": 1}});
+    })
+    .expect("a newer document opens");
+
+    let chord = first_chord(&opened);
+    assert_eq!(chord.directions.len(), 1);
+    assert!(matches!(
+        chord.directions[0].kind,
+        DirectionKind::Dynamic(_)
+    ));
+}
+
+#[test]
+fn a_newer_document_resets_an_ornament_it_cannot_read() {
+    let opened = open_newer("directions", |value| {
+        *value
+            .pointer_mut(&format!("{FIRST_CHORD}/ornament"))
+            .expect("a chord has an ornament field") = json!({"kind": "NewTurn"});
+    })
+    .expect("a newer document opens");
+
+    assert!(first_chord(&opened).ornament.is_none());
+}
+
+#[test]
+fn a_newer_document_drops_the_tie_on_a_note_it_cannot_read() {
+    let whole = open_newer("tie_placement", |_| {}).expect("a newer document opens");
+    let opened = open_newer("tie_placement", |value| {
+        // The last chord holds the note the previous one is tied to.
+        *value
+            .pointer_mut(
+                "/score/parts/0/staves/0/measures/0/voices/0/events/2/Chord/notes/0/placement",
+            )
+            .expect("the last chord has a note") = json!({"Microtonal": {}});
+    })
+    .expect("a newer document opens");
+
+    let spanners = |opened: &Opened| opened.document.score.parts[0].spanners.len();
+    assert_eq!(spanners(&opened), spanners(&whole) - 1);
+}
+
+#[test]
+fn a_newer_setting_falls_back_to_its_default() {
+    let opened = open_newer("directions", |value| {
+        value["options"]["system"]["hide_empty"] = json!("Sometimes");
+    })
+    .expect("a newer document opens");
+
+    assert_eq!(
+        opened.document.options.system.hide_empty,
+        HideEmptyStaves::AsSource
+    );
+}
+
+#[test]
+fn a_newer_event_kind_is_unreadable() {
+    let at = unreadable_at(open_newer("tie_placement", |value| {
+        *value
+            .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/1")
+            .expect("the voice has a second event") = json!({"Tuplet": {}});
+    }));
+
+    assert_eq!(at, "/score/parts/0/staves/0/measures/0/voices/0/events/1");
+}
+
+#[test]
+fn a_newer_field_is_ignored() {
+    let whole = open_newer("directions", |_| {}).expect("a newer document opens");
+    let opened = open_newer("directions", |value| {
+        value
+            .pointer_mut(&format!("{FIRST_CHORD}/notes/0"))
+            .and_then(Value::as_object_mut)
+            .expect("the first chord has a note")
+            .insert("colour".to_owned(), json!("red"));
+    })
+    .expect("a newer document opens");
+
+    assert_eq!(opened.document, whole.document);
+}
+
+#[test]
+fn a_newer_chord_missing_its_duration_is_unreadable() {
+    let at = unreadable_at(open_newer("tie_placement", |value| {
+        value
+            .pointer_mut(FIRST_CHORD)
+            .and_then(Value::as_object_mut)
+            .expect("the first event is a chord")
+            .remove("duration");
+    }));
+
+    assert_eq!(at, "/score/parts/0/staves/0/measures/0/voices/0/events/0");
+}
+
+#[test]
+fn a_newer_offset_falls_back_to_zero() {
+    let opened = open_newer("directions", |value| {
+        *value
+            .pointer_mut(&format!("{FIRST_CHORD}/directions/0/offset"))
+            .expect("the first direction has an offset") = json!(["x", 2]);
+    })
+    .expect("a newer document opens");
+
+    let chord = first_chord(&opened);
+    assert_eq!(chord.directions.len(), 2);
+    assert_eq!(chord.directions[0].offset, Beats::new(0, 1));
+}
+
+#[test]
+fn a_newer_metre_is_unreadable() {
+    let at = unreadable_at(open_newer("tie_placement", |value| {
+        *value
+            .pointer_mut("/score/parts/0/staves/0/measures/0/attributes/time")
+            .expect("the first measure states its metre") = json!({"Additive": {}});
+    }));
+
+    assert_eq!(at, "/score/parts/0/staves/0/measures/0/attributes/time");
 }

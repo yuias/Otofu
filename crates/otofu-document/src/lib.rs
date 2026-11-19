@@ -120,6 +120,9 @@ impl Document {
     /// Parses a document, migrates it to this build's version and
     /// deserialises it. Does not check the score.
     ///
+    /// A document of a newer version is read as far as this build can; see
+    /// [`DocumentError::Unreadable`] for where that stops.
+    ///
     /// For `otofu lint` and `otofu fix`, which exist to look at a broken score.
     pub fn read(json: &str) -> Result<Opened, DocumentError> {
         let mut value: serde_json::Value = serde_json::from_str(json)?;
@@ -140,7 +143,10 @@ impl Document {
         // What makes a re-saved older or newer file carry this build's number.
         // Indexing is safe: only an object has a `version` to have found.
         value["version"] = VERSION.into();
-        let document = serde_json::from_value(value)?;
+        let document = match origin {
+            Origin::Newer { .. } => read_newer(value, found)?,
+            _ => serde_json::from_value(value)?,
+        };
         Ok(Opened { document, origin })
     }
 
@@ -150,9 +156,17 @@ impl Document {
     /// boundary where a bad file should be caught, rather than the engraver.
     pub fn open(json: &str) -> Result<Opened, DocumentError> {
         let mut opened = Self::read(json)?;
-        let problems = check::lint(&opened.document.score);
-        if !problems.is_empty() {
-            return Err(DocumentError::Invalid(problems));
+        if let Origin::Newer { .. } = opened.origin {
+            // Leaving out what could not be read can strand a tie on a note
+            // that is gone, or empty a chord. Refusing that would contradict
+            // reading it as far as possible, and `repair` leaves nothing for
+            // `lint` to find.
+            repair(&mut opened.document.score);
+        } else {
+            let problems = check::lint(&opened.document.score);
+            if !problems.is_empty() {
+                return Err(DocumentError::Invalid(problems));
+            }
         }
         // The counter is not in the file; `assign_ids` recovers it from the
         // ids that are, and mints nothing, since everything already has one.
@@ -188,5 +202,105 @@ fn move_chord_name_offsets(value: &mut serde_json::Value) {
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(move_chord_name_offsets),
         _ => {}
+    }
+}
+
+/// Deserialises a document of a newer version, leaving out what this build
+/// cannot read.
+///
+/// Each failure names where it happened. Where that is a marking, an element of
+/// a list of markings, it is removed; where it is a setting or a field with a
+/// default, the field is removed and falls back to it. A field with no default
+/// fails again one level up, so the removal moves outward until it reaches
+/// something that may be left out. It stops, as [`DocumentError::Unreadable`],
+/// at anything that would change what music there is or how long a bar is:
+/// removing it would succeed, because those lists and the metre have defaults,
+/// and would silently empty or rebar the score.
+fn read_newer(mut value: serde_json::Value, found: u32) -> Result<Document, DocumentError> {
+    use serde_path_to_error::Segment;
+
+    let to_pointer = |tokens: &[String]| -> String {
+        tokens
+            .iter()
+            .map(|token| format!("/{}", token.replace('~', "~0").replace('/', "~1")))
+            .collect()
+    };
+    let unreadable = |tokens: &[String]| DocumentError::Unreadable {
+        found,
+        understood: VERSION,
+        at: to_pointer(tokens),
+    };
+
+    loop {
+        let error = match serde_path_to_error::deserialize::<_, Document>(&value) {
+            Ok(document) => return Ok(document),
+            Err(error) => error,
+        };
+        let mut at = Vec::new();
+        for segment in error.path().iter() {
+            match segment {
+                Segment::Seq { index } => at.push(index.to_string()),
+                Segment::Map { key } => at.push(key.clone()),
+                Segment::Enum { variant } => at.push(variant.clone()),
+                _ => return Err(unreadable(&at)),
+            }
+        }
+        // Without this, a path that leads nowhere would remove nothing and
+        // fail the same way for ever.
+        if value.pointer(&to_pointer(&at)).is_none() {
+            return Err(unreadable(&at));
+        }
+
+        // Settles on one spot to remove, moving to the list's own key where an
+        // index is in a list that is not a list of markings.
+        loop {
+            let Some((last, parent)) = at.split_last() else {
+                return Err(unreadable(&at));
+            };
+            let container = value
+                .pointer_mut(&to_pointer(parent))
+                .expect("the parent of a path that resolves resolves");
+            let in_score = at[0] == "score";
+            match container {
+                serde_json::Value::Array(items) => match parent.last().map(String::as_str) {
+                    Some("parts" | "staves" | "measures" | "voices" | "events") if in_score => {
+                        return Err(unreadable(&at));
+                    }
+                    Some(
+                        "notes" | "graces" | "directions" | "articulations" | "lyrics" | "degrees"
+                        | "spanners",
+                    ) if in_score => {
+                        items.remove(last.parse().expect("an array is reached by an index"));
+                        break;
+                    }
+                    // `groups` is also a list of numbers inside a metre, which
+                    // must not lose any.
+                    Some("groups") if parent == ["score", "groups"] => {
+                        items.remove(last.parse().expect("an array is reached by an index"));
+                        break;
+                    }
+                    _ => {
+                        at.pop();
+                    }
+                },
+                serde_json::Value::Object(fields) => {
+                    let structural = in_score
+                        && matches!(
+                            last.as_str(),
+                            "parts" | "staves" | "measures" | "voices" | "events"
+                        );
+                    // Removing a measure's metre would make it inherit the
+                    // previous one's.
+                    let metre =
+                        last == "time" && parent.last().is_some_and(|key| key == "attributes");
+                    if structural || metre {
+                        return Err(unreadable(&at));
+                    }
+                    fields.remove(last);
+                    break;
+                }
+                _ => return Err(unreadable(&at)),
+            }
+        }
     }
 }
