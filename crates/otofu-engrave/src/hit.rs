@@ -73,7 +73,9 @@ fn rank(role: MarkRole) -> u8 {
         | MarkRole::Fermata
         | MarkRole::Ornament
         | MarkRole::Arpeggio
-        | MarkRole::Tremolo => 0,
+        | MarkRole::Tremolo
+        | MarkRole::Fingering
+        | MarkRole::BreathMark => 0,
         // Words, which are picked to be retyped.
         MarkRole::Lyric
         | MarkRole::Direction
@@ -91,7 +93,8 @@ fn rank(role: MarkRole) -> u8 {
         | MarkRole::Pedal
         | MarkRole::Ending
         | MarkRole::OctaveLine
-        | MarkRole::TrillLine => 2,
+        | MarkRole::TrillLine
+        | MarkRole::Glissando => 2,
         // What the measure prints about how it is read.
         MarkRole::Clef | MarkRole::KeySignature | MarkRole::TimeSignature => 3,
         // A chord's own furniture, reached through the chord.

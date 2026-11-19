@@ -55,6 +55,9 @@ pub enum MarkRole {
     OctaveLine,
     ChordSymbol,
     TrillLine,
+    Fingering,
+    BreathMark,
+    Glissando,
 }
 
 /// A music glyph placed at its SMuFL origin.
