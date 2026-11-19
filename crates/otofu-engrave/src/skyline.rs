@@ -9,7 +9,7 @@
 
 use otofu_drawlist::{PathCommand, Point};
 
-use crate::layout::{Mark, MarkKind, SystemLayout};
+use crate::layout::{Mark, MarkKind, SystemLayout, TextMark};
 use crate::metrics::Metrics;
 
 /// Width of one skyline column, in staff spaces.
@@ -116,16 +116,7 @@ impl Skyline {
                 let rect = crate::hit::bounds(mark, metrics);
                 let low = match depth {
                     TextDepth::Descent => rect.bottom,
-                    TextDepth::Ink => {
-                        let family = text.family.as_deref();
-                        let hang = metrics.text.ink_descent_in(
-                            family,
-                            &text.content,
-                            text.style.italic,
-                            text.style.bold,
-                        );
-                        text.position.y + text.size * hang
-                    }
+                    TextDepth::Ink => text_ink_bottom(text, metrics),
                 };
                 self.cover(rect.left, rect.right, text.position.y - text.size, low);
             }
@@ -164,12 +155,25 @@ impl Skyline {
     }
 }
 
+/// The page y the glyphs of `text` actually reach below its baseline
+/// (`TextMetrics::ink_descent_in`, in cap heights, times the text size).
+pub(crate) fn text_ink_bottom(text: &TextMark, metrics: &Metrics) -> f32 {
+    let hang = metrics.text.ink_descent_in(
+        text.family.as_deref(),
+        &text.content,
+        text.style.italic,
+        text.style.bold,
+    );
+    text.position.y + text.size * hang
+}
+
 /// How far a line of text reaches below its baseline in a skyline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextDepth {
     /// To the descenders, as `hit::bounds` and so `mark_extent` measure it:
     /// needs between the staves of one system, which must agree with row
-    /// placement.
+    /// placement. The one exception is a staff's intrusion into the next, which
+    /// reads a verse by its ink (see `boundary_ink_needs`).
     Descent,
     /// To the lowest ink of the glyphs actually set, as the clearance a
     /// lyric needs from the staff beneath it, and as stacking systems reads

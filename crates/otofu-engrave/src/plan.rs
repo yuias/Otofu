@@ -36,7 +36,7 @@ use crate::layout::{
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
 use crate::skyline::{
     SKYLINE_COLUMN, Skyline, TextDepth, columns_to, for_each_chord, marks_skyline,
-    skyline_clearance, system_skyline,
+    skyline_clearance, system_skyline, text_ink_bottom,
 };
 use crate::spacing::{Clearance, Spacing, SpacingRule};
 use crate::staffpos::{self, MIDDLE_POSITION, STAFF_LINES};
@@ -2340,16 +2340,7 @@ fn system_extent(system: &SystemLayout, metrics: &Metrics) -> (f32, f32) {
             // descender or a bracket under a line of words reaches the system
             // below.
             MarkKind::Text(text) => {
-                let hang = metrics.text.ink_descent_in(
-                    text.family.as_deref(),
-                    &text.content,
-                    text.style.italic,
-                    text.style.bold,
-                );
-                cover(
-                    text.position.y - text.size,
-                    text.position.y + text.size * hang,
-                )
+                cover(text.position.y - text.size, text_ink_bottom(text, metrics))
             }
         }
     }
@@ -11292,8 +11283,22 @@ fn place_directions(
         .enumerate()
         .map(|(gap, obstacles)| {
             (
-                need_ink(&system.staves[gap], metrics, cross, obstacles).1,
-                need_ink(&system.staves[gap + 1], metrics, cross, obstacles).0,
+                need_ink(
+                    &system.staves[gap],
+                    metrics,
+                    cross,
+                    obstacles,
+                    TextDepth::Descent,
+                )
+                .1,
+                need_ink(
+                    &system.staves[gap + 1],
+                    metrics,
+                    cross,
+                    obstacles,
+                    TextDepth::Descent,
+                )
+                .0,
             )
         })
         .collect();
@@ -11982,6 +11987,11 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
 /// `dodge_directions`.
 /// The intrusion term still applies there, with the beam and its stems left
 /// out, so the notes and brackets around the beam keep clear of the other staff.
+///
+/// The intrusion term reads a verse by the ink of its glyphs
+/// ([`TextDepth::Ink`]), not by the descent box that row placement reads: it
+/// only keeps ink off the next staff's lines, which no row is placed against,
+/// so a syllable with no descender need not be cleared as if it had one.
 fn boundary_ink_needs(
     system: &SystemLayout,
     metrics: &Metrics,
@@ -11996,10 +12006,11 @@ fn boundary_ink_needs(
         let lower_staff = &system.staves[boundary];
         let obstacles =
             cross_staff_beam_obstacles(metrics, &gap_marks[boundary - 1], &gap_marks[boundary]);
-        let ink = |staff: &StaffLayout| need_ink(staff, metrics, cross, &obstacles);
-        let low = ink(upper_staff).1 - upper_staff.top;
-        let high = ink(lower_staff).0 - lower_staff.top;
-        let intrusion = (low + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
+        let ink = |staff: &StaffLayout, lyrics| need_ink(staff, metrics, cross, &obstacles, lyrics);
+        let low = ink(upper_staff, TextDepth::Descent).1 - upper_staff.top;
+        let low_ink = ink(upper_staff, TextDepth::Ink).1 - upper_staff.top;
+        let high = ink(lower_staff, TextDepth::Descent).0 - lower_staff.top;
+        let intrusion = (low_ink + INK_CLEARANCE).max(STAFF_SPAN + INK_CLEARANCE - high);
 
         // The parts of the row on one side of a staff (see [`row_parts`]), each
         // with its size and the columns it covers.
@@ -12215,11 +12226,16 @@ fn spans_the_gap(mark: &Mark, metrics: &Metrics, cross: &CrossStaff, beam_group:
 /// are drawn relative to their own staff, so how far they reach does not
 /// depend on the gap. A "mark reaching past the other staff's line" rule would
 /// leave out a tuplet bracket that really does cross the staff below.
+///
+/// `lyrics` is how far a verse reaches down: placement reads it as
+/// [`TextDepth::Descent`], like every other text, while a staff's intrusion into
+/// the next reads its ink.
 fn need_ink(
     staff: &StaffLayout,
     metrics: &Metrics,
     cross: &CrossStaff,
     beam_group: &[&Mark],
+    lyrics: TextDepth,
 ) -> (f32, f32) {
     let (mut highest, mut lowest) = (staff.top, staff.top + STAFF_SPAN);
     let measures = staff.measures.iter().flat_map(|measure| &measure.marks);
@@ -12228,6 +12244,12 @@ fn need_ink(
             continue;
         }
         let (above, below) = mark_extent(mark, metrics);
+        let below = match &mark.kind {
+            MarkKind::Text(text) if lyrics == TextDepth::Ink && mark.role() == MarkRole::Lyric => {
+                text_ink_bottom(text, metrics)
+            }
+            _ => below,
+        };
         highest = highest.min(above);
         lowest = lowest.max(below);
     }
@@ -22640,6 +22662,49 @@ mod tests {
     }
 
     struct TextMetricsRef<'a>(&'a dyn TextMetrics);
+
+    #[test]
+    fn a_verse_keeps_off_the_next_staff_by_its_ink() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let Some(dir) = otofu_font::assets_dir() else {
+            return;
+        };
+        let Ok(serif) = otofu_font::TextFont::load(&dir.join("SourceSerif4-Regular.otf")) else {
+            eprintln!("skipping: no text font; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut library = otofu_font::FontLibrary::new();
+        library.insert_text(serif);
+        // The next staff is empty, so only the verse binds the intrusion term.
+        let baseline = 10.0;
+        let need = |text: &TextMetricsRef, content: &str| {
+            let metrics = Metrics::new(&font, text.0);
+            let system = syllable_over_staff(content, baseline, 8.0);
+            boundary_ink_needs(&system, &metrics, &[], &CrossStaff::default(), &[])[1]
+        };
+        let real = TextMetricsRef(&library);
+        let flat = need(&real, "we");
+        let hanging = need(&real, "gp");
+        // Rounded letters overshoot the baseline by a hair; nothing more.
+        assert!(
+            (flat - (baseline + INK_CLEARANCE)).abs() < 0.1,
+            "no descenders: the staff below clears the baseline, got {flat}"
+        );
+        let ink = library.ink_descent_in(None, "gp", false, false);
+        assert!(
+            (hanging - (baseline + 1.6 * ink + INK_CLEARANCE)).abs() < 1e-3,
+            "descenders: cleared by the ink's own depth, got {hanging}"
+        );
+
+        // Metrics that cannot see outlines keep the reserved descent.
+        let nominal = TextMetricsRef(&otofu_font::NominalText);
+        let boxed = need(&nominal, "we");
+        let reserve = 1.6 * otofu_font::NominalText.descent();
+        assert!((boxed - (baseline + reserve + INK_CLEARANCE)).abs() < 1e-3);
+    }
 
     /// Two bars of 4/4 whole notes at `pitches`, each with as many verses of
     /// "la" under it as `verses` says.
