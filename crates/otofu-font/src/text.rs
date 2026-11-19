@@ -79,6 +79,36 @@ pub trait TextMetrics {
     }
 }
 
+/// Shared by the front end that draws with the faces and the session that
+/// engraves with them, so that a large face is loaded once. Every method is
+/// forwarded, the defaulted ones too: a default would answer as if the faces
+/// were not there.
+impl<T: TextMetrics + ?Sized> TextMetrics for std::sync::Arc<T> {
+    fn width(&self, text: &str, italic: bool, bold: bool) -> f32 {
+        (**self).width(text, italic, bold)
+    }
+
+    fn descent(&self) -> f32 {
+        (**self).descent()
+    }
+
+    fn has_family(&self, family: &str) -> bool {
+        (**self).has_family(family)
+    }
+
+    fn width_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        (**self).width_in(family, text, italic, bold)
+    }
+
+    fn descent_in(&self, family: Option<&str>) -> f32 {
+        (**self).descent_in(family)
+    }
+
+    fn ink_descent_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        (**self).ink_descent_in(family, text, italic, bold)
+    }
+}
+
 /// A stand-in for callers with no fonts to hand.
 ///
 /// Every character is guessed at half its cap height, which is about right for
@@ -541,5 +571,43 @@ mod tests {
         assert!(!font.has('\u{4E00}'));
         assert!(font.advance('\u{E050}').is_some_and(|width| width > 0.0));
         assert!(font.advance('\u{4E00}').is_none());
+    }
+
+    #[test]
+    fn a_shared_library_measures_like_the_library() {
+        let Some(font) = sample() else {
+            eprintln!("skipping: no font assets found; run scripts/fetch-assets.sh");
+            return;
+        };
+        let family = font.family().to_owned();
+        let mut library = crate::FontLibrary::new();
+        library.insert_text(font);
+        let shared = std::sync::Arc::new(library);
+        let library = &*shared;
+
+        // The library overrides every defaulted method, so a forwarding that
+        // missed one would answer with the default and differ here.
+        assert!(shared.has_family(&family));
+        assert!(!shared.has_family("No Such Family"));
+        assert_eq!(
+            shared.width("Allegro", true, false),
+            library.width("Allegro", true, false)
+        );
+        assert_eq!(shared.descent(), library.descent());
+        assert_eq!(
+            shared.width_in(Some(&family), "Allegro", false, true),
+            library.width_in(Some(&family), "Allegro", false, true)
+        );
+        assert_eq!(
+            shared.descent_in(Some(&family)),
+            library.descent_in(Some(&family))
+        );
+        assert_eq!(
+            shared.ink_descent_in(None, "gyp", false, false),
+            library.ink_descent_in(None, "gyp", false, false)
+        );
+
+        let erased: std::sync::Arc<dyn TextMetrics> = shared.clone();
+        assert_eq!(erased.descent_in(None), library.descent_in(None));
     }
 }

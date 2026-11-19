@@ -923,3 +923,29 @@ fn a_grace_saved_before_its_staff_shift_opens_drawn_with_its_chord() {
         }
     );
 }
+
+#[test]
+fn an_import_keeps_the_page_its_file_declares() {
+    let layout = otofu_format::SourceLayout {
+        page: Some(otofu_format::SourcePage {
+            width_mm: 215.84,
+            height_mm: 279.42,
+        }),
+        staff_space_mm: Some(1.75),
+        ..Default::default()
+    };
+    let document = Document::imported(otofu_format::Imported {
+        score: imported(),
+        layout,
+    });
+
+    // Finale's Letter page is a hair off 215.9 x 279.4, and the fold snaps it.
+    assert_eq!(document.options.page.size, otofu_drawlist::PageSize::LETTER);
+    assert_eq!(document.options.staff.space_mm, 1.75);
+
+    let plain = Document::imported(otofu_format::Imported {
+        score: imported(),
+        layout: otofu_format::SourceLayout::default(),
+    });
+    assert_eq!(plain.options, EngraveOptions::default());
+}

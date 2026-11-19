@@ -120,6 +120,17 @@ impl Document {
         }
     }
 
+    /// A document for an imported file: default settings folded with the page
+    /// settings the file declared.
+    ///
+    /// The same folding `otofu save` does when nothing on its command line
+    /// says otherwise.
+    pub fn imported(imported: otofu_format::Imported) -> Self {
+        let mut options = EngraveOptions::default();
+        apply_source_layout(&mut options, &imported.layout);
+        Self::new(imported.score, options)
+    }
+
     /// Writes the document as indented JSON.
     ///
     /// Indented because a save file that a person can read is one they can

@@ -227,6 +227,12 @@ impl Session {
         session
     }
 
+    /// The music font the session engraves with, for a front end that draws
+    /// glyph outlines from it.
+    pub fn music_font(&self) -> &SmuflFont {
+        &self.font
+    }
+
     /// The document as it would be saved.
     pub fn document(&self) -> Document {
         Document::new(self.score.clone(), self.options.clone())

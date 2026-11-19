@@ -485,9 +485,7 @@ pub fn import_file(bytes: &[u8], extension: &str) -> Result<String, JsError> {
         JsError::new(&format!("no format in this build reads .{extension} files"))
     })?;
     let imported = format.read(bytes).map_err(refused)?;
-    let mut options = otofu_engrave::EngraveOptions::default();
-    otofu_document::apply_source_layout(&mut options, &imported.layout);
-    Ok(Document::new(imported.score, options).to_json())
+    Ok(Document::imported(imported).to_json())
 }
 
 /// A document read from a Standard MIDI File, as text a save would produce.
