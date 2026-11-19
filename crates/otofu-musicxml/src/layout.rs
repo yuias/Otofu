@@ -1,14 +1,18 @@
 //! Reads the page size, margins, staff space and lyric size and family a
 //! MusicXML file's `<defaults>` declares, the distances it sets its staves and
 //! systems apart by, the widths it draws its lines at, the size of its grace
-//! notes, and whether its measures carry system or page breaks of their own.
+//! notes, the size its staves are drawn at, which measures it numbers, and
+//! whether its measures carry system or page breaks of their own.
 //!
 //! Everything else `<defaults>` can carry, such as the other fonts, is out of
 //! scope; see the crate documentation.
 
 use std::collections::{BTreeMap, HashSet};
 
-use otofu_format::{SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourcePage};
+use otofu_format::{
+    SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
+    SourcePage,
+};
 use otofu_model::Score;
 
 use crate::tree::Element;
@@ -29,6 +33,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     let (lyric_baseline, lyric_verse_gap) = read_verse_baselines(root);
     let lines = read_line_widths(root);
     let grace_size = read_grace_size(root);
+    let staff_scale = read_staff_scale(root);
+    let measure_numbers = read_measure_numbers(root);
     let Some(defaults) = root.child("defaults") else {
         return SourceLayout {
             distances,
@@ -37,6 +43,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_verse_gap,
             lines,
             grace_size,
+            staff_scale,
+            measure_numbers,
             ..SourceLayout::default()
         };
     };
@@ -56,6 +64,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_verse_gap,
             lines,
             grace_size,
+            staff_scale,
+            measure_numbers,
             ..SourceLayout::default()
         };
     };
@@ -90,6 +100,8 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         lyric_family,
         lines,
         grace_size,
+        staff_scale,
+        measure_numbers,
     }
 }
 
@@ -107,6 +119,76 @@ fn read_grace_size(root: &Element) -> Option<f32> {
         .ok()?;
     let fraction = percent / 100.0;
     (fraction.is_finite() && fraction > 0.0 && fraction <= 1.0).then_some(fraction as f32)
+}
+
+/// The size every staff of the score states in its first measure, as a
+/// fraction: `<attributes><staff-details><staff-size>`. A `staff-details`
+/// with no `number` is staff 1, and a staff that states no size is 100. Finale
+/// sets a page's staves at one size and restates it where a page changes, so
+/// only the opening size is read; the engraver draws a whole score at one.
+///
+/// `None` where the staves differ, where the size is 100, or where the size's
+/// `scaling` (the notation's own scale, which `staff-size` is only a part of)
+/// disagrees with it, because the size is then not a plain enlargement.
+fn read_staff_scale(root: &Element) -> Option<f32> {
+    let mut sizes = Vec::new();
+    for part in root.children("part") {
+        let Some(measure) = part.children("measure").next() else {
+            continue;
+        };
+        let staves = measure
+            .children("attributes")
+            .filter_map(|attributes| attributes.child_text("staves")?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut part_sizes = vec![100.0_f64; staves];
+        for details in measure
+            .children("attributes")
+            .flat_map(|attributes| attributes.children("staff-details"))
+        {
+            let Some(size) = details.child("staff-size") else {
+                continue;
+            };
+            let value: f64 = size.text()?.parse().ok()?;
+            if size
+                .attribute("scaling")
+                .is_some_and(|scaling| scaling.parse::<f64>().ok() != Some(value))
+            {
+                return None;
+            }
+            let number = details
+                .attribute("number")
+                .and_then(|number| number.parse::<usize>().ok())
+                .unwrap_or(1);
+            if let Some(slot) = number.checked_sub(1).and_then(|i| part_sizes.get_mut(i)) {
+                *slot = value;
+            }
+        }
+        sizes.extend(part_sizes);
+    }
+    let first = *sizes.first()?;
+    (first != 100.0 && (10.0..=400.0).contains(&first) && sizes.iter().all(|&size| size == first))
+        .then_some((first / 100.0) as f32)
+}
+
+/// The score's choice of measure numbers: the first
+/// `<print><measure-numbering>` of the first part. Finale writes the score's
+/// choice there and `none` in every other part, so reading any `none` as
+/// "hide" would hide the numbers of scores that show them. A later change in
+/// the first part is not read: the engraver numbers a whole score one way.
+fn read_measure_numbers(root: &Element) -> Option<SourceMeasureNumbers> {
+    let numbering = root
+        .child("part")?
+        .children("measure")
+        .filter_map(|measure| measure.child("print")?.child("measure-numbering"))
+        .next()?;
+    match numbering.text()? {
+        "none" => Some(SourceMeasureNumbers::None),
+        "system" => Some(SourceMeasureNumbers::System),
+        "measure" => Some(SourceMeasureNumbers::Measure),
+        _ => None,
+    }
 }
 
 /// The widths `<defaults><appearance>` states for its lines; see

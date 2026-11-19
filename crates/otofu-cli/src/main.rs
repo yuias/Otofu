@@ -908,6 +908,8 @@ mod tests {
             lyric_family: Some("Times New Roman".into()),
             lines: Default::default(),
             grace_size: None,
+            staff_scale: None,
+            measure_numbers: None,
         }
     }
 

@@ -57,10 +57,11 @@ pub trait Format: Sync {
 
 /// The page and staff size a file declares, in millimetres, the distances
 /// between its staves and systems, in staff spaces, the widths of its lines,
-/// the size of its grace notes, and whether its measures carry system or page
-/// breaks of their own. Every
-/// page/margin/staff/distance/indent/verse-baseline/grace field is `None`
-/// where the file does not say, or says something unusable.
+/// the size of its grace notes, the size its staves are drawn at, which
+/// measures it numbers, and whether its measures carry system or page breaks of
+/// their own. Every
+/// page/margin/staff/distance/indent/verse-baseline/grace/staff-scale/numbering
+/// field is `None` where the file does not say, or says something unusable.
 ///
 /// A reader fills it in, a writer writes it, and a front end folds it into its
 /// own layout settings and back.
@@ -93,6 +94,25 @@ pub struct SourceLayout {
     /// The size a grace note is drawn at, as a fraction of a full-sized
     /// note's. Within `(0, 1]`.
     pub grace_size: Option<f32>,
+    /// How much larger than `staff_space_mm` every staff is drawn: the
+    /// `<staff-size>` that every staff of the score states in its first
+    /// measure, as a fraction. `None` where any staff differs or none states
+    /// one.
+    pub staff_scale: Option<f32>,
+    /// Which measures the file numbers, as its first part states it. `None`
+    /// where the file says nothing.
+    pub measure_numbers: Option<SourceMeasureNumbers>,
+}
+
+/// Which measures a file numbers: MusicXML `<measure-numbering>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceMeasureNumbers {
+    /// No measure carries a number.
+    None,
+    /// The first measure of each system does.
+    System,
+    /// Every measure does.
+    Measure,
 }
 
 /// A page's printed size, in millimetres.

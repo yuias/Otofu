@@ -6,8 +6,8 @@
 //! `otofu-document` is already "the settings a score is engraved with".
 
 use otofu_drawlist::PageSize;
-use otofu_engrave::{EngraveOptions, SystemBreaks};
-use otofu_format::SourceLayout;
+use otofu_engrave::{EngraveOptions, MeasureNumbers, SystemBreaks};
+use otofu_format::{SourceLayout, SourceMeasureNumbers};
 
 /// Named paper sizes to snap an imported page to, each tried in both
 /// portrait and landscape.
@@ -52,7 +52,7 @@ fn snap_to_named_size(width_mm: f32, height_mm: f32) -> Option<PageSize> {
 
 /// Replaces the page size, margins, staff space, lyric size and font, staff
 /// and system distances, first-system indent, verse positions, line widths,
-/// grace-note size and system breaks in `options` with the ones the source
+/// grace-note size, staff scale, measure numbering and system breaks in `options` with the ones the source
 /// file declared, where it declared them. Fields the file did not state, or did not break a
 /// system on, are left as they are.
 pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) {
@@ -70,6 +70,13 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     }
     if let Some(space_mm) = layout.staff_space_mm {
         options.staff.space_mm = space_mm;
+    }
+    // The file's other distances are tenths of the unscaled staff space, and
+    // on a page set at 108 % they are drawn 1.08 times as long (measured on
+    // Finale's own output), so the staff, system and part gaps and the first
+    // indent keep their staff-space values and grow with the staff.
+    if let Some(scale) = layout.staff_scale {
+        options.staff.space_mm *= scale;
     }
     // After the staff space, which the conversion depends on: the source's
     // point size is kept at the same printed size whatever staff it sits on.
@@ -126,6 +133,13 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     lines.octave_line = stated.octave_line.or(lines.octave_line);
     lines.pedal = stated.pedal.or(lines.pedal);
     options.graces.size = layout.grace_size.or(options.graces.size);
+    if let Some(numbers) = layout.measure_numbers {
+        options.measure_numbers.show = match numbers {
+            SourceMeasureNumbers::None => MeasureNumbers::None,
+            SourceMeasureNumbers::System => MeasureNumbers::SystemStart,
+            SourceMeasureNumbers::Measure => MeasureNumbers::Every(1),
+        };
+    }
     // A source that sets a wider distance between staves than between parts
     // would otherwise invert the nesting; the engine reads
     // staff <= part <= group as a hierarchy.
@@ -210,6 +224,8 @@ mod tests {
             lyric_family: None,
             lines: Default::default(),
             grace_size: None,
+            staff_scale: None,
+            measure_numbers: None,
         };
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.page.margins.top, 12.7);
@@ -310,6 +326,110 @@ mod tests {
         assert_eq!(options.lines.stem, Some(0.2));
         assert_eq!(options.lines.pedal, Some(0.3));
         assert_eq!(options.lines.hairpin, None);
+    }
+
+    #[test]
+    fn a_source_staff_scale_multiplies_the_staff_space() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            staff_space_mm: Some(1.0),
+            staff_scale: Some(1.08),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert!((options.staff.space_mm - 1.08).abs() < 1e-6);
+
+        // Without a source space the scale applies to the default one.
+        let mut options = EngraveOptions::default();
+        let before = options.staff.space_mm;
+        let layout = SourceLayout {
+            staff_scale: Some(1.08),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert!((options.staff.space_mm - before * 1.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_source_staff_scale_converts_lyrics_against_the_scaled_space() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            staff_space_mm: Some(1.0),
+            staff_scale: Some(1.08),
+            lyric_size_pt: Some(10.0),
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        // 10 pt at a 0.66 cap height is 2.328 mm, which is 2.156 spaces of a
+        // 1.08 mm staff: the lyrics keep their printed size.
+        let expected = 10.0 * MM_PER_POINT * CAP_HEIGHT_PER_EM / 1.08;
+        assert!(
+            (options.lyrics.size - expected).abs() < 1e-4,
+            "{}",
+            options.lyrics.size
+        );
+    }
+
+    #[test]
+    fn a_source_staff_scale_leaves_the_distances_in_staff_spaces() {
+        let mut options = EngraveOptions::default();
+        let layout = SourceLayout {
+            staff_scale: Some(1.08),
+            distances: SourceDistances {
+                system: Some(10.0),
+                staff: Some(7.0),
+                part: Some(8.0),
+            },
+            first_system_indent: Some(5.0),
+            lyric_baseline: Some(8.0),
+            lines: SourceLineWidths {
+                staff_line: Some(0.1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.gap, 10.0);
+        assert_eq!(options.system.staff_gap, 7.0);
+        assert_eq!(options.system.part_gap, 8.0);
+        assert_eq!(options.part_names.first_indent, 5.0);
+        assert_eq!(options.lyrics.first_baseline, Some(8.0));
+        assert_eq!(options.lines.staff_line, Some(0.1));
+    }
+
+    #[test]
+    fn an_unstated_staff_scale_leaves_the_staff_space() {
+        let mut options = EngraveOptions::default();
+        let before = options.staff.space_mm;
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.staff.space_mm, before);
+    }
+
+    #[test]
+    fn a_source_measure_numbering_replaces_the_default() {
+        for (source, expected) in [
+            (SourceMeasureNumbers::None, MeasureNumbers::None),
+            (SourceMeasureNumbers::Measure, MeasureNumbers::Every(1)),
+            (SourceMeasureNumbers::System, MeasureNumbers::SystemStart),
+        ] {
+            let mut options = EngraveOptions::default();
+            // Start from something none of the three is, so each is a change.
+            options.measure_numbers.show = MeasureNumbers::Every(5);
+            let layout = SourceLayout {
+                measure_numbers: Some(source),
+                ..Default::default()
+            };
+            apply_source_layout(&mut options, &layout);
+            assert_eq!(options.measure_numbers.show, expected);
+        }
+    }
+
+    #[test]
+    fn an_unstated_measure_numbering_leaves_the_options() {
+        let mut options = EngraveOptions::default();
+        options.measure_numbers.show = MeasureNumbers::Every(5);
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.measure_numbers.show, MeasureNumbers::Every(5));
     }
 
     #[test]

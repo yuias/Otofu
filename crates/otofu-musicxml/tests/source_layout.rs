@@ -2,7 +2,7 @@
 //! reads from `<defaults>`, and the staff and system distances it reads from
 //! there and from each system's `<print>`.
 
-use otofu_format::{SourceDistances, SourceLayout, SourceLineWidths};
+use otofu_format::{SourceDistances, SourceLayout, SourceLineWidths, SourceMeasureNumbers};
 use otofu_musicxml::{parse_score, parse_score_with_layout};
 
 /// A minimal score-partwise document with one part-list, one part and one
@@ -710,4 +710,190 @@ fn a_file_without_a_grace_size_has_none() {
     let no_appearance = format!("<defaults>{}</defaults>", scaling("6.35", "40"));
     assert_eq!(grace_size_of(&no_appearance), None);
     assert_eq!(grace_size_of(""), None);
+}
+
+/// A two-part score whose first part has one staff and whose second has two,
+/// each part's first measure carrying `details` (inside its `<attributes>`),
+/// and a second measure carrying `later` for the first part.
+fn score_with_staff_details(first: &str, second: &str, later: &str) -> String {
+    format!(
+        r#"<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Voice</part-name></score-part>
+    <score-part id="P2"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions>{first}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+    <measure number="2">
+      <attributes>{later}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><staves>2</staves>{second}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+  </part>
+</score-partwise>"#
+    )
+}
+
+fn staff_details(number: Option<u32>, size: &str, scaling: Option<&str>) -> String {
+    let number = number
+        .map(|number| format!(r#" number="{number}""#))
+        .unwrap_or_default();
+    let scaling = scaling
+        .map(|scaling| format!(r#" scaling="{scaling}""#))
+        .unwrap_or_default();
+    format!("<staff-details{number}><staff-size{scaling}>{size}</staff-size></staff-details>")
+}
+
+#[test]
+fn the_staff_scale_is_read_when_every_staff_agrees() {
+    let one = staff_details(None, "108", Some("108"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "108", Some("108")),
+        staff_details(Some(2), "108", Some("108"))
+    );
+    let layout = layout_of(&score_with_staff_details(&one, &two, ""));
+    assert_eq!(layout.staff_scale, Some(1.08));
+}
+
+#[test]
+fn the_staff_scale_is_unset_when_staves_differ() {
+    // The second staff of the second part states no size, which is 100.
+    let one = staff_details(Some(1), "108", Some("108"));
+    let two = staff_details(Some(1), "108", Some("108"));
+    let layout = layout_of(&score_with_staff_details(&one, &two, ""));
+    assert_eq!(layout.staff_scale, None);
+
+    let all_sizes = format!(
+        "{}{}",
+        staff_details(Some(1), "108", None),
+        staff_details(Some(2), "100", None)
+    );
+    let layout = layout_of(&score_with_staff_details(&one, &all_sizes, ""));
+    assert_eq!(layout.staff_scale, None);
+}
+
+#[test]
+fn the_staff_scale_ignores_a_different_notation_scaling() {
+    let one = staff_details(None, "150", Some("100"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "150", Some("100")),
+        staff_details(Some(2), "150", Some("100"))
+    );
+    let layout = layout_of(&score_with_staff_details(&one, &two, ""));
+    assert_eq!(layout.staff_scale, None);
+}
+
+#[test]
+fn the_staff_scale_ignores_later_sizes() {
+    let one = staff_details(None, "108", Some("108"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "108", Some("108")),
+        staff_details(Some(2), "108", Some("108"))
+    );
+    let later = staff_details(None, "100", Some("100"));
+    let layout = layout_of(&score_with_staff_details(&one, &two, &later));
+    assert_eq!(layout.staff_scale, Some(1.08));
+}
+
+#[test]
+fn the_staff_scale_of_the_plain_size_is_unset() {
+    let one = staff_details(None, "100", Some("100"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "100", None),
+        staff_details(Some(2), "100", None)
+    );
+    let layout = layout_of(&score_with_staff_details(&one, &two, ""));
+    assert_eq!(layout.staff_scale, None);
+}
+
+/// A two-part score whose parts' first measures carry the given
+/// `<print>` contents (`None` for no `<print>`), and whose first part's
+/// second measure carries `later`.
+fn score_with_numbering(first: Option<&str>, second: Option<&str>, later: &str) -> String {
+    let print = |content: Option<&str>| {
+        content
+            .map(|content| format!("<print>{content}</print>"))
+            .unwrap_or_default()
+    };
+    format!(
+        r#"<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Voice</part-name></score-part>
+    <score-part id="P2"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">{}<attributes><divisions>1</divisions></attributes>
+      <note><rest/><duration>4</duration></note></measure>
+    <measure number="2">{}<note><rest/><duration>4</duration></note></measure>
+  </part>
+  <part id="P2">
+    <measure number="1">{}<attributes><divisions>1</divisions></attributes>
+      <note><rest/><duration>4</duration></note></measure>
+  </part>
+</score-partwise>"#,
+        print(first),
+        print((!later.is_empty()).then_some(later)),
+        print(second)
+    )
+}
+
+fn numbering(value: &str) -> String {
+    format!("<measure-numbering>{value}</measure-numbering>")
+}
+
+#[test]
+fn measure_numbering_is_read_from_the_first_part() {
+    let first = r#"<measure-numbering system="only-top">system</measure-numbering>"#;
+    let layout = layout_of(&score_with_numbering(
+        Some(first),
+        Some(&numbering("none")),
+        "",
+    ));
+    assert_eq!(layout.measure_numbers, Some(SourceMeasureNumbers::System));
+}
+
+#[test]
+fn measure_numbering_none_is_read() {
+    let layout = layout_of(&score_with_numbering(
+        Some(&numbering("none")),
+        Some(&numbering("system")),
+        "",
+    ));
+    assert_eq!(layout.measure_numbers, Some(SourceMeasureNumbers::None));
+}
+
+#[test]
+fn measure_numbering_measure_is_read() {
+    let layout = layout_of(&score_with_numbering(Some(&numbering("measure")), None, ""));
+    assert_eq!(layout.measure_numbers, Some(SourceMeasureNumbers::Measure));
+}
+
+#[test]
+fn measure_numbering_ignores_later_changes() {
+    let layout = layout_of(&score_with_numbering(
+        Some(&numbering("measure")),
+        None,
+        &numbering("none"),
+    ));
+    assert_eq!(layout.measure_numbers, Some(SourceMeasureNumbers::Measure));
+}
+
+#[test]
+fn an_unstated_measure_numbering_is_none() {
+    let layout = layout_of(&score_with_numbering(None, Some(&numbering("system")), ""));
+    assert_eq!(layout.measure_numbers, None);
+    let layout = layout_of(&score_with_numbering(Some(&numbering("odd")), None, ""));
+    assert_eq!(layout.measure_numbers, None);
 }
