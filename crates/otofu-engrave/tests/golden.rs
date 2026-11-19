@@ -27,8 +27,8 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape, Chord,
     ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign, DirectionKind,
-    Duration, EndingStop, Event, Fermata, FermataShape, Grace, GroupSymbol, Hairpin, Harmony,
-    HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
+    Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, GroupSymbol, Hairpin,
+    Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue,
     NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection,
     Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
@@ -4231,6 +4231,259 @@ fn a_group_mixing_cue_and_full_notes_draws_full_beams() {
     assert_eq!(beams.len(), 1);
     let (thickness, _) = beam_thickness_and_start(beams[0]);
     assert!((thickness - full.beam).abs() < 1e-3);
+}
+
+/// A quarter-note chord with a finger number written against each of its
+/// notes: `(step, octave, text, side)`.
+fn fingered_chord(notes: &[(Step, i8, &str, Option<Placement>)]) -> Chord {
+    let mut chord = Chord::single(
+        Pitch::new(notes[0].0, 0, notes[0].1),
+        Duration::new(NoteValue::Quarter),
+    );
+    chord.notes.clear();
+    for &(step, octave, text, placement) in notes {
+        let mut note = Note::new(Pitch::new(step, 0, octave));
+        note.fingering = Some(Fingering {
+            text: text.into(),
+            placement,
+        });
+        chord.notes.push(note);
+    }
+    chord
+}
+
+fn treble_measure(time: TimeSignature, events: Vec<Event>) -> Measure {
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(time);
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events = events;
+    measure.voices.push(voice);
+    measure
+}
+
+/// Five quarters: a down stem, an up stem, a chord fingered 1, 3 and 5, a
+/// staccato note whose fingering is written below, and a two-digit fingering.
+fn fingering_score() -> Score {
+    let mut staccato = fingered_chord(&[(Step::G, 4, "2", Some(Placement::Below))]);
+    staccato.articulations = vec![Articulation::Staccato];
+    let measure = treble_measure(
+        TimeSignature::new(5, 4),
+        vec![
+            Event::Chord(fingered_chord(&[(Step::C, 5, "1", None)])),
+            Event::Chord(fingered_chord(&[(Step::E, 4, "3", None)])),
+            Event::Chord(fingered_chord(&[
+                (Step::C, 4, "1", None),
+                (Step::E, 4, "3", None),
+                (Step::G, 4, "5", None),
+            ])),
+            Event::Chord(staccato),
+            Event::Chord(fingered_chord(&[(Step::F, 4, "12", None)])),
+        ],
+    );
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn fingerings_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("fingering", &fingering_score(), &font);
+}
+
+/// The ink of a fingering glyph as `(top, bottom)`, `y` down.
+fn glyph_ink(metrics: &Metrics, mark: &Mark) -> (f32, f32) {
+    let MarkKind::Glyph(glyph) = &mark.kind else {
+        panic!("expected a glyph mark");
+    };
+    let (above, below) = metrics.vertical_extent(glyph.glyph);
+    (glyph.position.y + above, glyph.position.y + below)
+}
+
+#[test]
+fn every_fingering_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    // The first character has no fingering glyph and is skipped.
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(
+            TimeSignature::new(1, 4),
+            vec![Event::Chord(fingered_chord(&[(
+                Step::E,
+                4,
+                "z0123456789()[]pimacxtT",
+                None,
+            )]))],
+        )])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let marks = marks_of(
+        staff,
+        MarkRole::Fingering,
+        chord_at(&score, 0, 0, 0, 0).notes[0].id,
+    );
+    assert_eq!(marks.len(), 22);
+    for mark in marks {
+        assert!(
+            font.glyph_id(glyph_name(mark)).is_ok(),
+            "{} is not in the font",
+            glyph_name(mark)
+        );
+    }
+}
+
+#[test]
+fn a_fingering_over_an_up_stem_clears_its_tip() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // A forced up stem on C5 ends well above the staff, so only the fingering
+    // clearing the tip, not the staff edge, can keep the two apart.
+    let mut chord = fingered_chord(&[(Step::C, 5, "3", None)]);
+    chord.stem = StemDirection::Up;
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(
+            TimeSignature::new(1, 4),
+            vec![Event::Chord(chord)],
+        )])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let chord = chord_at(&score, 0, 0, 0, 0);
+    let stem = marks_of(staff, MarkRole::Stem, chord.id);
+    let MarkKind::Line(stem) = &stem[0].kind else {
+        panic!("a stem is a line");
+    };
+    let tip = stem.from.y.min(stem.to.y);
+    assert!(tip < staff.top, "the stem should end above the staff");
+    let finger = marks_of(staff, MarkRole::Fingering, chord.notes[0].id);
+    let (_, bottom) = glyph_ink(&metrics, finger[0]);
+    assert!(
+        bottom < tip,
+        "the fingering ({bottom}) reaches the tip ({tip})"
+    );
+}
+
+#[test]
+fn a_chords_fingerings_stack_in_pitch_order() {
+    let font = font_or_skip!();
+    let mut score = fingering_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let chord = chord_at(&score, 0, 0, 0, 2);
+    let y = |index: usize| -> f32 {
+        match &marks_of(staff, MarkRole::Fingering, chord.notes[index].id)[0].kind {
+            MarkKind::Glyph(glyph) => glyph.position.y,
+            _ => panic!("expected a glyph mark"),
+        }
+    };
+    // `y` runs down, so the outermost fingering has the smallest value.
+    assert!(
+        y(2) < y(1) && y(1) < y(0),
+        "5, 3 and 1 stand at {}, {} and {}",
+        y(2),
+        y(1),
+        y(0)
+    );
+}
+
+#[test]
+fn a_fingering_stands_outside_a_staccato() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    // The stem is up, so the staccato sits below the note, and so does the
+    // fingering, which has to clear it. D4 puts both outside the staff.
+    let mut chord = fingered_chord(&[(Step::D, 4, "2", Some(Placement::Below))]);
+    chord.articulations = vec![Articulation::Staccato];
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(
+            TimeSignature::new(1, 4),
+            vec![Event::Chord(chord)],
+        )])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let chord = chord_at(&score, 0, 0, 0, 0);
+    let staccato = marks_of(staff, MarkRole::Articulation, chord.id);
+    let finger = marks_of(staff, MarkRole::Fingering, chord.notes[0].id);
+    let (_, staccato_bottom) = glyph_ink(&metrics, staccato[0]);
+    let (finger_top, _) = glyph_ink(&metrics, finger[0]);
+    assert!(
+        staccato_bottom > staff.top + 4.0,
+        "the staccato should stand outside the staff for this to mean anything"
+    );
+    assert!(
+        finger_top > staccato_bottom,
+        "the fingering ({finger_top}) overlaps the staccato ({staccato_bottom})"
+    );
+}
+
+#[test]
+fn a_fingering_on_a_pianos_lower_staff_goes_below() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let upper = treble_measure(
+        TimeSignature::new(1, 4),
+        vec![Event::Chord(fingered_chord(&[(Step::D, 5, "2", None)]))],
+    );
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    lower.attributes.key = Some(Key::C_MAJOR);
+    lower.right_barline = Barline::Final;
+    let mut voice = Voice::new(5);
+    voice
+        .events
+        .push(Event::Chord(fingered_chord(&[(Step::D, 3, "2", None)])));
+    lower.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![Staff::new(vec![upper]), Staff::new(vec![lower])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+
+    let upper_note = chord_at(&score, 0, 0, 0, 0).notes[0].id;
+    let (_, upper_bottom) = glyph_ink(
+        &metrics,
+        marks_of(&system.staves[0], MarkRole::Fingering, upper_note)[0],
+    );
+    assert!(
+        upper_bottom < system.staves[0].top,
+        "the upper staff's goes above"
+    );
+
+    let lower_note = chord_at(&score, 1, 0, 0, 0).notes[0].id;
+    let (lower_top, _) = glyph_ink(
+        &metrics,
+        marks_of(&system.staves[1], MarkRole::Fingering, lower_note)[0],
+    );
+    assert!(
+        lower_top > system.staves[1].top + 4.0,
+        "the lower staff's goes below"
+    );
 }
 
 #[test]
@@ -9728,6 +9981,7 @@ fn identified_scores() -> Vec<(&'static str, Score)> {
         ("arpeggios", arpeggio_score()),
         ("tremolos", tremolo_score()),
         ("chord names", chord_names_score()),
+        ("fingerings", fingering_score()),
     ];
     for (_, score) in &mut scores {
         score.assign_ids();
@@ -9804,7 +10058,7 @@ fn every_mark_says_what_in_the_score_it_draws() {
 
 /// Every role a mark can carry, so that the coverage check above fails when
 /// one is added rather than passing over it in silence.
-const ALL_ROLES: [MarkRole; 35] = [
+const ALL_ROLES: [MarkRole; 36] = [
     MarkRole::StaffLine,
     MarkRole::Clef,
     MarkRole::KeySignature,
@@ -9840,6 +10094,7 @@ const ALL_ROLES: [MarkRole; 35] = [
     MarkRole::OctaveLine,
     MarkRole::ChordSymbol,
     MarkRole::TrillLine,
+    MarkRole::Fingering,
 ];
 
 /// What the first mark with this role says it draws.

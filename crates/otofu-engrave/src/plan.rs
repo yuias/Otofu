@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Barline, Beats, Chord, Clef, Direction, DirectionAlign, DirectionKind,
-    Duration, EndingStop, Event, EventAt, Fermata, Grace, GroupSymbol, Hairpin, Id, Key, Located,
-    LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup,
-    Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection,
-    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    Duration, EndingStop, Event, EventAt, Fermata, Fingering, Grace, GroupSymbol, Hairpin, Id, Key,
+    Located, LyricAlign, Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part,
+    PartGroup, Placement, Rest, RollDirection, Score, ScoreInfo, Spanner, SpannerKind,
+    StemDirection, Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -8755,6 +8755,10 @@ fn emit_measure(
                                 onset,
                                 next_onset: onset + event.whole_notes(&attributes.time),
                                 last_in_measure: index + 1 == voice.events.len(),
+                                lower_staff: shift_target(staves, staff_index, chord.staff_shift)
+                                    .map_or(key, |target| staves[target])
+                                    .staff
+                                    > 0,
                                 graces: &graces,
                                 columns: &columns_layout,
                             },
@@ -9158,6 +9162,9 @@ struct ChordPlacement<'a> {
     /// a trill line stopping here runs up to the barline's own ink rather
     /// than to `next_onset`, which names nothing past the voice's end.
     last_in_measure: bool,
+    /// Whether the chord is drawn on a staff after the first of its part,
+    /// where a fingering with no side of its own goes below the notes.
+    lower_staff: bool,
     /// How each of the chord's graces is read: its own staff's clef and top
     /// where it is drawn on another staff than the chord, `reading` otherwise.
     graces: &'a [Reading],
@@ -9474,6 +9481,21 @@ fn emit_chord(
             articulation_ink,
             scale,
         );
+        let ink = with_fingerings(
+            ink,
+            emit_fingerings(
+                marks,
+                metrics,
+                chord,
+                &positions,
+                centre,
+                staff_top,
+                ink,
+                stem_up,
+                None,
+                placement.lower_staff,
+            ),
+        );
         let ornament_ink = emit_ornament(
             marks,
             metrics,
@@ -9530,6 +9552,21 @@ fn emit_chord(
         beam_tip,
         articulation_ink,
         scale,
+    );
+    let ink = with_fingerings(
+        ink,
+        emit_fingerings(
+            marks,
+            metrics,
+            chord,
+            &positions,
+            centre,
+            staff_top,
+            ink,
+            stem_up,
+            beam_tip,
+            placement.lower_staff,
+        ),
     );
     let ornament_ink = emit_ornament(
         marks,
@@ -9987,6 +10024,139 @@ fn emit_articulations(
         position += 2 * step;
     }
     (top, bottom)
+}
+
+/// Glyph scale of a fingering: the font's design size.
+const FINGERING_SCALE: f32 = 1.0;
+/// Gap between the chord's outer ink and the first fingering on a side.
+const FINGERING_GAP: f32 = ARTICULATION_GAP;
+/// Gap between two fingerings stacked on one side of a chord.
+const FINGERING_STACK_GAP: f32 = 0.15;
+
+/// The SMuFL glyph of one character of a fingering, or `None` for a character
+/// the font has no fingering glyph for.
+fn fingering_glyph(character: char) -> Option<&'static str> {
+    Some(match character {
+        '0' => "fingering0",
+        '1' => "fingering1",
+        '2' => "fingering2",
+        '3' => "fingering3",
+        '4' => "fingering4",
+        '5' => "fingering5",
+        '6' => "fingering6",
+        '7' => "fingering7",
+        '8' => "fingering8",
+        '9' => "fingering9",
+        '(' => "fingeringLeftParenthesis",
+        ')' => "fingeringRightParenthesis",
+        '[' => "fingeringLeftBracket",
+        ']' => "fingeringRightBracket",
+        'p' => "fingeringPLower",
+        'i' => "fingeringILower",
+        'm' => "fingeringMLower",
+        'a' => "fingeringALower",
+        'c' => "fingeringCLower",
+        'x' => "fingeringXLower",
+        't' => "fingeringTLower",
+        'T' => "fingeringTUpper",
+        _ => return None,
+    })
+}
+
+/// Draws the finger numbers of a chord's notes, returning the vertical reach
+/// of what it drew in the shape [`emit_articulations`] does.
+///
+/// A fingering goes on the side its source named. Without one it goes above,
+/// except on a staff after the first of a part, where the staff above is what
+/// lies over it and the fingering goes below. The first one on a side stands
+/// outside `ink`, which already holds the heads, stem, beam and articulations,
+/// and the rest stack outwards in pitch order so each number
+/// stays beside its own note's end of the chord: above, the lowest note's is
+/// nearest; below, the highest note's.
+#[allow(clippy::too_many_arguments)]
+fn emit_fingerings(
+    marks: &mut Marks<'_>,
+    metrics: &Metrics,
+    chord: &Chord,
+    positions: &[i32],
+    centre: f32,
+    staff_top: f32,
+    ink: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+    lower_staff: bool,
+) -> (f32, f32) {
+    let mut reach = (f32::MAX, f32::MIN);
+    for above in [true, false] {
+        let mut stack: Vec<(i32, &Note, &Fingering)> = chord
+            .notes
+            .iter()
+            .zip(positions)
+            .filter_map(|(note, &position)| {
+                let fingering = note.fingering.as_ref()?;
+                let on_this_side = fingering
+                    .placement
+                    .map_or(!lower_staff, |side| side == Placement::Above)
+                    == above;
+                (note.visible && on_this_side).then_some((position, note, fingering))
+            })
+            .collect();
+        stack.sort_by_key(|&(position, ..)| position);
+        if !above {
+            stack.reverse();
+        }
+        let mut limit = outward_limit(above, staff_top, ink, stem_up, beam_tip);
+        let mut gap = FINGERING_GAP;
+        for (_, note, fingering) in stack {
+            let glyphs: Vec<&'static str> =
+                fingering.text.chars().filter_map(fingering_glyph).collect();
+            if glyphs.is_empty() {
+                continue;
+            }
+            // One baseline for the whole run, so the digits of "12" line up.
+            let (glyph_above, glyph_below) =
+                glyphs
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(top, bottom), glyph| {
+                        let (up, down) = metrics.vertical_extent(glyph);
+                        (
+                            top.min(up * FINGERING_SCALE),
+                            bottom.max(down * FINGERING_SCALE),
+                        )
+                    });
+            let y = if above {
+                limit - gap - glyph_below
+            } else {
+                limit + gap - glyph_above
+            };
+            let width: f32 = glyphs
+                .iter()
+                .map(|glyph| metrics.width(glyph) * FINGERING_SCALE)
+                .sum();
+            let mut x = centre - width * 0.5;
+            for glyph in glyphs {
+                marks.on(Source::new(note.id)).push(GlyphMark {
+                    role: MarkRole::Fingering,
+                    glyph,
+                    position: Point::new(x, y),
+                    scale: FINGERING_SCALE,
+                    rotation: 0,
+                });
+                x += metrics.width(glyph) * FINGERING_SCALE;
+            }
+            let (top, bottom) = (y + glyph_above, y + glyph_below);
+            reach = (reach.0.min(top), reach.1.max(bottom));
+            limit = if above { top } else { bottom };
+            gap = FINGERING_STACK_GAP;
+        }
+    }
+    reach
+}
+
+/// `ink` widened by the reach of a chord's fingerings, which the fermata and
+/// ornament over the chord have to clear as well.
+fn with_fingerings(ink: (f32, f32), fingerings: (f32, f32)) -> (f32, f32) {
+    (ink.0.min(fingerings.0), ink.1.max(fingerings.1))
 }
 
 /// Clearance between a fermata's ink and whatever it sits over.

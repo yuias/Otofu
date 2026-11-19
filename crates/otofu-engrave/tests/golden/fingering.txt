@@ -1,0 +1,36 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig5 x=19.089 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=22.335 y=12.929 scale=1.000
+        line Stem x1=22.377 y1=13.097 x2=22.377 y2=16.429 w=0.083
+        glyph Fingering fingering1 x=22.611 y=11.179 scale=1.000
+        glyph Notehead noteheadBlack x=39.937 y=15.429 scale=1.000
+        line Stem x1=41.075 y1=15.261 x2=41.075 y2=11.929 w=0.083
+        glyph Fingering fingering3 x=40.077 y=11.179 scale=1.000
+        glyph Notehead noteheadBlack x=57.538 y=16.429 scale=1.000
+        glyph Notehead noteheadBlack x=57.538 y=15.429 scale=1.000
+        glyph Notehead noteheadBlack x=57.538 y=14.429 scale=1.000
+        line LedgerLine x1=57.288 y1=16.429 x2=58.968 y2=16.429 w=0.188
+        line Stem x1=58.676 y1=16.261 x2=58.676 y2=10.929 w=0.083
+        glyph Fingering fingering1 x=57.814 y=10.679 scale=1.000
+        glyph Fingering fingering3 x=57.678 y=9.513 scale=1.000
+        glyph Fingering fingering5 x=57.678 y=8.355 scale=1.000
+        glyph Notehead noteheadBlack x=75.139 y=14.429 scale=1.000
+        glyph Articulation articStaccatoBelow x=75.561 y=15.179 scale=1.000
+        line Stem x1=76.277 y1=14.261 x2=76.277 y2=10.929 w=0.083
+        glyph Fingering fingering2 x=75.245 y=16.777 scale=1.000
+        glyph Notehead noteheadBlack x=92.740 y=14.929 scale=1.000
+        line Stem x1=93.878 y1=14.761 x2=93.878 y2=11.429 w=0.083
+        glyph Fingering fingering1 x=92.532 y=11.167 scale=1.000
+        glyph Fingering fingering2 x=93.160 y=11.167 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
