@@ -12556,3 +12556,523 @@ fn every_part_name_accidental_glyph_is_in_the_font() {
         assert!(font.glyph_id(glyph).is_ok(), "{glyph} is not in the font");
     }
 }
+
+/// Three bars of four quarters: a parenthesised metronome mark with no side;
+/// a dotted one with a word before it on the same beat; and one placed below.
+fn metronome_score() -> Score {
+    let direction = |kind: DirectionKind, placement: Option<Placement>, align| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align,
+    };
+    let metronome = |beat, dots, per_minute: &str, parentheses| DirectionKind::Metronome {
+        beat,
+        dots,
+        per_minute: per_minute.into(),
+        parentheses,
+    };
+    let bar = |number: u32, directions: Vec<Direction>| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        for beat in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+            if beat == 0 {
+                chord.directions = directions.clone();
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measure
+    };
+    let mut first = bar(
+        1,
+        vec![direction(
+            metronome(NoteValue::Quarter, 0, "85", true),
+            None,
+            None,
+        )],
+    );
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+    // The mark follows the word instead of stacking over it.
+    let second = bar(
+        2,
+        vec![
+            direction(
+                DirectionKind::Words {
+                    text: "Allegro".into(),
+                    italic: false,
+                    bold: true,
+                },
+                None,
+                None,
+            ),
+            direction(metronome(NoteValue::Quarter, 1, "126", false), None, None),
+        ],
+    );
+    let mut third = bar(
+        3,
+        vec![direction(
+            metronome(NoteValue::Half, 0, "60", false),
+            Some(Placement::Below),
+            None,
+        )],
+    );
+    third.right_barline = Barline::Final;
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn metronome_marks_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("metronome", &metronome_score(), &font);
+}
+
+/// The marks the direction at `index` of the chord at `measure` of the first
+/// staff drew, in layout order.
+fn direction_marks_from<'a>(
+    staff: &'a StaffLayout,
+    score: &Score,
+    measure: usize,
+    index: u16,
+) -> Vec<&'a Mark> {
+    let source = Source::nth(chord_at(score, 0, measure, 0, 0).id, index);
+    direction_marks_of(staff)
+        .into_iter()
+        .filter(|mark| mark.source == Some(source))
+        .collect()
+}
+
+#[test]
+fn a_metronome_mark_goes_above_the_staff_by_default() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = metronome_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    for measure in [0, 1] {
+        let marks = direction_marks_from(staff, &score, measure, 0);
+        assert!(!marks.is_empty(), "no mark drawn in measure {measure}");
+        for mark in marks {
+            let ink = bounds(mark, &metrics);
+            assert!(
+                ink.bottom < staff.top,
+                "a mark of measure {measure} ends at {}, not above the top line {}",
+                ink.bottom,
+                staff.top
+            );
+        }
+    }
+    // Placed below, it stands under the staff.
+    for mark in direction_marks_from(staff, &score, 2, 0) {
+        assert!(bounds(mark, &metrics).top > staff.top + 4.0);
+    }
+}
+
+#[test]
+fn a_metronome_marks_dot_follows_its_note() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = metronome_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = direction_marks_from(staff, &score, 1, 1);
+    let note_mark = marks
+        .iter()
+        .find(|mark| matches!(&mark.kind, MarkKind::Glyph(g) if g.glyph == "metNoteQuarterUp"))
+        .expect("the note was not drawn");
+    let dots: Vec<_> = marks
+        .iter()
+        .filter(|mark| matches!(&mark.kind, MarkKind::Glyph(g) if g.glyph == "metAugmentationDot"))
+        .collect();
+    assert_eq!(dots.len(), 1);
+    let rate = marks
+        .iter()
+        .find(|mark| matches!(&mark.kind, MarkKind::Text(_)))
+        .expect("the rate was not drawn");
+    let glyph_y = |mark: &Mark| match &mark.kind {
+        MarkKind::Glyph(glyph) => glyph.position.y,
+        _ => panic!("expected a glyph mark"),
+    };
+    let (note, dot, rate) = (
+        bounds(note_mark, &metrics),
+        bounds(dots[0], &metrics),
+        bounds(rate, &metrics),
+    );
+    assert!(dot.left > note.right, "the dot is not after the note");
+    assert!(
+        rate.left >= dot.right - 1e-3,
+        "the rate is not after the dot"
+    );
+    // The dot stands on the note's own baseline, level with its head.
+    assert_eq!(glyph_y(dots[0]), glyph_y(note_mark));
+
+    // The first mark has no dot.
+    assert!(
+        direction_marks_from(staff, &score, 0, 0).iter().all(
+            |mark| !matches!(&mark.kind, MarkKind::Glyph(g) if g.glyph == "metAugmentationDot")
+        )
+    );
+}
+
+#[test]
+fn a_metronome_mark_shares_the_row_baseline_with_words() {
+    let font = font_or_skip!();
+    let mut score = metronome_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let baseline = |index: u16| -> Vec<f32> {
+        direction_marks_from(staff, &score, 1, index)
+            .iter()
+            .map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) => glyph.position.y,
+                MarkKind::Text(text) => text.position.y,
+                _ => panic!("unexpected mark"),
+            })
+            .collect()
+    };
+    let words = baseline(0);
+    assert_eq!(words.len(), 1);
+    let metronome = baseline(1);
+    assert_eq!(metronome.len(), 3);
+    for y in metronome {
+        assert!(
+            (y - words[0]).abs() < 1e-3,
+            "a piece of the mark stands on {y}, not on the words' baseline {}",
+            words[0]
+        );
+    }
+}
+
+#[test]
+fn every_metronome_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    let beats = [
+        NoteValue::Breve,
+        NoteValue::Whole,
+        NoteValue::Half,
+        NoteValue::Quarter,
+        NoteValue::Eighth,
+        NoteValue::Sixteenth,
+        NoteValue::ThirtySecond,
+        NoteValue::SixtyFourth,
+        NoteValue::HundredTwentyEighth,
+        NoteValue::TwoHundredFiftySixth,
+    ];
+    let events = beats
+        .iter()
+        .map(|&beat| {
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+            chord.directions = vec![Direction {
+                kind: DirectionKind::Metronome {
+                    beat,
+                    dots: 0,
+                    per_minute: "60".into(),
+                    parentheses: false,
+                },
+                placement: None,
+                source_height: None,
+                offset: Beats::from_integer(0),
+                shift: 0,
+                align: None,
+            }];
+            Event::Chord(chord)
+        })
+        .collect();
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(
+            TimeSignature::new(10, 4),
+            events,
+        )])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let notes: Vec<&'static str> = direction_marks_of(&layout.pages[0].systems[0].staves[0])
+        .into_iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) => Some(glyph.glyph),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), beats.len());
+    for name in notes {
+        assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+    }
+}
+
+/// Three bars of four quarters: a boxed rehearsal mark, one with no box, and a
+/// boxed one over a dynamic placed below on the same beat.
+fn rehearsal_score() -> Score {
+    let direction = |kind: DirectionKind, placement: Option<Placement>| Direction {
+        kind,
+        placement,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    };
+    let rehearsal = |text: &str, boxed| DirectionKind::Rehearsal {
+        text: text.into(),
+        boxed,
+    };
+    let bar = |number: u32, directions: Vec<Direction>| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        for beat in 0..4 {
+            let mut chord =
+                Chord::single(Pitch::new(Step::G, 0, 4), Duration::new(NoteValue::Quarter));
+            if beat == 0 {
+                chord.directions = directions.clone();
+            }
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measure
+    };
+    let mut first = bar(1, vec![direction(rehearsal("A", true), None)]);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::C_MAJOR);
+    first.attributes.time = Some(TimeSignature::new(4, 4));
+    let second = bar(2, vec![direction(rehearsal("B", false), None)]);
+    let mut third = bar(
+        3,
+        vec![
+            direction(rehearsal("C", true), None),
+            direction(DirectionKind::Dynamic("p".into()), Some(Placement::Below)),
+        ],
+    );
+    third.right_barline = Barline::Final;
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn rehearsal_marks_engrave_as_expected() {
+    let font = font_or_skip!();
+    check("rehearsal", &rehearsal_score(), &font);
+}
+
+#[test]
+fn a_rehearsal_box_encloses_its_text() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = rehearsal_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // The gap the engraver keeps between a mark's ink and its box.
+    const REHEARSAL_PAD: f32 = 0.4;
+    let marks = direction_marks_from(staff, &score, 0, 0);
+    assert_eq!(marks.len(), 2);
+    let (text, bold) = match &marks[1].kind {
+        MarkKind::Text(text) => (text, text.style.bold),
+        _ => panic!("the text is drawn after its box"),
+    };
+    assert!(bold);
+    let ink = bounds(marks[1], &metrics);
+    let ink_bottom = text.position.y
+        + text.size
+            * NominalText.ink_descent_in(None, &text.content, text.style.italic, text.style.bold);
+    let MarkKind::Path(shape) = &marks[0].kind else {
+        panic!("the box is drawn first");
+    };
+    assert!(shape.stroke.is_some());
+    let frame = bounds(marks[0], &metrics);
+    for (name, got, want) in [
+        ("left", frame.left, ink.left - REHEARSAL_PAD),
+        ("right", frame.right, ink.right + REHEARSAL_PAD),
+        (
+            "top",
+            frame.top,
+            text.position.y - text.size - REHEARSAL_PAD,
+        ),
+        ("bottom", frame.bottom, ink_bottom + REHEARSAL_PAD),
+    ] {
+        assert!(
+            (got - want).abs() < 1e-3,
+            "the box's {name} edge is at {got}, not at {want}"
+        );
+    }
+}
+
+#[test]
+fn an_unboxed_rehearsal_mark_draws_no_box() {
+    let font = font_or_skip!();
+    let mut score = rehearsal_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = direction_marks_from(staff, &score, 1, 0);
+    assert_eq!(marks.len(), 1);
+    assert!(matches!(&marks[0].kind, MarkKind::Text(text) if text.style.bold));
+}
+
+#[test]
+fn a_rehearsal_mark_goes_above_the_staff_by_default() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = rehearsal_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    for measure in 0..3 {
+        let marks = direction_marks_from(staff, &score, measure, 0);
+        assert!(!marks.is_empty(), "no mark drawn in measure {measure}");
+        for mark in marks {
+            assert!(
+                bounds(mark, &metrics).bottom < staff.top,
+                "a mark of measure {measure} is not above the top line"
+            );
+        }
+    }
+}
+
+/// One bar: F sharp in parentheses, a plain B flat, a chord D4 and F4 whose
+/// natural is in parentheses, and a rest.
+fn accidental_parentheses_score() -> Score {
+    let quarter = || Duration::new(NoteValue::Quarter);
+    let mut sharp = Chord::single(Pitch::new(Step::F, 1, 4), quarter());
+    sharp.notes[0].accidental = Some(Accidental::Sharp);
+    sharp.notes[0].accidental_parentheses = true;
+    let mut flat = Chord::single(Pitch::new(Step::B, -1, 4), quarter());
+    flat.notes[0].accidental = Some(Accidental::Flat);
+    let mut chord = Chord::single(Pitch::new(Step::D, 0, 4), quarter());
+    let mut natural = Note::new(Pitch::new(Step::F, 0, 4));
+    natural.accidental = Some(Accidental::Natural);
+    natural.accidental_parentheses = true;
+    chord.notes.push(natural);
+    let measure = treble_measure(
+        TimeSignature::new(4, 4),
+        vec![
+            Event::Chord(sharp),
+            Event::Chord(flat),
+            Event::Chord(chord),
+            Event::Rest(Rest::new(quarter())),
+        ],
+    );
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn accidental_parentheses_engrave_as_expected() {
+    let font = font_or_skip!();
+    check(
+        "accidental_parentheses",
+        &accidental_parentheses_score(),
+        &font,
+    );
+}
+
+/// The glyph marks of one role that belong to `id`, left to right.
+fn glyphs_of(staff: &StaffLayout, role: MarkRole, id: Id) -> Vec<(&'static str, &Mark)> {
+    let mut marks: Vec<_> = marks_of(staff, role, id)
+        .into_iter()
+        .map(|mark| (glyph_name(mark), mark))
+        .collect();
+    marks.sort_by(|a, b| {
+        let x = |mark: &Mark| match &mark.kind {
+            MarkKind::Glyph(glyph) => glyph.position.x,
+            _ => unreachable!(),
+        };
+        x(a.1).total_cmp(&x(b.1))
+    });
+    marks
+}
+
+#[test]
+fn parentheses_enclose_their_accidental() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = accidental_parentheses_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // The sharp, and the natural of the chord's upper note.
+    for (event, note) in [(0, 0), (2, 1)] {
+        let id = chord_at(&score, 0, 0, 0, event).notes[note].id;
+        let accidental = glyphs_of(staff, MarkRole::Accidental, id);
+        assert_eq!(accidental.len(), 3);
+        assert_eq!(accidental[0].0, "accidentalParensLeft");
+        assert_eq!(accidental[2].0, "accidentalParensRight");
+        let ink: Vec<Rect> = accidental
+            .iter()
+            .map(|(_, mark)| bounds(mark, &metrics))
+            .collect();
+        let head = marks_of(staff, MarkRole::Notehead, id)
+            .into_iter()
+            .map(|mark| bounds(mark, &metrics).left)
+            .fold(f32::MAX, f32::min);
+        assert!(ink[0].right <= ink[1].left + 1e-3, "the left one overlaps");
+        assert!(ink[1].right <= ink[2].left + 1e-3, "the right one overlaps");
+        assert!(ink[2].right <= head, "the parentheses reach the head");
+    }
+}
+
+#[test]
+fn a_parenthesised_accidental_keeps_the_head_gap() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = accidental_parentheses_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // From the end of the accidental's last glyph to its notehead.
+    let gap = |event: usize| {
+        let id = chord_at(&score, 0, 0, 0, event).notes[0].id;
+        let last = glyphs_of(staff, MarkRole::Accidental, id)
+            .pop()
+            .expect("an accidental was drawn");
+        let MarkKind::Glyph(glyph) = &last.1.kind else {
+            unreachable!()
+        };
+        let head = marks_of(staff, MarkRole::Notehead, id)
+            .into_iter()
+            .map(|mark| bounds(mark, &metrics).left)
+            .fold(f32::MAX, f32::min);
+        head - (glyph.position.x + metrics.width(last.0))
+    };
+    assert!(
+        (gap(0) - gap(1)).abs() < 1e-3,
+        "the parenthesised sharp stands {} from its head, a plain flat {}",
+        gap(0),
+        gap(1)
+    );
+}
+
+#[test]
+fn every_accidental_parenthesis_glyph_is_in_the_font() {
+    let font = font_or_skip!();
+    for name in ["accidentalParensLeft", "accidentalParensRight"] {
+        assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
+    }
+}

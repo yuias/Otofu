@@ -35,6 +35,8 @@ pub struct Metrics<'a> {
     pub glissando_line: f32,
     /// A line bracket takes the smart-line width as a glissando does.
     pub line_bracket: f32,
+    /// A rehearsal mark's box takes the smart-line width too.
+    pub rehearsal_box: f32,
     pub h_bar: f32,
     pub bracket: f32,
     pub sub_bracket: f32,
@@ -112,6 +114,7 @@ impl<'a> Metrics<'a> {
             pedal_line: lines.pedal.unwrap_or(smart),
             glissando_line: smart,
             line_bracket: smart,
+            rehearsal_box: smart,
             h_bar: defaults.h_bar(),
             bracket: defaults.bracket(),
             sub_bracket: defaults.sub_bracket(),

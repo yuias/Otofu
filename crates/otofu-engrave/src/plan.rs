@@ -793,6 +793,17 @@ const WORDS_SIZE: f32 = 1.7;
 /// size.
 const REPEAT_SIGN_SCALE: f32 = 1.0;
 
+/// Scale of the note glyph in a metronome mark, which Finale sets smaller than
+/// the font's design size so it reads beside the words around it.
+const METRONOME_NOTE_SCALE: f32 = 0.75;
+/// Space between a metronome note and its augmentation dot, before the scale.
+const METRONOME_DOT_GAP: f32 = 0.25;
+
+/// A rehearsal mark's text size against the words' size: Finale's.
+const REHEARSAL_SCALE: f32 = 1.17;
+/// Space between a rehearsal mark's text ink and its box.
+const REHEARSAL_PAD: f32 = 0.4;
+
 /// The chord name's text size, a cap height in staff spaces like `WORDS_SIZE`.
 const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
 /// Space between the chord-name row and the row of words above it.
@@ -5662,6 +5673,18 @@ fn accidental_extent(
     }
 }
 
+/// The width of an accidental at full size, with the parentheses the source
+/// put around it counted in. The right one ends where a plain accidental would,
+/// so the head-to-accidental distance is the same either way.
+fn accidental_width(metrics: &Metrics, glyph: &str, parentheses: bool) -> f32 {
+    let parentheses = if parentheses {
+        metrics.width("accidentalParensLeft") + metrics.width("accidentalParensRight")
+    } else {
+        0.0
+    };
+    metrics.width(glyph) + parentheses
+}
+
 /// Assigns every accidental of a measure a stacking column, rightmost first.
 ///
 /// Accidentals closer than a sixth apart would collide, so each one that
@@ -5789,7 +5812,13 @@ fn accidental_stacks(
             if let Event::Chord(chord) = &measure.voices[*voice].events[*event]
                 && let Some(accidental) = chord.notes[*note].accidental
             {
-                step = step.max(metrics.width(accidental.glyph_name()) + ACCIDENTAL_GAP);
+                step = step.max(
+                    accidental_width(
+                        metrics,
+                        accidental.glyph_name(),
+                        chord.notes[*note].accidental_parentheses,
+                    ) + ACCIDENTAL_GAP,
+                );
             }
         }
         for (_, voice, event, _, _) in group {
@@ -7016,6 +7045,7 @@ fn emit_system(
     }
     // Before the footprints, so that every reader below sees the same lifts.
     for anchors in &mut directions {
+        follow_words(metrics, anchors);
         assign_tiers(metrics, anchors);
     }
     // The needs and the fit tests of the rows read the same footprints, so
@@ -9614,24 +9644,47 @@ fn emit_chord(
         // from its leftmost notehead rather than from the stem — and
         // from where that notehead would have been had the chord not
         // stepped aside, which is the side the other voice is on.
+        let parentheses = chord.notes[index].accidental_parentheses;
         let accidental_x = ledger_left
             - displacement
             - placement.accidental_inset
             - ACCIDENTAL_GAP
-            - metrics.width(glyph) * scale
+            - accidental_width(metrics, glyph, parentheses) * scale
             - column as f32 * step;
         accidental_left =
             Some(accidental_left.map_or(accidental_x, |left: f32| left.min(accidental_x)));
         note_accidental_left[index] = Some(accidental_x);
-        marks
-            .on(Source::new(chord.notes[index].id))
-            .push(GlyphMark {
+        let y = staff_top + staffpos::offset(position);
+        let mut marks = marks.on(Source::new(chord.notes[index].id));
+        // The parentheses are the accidental's own ink: the same role and
+        // source, so a click on one finds the accidental.
+        let mut glyph_x = accidental_x;
+        if parentheses {
+            marks.push(GlyphMark {
                 role: MarkRole::Accidental,
-                glyph,
-                position: Point::new(accidental_x, staff_top + staffpos::offset(position)),
+                glyph: "accidentalParensLeft",
+                position: Point::new(glyph_x, y),
                 scale,
                 rotation: 0,
             });
+            glyph_x += metrics.width("accidentalParensLeft") * scale;
+        }
+        marks.push(GlyphMark {
+            role: MarkRole::Accidental,
+            glyph,
+            position: Point::new(glyph_x, y),
+            scale,
+            rotation: 0,
+        });
+        if parentheses {
+            marks.push(GlyphMark {
+                role: MarkRole::Accidental,
+                glyph: "accidentalParensRight",
+                position: Point::new(glyph_x + metrics.width(glyph) * scale, y),
+                scale,
+                rotation: 0,
+            });
+        }
     }
 
     for (index, note) in chord.notes.iter().enumerate() {
@@ -12192,12 +12245,15 @@ fn emit_rows(
             DirectionKind::Dynamic(_)
             | DirectionKind::Segno
             | DirectionKind::Coda
-            | DirectionKind::Words { .. } => {
+            | DirectionKind::Words { .. }
+            | DirectionKind::Metronome { .. }
+            | DirectionKind::Rehearsal { .. } => {
                 let reference = dodged[anchor_index]
                     .map(|(reference, _, _)| reference)
                     .unwrap_or_else(|| {
-                        direction_reference(anchor)
-                            .expect("Dynamic, Segno, Coda and Words all answer a reference")
+                        direction_reference(anchor).expect(
+                            "Dynamic, Segno, Coda, Words, Metronome and Rehearsal all answer a reference",
+                        )
                     });
                 for mark in direction_marks(metrics, anchor, reference, baseline)
                     .into_iter()
@@ -12216,8 +12272,6 @@ fn emit_rows(
             | DirectionKind::PedalDown { .. }
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
-            // The engraver does not draw these yet.
-            DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. } => {}
             DirectionKind::Harmony(harmony) => {
                 let mut cursor = anchor.moment;
                 for run in crate::harmony::spell(harmony) {
@@ -12920,7 +12974,9 @@ fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
         DirectionKind::Dynamic(_)
         | DirectionKind::Segno
         | DirectionKind::Coda
-        | DirectionKind::Words { .. } => Some(anchor.position()),
+        | DirectionKind::Words { .. }
+        | DirectionKind::Metronome { .. }
+        | DirectionKind::Rehearsal { .. } => Some(anchor.position()),
         _ => None,
     }
 }
@@ -12995,18 +13051,159 @@ fn direction_marks(
             content: text.clone(),
             position: Point::new(reference, baseline),
             size: WORDS_SIZE,
-            align: match anchor.align {
-                Some(DirectionAlign::Center) => TextAlign::Center,
-                Some(DirectionAlign::Right) => TextAlign::End,
-                Some(DirectionAlign::Left) | None => TextAlign::Start,
-            },
+            align: text_align(anchor.align),
             style: FontStyle {
                 italic: *italic,
                 bold: *bold,
             },
             family: None,
         })]),
+        DirectionKind::Metronome {
+            beat,
+            dots,
+            per_minute,
+            parentheses,
+        } => {
+            let text = |content: String, x: f32| {
+                Mark::from(TextMark {
+                    role: MarkRole::Direction,
+                    content,
+                    position: Point::new(x, baseline),
+                    size: WORDS_SIZE,
+                    align: TextAlign::Start,
+                    style: FontStyle {
+                        italic: false,
+                        bold: false,
+                    },
+                    family: None,
+                })
+            };
+            let advance = |content: &str| metrics.text.width(content, false, false) * WORDS_SIZE;
+            let lead = if *parentheses { "(" } else { "" };
+            let tail = format!(" = {per_minute}{}", if *parentheses { ")" } else { "" });
+            let note = metronome_glyph(*beat);
+            let note_advance =
+                note.map_or(0.0, |glyph| metrics.width(glyph) * METRONOME_NOTE_SCALE);
+            let dot_advance =
+                (METRONOME_DOT_GAP + metrics.width("metAugmentationDot")) * METRONOME_NOTE_SCALE;
+            let dots = if note.is_some() { *dots } else { 0 };
+            let total =
+                advance(lead) + note_advance + dot_advance * f32::from(dots) + advance(&tail);
+            // Unaligned, it starts at its position as words do, where a
+            // dynamic would centre on it.
+            let share = if anchor.align.is_none() { 0.0 } else { share };
+            let mut cursor = reference - total * share;
+            let mut marks = Vec::new();
+            if !lead.is_empty() {
+                marks.push(text(lead.to_owned(), cursor));
+                cursor += advance(lead);
+            }
+            if let Some(glyph) = note {
+                marks.push(Mark::from(GlyphMark {
+                    role: MarkRole::Direction,
+                    glyph,
+                    position: Point::new(cursor, baseline),
+                    scale: METRONOME_NOTE_SCALE,
+                    rotation: 0,
+                }));
+                cursor += note_advance;
+            }
+            for _ in 0..dots {
+                marks.push(Mark::from(GlyphMark {
+                    role: MarkRole::Direction,
+                    glyph: "metAugmentationDot",
+                    position: Point::new(
+                        cursor + METRONOME_DOT_GAP * METRONOME_NOTE_SCALE,
+                        baseline,
+                    ),
+                    scale: METRONOME_NOTE_SCALE,
+                    rotation: 0,
+                }));
+                cursor += dot_advance;
+            }
+            marks.push(text(tail, cursor));
+            Some(marks)
+        }
+        DirectionKind::Rehearsal { text, boxed } => {
+            let text = TextMark {
+                role: MarkRole::Direction,
+                content: text.clone(),
+                position: Point::new(reference, baseline),
+                size: WORDS_SIZE * REHEARSAL_SCALE,
+                align: text_align(anchor.align),
+                style: FontStyle {
+                    italic: false,
+                    bold: true,
+                },
+                family: None,
+            };
+            let mut marks = Vec::new();
+            if *boxed {
+                let ink = hit::bounds(&Mark::from(text.clone()), metrics);
+                let (left, right) = (ink.left - REHEARSAL_PAD, ink.right + REHEARSAL_PAD);
+                let (top, bottom) = (
+                    baseline - text.size - REHEARSAL_PAD,
+                    text_ink_bottom(&text, metrics) + REHEARSAL_PAD,
+                );
+                let mut path = Path::new();
+                path.move_to(left, top);
+                path.line_to(right, top);
+                path.line_to(right, bottom);
+                path.line_to(left, bottom);
+                path.close();
+                marks.push(Mark::from(PathMark {
+                    role: MarkRole::Direction,
+                    path,
+                    stroke: Some(metrics.rehearsal_box),
+                }));
+            }
+            marks.push(Mark::from(text));
+            Some(marks)
+        }
         _ => None,
+    }
+}
+
+/// A tempo is written beside its words ("Moderato ♩ = 85"), so a metronome mark
+/// the source did not place starts where the words written on its event end,
+/// instead of tiering above them. The event, not the moment, because Finale
+/// gives the mark an `<offset>` that is for playback, not for where it stands.
+fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
+    let gap = metrics.text.width(" ", false, false) * WORDS_SIZE;
+    for index in 0..anchors.len() {
+        let anchor = &anchors[index];
+        if !matches!(anchor.kind, DirectionKind::Metronome { .. })
+            || anchor.shift != 0.0
+            || anchor.align.is_some()
+        {
+            continue;
+        }
+        let words_end = anchors
+            .iter()
+            .filter(|other| {
+                matches!(other.kind, DirectionKind::Words { .. })
+                    && other.below == anchor.below
+                    && (other.x - anchor.x).abs() < TIER_EPSILON
+                    && matches!(other.align, None | Some(DirectionAlign::Left))
+            })
+            .filter_map(|other| {
+                let reference = direction_reference(other)?;
+                Some(direction_bounds(metrics, other, reference, 0.0).right)
+            })
+            .reduce(f32::max);
+        if let Some(end) = words_end {
+            anchors[index].shift = end + gap - anchor.moment;
+        }
+    }
+}
+
+/// Where a text direction's anchor stands on its text: words start at their
+/// position unless the source aligned them.
+fn text_align(align: Option<DirectionAlign>) -> TextAlign {
+    match align {
+        Some(DirectionAlign::Center) => TextAlign::Center,
+        Some(DirectionAlign::Right) => TextAlign::End,
+        Some(DirectionAlign::Left) | None => TextAlign::Start,
     }
 }
 
@@ -13154,6 +13351,8 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
                         }
                     }
                     (_, _, DirectionKind::Words { bold, .. }) => 1 + i32::from(*bold),
+                    // A tempo or a rehearsal mark stands outermost, as bold words do.
+                    (_, _, DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. }) => 2,
                     _ => 0,
                 };
                 (rank, index)
@@ -14972,8 +15171,11 @@ fn row_extent(
                     };
                     vec![hook + metrics.line_bracket * 0.5]
                 }
-                // Nothing is drawn yet, so there is no ink to clear.
-                DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. } => Vec::new(),
+                // A mixed run of glyphs, text and a box: the ink is measured.
+                DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. } => {
+                    let ink = direction_bounds(metrics, anchor, 0.0, 0.0);
+                    vec![if rising { -ink.top } else { ink.bottom }]
+                }
             };
             let clearance = if cleared {
                 direction_clearance(&anchor.kind)
@@ -15187,6 +15389,8 @@ fn collect_directions(
                             | DirectionKind::Harmony(_)
                             | DirectionKind::Segno
                             | DirectionKind::Coda
+                            | DirectionKind::Metronome { .. }
+                            | DirectionKind::Rehearsal { .. }
                             | DirectionKind::DashesStart { .. }
                             | DirectionKind::DashesStop { .. }
                             | DirectionKind::BracketStart { .. }
@@ -15267,6 +15471,24 @@ fn opening_side(anchors: &[DirectionAnchor], line: DirectionLine, number: u8) ->
         }
     }
     opened
+}
+
+/// The font's metronome note for a note value, `None` for the values it has no
+/// note for, which a metronome mark then draws as its rate alone.
+fn metronome_glyph(value: NoteValue) -> Option<&'static str> {
+    Some(match value {
+        NoteValue::Maxima | NoteValue::Longa => return None,
+        NoteValue::Breve => "metNoteDoubleWhole",
+        NoteValue::Whole => "metNoteWhole",
+        NoteValue::Half => "metNoteHalfUp",
+        NoteValue::Quarter => "metNoteQuarterUp",
+        NoteValue::Eighth => "metNote8thUp",
+        NoteValue::Sixteenth => "metNote16thUp",
+        NoteValue::ThirtySecond => "metNote32ndUp",
+        NoteValue::SixtyFourth => "metNote64thUp",
+        NoteValue::HundredTwentyEighth => "metNote128thUp",
+        NoteValue::TwoHundredFiftySixth => "metNote256thUp",
+    })
 }
 
 fn dynamic_glyph(letter: char) -> Option<&'static str> {

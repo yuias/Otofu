@@ -1,0 +1,29 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=111.429
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=18.955 y=14.429 scale=1.000
+        glyph Notehead noteheadBlack x=24.619 y=14.929 scale=1.000
+        glyph Accidental accidentalParensLeft x=22.335 y=14.929 scale=1.000
+        glyph Accidental accidentalSharp x=22.899 y=14.929 scale=1.000
+        glyph Accidental accidentalParensRight x=23.895 y=14.929 scale=1.000
+        line Stem x1=25.758 y1=14.761 x2=25.758 y2=11.429 w=0.083
+        glyph Notehead noteheadBlack x=46.050 y=13.429 scale=1.000
+        glyph Accidental accidentalFlat x=44.986 y=13.429 scale=1.000
+        line Stem x1=46.091 y1=13.597 x2=46.091 y2=16.929 w=0.083
+        glyph Notehead noteheadBlack x=67.480 y=15.929 scale=1.000
+        glyph Notehead noteheadBlack x=67.480 y=14.929 scale=1.000
+        glyph Accidental accidentalParensLeft x=65.520 y=14.929 scale=1.000
+        glyph Accidental accidentalNatural x=66.084 y=14.929 scale=1.000
+        glyph Accidental accidentalParensRight x=66.756 y=14.929 scale=1.000
+        line Stem x1=68.619 y1=15.761 x2=68.619 y2=11.429 w=0.083
+        glyph Rest restQuarter x=88.911 y=13.429 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500
