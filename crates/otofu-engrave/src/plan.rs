@@ -1187,6 +1187,7 @@ pub enum FloorSource {
 }
 
 /// The measured shape of one measure across all staves.
+#[derive(Clone)]
 struct MeasurePlan {
     /// The measure of the topmost staff this plan covers, which is what the
     /// number written over the system belongs to.
@@ -1208,14 +1209,14 @@ struct MeasurePlan {
     suffix: f32,
     /// Room in front of the right barline for the clef change that opens the
     /// next measure on whichever staff needs most (see
-    /// [`end_clef_reserve`]), or zero. Not kept by a measure that ends its
-    /// system: the next one reprints its clef full size at the line's start
-    /// instead, so [`system_end_clef`] takes it back wherever widths are
-    /// summed for a whole system.
+    /// [`end_clef_reserve`]), or zero. Kept by a measure that ends its system
+    /// too: the clef is announced there as a courtesy, and the next system
+    /// still opens with it full size. Counts every staff, which is what line
+    /// breaking has to assume; a system's own copy counts the staves it shows
+    /// (see [`plans_for_shown`]).
     end_clef: f32,
     /// Room in front of the right barline for a clef closing the staff's last
-    /// measure (see [`closing_clef`]), or zero. Unlike `end_clef` the line's
-    /// last measure keeps it: no next system reprints that clef.
+    /// measure (see [`closing_clef`]), or zero.
     closing_clef: f32,
 }
 
@@ -1544,6 +1545,7 @@ fn engrave_pass(
             &places,
         );
         let shown = Shown::build(&staves, &attributes, &octave_spans, &trill_spans, &visible);
+        let plans_here = plans_for_shown(&plans[range.clone()], &metrics, &attributes, &visible);
         let (system, ink_needs, cross_staff) = emit_system(
             score,
             &shown.staves,
@@ -1553,7 +1555,7 @@ fn engrave_pass(
             &shown.octave_spans,
             &shown.trill_spans,
             &dashes_spans,
-            &plans[range.clone()],
+            &plans_here,
             &metrics,
             opts,
             needs,
@@ -3509,13 +3511,65 @@ fn clef_change_ink(metrics: &Metrics, clef: &Clef) -> (f32, f32) {
 /// measure.
 ///
 /// The clef belongs to the music that follows but is read before the barline:
-/// the reference engraver draws a change at a measure's start, when it is not
-/// also the start of a system, in the previous measure's last space at change
-/// size. The room comes on top of what the last note keeps for itself, so the
-/// barline moves right and the note stays where it was.
+/// the reference engraver draws a change at a measure's start in the previous
+/// measure's last space at change size, also when that measure ends a system
+/// (where the next one reprints it full size). The room comes on top of what
+/// the last note keeps for itself, so the barline moves right and the note
+/// stays where it was.
 fn end_clef_reserve(metrics: &Metrics, clef: &Clef) -> f32 {
     let (left, right) = clef_change_ink(metrics, clef);
     END_CLEF_GAP + right - left
+}
+
+/// Room in front of a barline for the clefs that open measure `next` on the
+/// staves `shown` accepts: the widest of them.
+fn end_clef_room(
+    metrics: &Metrics,
+    attributes: &[Vec<StaffAttributes>],
+    next: usize,
+    shown: impl Fn(usize) -> bool,
+) -> f32 {
+    attributes
+        .iter()
+        .enumerate()
+        .filter(|(staff_index, _)| shown(*staff_index))
+        .filter_map(|(_, staff)| staff.get(next).filter(|attributes| attributes.clef_changed))
+        .map(|attributes| end_clef_reserve(metrics, &attributes.clef))
+        .fold(0.0, f32::max)
+}
+
+/// `plans` of one system with each measure's `end_clef` counting only the
+/// staves the system shows, since a hidden staff draws no clef to keep room
+/// for. Line breaking runs before visibility is known and keeps the room of
+/// every staff, so a system may come out one reserve narrower than it could
+/// be; here the room goes back to the music.
+fn plans_for_shown<'a>(
+    plans: &'a [MeasurePlan],
+    metrics: &Metrics,
+    attributes: &[Vec<StaffAttributes>],
+    visible: &[bool],
+) -> Cow<'a, [MeasurePlan]> {
+    let rooms: Vec<f32> = plans
+        .iter()
+        .map(|plan| end_clef_room(metrics, attributes, plan.index + plan.span, |i| visible[i]))
+        .collect();
+    if plans
+        .iter()
+        .zip(&rooms)
+        .all(|(plan, room)| plan.end_clef == *room)
+    {
+        return Cow::Borrowed(plans);
+    }
+    Cow::Owned(
+        plans
+            .iter()
+            .zip(rooms)
+            .map(|(plan, end_clef)| MeasurePlan {
+                end_clef,
+                ..plan.clone()
+            })
+            .collect(),
+    )
 }
 
 /// The clef a staff's measure at `index` closes with, when it differs from the
@@ -4524,15 +4578,7 @@ fn plan_measure(
                 0.0
             },
         suffix: (barline_width(metrics, right) - MEASURE_END_PADDING).max(0.0),
-        end_clef: staves
-            .iter()
-            .enumerate()
-            .filter_map(|(staff_index, _)| {
-                let next = attributes[staff_index].get(index + span)?;
-                next.clef_changed
-                    .then(|| end_clef_reserve(metrics, &next.clef))
-            })
-            .fold(0.0, f32::max),
+        end_clef: end_clef_room(metrics, attributes, index + span, |_| true),
         closing_clef: staves
             .iter()
             .enumerate()
@@ -5814,17 +5860,6 @@ fn measure_width(
         + plan.closing_clef
 }
 
-/// What a system's last measure does not keep of its [`MeasurePlan::end_clef`]:
-/// [`measure_width`] counts it for every measure, which is what line breaking
-/// has to assume while it does not know which measure ends the line.
-///
-/// Line breaking keeps that assumption except for a forced segment that fits
-/// one line, so a line it chooses may come out a reserve shorter than it
-/// could have been.
-fn system_end_clef(plans: &[MeasurePlan]) -> f32 {
-    plans.last().map_or(0.0, |plan| plan.end_clef)
-}
-
 fn natural_width(plan: &MeasurePlan, spacing: &Spacing, at_system_start: bool) -> f32 {
     measure_width(plan, spacing, 1.0, at_system_start)
 }
@@ -5836,7 +5871,6 @@ fn system_natural_width(plans: &[MeasurePlan], spacing: &Spacing) -> f32 {
         .enumerate()
         .map(|(index, plan)| natural_width(plan, spacing, index == 0))
         .sum::<f32>()
-        - system_end_clef(plans)
 }
 
 /// One column-to-column gap of a measure: what the spacing curve asked for,
@@ -5953,7 +5987,17 @@ pub fn spacing_report(
                 .first()
                 .map_or(0, |staff| staff.measures.len());
             let range = plan_index..(plan_index + count);
-            let plans_here = &plans[range.clone()];
+            let visible: Vec<bool> = staves
+                .iter()
+                .map(|key| {
+                    system
+                        .staves
+                        .iter()
+                        .any(|shown| shown.part == key.part && shown.staff == key.staff)
+                })
+                .collect();
+            let plans_here =
+                &*plans_for_shown(&plans[range.clone()], &metrics, &attributes, &visible);
             let indent = system.left - left_margin;
             let available = width - indent;
             let stretches = system_stretches(
@@ -5973,13 +6017,10 @@ pub fn spacing_report(
                     plan.prefix_inline
                 };
                 let (_, content, steps) = place_columns(plan, &options.spacing, stretches[offset]);
-                let ends_system = offset + 1 == plans_here.len();
                 measures_detail.push(MeasureReport {
                     number: plan.number,
                     prefix,
-                    suffix: plan.suffix
-                        + plan.closing_clef
-                        + if ends_system { 0.0 } else { plan.end_clef },
+                    suffix: plan.suffix + plan.closing_clef + plan.end_clef,
                     content,
                     steps,
                 });
@@ -6169,12 +6210,7 @@ fn greedy_fill(
         let at_system_start = index == line_start;
         let width_here = measure_width(plan, spacing, least, at_system_start);
         // A system always takes at least one measure, however wide it is.
-        // The measure fits when it fits as the line's last, where the clef
-        // change after it moves to the next system's start; if a later
-        // measure joins the line, `used` already holds that clef.
-        if !at_system_start
-            && used + width_here - plan.end_clef > width - indents.of(base_system + systems.len())
-        {
+        if !at_system_start && used + width_here > width - indents.of(base_system + systems.len()) {
             systems.push(line_start..index);
             line_start = index;
             used = measure_width(plan, spacing, least, true);
@@ -6213,12 +6249,9 @@ fn balanced_segment(
         return;
     }
     let base_system = systems.len();
-    // The segment is one source system, so its last measure ends it and
-    // keeps no room for a clef after it.
     let least_whole: f32 = (start..end)
         .map(|index| measure_width(&plans[index], spacing, least, index == start))
-        .sum::<f32>()
-        - system_end_clef(&plans[start..end]);
+        .sum();
     if least_whole <= width - indents.of(base_system) {
         systems.push(start..end);
         return;
@@ -6236,7 +6269,6 @@ fn balanced_segment(
     let natural_inline: Vec<f32> = (start..end)
         .map(|index| measure_width(&plans[index], spacing, 1.0, false))
         .collect();
-    let end_clefs: Vec<f32> = (start..end).map(|index| plans[index].end_clef).collect();
 
     // The fewest lines the segment fits across at all — the same count
     // `greedy_fill` would have used, found here by ignoring the natural-width
@@ -6246,7 +6278,6 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
-        &end_clefs,
         width,
         indents,
         base_system,
@@ -6273,7 +6304,6 @@ fn balanced_segment(
             &least_inline,
             &natural_start,
             &natural_inline,
-            &end_clefs,
             width,
             indents,
             base_system,
@@ -6293,7 +6323,6 @@ fn balanced_segment(
         &least_inline,
         &natural_start,
         &natural_inline,
-        &end_clefs,
         width,
         indents,
         base_system,
@@ -6311,8 +6340,7 @@ fn balanced_segment(
 /// and `natural_start`/`natural_inline` (the same at natural width) from the
 /// first measure, breaking a line whenever the next measure would either
 /// overflow `width` at `least_stretch` or push the line's natural width past
-/// `natural_cap`, either counted without the clef change `end_clefs` holds
-/// after it, as the line's last — never breaking before a line's own first measure, so an
+/// `natural_cap`, never breaking before a line's own first measure, so an
 /// oversized lone measure still stands as its own line. Returns the
 /// resulting line boundaries as indices into those slices, from 0 to their
 /// length inclusive.
@@ -6322,7 +6350,6 @@ fn split_lines(
     least_inline: &[f32],
     natural_start: &[f32],
     natural_inline: &[f32],
-    end_clefs: &[f32],
     width: f32,
     indents: &Indents,
     base_system: usize,
@@ -6347,12 +6374,8 @@ fn split_lines(
         };
         let line_number = bounds.len() - 1;
         let available = width - indents.of(base_system + line_number);
-        // As in `greedy_fill`: a measure that ends the line keeps no room
-        // for the clef change after it.
-        let clef = end_clefs[index];
         if !at_start
-            && (least_used + least_here - clef > available
-                || natural_used + natural_here - clef > natural_cap)
+            && (least_used + least_here > available || natural_used + natural_here > natural_cap)
         {
             bounds.push(index);
             line_start = index;
@@ -6413,7 +6436,6 @@ fn solve_stretch(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) ->
             .enumerate()
             .map(|(index, plan)| measure_width(plan, &options.spacing, stretch, index == 0))
             .sum::<f32>()
-            - system_end_clef(plans)
     })
 }
 
@@ -6425,10 +6447,9 @@ fn solve_stretch_one(
     least: f32,
     width: f32,
     at_system_start: bool,
-    dropped: f32,
 ) -> f32 {
     solve_stretch_for(width, least, |stretch| {
-        measure_width(plan, spacing, stretch, at_system_start) - dropped
+        measure_width(plan, spacing, stretch, at_system_start)
     })
 }
 
@@ -6482,17 +6503,10 @@ fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) 
     if system_natural_width(plans, spacing) > width {
         return vec![solve_stretch(plans, options, width); plans.len()];
     }
-    let dropped = |index: usize| {
-        if index + 1 == plans.len() {
-            system_end_clef(plans)
-        } else {
-            0.0
-        }
-    };
     let naturals: Vec<f32> = plans
         .iter()
         .enumerate()
-        .map(|(index, plan)| natural_width(plan, spacing, index == 0) - dropped(index))
+        .map(|(index, plan)| natural_width(plan, spacing, index == 0))
         .collect();
     let targets = equal_targets(&naturals, width);
     let least = least_stretch(options);
@@ -6500,9 +6514,7 @@ fn equal_stretches(plans: &[MeasurePlan], options: &EngraveOptions, width: f32) 
         .iter()
         .zip(&targets)
         .enumerate()
-        .map(|(index, (plan, &target))| {
-            solve_stretch_one(plan, spacing, least, target, index == 0, dropped(index))
-        })
+        .map(|(index, (plan, &target))| solve_stretch_one(plan, spacing, least, target, index == 0))
         .collect()
 }
 
@@ -6570,9 +6582,6 @@ fn emit_system(
     edges.push(x);
     for (index, plan) in plans.iter().enumerate() {
         x += measure_width(plan, &options.spacing, stretches[index], index == 0);
-        if index + 1 == plans.len() {
-            x -= plan.end_clef;
-        }
         edges.push(x);
     }
     let right = *edges.last().unwrap_or(&left);
@@ -8507,10 +8516,8 @@ fn emit_measure(
         right_barline_form(score, key, score_index + plan.span - 1, at_system_end);
     // Where the music ends: the room kept for a clef (see `end_clef_reserve`)
     // is past it, so notes, rests and the marks anchored to the barline behave
-    // as they would without the clef. A measure that ends its system keeps
-    // none for the next measure's clef, since that one opens with its own, but
-    // always keeps the room for its own closing clef.
-    let music_right = right - plan.closing_clef - if at_system_end { 0.0 } else { plan.end_clef };
+    // as they would without the clef.
+    let music_right = right - plan.closing_clef - plan.end_clef;
     let columns_layout = ColumnLayout {
         columns: &plan.columns,
         offsets: &offsets,
@@ -8855,13 +8862,13 @@ fn emit_measure(
     }
 
     // The next measure's clef, drawn at change size against this measure's
-    // closing barline. Its source is the measure it opens, which is where the
-    // clef is written.
+    // closing barline, also where this measure ends its system: the next one
+    // then opens with the clef full size. Its source is the measure it opens,
+    // which is where the clef is written.
     let next_index = score_index + plan.span;
-    if !at_system_end
-        && let Some(next) = context.attributes[staff_index]
-            .get(next_index)
-            .filter(|next| next.clef_changed)
+    if let Some(next) = context.attributes[staff_index]
+        .get(next_index)
+        .filter(|next| next.clef_changed)
     {
         let (_, ink_right) = clef_change_ink(metrics, &next.clef);
         let owner = measure_of(score, key, next_index).map_or(furniture, |m| Source::new(m.id));
@@ -16894,10 +16901,10 @@ mod tests {
     }
 
     #[test]
-    fn a_clef_change_after_a_lines_last_measure_takes_no_room_on_it() {
-        // The clef change after the second bar is drawn at the next system's
-        // start when that bar ends the line, so the line holds both bars
-        // although they overflow it by the clef's reserve.
+    fn a_clef_change_after_a_lines_last_measure_takes_room_on_it() {
+        // The clef change after the second bar is drawn at the end of the line
+        // when that bar ends it, so its reserve counts: both bars overflow the
+        // line by it and the second one goes to the next.
         let mut clef_before = fixed_width_plan(1, 40.0);
         clef_before.end_clef = 3.0;
         let plans = vec![
@@ -16910,7 +16917,7 @@ mod tests {
             rest: 0.0,
         };
         let systems = greedy_fill(&plans, &Spacing::default(), 1.0, 82.0, &indents, 0, 3, 0);
-        assert_eq!(systems, vec![0..2, 2..3]);
+        assert_eq!(systems, vec![0..1, 1..3]);
     }
 
     #[test]
@@ -17551,12 +17558,13 @@ mod tests {
     }
 
     #[test]
-    fn a_clef_change_opening_a_system_keeps_its_full_size_clef() {
+    fn a_clef_change_opening_a_system_is_announced_at_the_end_of_the_one_before() {
         let Some(assets) = otofu_font::assets_dir() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
         };
         let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
 
         let score = clef_bars_score(&[
             (Clef::TREBLE, false),
@@ -17577,11 +17585,40 @@ mod tests {
 
         let ends_first = &systems[0].staves[0].measures;
         let last = ends_first.last().expect("the first system has bars");
+        let drawn = clef_glyphs(last);
+        let courtesy = drawn
+            .iter()
+            .find(|glyph| glyph.glyph == Clef::BASS.shape.glyph_name())
+            .expect("the bass clef should be announced at the end of the first system");
+        assert_eq!(courtesy.scale, CLEF_CHANGE_SCALE);
+        let (ink_left, ink_right) = clef_change_ink(&metrics, &Clef::BASS);
+        let barline_left = last.right - metrics.thin_barline;
         assert!(
-            clef_glyphs(last)
-                .iter()
-                .all(|glyph| glyph.glyph != Clef::BASS.shape.glyph_name()),
-            "no courtesy clef is drawn at the end of a system"
+            (barline_left - (courtesy.position.x + ink_right) - END_CLEF_GAP).abs() < 1e-3,
+            "the clef's right ink should stand {END_CLEF_GAP} before the barline's ink: \
+             clef right {}, barline left {barline_left}",
+            courtesy.position.x + ink_right
+        );
+        assert!(
+            (last.right - systems[0].right).abs() < 1e-3,
+            "the last bar should end at the system's right edge: bar {}, system {}",
+            last.right,
+            systems[0].right
+        );
+        let rest_right = last
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Rest => {
+                    Some(glyph.position.x + metrics.width(glyph.glyph) * glyph.scale)
+                }
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        assert!(
+            rest_right < courtesy.position.x + ink_left,
+            "the last rest should end left of the clef: rest right {rest_right}, clef left {}",
+            courtesy.position.x + ink_left
         );
 
         let opens_second = &systems[1].staves[0].measures[0];
@@ -17591,8 +17628,122 @@ mod tests {
         assert_eq!(drawn[0].scale, 1.0);
     }
 
+    /// Two parts of four whole-rest bars, the system breaking before bar 3.
+    /// The second part's staff is hidden by the source in bars 1 and 2 and
+    /// opens bar 3 with `change`.
+    fn hidden_staff_clef_score(change: Clef) -> Score {
+        let part = |id: &str, clefs: [Clef; 4], hidden: bool| {
+            let measures = clefs
+                .iter()
+                .enumerate()
+                .map(|(index, clef)| {
+                    let mut measure = Measure::new(index as u32 + 1);
+                    measure.attributes.clef = Some(*clef);
+                    measure.attributes.key = Some(Key::C_MAJOR);
+                    measure.attributes.time = Some(TimeSignature::new(4, 4));
+                    measure.source_break = (index == 2).then_some(SourceBreak::System);
+                    measure.hidden_in_source = hidden && index < 2;
+                    let mut voice = Voice::new(1);
+                    voice
+                        .events
+                        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+                    measure.voices.push(voice);
+                    measure
+                })
+                .collect();
+            Part {
+                source_id: id.into(),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }
+        };
+        let mut score = Score {
+            parts: vec![
+                part("P1", [Clef::TREBLE; 4], false),
+                part("P2", [Clef::TREBLE, Clef::TREBLE, change, change], true),
+            ],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
     #[test]
-    fn a_measure_reserves_room_for_the_clef_change_after_it_unless_it_ends_the_system() {
+    fn a_clef_change_on_a_staff_hidden_in_the_system_before_it_takes_no_room_there() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let options = EngraveOptions {
+            system: SystemStyle {
+                breaks: SystemBreaks::AsSource,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let changed = engrave(
+            &hidden_staff_clef_score(Clef::BASS),
+            &font,
+            &otofu_font::NominalText,
+            &options,
+        );
+        let unchanged = engrave(
+            &hidden_staff_clef_score(Clef::TREBLE),
+            &font,
+            &otofu_font::NominalText,
+            &options,
+        );
+        let (changed, unchanged) = (&changed.pages[0].systems, &unchanged.pages[0].systems);
+        assert_eq!(changed.len(), 2);
+        assert_eq!(
+            changed[0].staves.len(),
+            1,
+            "the second part's staff is hidden in the first system"
+        );
+
+        // The staff that is shown draws no clef for the hidden one, and its
+        // bars stand where they do when no clef changes.
+        for measure in &changed[0].staves[0].measures {
+            assert!(
+                clef_glyphs(measure)
+                    .iter()
+                    .all(|glyph| glyph.scale != CLEF_CHANGE_SCALE),
+                "no courtesy clef is drawn for a hidden staff"
+            );
+        }
+        let rest_xs = |system: &SystemLayout| -> Vec<f32> {
+            system.staves[0]
+                .measures
+                .iter()
+                .flat_map(|measure| &measure.marks)
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Glyph(glyph) if glyph.role == MarkRole::Rest => {
+                        Some(glyph.position.x)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let (with_change, without) = (rest_xs(&changed[0]), rest_xs(&unchanged[0]));
+        assert_eq!(with_change.len(), without.len());
+        for (a, b) in with_change.iter().zip(&without) {
+            assert!(
+                (a - b).abs() < 1e-3,
+                "the hidden staff's clef change moved the music: {a} against {b}"
+            );
+        }
+
+        // Shown in the next system, the staff opens with the clef full size.
+        let opens = &changed[1].staves[1].measures[0];
+        let drawn = clef_glyphs(opens);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].glyph, Clef::BASS.shape.glyph_name());
+        assert_eq!(drawn[0].scale, 1.0);
+    }
+
+    #[test]
+    fn a_measure_reserves_room_for_the_clef_change_after_it() {
         let Some(assets) = otofu_font::assets_dir() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -17615,7 +17766,6 @@ mod tests {
         assert!((plans[0].end_clef - reserve).abs() < 1e-6);
         assert_eq!(plans[1].end_clef, 0.0);
         assert_eq!(plans[2].end_clef, 0.0);
-        assert_eq!(system_end_clef(&plans[..1]), reserve);
         assert_eq!(
             measure_width(&plans[0], &options.spacing, 1.0, true),
             plans[0].prefix_at_system_start
@@ -17670,8 +17820,7 @@ mod tests {
         let attributes = resolve_attributes(&score, &staves);
         let (octaves, _) = octave_displacements(&score, &staves, &attributes);
         let plans = plan_measures(&score, &staves, &attributes, &octaves, &metrics, &options);
-        // The last measure ends its system, yet keeps the room: nothing after
-        // it reprints that clef.
+        // The last measure keeps the room for the clef it closes with.
         assert!((plans[0].closing_clef - end_clef_reserve(&metrics, &Clef::BASS)).abs() < 1e-6);
         assert_eq!(plans[0].end_clef, 0.0);
 
