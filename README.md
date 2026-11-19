@@ -10,10 +10,8 @@ Two, and the project is aimed at both:
 1. **Print a high-quality score as PDF.** A command line reads MusicXML or
    MIDI and engraves it; the measure of success is the printed page, against
    what a professional engraver would set.
-2. **A notation editor in the browser, in the shape of Finale.** One
-   application — the model and the engraver in Rust compiled to WebAssembly,
-   the page drawn in the browser — rather than a web version beside a native
-   one.
+2. **A notation editor in the shape of Finale.** In the browser first, then as
+   a desktop application for macOS and Windows, both over the same engine.
 
 They share everything below the interface. The engine is a library with no user
 interface dependency at all: the engraver knows nothing about PDF, and neither
@@ -85,10 +83,9 @@ The bindings land in `web/src/wasm` and are not committed: they are built from
 the crate, and a checked-in copy could only ever disagree with it.
 
 What draws the pages is `web/`, a Svelte application with its own Node
-toolchain and its own `.gitignore`; see the README there. The desktop build
-wraps that same application rather than being a second one, and keeping the
-Node toolchain to its own directory is what lets one repository hold both
-without either build knowing about the other.
+toolchain and its own `.gitignore`; see the README there. Keeping the Node
+toolchain to its own directory is what lets one repository hold both the web
+and the Rust builds without either knowing about the other.
 
 ### Deploy
 

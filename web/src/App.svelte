@@ -1032,9 +1032,7 @@
 
   /// Hands the document to the reader as a file.
   ///
-  /// Which side writes it down is where the web build and Tauri part company:
-  /// a browser can only offer a download, and Tauri will write over the file
-  /// it opened.
+  /// A browser cannot write over the file it opened, so this offers a download.
   function save() {
     if (!engine) return;
     const origin: Origin = JSON.parse(engine.origin());
