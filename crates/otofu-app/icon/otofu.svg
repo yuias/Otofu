@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The web top bar's mark: the Eighth icon (a 20-unit grid) in the surface colour
+       on a rounded square of the text colour, drawn at 16/28 of the square as there. The
+       square leaves the margin macOS expects around an app icon. -->
+  <rect x="100" y="100" width="824" height="824" rx="235" fill="#181a22"/>
+  <g transform="translate(276.3 276.3) scale(23.543)" fill="none" stroke="#fdfdff"
+     stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="7.6" cy="14.2" rx="3.4" ry="2.4" transform="rotate(-20 7.6 14.2)"
+             fill="#fdfdff" stroke="none"/>
+    <path d="M10.7 13.3V2.8"/>
+    <path d="M10.7 2.8c.3 2.6 4.3 3.2 4 6.6"/>
+  </g>
+</svg>
