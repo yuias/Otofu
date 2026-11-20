@@ -104,7 +104,7 @@ impl MenuModel {
             });
         }
 
-        let mut file = Vec::new();
+        let mut file = vec![Entry::Item(item(Action::Open, Msg::MenuOpen))];
         if has("musicxml") {
             file.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::MenuImport),
@@ -114,10 +114,11 @@ impl MenuModel {
                 ))],
             }));
         }
+        file.push(Entry::Separator);
+        file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
+        file.push(Entry::Item(item(Action::SaveAs, Msg::AppMenuSaveAs)));
         if !mac {
-            if !file.is_empty() {
-                file.push(Entry::Separator);
-            }
+            file.push(Entry::Separator);
             file.push(Entry::Item(item(Action::Quit, Msg::AppMenuExit)));
         }
         menus.push(Menu {

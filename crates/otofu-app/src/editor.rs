@@ -51,6 +51,16 @@ fn stepped(zoom: f32, page: &Page, factor: f32) -> f32 {
         .min(printed * ZOOM_RANGE)
 }
 
+/// What replaces the document, and so has to wait until its edits are saved or
+/// given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    Close,
+    Open,
+    /// Import a MusicXML file.
+    Import,
+}
+
 /// What the app has to do once the editor has acted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -59,7 +69,18 @@ pub enum Effect {
     Redraw,
     /// The paper colour is a preference of the app, not of the document.
     Paper(Paper),
+    /// Ask the window to close. Unsaved edits are asked about when the close
+    /// request arrives, whichever way it was made.
     Close,
+    /// Pick a file to replace the document with.
+    Leave(Leave),
+    /// The same, but the document has edits to ask about first.
+    Unsaved(Leave),
+    /// Write the document, to a file picked first when `as_new` or when it has
+    /// none yet.
+    Save {
+        as_new: bool,
+    },
 }
 
 /// The open document and how it is being looked at.
@@ -175,6 +196,10 @@ impl Editor {
             Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
             Action::Paper(paper) => return Effect::Paper(paper),
             Action::Quit => return Effect::Close,
+            Action::Open => return self.leaving(Leave::Open),
+            Action::ImportMusicXml => return self.leaving(Leave::Import),
+            Action::Save => return Effect::Save { as_new: false },
+            Action::SaveAs => return Effect::Save { as_new: true },
             // The page drawn follows the view, so none of these needs a redraw.
             Action::PreviousPage => {
                 if let Some(before) = self.index.checked_sub(1) {
@@ -207,6 +232,24 @@ impl Editor {
         match changed {
             Some(changed) if self.settle(&changed) => Effect::Redraw,
             _ => Effect::None,
+        }
+    }
+
+    /// The window title: the file's name, marked while it has unsaved edits.
+    pub fn title(&self) -> String {
+        let name = self.doc.name();
+        if self.doc.unsaved() {
+            format!("\u{2022} {name}")
+        } else {
+            name.to_owned()
+        }
+    }
+
+    fn leaving(&self, leave: Leave) -> Effect {
+        if self.doc.unsaved() {
+            Effect::Unsaved(leave)
+        } else {
+            Effect::Leave(leave)
         }
     }
 

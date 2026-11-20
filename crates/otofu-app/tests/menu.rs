@@ -224,7 +224,7 @@ fn each_platform_has_its_own_layout() {
     let mac = model(true);
     assert_eq!(
         mac.menus.iter().map(title).collect::<Vec<_>>(),
-        ["app", "MenuEdit", "MenuView", "window"]
+        ["app", "MenuFile", "MenuEdit", "MenuView", "window"]
     );
     // Quit is an item of ours, never the system's, so that it reaches the
     // close request.

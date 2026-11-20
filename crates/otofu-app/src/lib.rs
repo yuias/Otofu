@@ -3,6 +3,9 @@
 pub mod actions;
 pub mod assets;
 pub mod bar;
+pub mod dialogs {
+    pub mod notice;
+}
 pub mod doc;
 pub mod editor;
 pub mod i18n;
@@ -17,9 +20,11 @@ pub mod style;
 
 use actions::Action;
 use assets::Fonts;
+use dialogs::notice::{self, Answer, Notice};
 use doc::{Doc, Opening};
-use editor::{Editor, Effect};
+use editor::{Editor, Effect, Leave};
 use eframe::egui;
+use i18n::{Msg, tr};
 use menu::MenuModel;
 use otofu_session::NewDocument;
 use page::PageView;
@@ -31,6 +36,34 @@ const MAC: bool = cfg!(target_os = "macos");
 /// sees them.
 const NATIVE_MENU: bool = cfg!(any(target_os = "macos", windows));
 
+/// What the window is asking about, over the page. While it is shown, keys and
+/// menu items do nothing.
+#[derive(Debug)]
+enum Ask {
+    /// The file just opened came from a newer Otofu.
+    Newer,
+    /// Saving would overwrite a file of an older version.
+    Older {
+        as_new: bool,
+        then: Option<Leave>,
+    },
+    /// The document has edits that `Leave` would lose.
+    Unsaved(Leave),
+    Failed(String),
+}
+
+/// Work that waits for the end of the frame's `ui`: file dialogs block until
+/// they are closed, and nothing may be half-drawn while one is open.
+#[derive(Debug)]
+enum Job {
+    Leave(Leave),
+    /// `then` is what the save was the way to, if anything.
+    Save {
+        as_new: bool,
+        then: Option<Leave>,
+    },
+}
+
 /// The editor window.
 pub struct App {
     /// What every document opens with.
@@ -38,6 +71,13 @@ pub struct App {
     pub prefs: Prefs,
     pub editor: Editor,
     pub page: PageView,
+    ask: Option<Ask>,
+    job: Option<Job>,
+    /// Set when the user has chosen to close with unsaved edits, so that the
+    /// close request that follows is let through.
+    closing: bool,
+    /// The title last sent to the window.
+    title: String,
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
@@ -51,6 +91,10 @@ impl App {
             prefs,
             editor,
             page: PageView::default(),
+            ask: None,
+            job: None,
+            closing: false,
+            title: String::new(),
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
         }
@@ -75,16 +119,114 @@ impl App {
         let _ = cc;
     }
 
-    /// Opens the file at `path` in place of the document held.
+    /// Opens the file at `path` in place of the document held, and says so if
+    /// it came from a newer Otofu.
     pub fn open_path(&mut self, path: &std::path::Path) -> Result<(), String> {
-        match Doc::open_path(path, &self.fonts).map_err(|error| error.to_string())? {
-            Opening::Ready(doc) => {
-                self.editor = Editor::new(doc);
-                self.page.invalidate();
-                Ok(())
+        let doc = match Doc::open_path(path, &self.fonts).map_err(|error| error.to_string())? {
+            Opening::Ready(doc) => doc,
+            // The import options have no dialog yet, so the importer's own
+            // defaults apply.
+            #[cfg(feature = "midi")]
+            Opening::Midi { bytes, name } => Doc::import_midi(
+                &bytes,
+                &name,
+                &otofu_midi::ImportOptions::default(),
+                &self.fonts,
+            )
+            .map_err(|error| error.to_string())?,
+            #[cfg(not(feature = "midi"))]
+            Opening::Midi { .. } => unreachable!("no format reads MIDI without the feature"),
+        };
+        if matches!(doc.origin(), otofu_document::Origin::Newer { .. }) {
+            self.ask = Some(Ask::Newer);
+        }
+        self.editor = Editor::new(doc);
+        self.page.invalidate();
+        Ok(())
+    }
+
+    /// Whether a notice or prompt is over the page.
+    pub fn asking(&self) -> bool {
+        self.ask.is_some()
+    }
+
+    fn open_or_say(&mut self, path: &std::path::Path) {
+        if let Err(message) = self.open_path(path) {
+            self.ask = Some(Ask::Failed(format!("{}: {message}", path.display())));
+        }
+    }
+
+    /// Writes the document, to a file picked first when `as_new` or when it
+    /// has none, and then goes on to `then`. Declining the picker keeps
+    /// everything as it was.
+    fn write(&mut self, ctx: &egui::Context, as_new: bool, then: Option<Leave>) {
+        let doc = self.editor.doc();
+        let target = match doc.save_target().filter(|_| !as_new) {
+            Some(path) => path.to_owned(),
+            None => {
+                let picked = rfd::FileDialog::new()
+                    .add_filter(tr(Msg::AppFilterDocument), &["otofu"])
+                    .set_file_name(doc.suggested_name())
+                    .save_file();
+                let Some(path) = picked else { return };
+                path
             }
-            // The import options that a MIDI file waits for have no dialog yet.
-            Opening::Midi { .. } => Err("MIDI files cannot be opened yet".to_owned()),
+        };
+        if let Err(error) = self.editor.doc_mut().save_to(&target) {
+            self.ask = Some(Ask::Failed(format!("{}: {error}", target.display())));
+            return;
+        }
+        if let Some(leave) = then {
+            self.run(ctx, Job::Leave(leave));
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, job: Job) {
+        match job {
+            Job::Leave(Leave::Close) => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Job::Leave(Leave::Open) => {
+                let formats = otofu_formats::all();
+                let documents = ["otofu", "json"];
+                let readable: Vec<&str> = documents
+                    .into_iter()
+                    .chain(
+                        formats
+                            .iter()
+                            .flat_map(|format| format.reads().iter().copied()),
+                    )
+                    .collect();
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter(tr(Msg::AppFilterReadable), &readable)
+                    .add_filter(tr(Msg::AppFilterDocument), &documents);
+                for format in formats {
+                    dialog = dialog.add_filter(format.name(), format.reads());
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.open_or_say(&path);
+                }
+            }
+            Job::Leave(Leave::Import) => {
+                let mut dialog = rfd::FileDialog::new();
+                for format in otofu_formats::all()
+                    .iter()
+                    .filter(|format| format.id() == "musicxml")
+                {
+                    dialog = dialog.add_filter(format.name(), format.reads());
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.open_or_say(&path);
+                }
+            }
+            Job::Save { as_new, then } => {
+                if self.editor.doc().needs_older_confirmation() {
+                    self.ask = Some(Ask::Older { as_new, then });
+                } else {
+                    self.write(ctx, as_new, then);
+                }
+            }
         }
     }
 
@@ -99,20 +241,37 @@ impl App {
             }
             Effect::Paper(paper) => self.prefs.paper = paper,
             Effect::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
+            Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
+            Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
         }
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Every way of closing the window arrives here, including Quit, which
+        // sends the request itself.
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.closing
+            && self.editor.doc().unsaved()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
+        }
+        let asking = self.asking();
         #[cfg(any(target_os = "macos", windows))]
         if let Some(menu) = &mut self.menu {
+            // Drained even while asking, so that clicks made before the prompt
+            // do not run after it.
             for action in menu.events() {
-                self.perform(ctx, action);
+                if !asking {
+                    self.perform(ctx, action);
+                }
             }
         }
         // A text field being typed in keeps its keys.
-        if !ctx.egui_wants_keyboard_input() {
+        if !asking && !ctx.egui_wants_keyboard_input() {
             let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
             for action in actions {
                 self.perform(ctx, action);
@@ -126,6 +285,11 @@ impl eframe::App for App {
             if let Some(menu) = &mut self.menu {
                 menu.sync(&model);
             }
+        }
+        let title = self.editor.title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
     }
 
@@ -143,5 +307,43 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
             .show(ui, |ui| self.page.show(ui, &mut self.editor, paper));
+
+        let ctx = ui.ctx().clone();
+        let name = self.editor.doc().name();
+        let answer = self.ask.as_ref().and_then(|ask| {
+            let notice = match ask {
+                Ask::Newer => Notice::Newer,
+                Ask::Older { .. } => Notice::Older,
+                Ask::Unsaved(_) => Notice::Unsaved { name },
+                Ask::Failed(message) => Notice::Failed(message),
+            };
+            notice::show(&ctx, notice)
+        });
+        if let Some(answer) = answer {
+            match (self.ask.take(), answer) {
+                (Some(Ask::Older { as_new, then }), Answer::Save) => {
+                    self.write(&ctx, as_new, then);
+                }
+                (Some(Ask::Unsaved(leave)), Answer::Save) => {
+                    self.job = Some(Job::Save {
+                        as_new: false,
+                        then: Some(leave),
+                    });
+                }
+                (Some(Ask::Unsaved(leave)), Answer::DontSave) => {
+                    self.job = Some(Job::Leave(leave));
+                }
+                _ => {}
+            }
+        }
+        let job = self.job.take();
+        // A prompt, or the removal of one, that this frame made is drawn in
+        // the next; egui would otherwise wait for the next input.
+        if answer.is_some() || job.is_some() {
+            ctx.request_repaint();
+        }
+        if let Some(job) = job {
+            self.run(&ctx, job);
+        }
     }
 }
