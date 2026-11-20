@@ -8,7 +8,10 @@ use std::sync::{Arc, LazyLock};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley,
     Margin, Painter, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle,
-    Theme, Tooltip, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Theme, Tooltip, Ui, Vec2, WidgetInfo,
+    accesskit::Role,
+    containers::menu::{MenuState, SubMenu},
+    pos2, vec2,
 };
 
 use crate::icons::{self, Icon};
@@ -569,6 +572,8 @@ pub struct MenuItem<'a> {
     /// A paper swatch before the label.
     pub swatch: Option<Color32>,
     pub disabled: bool,
+    /// The row opens a submenu, which a chevron on the right says.
+    pub submenu: bool,
 }
 
 pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
@@ -578,7 +583,12 @@ pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
         ui.allocate_exact_size(vec2(ui.available_width(), MENU_ITEM_HEIGHT), Sense::click());
     named(&response, Role::MenuItem, item.label);
     let painter = opaque(ui);
-    if response.hovered() && enabled {
+    // A row stays filled while its submenu is open, though the pointer is in it.
+    let open = item.submenu
+        && MenuState::from_ui(ui, |state, _| {
+            state.open_item == Some(SubMenu::id_from_widget_id(response.id))
+        });
+    if (response.hovered() || open) && enabled {
         painter.rect_filled(rect, MENU_ITEM_RADIUS, p.item_hover);
     }
     let text_ink = if enabled { p.text } else { p.faint };
@@ -598,10 +608,14 @@ pub fn menu_item(ui: &mut Ui, item: &MenuItem) -> Response {
         text_ink,
     );
     let right = rect.right() - 8.0;
-    if item.checked {
+    if item.checked || item.submenu {
         icons::paint(
             ui,
-            Icon::Check,
+            if item.submenu {
+                Icon::Right
+            } else {
+                Icon::Check
+            },
             pos2(right - 7.0, rect.center().y),
             14.0,
             text_ink,

@@ -81,6 +81,9 @@ pub struct App {
     closing: bool,
     /// The title last sent to the window.
     title: String,
+    /// Whether a menu was open when the last frame ended. egui forgets its open
+    /// popups when a pass begins, so the keys cannot ask at the start of one.
+    popup_open: bool,
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
@@ -99,6 +102,7 @@ impl App {
             job: None,
             closing: false,
             title: String::new(),
+            popup_open: false,
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
         }
@@ -275,7 +279,9 @@ impl eframe::App for App {
             }
         }
         // A text field being typed in keeps its keys.
-        if !asking && !ctx.egui_wants_keyboard_input() {
+        // A menu that is open takes the keys, as in the web: Escape closes it
+        // and an arrow does not move the note under it.
+        if !asking && !ctx.egui_wants_keyboard_input() && !self.popup_open {
             let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
             for action in actions {
                 self.perform(ctx, action);
@@ -310,11 +316,14 @@ impl eframe::App for App {
         status::show(ui, self.editor.status(), &hints);
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
-        let workspace = egui::CentralPanel::default()
+        let shown = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
-            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper))
-            .response
-            .rect;
+            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper));
+        let workspace = shown.response.rect;
+        if let Some(action) = shown.inner {
+            let ctx = ui.ctx().clone();
+            self.perform(&ctx, action);
+        }
         // A click that entered a note edited the page after it was drawn.
         if self.editor.take_redraw() {
             self.page.invalidate();
@@ -369,5 +378,6 @@ impl eframe::App for App {
         if let Some(job) = job {
             self.run(&ctx, job);
         }
+        self.popup_open = ctx.any_popup_open();
     }
 }

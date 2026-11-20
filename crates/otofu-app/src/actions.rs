@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
-use otofu_model::NoteValue;
+use otofu_model::{NoteValue, NoteheadShape};
 use serde::Deserialize;
 
 use crate::{editor::Fit, prefs::Paper};
@@ -54,6 +54,8 @@ pub enum Action {
     ImportMidi,
     Quantisation,
     Paper(Paper),
+    /// A choice from the page menu's Notehead submenu, where the key only cycles.
+    Notehead(NoteheadShape),
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),

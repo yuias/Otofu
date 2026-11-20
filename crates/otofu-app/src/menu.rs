@@ -7,10 +7,11 @@
 //! is what lets the native side update items in place.
 
 use otofu_formats::Format;
+use otofu_model::NoteheadShape;
 
 use crate::{
     actions::{self, Action, Binding},
-    editor::Editor,
+    editor::{Editor, HEADS},
     i18n::Msg,
     prefs::Paper,
 };
@@ -203,4 +204,75 @@ impl MenuModel {
         }
         items
     }
+}
+
+fn head_name(head: NoteheadShape) -> Msg {
+    match head {
+        NoteheadShape::Normal => Msg::HeadNormal,
+        NoteheadShape::X => Msg::HeadX,
+        NoteheadShape::CircleX => Msg::HeadCircleX,
+        NoteheadShape::Diamond => Msg::HeadDiamond,
+        NoteheadShape::Triangle => Msg::HeadTriangle,
+        NoteheadShape::Cross => Msg::HeadCross,
+        NoteheadShape::Slash => Msg::HeadSlash,
+        NoteheadShape::Square => Msg::HeadSquare,
+    }
+}
+
+/// What the page's context menu offers for the selection: only what applies
+/// to what is held, in groups with a rule between them. Empty where nothing
+/// does.
+pub fn context(editor: &Editor) -> Vec<Entry> {
+    let held = editor.held();
+    let (notes, chords) = (!held.notes.is_empty(), !held.chords.is_empty());
+    let (graces, rests) = (!held.graces.is_empty(), !held.rests.is_empty());
+    let plain = |action, text| Entry::Item(item(action, text));
+
+    let mut top = Vec::new();
+    if notes || chords || graces || rests {
+        top.push(plain(Action::Delete, Msg::CtxDelete));
+    }
+    // A grace takes no rest.
+    if notes || chords || rests {
+        top.push(plain(Action::Rest, Msg::CtxRest));
+    }
+
+    let mut kinds = Vec::new();
+    if notes {
+        kinds.push(plain(Action::Sharp, Msg::CtxSharp));
+        kinds.push(plain(Action::Flat, Msg::CtxFlat));
+        kinds.push(plain(Action::Natural, Msg::CtxNatural));
+    }
+    if chords {
+        kinds.push(plain(Action::Dot, Msg::CtxDot));
+        kinds.push(plain(Action::Stem, Msg::CtxStemFlip));
+        kinds.push(plain(Action::StemAuto, Msg::CtxStemAuto));
+    }
+    if notes {
+        let current = editor.head();
+        kinds.push(Entry::Submenu(Menu {
+            kind: Kind::Plain(Msg::CtxNotehead),
+            entries: HEADS
+                .into_iter()
+                .map(|head| {
+                    Entry::Item(Item {
+                        checked: Some(current == Some(head)),
+                        ..item(Action::Notehead(head), head_name(head))
+                    })
+                })
+                .collect(),
+        }));
+    }
+
+    let mut entries = Vec::new();
+    for group in [top, kinds] {
+        if group.is_empty() {
+            continue;
+        }
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.extend(group);
+    }
+    entries
 }

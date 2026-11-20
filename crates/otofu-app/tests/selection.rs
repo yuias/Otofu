@@ -225,8 +225,9 @@ fn a_sweep_takes_what_it_holds_whole() {
     let note = c5(&harness.state().editor);
 
     // A box around the head only: the stem it hangs from is cut by the edge,
-    // and the staff lines run on past both sides.
-    let from = screen(&harness, note.rect.left - 0.3, note.rect.top - 0.3);
+    // and the staff lines run on past both sides. It starts beyond the hit
+    // slack of the head, since a press on a note grabs it for a drag.
+    let from = screen(&harness, note.rect.left - 1.0, note.rect.top - 1.0);
     let to = screen(&harness, note.rect.right + 0.3, note.rect.bottom + 0.3);
     sweep(&mut harness, from, to, false);
 
@@ -241,8 +242,8 @@ fn a_sweep_takes_what_it_holds_whole() {
     }
     // What the page's selection is drawn from is what the engine gathered.
     let area = Rect::new(
-        note.rect.left - 0.3,
-        note.rect.top - 0.3,
+        note.rect.left - 1.0,
+        note.rect.top - 1.0,
         note.rect.right + 0.3,
         note.rect.bottom + 0.3,
     );

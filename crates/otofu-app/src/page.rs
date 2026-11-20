@@ -1,17 +1,20 @@
 //! The workspace: the page on its paper, over the dotted background.
 
-use std::collections::HashSet;
-
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2,
+    self, Color32, CornerRadius, Popup, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    containers::menu::SubMenu, vec2,
 };
 use otofu_drawlist::{Point, Rect as PageRect};
 
 use crate::{
+    MAC,
+    actions::Action,
     editor::Editor,
+    i18n::tr,
+    menu::{self, Entry, Kind},
     prefs::Paper,
     scene::{Highlight, PageColours, PageFonts, Scene},
-    style::{page_shadows, palette_of},
+    style::{self, MenuItem, menu_body, menu_item, menu_separator, page_shadows, palette_of},
 };
 
 /// The room kept around the sheet, on the web's `main`.
@@ -24,6 +27,9 @@ const DOT_RADIUS: f32 = 1.0;
 /// How far the pointer must travel before a click becomes a sweep, in logical
 /// points. A hand holding a mouse still is never quite still.
 const SLIP: f32 = 4.0;
+/// One line or space of pitch is this much of a staff space, which is what a
+/// drag moves a note by.
+const STEP: f32 = 0.5;
 
 /// The colour of the paper on screen, the same in either theme.
 pub fn paper_colour(paper: Paper) -> Color32 {
@@ -50,6 +56,13 @@ pub struct PageView {
     built: Option<Built>,
     /// Where the button went down on the paper, while it is down.
     press: Option<Pos2>,
+    /// Whether that press landed on a note, which makes it a drag, not a marquee.
+    grabbed: bool,
+    /// Whether a grabbed press has gone past `SLIP`.
+    slipped: bool,
+    /// Whether that press only dismissed the page menu, so that the click it
+    /// ends in is not one.
+    dismissing: bool,
     sheet: Option<Rect>,
 }
 
@@ -68,14 +81,16 @@ impl PageView {
 
     /// Fills the `Ui` with the workspace, and tells the editor how large it
     /// is so that a fitted zoom follows the window.
-    pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, paper: Paper) {
+    ///
+    /// Returns what the page menu was asked for, if anything.
+    pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, paper: Paper) -> Option<Action> {
         let p = palette_of(ui);
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
         // the editor's gutter comes off that again. Fitting to the same box
         // gives the web's zoom for the same window.
         editor.resize(room.x - 2.0 * PAD_SIDE, room.y - PAD_TOP - PAD_BOTTOM);
-        let Some(page) = editor.page() else { return };
+        let page = editor.page()?;
         let zoom = editor.zoom();
         let index = editor.index();
         let ppp = ui.ctx().pixels_per_point();
@@ -110,6 +125,7 @@ impl PageView {
             hovered: p.hovered,
         };
         let dark = ui.visuals().dark_mode;
+        let mut asked = None;
         // A page wider than the window is reached by scrolling to the right.
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             let content = vec2(
@@ -166,8 +182,22 @@ impl PageView {
                     input.modifiers.shift,
                 )
             });
+            let menu_id = Popup::default_response_id(&response);
+            let menu_open = Popup::is_id_open(ui.ctx(), menu_id);
             if self.press.is_none() && primary && response.is_pointer_button_down_on() {
                 self.press = here;
+                self.dismissing = menu_open;
+                self.slipped = false;
+                self.grabbed =
+                    !menu_open && !shift && here.is_some_and(|here| editor.grab(to_page(here)));
+            }
+            // Down is positive on the page and negative in pitch.
+            let steps = |from: Pos2, to: Pos2| (-(to.y - from.y) / zoom / STEP).round() as i32;
+            if let (true, Some(from), Some(here)) = (self.grabbed, self.press, here) {
+                self.slipped |= from.distance(here) >= SLIP;
+                if self.slipped {
+                    editor.drag(steps(from, here));
+                }
             }
             // egui tells a click from a drag at its own distance, so the
             // choice is made here, at the web's.
@@ -175,7 +205,13 @@ impl PageView {
                 response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
             if let (true, Some(here)) = (released, here) {
                 let from = self.press.take().unwrap_or(here);
-                if from.distance(here) >= SLIP {
+                let (grabbed, slipped) = (self.grabbed, self.slipped);
+                (self.grabbed, self.slipped) = (false, false);
+                if std::mem::take(&mut self.dismissing) {
+                    // The press only closed the page menu.
+                } else if grabbed && slipped {
+                    editor.drop_at(steps(from, here));
+                } else if !grabbed && from.distance(here) >= SLIP {
                     let (a, b) = (to_page(from), to_page(here));
                     editor.sweep(
                         PageRect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)),
@@ -193,7 +229,9 @@ impl PageView {
             let marquee = self
                 .press
                 .zip(here)
-                .filter(|(from, here)| from.distance(*here) >= SLIP && !editor.entering())
+                .filter(|(from, here)| {
+                    from.distance(*here) >= SLIP && !editor.entering() && !self.grabbed
+                })
                 .map(|(from, here)| Rect::from_two_pos(from, here));
             if let Some(rect) = editor.take_reveal() {
                 let min = top_left + vec2(rect.left, rect.top) * zoom;
@@ -201,8 +239,26 @@ impl PageView {
                 ui.scroll_to_rect(Rect::from_min_max(min, max), None);
             }
 
+            // The menu is worked out from what the right-click settled.
+            if let (true, Some(here)) = (response.secondary_clicked(), here) {
+                editor.context(to_page(here));
+            }
+            if response.secondary_clicked() || menu_open {
+                let entries = menu::context(editor);
+                if entries.is_empty() {
+                    Popup::close_id(ui.ctx(), menu_id);
+                } else {
+                    Popup::context_menu(&response)
+                        .style(style::menu_style)
+                        .show(|ui| {
+                            menu_body(ui);
+                            asked = menu_rows(ui, &entries);
+                        });
+                }
+            }
+
             let (selected, hovered) = (editor.selected(), editor.hovered());
-            let lifted = HashSet::new();
+            let lifted = editor.lifted();
             let painter = ui.painter();
             built.scene.paint(
                 painter,
@@ -212,7 +268,8 @@ impl PageView {
                     hovered,
                     muted: None,
                     lifted: &lifted,
-                    lift: 0.0,
+                    // Up is negative on the screen.
+                    lift: -(editor.drag_steps() as f32) * STEP * zoom,
                 },
                 &colours,
             );
@@ -226,5 +283,46 @@ impl PageView {
                 );
             }
         });
+        asked
     }
+}
+
+/// The rows of a menu model, and what was clicked among them.
+fn menu_rows(ui: &mut Ui, entries: &[Entry]) -> Option<Action> {
+    let mut asked = None;
+    for entry in entries {
+        match entry {
+            Entry::Item(item) => {
+                let keys = item.action.keys(MAC).join(" ");
+                let row = MenuItem {
+                    label: tr(item.text),
+                    shortcut: &keys,
+                    checked: item.checked == Some(true),
+                    ..MenuItem::default()
+                };
+                if menu_item(ui, &row).clicked() {
+                    asked = Some(item.action);
+                }
+            }
+            Entry::Submenu(menu) => {
+                let Kind::Plain(text) = menu.kind else {
+                    continue;
+                };
+                let row = MenuItem {
+                    label: tr(text),
+                    submenu: true,
+                    ..MenuItem::default()
+                };
+                let button = menu_item(ui, &row);
+                let chosen = SubMenu::new().show(ui, &button, |ui| {
+                    menu_body(ui);
+                    menu_rows(ui, &menu.entries)
+                });
+                asked = chosen.and_then(|shown| shown.inner).or(asked);
+            }
+            Entry::Separator => menu_separator(ui),
+            Entry::Standard(..) => {}
+        }
+    }
+    asked
 }

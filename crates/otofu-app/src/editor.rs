@@ -3,8 +3,11 @@
 use std::collections::HashSet;
 
 use otofu_drawlist::{Page, Point, Rect};
-use otofu_engrave::layout::{MarkRole, Source};
-use otofu_model::{Accidental, Command, Id, NoteValue};
+use otofu_engrave::{
+    Target,
+    layout::{MarkRole, Source},
+};
+use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
 use otofu_session::{Changed, Reading, Toward};
 
 use crate::{
@@ -17,6 +20,19 @@ use crate::{
 
 /// How far off a click may land and still pick a mark, in logical points.
 const HIT_SLACK: f32 = 3.0;
+
+/// The heads the Notehead key cycles through and the page menu offers, in the
+/// web editor's order.
+pub const HEADS: [NoteheadShape; 8] = [
+    NoteheadShape::Normal,
+    NoteheadShape::X,
+    NoteheadShape::CircleX,
+    NoteheadShape::Diamond,
+    NoteheadShape::Triangle,
+    NoteheadShape::Cross,
+    NoteheadShape::Slash,
+    NoteheadShape::Square,
+];
 
 /// One thing the selection holds: what was clicked on and what the engine
 /// says it is.
@@ -138,6 +154,13 @@ pub struct Editor {
     voice: Option<u8>,
     /// Set when a click edited the page shown, for the window to draw it again.
     redraw: bool,
+    /// What a press on a note found, kept until the drag starts: a click that
+    /// never slips needs none of it.
+    grabbed: Option<Target>,
+    /// The notes a drag is moving; empty outside a drag.
+    dragged: Vec<Id>,
+    /// How far the pointer has taken them, in lines and spaces (up is positive).
+    drag_steps: i32,
 }
 
 impl Editor {
@@ -165,6 +188,9 @@ impl Editor {
             value: NoteValue::Quarter,
             voice: None,
             redraw: false,
+            grabbed: None,
+            dragged: Vec::new(),
+            drag_steps: 0,
         }
     }
 
@@ -437,6 +463,114 @@ impl Editor {
         });
     }
 
+    /// Says what the selection is, or what the next click enters.
+    fn refresh_status(&mut self) {
+        if self.entering {
+            self.announce();
+        } else {
+            self.describe();
+        }
+    }
+
+    /// A press at `point` on the page shown. True when it landed on a note,
+    /// which makes the gesture a drag candidate rather than a marquee. It asks
+    /// in both modes, since a note under the pointer means the same to each.
+    pub fn grab(&mut self, point: Point) -> bool {
+        let target = self
+            .doc
+            .session()
+            .hit(self.index, point, HIT_SLACK / self.zoom)
+            .filter(|target| {
+                matches!(
+                    self.doc.session().read(target.source.id),
+                    Some(Reading::Note { .. })
+                )
+            });
+        self.grabbed = target;
+        target.is_some()
+    }
+
+    /// The pointer has gone past the slip with a note grabbed, and stands
+    /// `steps` lines and spaces from where it went down. The first call decides
+    /// what moves: the whole selection if the grabbed note is in it, otherwise
+    /// the note alone, which a plain click would have selected. Nothing is
+    /// edited until the drop.
+    pub fn drag(&mut self, steps: i32) {
+        if self.dragged.is_empty() {
+            let Some(target) = self.grabbed else { return };
+            let notes = self.held().notes;
+            if notes.contains(&target.source.id) {
+                self.dragged = notes;
+            } else {
+                self.picks = vec![self.pick(target.source, target.role)];
+                self.dragged = vec![target.source.id];
+                self.refresh_status();
+            }
+        }
+        self.drag_steps = steps;
+    }
+
+    /// The release of a drag, `steps` from the press: one batch, so one undo
+    /// puts everything back. Nothing is sent where the pointer came back.
+    pub fn drop_at(&mut self, steps: i32) {
+        let ids = std::mem::take(&mut self.dragged);
+        self.abandon();
+        let commands = self.doc.session().moving(&ids, steps);
+        if let Some(changed) = self.carry_out(commands) {
+            self.redraw |= self.settle(&changed);
+        }
+    }
+
+    /// Gives up a drag without editing. A release that follows is not a drop,
+    /// and a move that follows does not start another drag.
+    fn abandon(&mut self) {
+        self.dragged.clear();
+        self.drag_steps = 0;
+        self.grabbed = None;
+    }
+
+    /// Whether a drag is under way, which Escape answers before anything else.
+    pub fn dragging(&self) -> bool {
+        !self.dragged.is_empty()
+    }
+
+    /// The ids of the notes a drag has lifted, as the page's drawing list
+    /// numbers them: a note's head and accidental share only that.
+    pub fn lifted(&self) -> HashSet<u64> {
+        self.dragged.iter().map(|id| id.number()).collect()
+    }
+
+    /// How far a drag has taken the notes, in lines and spaces.
+    pub fn drag_steps(&self) -> i32 {
+        self.drag_steps
+    }
+
+    /// A right-click at `point` on the page shown settles what the page menu
+    /// acts on. What is held stays held, so that a menu over several notes
+    /// acts on all of them, and a miss leaves the selection alone.
+    pub fn context(&mut self, point: Point) {
+        let target = self
+            .doc
+            .session()
+            .hit(self.index, point, HIT_SLACK / self.zoom);
+        let Some(target) = target else { return };
+        if self.picks.iter().any(|pick| pick.source == target.source) {
+            return;
+        }
+        self.picks = vec![self.pick(target.source, target.role)];
+        self.refresh_status();
+    }
+
+    /// The head the Notehead submenu marks: the first held note's, since a
+    /// choice sets every held note to it whatever each started as.
+    pub fn head(&self) -> Option<NoteheadShape> {
+        let first = *self.held().notes.first()?;
+        match self.doc.session().read(first) {
+            Some(Reading::Note { head, .. }) => Some(head),
+            _ => None,
+        }
+    }
+
     /// Moves the selection to the entry next to its last pick, showing the
     /// page it is on. Nothing changes where there is nowhere to go.
     fn navigate(&mut self, toward: Toward) {
@@ -519,6 +653,11 @@ impl Editor {
                 self.set_mode(true);
                 None
             }
+            // Escape's other meaning waits for a drag to give up the pointer.
+            Action::Select if self.dragging() => {
+                self.abandon();
+                None
+            }
             Action::Select if self.entering => {
                 self.set_mode(false);
                 None
@@ -586,6 +725,19 @@ impl Editor {
             }
             Action::StemAuto => {
                 let commands = self.doc.session().stem_auto(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Head => {
+                let next = self.head().map(|head| {
+                    let at = HEADS.iter().position(|&each| each == head);
+                    HEADS[(at.expect("HEADS lists every shape") + 1) % HEADS.len()]
+                });
+                let commands =
+                    next.and_then(|next| self.doc.session().reheading(&self.ids(), next));
+                self.carry_out(commands)
+            }
+            Action::Notehead(head) => {
+                let commands = self.doc.session().reheading(&self.ids(), head);
                 self.carry_out(commands)
             }
             // While entering, a digit chooses what the next click puts in rather
