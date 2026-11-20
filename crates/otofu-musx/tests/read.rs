@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use otofu_format::{Format, Imported, SourceMeasureNumbers};
+use otofu_format::{Format, Imported, SourceLayout, SourceMeasureNumbers};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
@@ -1616,10 +1616,61 @@ fn layout_page_margins_and_staff_space() {
     close(layout.staff_space_mm, 1.27);
     // 144 page units over that space.
     close(layout.first_system_indent, 10.0);
-    // The reductions are already in the space, and the size is undecided.
+    // The reductions are already in the space.
     assert_eq!(layout.staff_scale, None);
     assert_eq!(layout.even_margins, None);
-    assert_eq!(layout.lyric_size_pt, None);
+}
+
+/// The layout fixture with each `(from, to)` replaced, read.
+fn layout_with(replacements: &[(&str, &str)]) -> SourceLayout {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.enigmaxml");
+    let mut xml = fs::read_to_string(path).unwrap();
+    for (from, to) in replacements {
+        assert!(xml.contains(from), "the fixture has no {from}");
+        xml = xml.replace(from, to);
+    }
+    read_enigma(&xml).unwrap().layout
+}
+
+#[test]
+fn layout_lyric_size_scales_with_the_staff_space() {
+    // 12 pt in a space of 14.4 of the 24 system units, 0.6 of a page unit each.
+    close(read("layout").layout.lyric_size_pt, 7.2);
+}
+
+#[test]
+fn layout_lyric_size_of_a_fixed_text_is_not_scaled() {
+    let text = "^size(12)^nfx(0)la";
+    close(
+        layout_with(&[(text, "^size(11)^nfx(64)la")]).lyric_size_pt,
+        11.0,
+    );
+    // Other bits of the style do not fix the size.
+    close(
+        layout_with(&[(text, "^size(11)^nfx(3)la")]).lyric_size_pt,
+        6.6,
+    );
+}
+
+#[test]
+fn layout_lyric_size_falls_back_to_the_option() {
+    let text = r#"<verse number="1">^fontid(26)^size(12)^nfx(0)la"#;
+    let bare = r#"<verse number="1">^fontid(26)^nfx(0)la"#;
+    // The text states no size, so the option's 10 pt is scaled.
+    let scaled = [
+        (text, bare),
+        ("<fontSize>12</fontSize>", "<fontSize>10</fontSize>"),
+    ];
+    close(layout_with(&scaled).lyric_size_pt, 6.0);
+    // An absolute option is not scaled.
+    let fixed = [
+        (text, bare),
+        (
+            "<fontSize>12</fontSize>",
+            "<fontSize>10</fontSize><efx><absolute/></efx>",
+        ),
+    ];
+    close(layout_with(&fixed).lyric_size_pt, 10.0);
 }
 
 #[test]

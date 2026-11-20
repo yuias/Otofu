@@ -153,6 +153,12 @@ Finale's page and system layout comes in as `SourceLayout` and as
   numbering (every measure, or the first of each system).
 - The lyric baseline of the first verse, the gap between verses, and the lyric
   font family.
+- The lyric point size: the first verse used states it with `^size`, else the
+  lyric font option does. It is read as printed, which is the stated size
+  scaled like the staff space (the staff height, the system percentage and the
+  page percentage of the system that sets the space), unless the text is
+  fixed size (`^nfx` bit 0x40 or the option's `absolute` effect), when it is
+  the stated size.
 - A system break on the first measure of every system after the first, and a
   page break on the first measure of every page after the first.
 
@@ -196,7 +202,7 @@ These are not read yet, and are candidates for later work.
   drawn as text, for example).
 - **Per-staff staff sizes.** The model holds one scale for the score.
 - **The left margin of every system after the first**, and mirrored margins for
-  facing pages. The reader leaves the lyric point size unset.
+  facing pages.
 - **Chromatic transposition.**
 
 ### Left out because of how Finale stores it

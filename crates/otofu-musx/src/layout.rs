@@ -22,6 +22,8 @@ use crate::score::{StaffAddr, StaffMap};
 const EVPU_PER_SPACE: f64 = 24.0;
 const MM_PER_EVPU: f64 = 25.4 / 288.0;
 const EFIX_PER_SPACE: f64 = 1536.0;
+/// The `^nfx` bit for a size that does not scale with the staff.
+const NFX_FIXED_SIZE: u32 = 0x40;
 
 /// A page that holds systems.
 struct Page {
@@ -297,6 +299,38 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         })
         .map(str::to_owned);
 
+    // The first used verse's own size, else the option's; a size is fixed when
+    // either the text's `^nfx` or the option says so.
+    let lyric_option = enigma
+        .options
+        .child("fontOptions")
+        .into_iter()
+        .flat_map(|fonts| fonts.children_named("font"))
+        .find(|font| font.attr("type") == Some("lyricVerse"));
+    let (text_size, text_nfx) = medians
+        .keys()
+        .next()
+        .and_then(|verse| enigma.text("verse", *verse))
+        .map_or((None, 0), leading_size);
+    let stated_pt = text_size.or_else(|| {
+        lyric_option
+            .and_then(|font| font.int("fontSize"))
+            .filter(|size| *size > 0)
+            .map(|size| size as f64)
+    });
+    let fixed_size = text_nfx & NFX_FIXED_SIZE != 0
+        || lyric_option
+            .and_then(|font| font.child("efx"))
+            .is_some_and(|efx| efx.flag("absolute"));
+    // The scale is the one that sets the staff space, as 24 system EVPU.
+    let lyric_size_pt = stated_pt.and_then(|stated| {
+        if fixed_size {
+            Some(stated as f32)
+        } else {
+            space.map(|space| (stated * space / EVPU_PER_SPACE) as f32)
+        }
+    });
+
     let width = |block: &str, name: &str| {
         enigma
             .options
@@ -371,9 +405,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         page,
         margins,
         staff_space_mm: space.map(|space| (space * MM_PER_EVPU) as f32),
-        // The size is the stated point size, scaled or not, and which one the
-        // file means is not settled.
-        lyric_size_pt: None,
+        lyric_size_pt,
         distances: SourceDistances {
             system: median(system_gaps).map(|gap| gap as f32),
             staff: median(staff_gaps).map(|gap| gap as f32),
@@ -424,6 +456,24 @@ fn leading_font<'a>(
         }
     }
     None
+}
+
+/// The point size (when stated) and `^nfx` style (0 when stated none) of a
+/// text's leading commands.
+fn leading_size(mut raw: &str) -> (Option<f64>, u32) {
+    let (mut size, mut nfx) = (None, 0);
+    while let Some((name, rest)) = raw.strip_prefix('^').and_then(|tag| tag.split_once('(')) {
+        let Some((args, after)) = rest.split_once(')') else {
+            break;
+        };
+        match name {
+            "size" => size = args.trim().parse().ok().filter(|size: &f64| *size > 0.0),
+            "nfx" => nfx = args.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+        raw = after;
+    }
+    (size, nfx)
 }
 
 /// A staff's top and bottom lines against its reference line, in EVPU:
