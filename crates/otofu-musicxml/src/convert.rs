@@ -2687,7 +2687,7 @@ fn read_harmony(element: &Element) -> Option<Harmony> {
     let kind_element = element.child("kind");
     let kind = kind_element
         .and_then(Element::text)
-        .and_then(ChordKind::from_musicxml)
+        .and_then(chord_kind_from_musicxml)
         .unwrap_or(ChordKind::Other);
     let text = kind_element
         .and_then(|kind| kind.attribute("text"))
@@ -2715,6 +2715,95 @@ fn read_harmony_note(element: &Element, step: &str, alter: &str) -> Option<Harmo
         .and_then(|text| text.parse::<f64>().ok())
         .map_or(0, |value| value.round() as i8);
     Some(HarmonyNote { step, alter })
+}
+
+/// Every chord kind and the `<kind>` value it is spelled as, in MusicXML's
+/// order.
+const CHORD_KINDS: [(ChordKind, &str); 33] = [
+    (ChordKind::Major, "major"),
+    (ChordKind::Minor, "minor"),
+    (ChordKind::Augmented, "augmented"),
+    (ChordKind::Diminished, "diminished"),
+    (ChordKind::Dominant, "dominant"),
+    (ChordKind::MajorSeventh, "major-seventh"),
+    (ChordKind::MinorSeventh, "minor-seventh"),
+    (ChordKind::DiminishedSeventh, "diminished-seventh"),
+    (ChordKind::AugmentedSeventh, "augmented-seventh"),
+    (ChordKind::HalfDiminished, "half-diminished"),
+    (ChordKind::MajorMinor, "major-minor"),
+    (ChordKind::MajorSixth, "major-sixth"),
+    (ChordKind::MinorSixth, "minor-sixth"),
+    (ChordKind::DominantNinth, "dominant-ninth"),
+    (ChordKind::MajorNinth, "major-ninth"),
+    (ChordKind::MinorNinth, "minor-ninth"),
+    (ChordKind::Dominant11th, "dominant-11th"),
+    (ChordKind::Major11th, "major-11th"),
+    (ChordKind::Minor11th, "minor-11th"),
+    (ChordKind::Dominant13th, "dominant-13th"),
+    (ChordKind::Major13th, "major-13th"),
+    (ChordKind::Minor13th, "minor-13th"),
+    (ChordKind::SuspendedSecond, "suspended-second"),
+    (ChordKind::SuspendedFourth, "suspended-fourth"),
+    (ChordKind::Neapolitan, "Neapolitan"),
+    (ChordKind::Italian, "Italian"),
+    (ChordKind::French, "French"),
+    (ChordKind::German, "German"),
+    (ChordKind::Pedal, "pedal"),
+    (ChordKind::Power, "power"),
+    (ChordKind::Tristan, "Tristan"),
+    (ChordKind::Other, "other"),
+    (ChordKind::None, "none"),
+];
+
+/// The chord kind a MusicXML `<kind>` value names, or `None` when the source
+/// wrote something this model does not recognise.
+pub(crate) fn chord_kind_from_musicxml(text: &str) -> Option<ChordKind> {
+    CHORD_KINDS
+        .iter()
+        .find(|(_, name)| *name == text)
+        .map(|(kind, _)| *kind)
+}
+
+/// The `<kind>` value a chord kind is written as.
+///
+/// An exhaustive match, so a variant added to the model without an entry in
+/// [`CHORD_KINDS`] fails to compile here rather than panicking at runtime.
+pub(crate) fn chord_kind_musicxml_name(kind: ChordKind) -> &'static str {
+    match kind {
+        ChordKind::Major => "major",
+        ChordKind::Minor => "minor",
+        ChordKind::Augmented => "augmented",
+        ChordKind::Diminished => "diminished",
+        ChordKind::Dominant => "dominant",
+        ChordKind::MajorSeventh => "major-seventh",
+        ChordKind::MinorSeventh => "minor-seventh",
+        ChordKind::DiminishedSeventh => "diminished-seventh",
+        ChordKind::AugmentedSeventh => "augmented-seventh",
+        ChordKind::HalfDiminished => "half-diminished",
+        ChordKind::MajorMinor => "major-minor",
+        ChordKind::MajorSixth => "major-sixth",
+        ChordKind::MinorSixth => "minor-sixth",
+        ChordKind::DominantNinth => "dominant-ninth",
+        ChordKind::MajorNinth => "major-ninth",
+        ChordKind::MinorNinth => "minor-ninth",
+        ChordKind::Dominant11th => "dominant-11th",
+        ChordKind::Major11th => "major-11th",
+        ChordKind::Minor11th => "minor-11th",
+        ChordKind::Dominant13th => "dominant-13th",
+        ChordKind::Major13th => "major-13th",
+        ChordKind::Minor13th => "minor-13th",
+        ChordKind::SuspendedSecond => "suspended-second",
+        ChordKind::SuspendedFourth => "suspended-fourth",
+        ChordKind::Neapolitan => "Neapolitan",
+        ChordKind::Italian => "Italian",
+        ChordKind::French => "French",
+        ChordKind::German => "German",
+        ChordKind::Pedal => "pedal",
+        ChordKind::Power => "power",
+        ChordKind::Tristan => "Tristan",
+        ChordKind::Other => "other",
+        ChordKind::None => "none",
+    }
 }
 
 /// One `<degree>`, or `None` when its value or type cannot be read — the two
@@ -4039,5 +4128,16 @@ mod tests {
             undotted(Beats::new(1, 12), 0, Some(triplet)),
             Beats::new(1, 8)
         );
+    }
+
+    #[test]
+    fn every_chord_kind_has_a_musicxml_name() {
+        for (kind, _) in CHORD_KINDS {
+            assert_eq!(
+                chord_kind_from_musicxml(chord_kind_musicxml_name(kind)),
+                Some(kind)
+            );
+        }
+        assert_eq!(chord_kind_from_musicxml("seventh-flat-five"), None);
     }
 }

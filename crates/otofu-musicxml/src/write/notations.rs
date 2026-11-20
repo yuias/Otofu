@@ -1,12 +1,243 @@
 //! What goes inside `<notations>`.
 
+use std::collections::{HashMap, HashSet};
+use std::mem::discriminant;
+
 use otofu_model::{
-    Arpeggio, Articulation, BreathShape, CaesuraShape, Chord, Fermata, FermataShape, Fingering,
-    Note, Ornament, OrnamentKind, Placement, Rest, RollDirection, Tremolo, TupletBracket,
-    TupletNumber, TupletStyle,
+    Arpeggio, Articulation, BreathShape, CaesuraShape, Chord, Event, Fermata, FermataShape,
+    Fingering, GlissandoLine, Id, Note, Ornament, OrnamentKind, Part, Placement, Rest,
+    RollDirection, Spanner, SpannerKind, Tremolo, TupletBracket, TupletNumber, TupletStyle,
 };
 
 use super::{Xml, accidental_name};
+use crate::spanner::Place;
+
+/// What one end of a spanner writes. `number` tells spans of one kind that
+/// overlap apart; a tie is told apart by its note and carries none.
+#[derive(Clone, Copy)]
+pub(super) enum Mark {
+    Tie {
+        placement: Option<Placement>,
+    },
+    Slur {
+        number: u8,
+        placement: Option<Placement>,
+    },
+    Glissando {
+        number: u8,
+        line: GlissandoLine,
+    },
+    TrillLine {
+        number: u8,
+        placement: Option<Placement>,
+    },
+    OctaveLine {
+        number: u8,
+        octaves: i8,
+    },
+}
+
+/// One end of a spanner. The placement is written on a start only, which is
+/// where the reader takes it from.
+#[derive(Clone, Copy)]
+pub(super) struct End {
+    pub mark: Mark,
+    pub starts: bool,
+}
+
+/// The ends of a part's spanners, by where they are written.
+pub(super) struct Spans(HashMap<Place, Vec<End>>);
+
+impl Spans {
+    /// Numbers the part's spanners in the order the reader pairs them in. A
+    /// start takes the lowest number of its kind that no open span holds and
+    /// that no span closed at the same place held, so a stop and a start that
+    /// meet on one chord can never be taken for each other.
+    pub(super) fn of(part: &Part) -> Self {
+        let mut places: HashMap<Id, Place> = HashMap::new();
+        for (staff, held) in part.staves.iter().enumerate() {
+            for (measure, bar) in held.measures.iter().enumerate() {
+                for voice in &bar.voices {
+                    for (event, held) in voice.events.iter().enumerate() {
+                        let Event::Chord(chord) = held else { continue };
+                        let at = |grace, note| Place {
+                            measure,
+                            staff,
+                            voice: voice.number,
+                            event,
+                            grace,
+                            note,
+                        };
+                        places.insert(chord.id, at(None, None));
+                        for (index, note) in chord.notes.iter().enumerate() {
+                            places.insert(note.id, at(None, Some(index)));
+                        }
+                        for (grace, ornament) in chord.graces.iter().enumerate() {
+                            for (index, note) in ornament.notes.iter().enumerate() {
+                                places.insert(note.id, at(Some(grace), Some(index)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // `(place, starts, spanner)`. The sort is stable, so a span that opens
+        // and closes on one place keeps its start first.
+        let mut ends = Vec::new();
+        for (index, spanner) in part.spanners.iter().enumerate() {
+            let Spanner {
+                id: _,
+                kind: _,
+                from,
+                to,
+                placement: _,
+            } = spanner;
+            if let (Some(from), Some(to)) = (places.get(from), places.get(to)) {
+                ends.push((*from, true, index));
+                ends.push((*to, false, index));
+            }
+        }
+        ends.sort_by_key(|(place, ..)| *place);
+
+        // A tie is numbered with the rest and the number dropped when it is
+        // written, which keeps this loop free of special cases.
+        let class = |index: usize| discriminant(&part.spanners[index].kind);
+        let mut numbers = vec![0u8; part.spanners.len()];
+        let mut started = vec![false; part.spanners.len()];
+        let mut closed = vec![false; part.spanners.len()];
+        let mut open = HashSet::new();
+        for group in ends.chunk_by(|a, b| a.0 == b.0) {
+            let mut freed = Vec::new();
+            for &(_, starts, index) in group {
+                if !starts && started[index] {
+                    open.remove(&(class(index), numbers[index]));
+                    freed.push((class(index), numbers[index]));
+                    closed[index] = true;
+                }
+            }
+            for &(_, starts, index) in group {
+                if starts {
+                    let number = (1..)
+                        .find(|number| {
+                            let key = (class(index), *number);
+                            !open.contains(&key) && !freed.contains(&key)
+                        })
+                        .expect("an unbounded range has an unused number");
+                    numbers[index] = number;
+                    started[index] = true;
+                    open.insert((class(index), number));
+                }
+            }
+            for &(_, starts, index) in group {
+                if !starts && !closed[index] {
+                    open.remove(&(class(index), numbers[index]));
+                }
+            }
+        }
+
+        let mut spans: HashMap<Place, Vec<End>> = HashMap::new();
+        for (place, starts, index) in ends {
+            let Spanner {
+                id: _,
+                kind,
+                from: _,
+                to: _,
+                placement,
+            } = &part.spanners[index];
+            let number = numbers[index];
+            let mark = match kind {
+                SpannerKind::Tie => Mark::Tie {
+                    placement: *placement,
+                },
+                SpannerKind::Slur => Mark::Slur {
+                    number,
+                    placement: *placement,
+                },
+                SpannerKind::OctaveLine { octaves } => Mark::OctaveLine {
+                    number,
+                    octaves: *octaves,
+                },
+                SpannerKind::TrillLine => Mark::TrillLine {
+                    number,
+                    placement: *placement,
+                },
+                SpannerKind::Glissando { line } => Mark::Glissando {
+                    number,
+                    line: *line,
+                },
+            };
+            spans.entry(place).or_default().push(End { mark, starts });
+        }
+        Self(spans)
+    }
+
+    pub(super) fn at(&self, place: Place) -> &[End] {
+        self.0.get(&place).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The ties and glissandi that end on one note.
+fn note_marks(xml: &mut Xml, ends: &[End]) {
+    for end in ends {
+        let kind = if end.starts { "start" } else { "stop" };
+        match end.mark {
+            Mark::Tie { placement } => {
+                let mut attributes = vec![("type", kind)];
+                if let Some(placement) = placement.filter(|_| end.starts) {
+                    attributes.push(("placement", placement_name(placement)));
+                }
+                xml.empty("tied", &attributes);
+            }
+            Mark::Glissando { number, line } => {
+                let number = number.to_string();
+                let mut attributes = vec![("type", kind), ("number", &number)];
+                // The reader takes an absent type by element, so it is stated.
+                if end.starts {
+                    attributes.push((
+                        "line-type",
+                        match line {
+                            GlissandoLine::Straight => "solid",
+                            GlissandoLine::Wavy => "wavy",
+                        },
+                    ));
+                }
+                xml.empty("glissando", &attributes);
+            }
+            Mark::Slur { .. } | Mark::TrillLine { .. } | Mark::OctaveLine { .. } => {}
+        }
+    }
+}
+
+/// The slurs and trill lines that end on a chord. A trill line with no
+/// placement of its own takes that of a `<trill-mark>` in its group, so each
+/// line is a group of its own.
+fn chord_marks(xml: &mut Xml, ends: &[End]) {
+    for end in ends {
+        let kind = if end.starts { "start" } else { "stop" };
+        match end.mark {
+            Mark::Slur { number, placement } => {
+                let number = number.to_string();
+                let mut attributes = vec![("type", kind), ("number", &number)];
+                if let Some(placement) = placement.filter(|_| end.starts) {
+                    attributes.push(("placement", placement_name(placement)));
+                }
+                xml.empty("slur", &attributes);
+            }
+            Mark::TrillLine { number, placement } => {
+                let number = number.to_string();
+                let mut attributes = vec![("type", kind), ("number", &number)];
+                if let Some(placement) = placement.filter(|_| end.starts) {
+                    attributes.push(("placement", placement_name(placement)));
+                }
+                xml.open("ornaments", &[]);
+                xml.empty("wavy-line", &attributes);
+                xml.close("ornaments");
+            }
+            Mark::Tie { .. } | Mark::Glissando { .. } | Mark::OctaveLine { .. } => {}
+        }
+    }
+}
 
 fn placement_name(placement: Placement) -> &'static str {
     match placement {
@@ -19,13 +250,16 @@ fn placement_name(placement: Placement) -> &'static str {
 /// its first head, so those are written there alone; an arpeggio is a mark on
 /// each note that takes part in it, and a fingering belongs to its own note.
 /// `tremolo_stop` is the stroke count of the chord that opened a two-chord
-/// tremolo, when this chord closes it.
+/// tremolo, when this chord closes it. `note_ends` are the ties and glissandi
+/// of this head, and `chord_ends` the slurs and trill lines of the chord.
 pub(super) fn chord(
     xml: &mut Xml,
     chord: &Chord,
     note: &Note,
     head: usize,
     tremolo_stop: Option<u8>,
+    note_ends: &[End],
+    chord_ends: &[End],
 ) {
     let first = head == 0;
     let tremolo = match (tremolo_stop, chord.tremolo) {
@@ -46,13 +280,23 @@ pub(super) fn chord(
         }
         (None, None) => None,
     };
+    // Slurs and trill lines hang on the chord, so the reader takes them from
+    // its first head, like the marks above.
+    let chord_ends = if first { chord_ends } else { &[] };
     let marked = chord.tuplet_start
         || chord.tuplet_stop
         || !chord.articulations.is_empty()
         || chord.fermata.is_some()
         || chord.ornament.is_some()
-        || tremolo.is_some();
-    if !(first && marked) && chord.arpeggio.is_none() && note.fingering.is_none() {
+        || tremolo.is_some()
+        || chord_ends
+            .iter()
+            .any(|end| matches!(end.mark, Mark::Slur { .. } | Mark::TrillLine { .. }));
+    if !(first && marked)
+        && chord.arpeggio.is_none()
+        && note.fingering.is_none()
+        && note_ends.is_empty()
+    {
         return;
     }
     xml.open("notations", &[]);
@@ -103,6 +347,8 @@ pub(super) fn chord(
         }
     }
     fingering(xml, note);
+    note_marks(xml, note_ends);
+    chord_marks(xml, chord_ends);
     xml.close("notations");
 }
 
@@ -119,12 +365,13 @@ pub(super) fn rest(xml: &mut Xml, rest: &Rest) {
     xml.close("notations");
 }
 
-/// A grace note carries its finger, as any note does.
-pub(super) fn grace(xml: &mut Xml, note: &Note) {
-    if note.fingering.is_none() {
+/// A grace note carries its finger and its ties, as any note does.
+pub(super) fn grace(xml: &mut Xml, note: &Note, ends: &[End]) {
+    if note.fingering.is_none() && ends.is_empty() {
         return;
     }
     xml.open("notations", &[]);
+    note_marks(xml, ends);
     fingering(xml, note);
     xml.close("notations");
 }

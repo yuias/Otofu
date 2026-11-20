@@ -5,6 +5,7 @@
 //! past the start of a bar). So the order below is the one both accept, and
 //! each area of the format sits in its own module.
 
+mod direction;
 mod notations;
 mod note;
 
@@ -18,6 +19,8 @@ use otofu_model::{
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
 
+use crate::spanner::Place;
+use notations::Spans;
 use note::Slot;
 
 /// A quick-xml writer over a `Vec`, which cannot fail to write.
@@ -356,6 +359,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
         print_name: _,
         print_abbreviation: _,
         staves,
+        // Resolved by `Spans::of`.
         spanners: _,
         transpose,
     } = part;
@@ -367,6 +371,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
     }
     let metres = metres(staves, count);
     let divisions = divisions(staves, &metres);
+    let spans = Spans::of(part);
 
     xml.open("part", &[("id", id)]);
     // What the reader carries from one measure to the next: whether each staff
@@ -508,7 +513,28 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
         // start of the bar.
         let mut cursor = 0;
         for bar in &bars {
-            for voice in bar.voices {
+            // A direction the reader finds after a staff's last note lands on
+            // that staff's latest event, however far from it it falls. So the
+            // directions of that event are written there, after the last
+            // note, when any of them falls after it.
+            let mut latest: Option<(usize, usize, i64)> = None;
+            for (voice_index, voice) in bar.voices.iter().enumerate() {
+                let mut onset = 0;
+                for (position, event) in voice.events.iter().enumerate() {
+                    if latest.is_none_or(|(.., best)| onset > best) {
+                        latest = Some((voice_index, position, onset));
+                    }
+                    onset += ticks(event.whole_notes(time), divisions);
+                }
+            }
+            let deferred = latest.filter(|&(voice_index, position, _)| {
+                bar.voices[voice_index].events[position]
+                    .directions()
+                    .iter()
+                    .any(|held| held.offset > Beats::from_integer(0))
+            });
+            let deferred_at = deferred.map(|(voice_index, position, _)| (voice_index, position));
+            for (voice_index, voice) in bar.voices.iter().enumerate() {
                 let Voice { number, events } = voice;
                 if cursor > 0 {
                     xml.open("backup", &[]);
@@ -527,11 +553,33 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                         xml.close("attributes");
                     }
                     let length = ticks(event.whole_notes(time), divisions);
+                    let place = Place {
+                        measure: index,
+                        staff: bar.staff,
+                        voice: *number,
+                        event: position,
+                        grace: None,
+                        note: None,
+                    };
                     let slot = Slot {
                         staff: bar.staff,
                         voice: *number,
                         length,
+                        place,
+                        spans: &spans,
                     };
+                    // A direction goes in front of the event it hangs on, which
+                    // is the one the reader gives it to, unless it belongs to
+                    // the end of the bar (below).
+                    if deferred_at != Some((voice_index, position)) {
+                        for held in event.directions() {
+                            let offset = ticks(held.offset, divisions);
+                            direction::write(xml, held, bar.staff, offset);
+                        }
+                    }
+                    // The reader starts a line on the first chord after it, and
+                    // ends one on the last chord of the voice before it.
+                    direction::octave_lines(xml, spans.at(place), bar.staff, true);
                     // The second chord of a two-chord tremolo closes it with the
                     // stroke count of the first, which alone holds the mark.
                     let tremolo_stop = voice
@@ -546,7 +594,15 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                         Event::Chord(chord) => note::chord(xml, &slot, chord, tremolo_stop),
                         Event::Rest(rest) => note::rest(xml, &slot, rest),
                     }
+                    direction::octave_lines(xml, spans.at(place), bar.staff, false);
                     cursor += length;
+                }
+            }
+            if let Some((voice_index, position, onset)) = deferred {
+                for held in bar.voices[voice_index].events[position].directions() {
+                    // Where it falls, from where the cursor stands.
+                    let offset = onset + ticks(held.offset, divisions) - cursor;
+                    direction::write(xml, held, bar.staff, offset);
                 }
             }
             // A clef after the staff's last note is the one that closes the

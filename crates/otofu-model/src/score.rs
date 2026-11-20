@@ -803,96 +803,6 @@ pub enum ChordKind {
     None,
 }
 
-impl ChordKind {
-    /// Every variant, in MusicXML's `<kind>` order.
-    const ALL: [(Self, &'static str); 33] = [
-        (Self::Major, "major"),
-        (Self::Minor, "minor"),
-        (Self::Augmented, "augmented"),
-        (Self::Diminished, "diminished"),
-        (Self::Dominant, "dominant"),
-        (Self::MajorSeventh, "major-seventh"),
-        (Self::MinorSeventh, "minor-seventh"),
-        (Self::DiminishedSeventh, "diminished-seventh"),
-        (Self::AugmentedSeventh, "augmented-seventh"),
-        (Self::HalfDiminished, "half-diminished"),
-        (Self::MajorMinor, "major-minor"),
-        (Self::MajorSixth, "major-sixth"),
-        (Self::MinorSixth, "minor-sixth"),
-        (Self::DominantNinth, "dominant-ninth"),
-        (Self::MajorNinth, "major-ninth"),
-        (Self::MinorNinth, "minor-ninth"),
-        (Self::Dominant11th, "dominant-11th"),
-        (Self::Major11th, "major-11th"),
-        (Self::Minor11th, "minor-11th"),
-        (Self::Dominant13th, "dominant-13th"),
-        (Self::Major13th, "major-13th"),
-        (Self::Minor13th, "minor-13th"),
-        (Self::SuspendedSecond, "suspended-second"),
-        (Self::SuspendedFourth, "suspended-fourth"),
-        (Self::Neapolitan, "Neapolitan"),
-        (Self::Italian, "Italian"),
-        (Self::French, "French"),
-        (Self::German, "German"),
-        (Self::Pedal, "pedal"),
-        (Self::Power, "power"),
-        (Self::Tristan, "Tristan"),
-        (Self::Other, "other"),
-        (Self::None, "none"),
-    ];
-
-    /// The variant for a MusicXML `<kind>` value, or `None` when the source
-    /// wrote something this model does not recognise.
-    pub fn from_musicxml(text: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .find(|(_, name)| *name == text)
-            .map(|(kind, _)| *kind)
-    }
-
-    /// The MusicXML `<kind>` value this variant reads back from.
-    ///
-    /// An exhaustive match, so a variant added here without a matching entry
-    /// in [`Self::ALL`] fails to compile rather than panicking at runtime.
-    pub fn musicxml_name(self) -> &'static str {
-        match self {
-            Self::Major => "major",
-            Self::Minor => "minor",
-            Self::Augmented => "augmented",
-            Self::Diminished => "diminished",
-            Self::Dominant => "dominant",
-            Self::MajorSeventh => "major-seventh",
-            Self::MinorSeventh => "minor-seventh",
-            Self::DiminishedSeventh => "diminished-seventh",
-            Self::AugmentedSeventh => "augmented-seventh",
-            Self::HalfDiminished => "half-diminished",
-            Self::MajorMinor => "major-minor",
-            Self::MajorSixth => "major-sixth",
-            Self::MinorSixth => "minor-sixth",
-            Self::DominantNinth => "dominant-ninth",
-            Self::MajorNinth => "major-ninth",
-            Self::MinorNinth => "minor-ninth",
-            Self::Dominant11th => "dominant-11th",
-            Self::Major11th => "major-11th",
-            Self::Minor11th => "minor-11th",
-            Self::Dominant13th => "dominant-13th",
-            Self::Major13th => "major-13th",
-            Self::Minor13th => "minor-13th",
-            Self::SuspendedSecond => "suspended-second",
-            Self::SuspendedFourth => "suspended-fourth",
-            Self::Neapolitan => "Neapolitan",
-            Self::Italian => "Italian",
-            Self::French => "French",
-            Self::German => "German",
-            Self::Pedal => "pedal",
-            Self::Power => "power",
-            Self::Tristan => "Tristan",
-            Self::Other => "other",
-            Self::None => "none",
-        }
-    }
-}
-
 /// One degree added to, altered in or removed from a chord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Degree {
@@ -3841,14 +3751,6 @@ mod tests {
         assert_eq!(harmony.bass, None);
         assert_eq!(harmony.degrees, vec![]);
         assert_eq!(read.offset, Beats::from_integer(0));
-    }
-
-    #[test]
-    fn every_chord_kind_has_a_musicxml_name() {
-        for (kind, _) in ChordKind::ALL {
-            assert_eq!(ChordKind::from_musicxml(kind.musicxml_name()), Some(kind));
-        }
-        assert_eq!(ChordKind::from_musicxml("seventh-flat-five"), None);
     }
 
     #[test]

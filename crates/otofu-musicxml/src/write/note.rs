@@ -5,14 +5,19 @@ use otofu_model::{
     StemDirection, Step, TupletRatio,
 };
 
+use super::notations::{End, Mark, Spans};
 use super::{Xml, accidental_name, notations};
+use crate::spanner::Place;
 
 /// Where an event sits: the staff (counted from zero) and voice it is written
-/// in, and how many ticks it moves the cursor by.
-pub(super) struct Slot {
+/// in, how many ticks it moves the cursor by, and where it is in the part,
+/// which is what the ends of spanners are looked up by.
+pub(super) struct Slot<'a> {
     pub staff: usize,
     pub voice: u8,
     pub length: i64,
+    pub place: Place,
+    pub spans: &'a Spans,
 }
 
 /// What a note value, its dots and its tuplet say, for a duration that has a
@@ -52,6 +57,19 @@ fn type_and_dots(xml: &mut Xml, value: NoteValue, dots: u8, cue_sized: bool) {
 /// below the one its voice belongs to.
 fn shifted(staff: usize, shift: i8) -> usize {
     staff.saturating_add_signed(isize::from(shift))
+}
+
+/// The `<tie>` of a note, which is what plays; the `<tied>` that draws it is
+/// in `<notations>`.
+fn ties(xml: &mut Xml, ends: &[End]) {
+    for end in ends {
+        if let Mark::Tie { placement: _ } = end.mark {
+            xml.empty(
+                "tie",
+                &[("type", if end.starts { "start" } else { "stop" })],
+            );
+        }
+    }
 }
 
 fn placement(xml: &mut Xml, placement: &NotePlacement) {
@@ -150,7 +168,7 @@ fn pitch(xml: &mut Xml, pitch: &Pitch) {
 /// voice with no `<backup>` between, which is how the reader finds the chord
 /// it belongs to; `staff` is the one the chord itself is written on.
 fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
-    for grace in graces {
+    for (grace_index, grace) in graces.iter().enumerate() {
         let Grace {
             id: _,
             notes,
@@ -176,14 +194,20 @@ fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
             if index > 0 {
                 xml.empty("chord", &[]);
             }
+            let ends = at.spans.at(Place {
+                grace: Some(grace_index),
+                note: Some(index),
+                ..at.place
+            });
             placement(xml, note_placement);
+            ties(xml, ends);
             xml.text("voice", &[], &at.voice.to_string());
             // Without a `<type>` the reader takes an eighth.
             type_and_dots(xml, *value, 0, false);
             accidental(xml, note);
             notehead(xml, *head, *filled);
             xml.text("staff", &[], &(staff + 1).to_string());
-            notations::grace(xml, note);
+            notations::grace(xml, note, ends);
             xml.close("note");
         }
     }
@@ -201,13 +225,14 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         stem,
         staff_shift,
         beams: chord_beams,
+        // Written in front of the chord by the part.
+        directions: _,
+        clef_change: _,
         // The marks below are written by `notations::chord`.
         tuplet_start: _,
         tuplet_stop: _,
         tuplet_style: _,
         articulations: _,
-        directions: _,
-        clef_change: _,
         fermata: _,
         arpeggio: _,
         tremolo: _,
@@ -240,7 +265,8 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         }
         xml.open("note", &attributes);
         // A sounding cue-sized note has no `<cue/>`: that element silences it.
-        if *cue && !cue_sounds {
+        let silent_cue = *cue && !cue_sounds;
+        if silent_cue {
             xml.empty("cue", &[]);
         }
         if index > 0 {
@@ -248,6 +274,15 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         }
         placement(xml, note_placement);
         xml.text("duration", &[], &at.length.to_string());
+        let note_ends = at.spans.at(Place {
+            note: Some(index),
+            ..at.place
+        });
+        // The schema has no `<tie>` on a `<cue/>` note, which carries its tie
+        // as `<tied>` alone.
+        if !silent_cue {
+            ties(xml, note_ends);
+        }
         xml.text("voice", &[], &at.voice.to_string());
         if let Some((value, dots, _)) = written {
             type_and_dots(xml, value, dots, *cue && *cue_sounds);
@@ -265,7 +300,15 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         notehead(xml, *head, *filled);
         xml.text("staff", &[], &(staff + 1).to_string());
         beams(xml, chord_beams);
-        notations::chord(xml, chord, note, index, tremolo_stop);
+        notations::chord(
+            xml,
+            chord,
+            note,
+            index,
+            tremolo_stop,
+            note_ends,
+            at.spans.at(at.place),
+        );
         xml.close("note");
     }
 }
@@ -281,6 +324,7 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         tuplet_start: _,
         tuplet_stop: _,
         tuplet_style: _,
+        // Written in front of the rest by the part.
         directions: _,
         clef_change: _,
         fermata: _,

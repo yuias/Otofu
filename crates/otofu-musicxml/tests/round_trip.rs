@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use otofu_format::SourceLayout;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, Clef, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, Measure,
-    Note, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, SourceBreak,
-    Staff, Step, TimeSignature, Tremolo, Voice,
+    Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
+    Fingering, Grace, Id, Measure, Note, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement,
+    Rest, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, write_score};
 use serde_json::Value;
@@ -610,5 +610,314 @@ fn notation_marks_keep_their_order_and_their_heads() {
         xml.matches("<non-arpeggiate type=\"top\"/>").count(),
         1,
         "{xml}"
+    );
+}
+
+#[test]
+fn spanner_fixtures_round_trip() {
+    for name in [
+        "tie_placement",
+        "slurs",
+        "slurs_two_voices",
+        "cross_staff_tie",
+        "octave_shift",
+        "wavy_lines",
+        "orphan_spanners",
+        "glissando",
+    ] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+/// The id of an event of the first part's first measure.
+fn event_id(score: &Score, staff: usize, voice: usize, event: usize) -> Id {
+    score.parts[0].staves[staff].measures[0].voices[voice].events[event].id()
+}
+
+/// The id of one head of a chord of the first part's first measure.
+fn head_id(score: &Score, event: usize, head: usize) -> Id {
+    let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[event] else {
+        panic!("event {event} is not a chord");
+    };
+    chord.notes[head].id
+}
+
+/// The numbers of the starts of `element` in the order they are written.
+fn start_numbers(xml: &str, element: &str) -> Vec<u32> {
+    xml.split(&format!("<{element} type=\"start\" number=\""))
+        .skip(1)
+        .map(|rest| {
+            rest.split('"')
+                .next()
+                .and_then(|number| number.parse().ok())
+                .expect("a start has a number")
+        })
+        .collect()
+}
+
+#[test]
+fn spanner_overlapping_slurs_get_their_own_numbers() {
+    let eighths = (0..8)
+        .map(|_| Event::Chord(note(Step::C, 5, NoteValue::Eighth)))
+        .collect();
+    let mut measure = measure_of(1, Some(Clef::TREBLE), eighths);
+    let mut second = Voice::new(2);
+    second.events = (0..4)
+        .map(|_| Event::Chord(note(Step::E, 4, NoteValue::Quarter)))
+        .collect();
+    measure.voices.push(second);
+    let mut score = score_of(vec![Staff::new(vec![measure])]);
+    for (voice, from, to) in [(0, 0, 5), (0, 1, 6), (0, 2, 4), (1, 0, 2)] {
+        let spanner = Spanner::new(
+            SpannerKind::Slur,
+            event_id(&score, 0, voice, from),
+            event_id(&score, 0, voice, to),
+        );
+        score.parts[0].spanners.push(spanner);
+    }
+    score.assign_ids();
+
+    let xml = assert_round_trips("spanner_overlapping_slurs_get_their_own_numbers", &score);
+    // The three in the first voice are open together; the one in the second
+    // voice is written after they have closed.
+    assert_eq!(start_numbers(&xml, "slur"), [1, 2, 3, 1], "{xml}");
+}
+
+#[test]
+fn spanner_slurs_meeting_on_one_chord_round_trip() {
+    let quarters = (0..4)
+        .map(|_| Event::Chord(note(Step::C, 5, NoteValue::Quarter)))
+        .collect();
+    let mut score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        quarters,
+    )])]);
+    // The first slur stops on the chord where the second starts, and the third
+    // opens and closes on one chord.
+    for (from, to) in [(0, 2), (2, 3), (1, 1)] {
+        let spanner = Spanner::new(
+            SpannerKind::Slur,
+            event_id(&score, 0, 0, from),
+            event_id(&score, 0, 0, to),
+        );
+        score.parts[0].spanners.push(spanner);
+    }
+    score.assign_ids();
+
+    let xml = assert_round_trips("spanner_slurs_meeting_on_one_chord_round_trip", &score);
+    // The second must not take the number the first frees on that chord, or
+    // its start could be paired with the first's stop.
+    assert_eq!(start_numbers(&xml, "slur"), [1, 2, 2], "{xml}");
+}
+
+#[test]
+fn spanner_a_tie_between_chord_notes_round_trips() {
+    let mut chords: Vec<Event> = (0..3)
+        .map(|_| {
+            let mut chord = note(Step::C, 4, NoteValue::Quarter);
+            chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+            chord.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+            Event::Chord(chord)
+        })
+        .collect();
+    chords.push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    let mut score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        chords,
+    )])]);
+    // The lowest note is held through all three chords, the highest through
+    // the first two, and the middle one is not tied.
+    for (head, from, to, placement) in [
+        (0, 0, 1, Some(Placement::Below)),
+        (0, 1, 2, None),
+        (2, 0, 1, Some(Placement::Above)),
+    ] {
+        let spanner = Spanner::new(
+            SpannerKind::Tie,
+            head_id(&score, from, head),
+            head_id(&score, to, head),
+        )
+        .with_placement(placement);
+        score.parts[0].spanners.push(spanner);
+    }
+    score.assign_ids();
+
+    let xml = assert_round_trips("spanner_a_tie_between_chord_notes_round_trips", &score);
+    assert_eq!(xml.matches("<tie type=\"start\"/>").count(), 3, "{xml}");
+    assert_eq!(xml.matches("<tie type=\"stop\"/>").count(), 3, "{xml}");
+}
+
+#[test]
+fn spanner_a_tied_cue_note_writes_only_tied() {
+    // One tied pair is silent cue notes, the other is drawn small but sounds.
+    let pair = |step, sounds| {
+        (0..2).map(move |_| {
+            let mut chord = note(step, 5, NoteValue::Quarter);
+            chord.cue = true;
+            chord.cue_sounds = sounds;
+            Event::Chord(chord)
+        })
+    };
+    let events = pair(Step::C, false).chain(pair(Step::D, true)).collect();
+    let mut score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        events,
+    )])]);
+    for (from, to) in [(0, 1), (2, 3)] {
+        let spanner = Spanner::new(
+            SpannerKind::Tie,
+            head_id(&score, from, 0),
+            head_id(&score, to, 0),
+        );
+        score.parts[0].spanners.push(spanner);
+    }
+    score.assign_ids();
+
+    let xml = assert_round_trips("spanner_a_tied_cue_note_writes_only_tied", &score);
+    assert_eq!(xml.matches("<cue/>").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<tied ").count(), 4, "{xml}");
+    // Only the sounding pair has `<tie>`.
+    assert_eq!(xml.matches("<tie ").count(), 2, "{xml}");
+}
+
+#[test]
+fn direction_fixtures_round_trip() {
+    for name in [
+        "directions",
+        "directions_placed",
+        "dashes",
+        "pedal",
+        "harmony",
+        "segno_coda",
+        "line_brackets",
+        "metronome",
+        "rehearsal",
+    ] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+fn direction_of(kind: DirectionKind, offset: Beats, shift: i32) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset,
+        shift,
+        align: None,
+    }
+}
+
+#[test]
+fn direction_every_dynamic_name_is_written_as_its_element() {
+    let names = [
+        "p", "pp", "ppp", "pppp", "ppppp", "pppppp", "f", "ff", "fff", "ffff", "fffff", "ffffff",
+        "mp", "mf", "sf", "sfp", "sfpp", "fp", "rf", "rfz", "sfz", "sffz", "fz", "n", "pf", "sfzp",
+    ];
+    // One more that no element spells.
+    let events = names
+        .iter()
+        .chain(&["subito p"])
+        .map(|name| {
+            let mut chord = note(Step::C, 5, NoteValue::Quarter);
+            chord.directions.push(direction_of(
+                DirectionKind::Dynamic((*name).to_owned()),
+                Beats::from_integer(0),
+                0,
+            ));
+            Event::Chord(chord)
+        })
+        .collect();
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        events,
+    )])]);
+
+    let xml = assert_round_trips(
+        "direction_every_dynamic_name_is_written_as_its_element",
+        &score,
+    );
+    for name in names {
+        assert!(xml.contains(&format!("<{name}/>")), "{name}: {xml}");
+    }
+    assert_eq!(xml.matches("<other-dynamics>").count(), 1, "{xml}");
+}
+
+#[test]
+fn direction_shift_and_negative_offsets_round_trip() {
+    let at = |kind, offset: Beats, shift| direction_of(kind, offset, shift);
+    let dynamic = |text: &str| DirectionKind::Dynamic(text.to_owned());
+    let words = |text: &str| DirectionKind::Words {
+        text: text.to_owned(),
+        italic: true,
+        bold: false,
+    };
+    let zero = Beats::from_integer(0);
+    let mut first = note(Step::C, 5, NoteValue::Quarter);
+    first.directions = vec![at(dynamic("mf"), zero, 15), at(words("dolce"), zero, -8)];
+    let mut third = note(Step::E, 5, NoteValue::Quarter);
+    // The third chord starts at a half note, so both fall within the bar.
+    third.directions = vec![
+        at(dynamic("p"), Beats::new(-1, 8), 0),
+        at(words("rit."), Beats::new(-1, 4), 0),
+    ];
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![
+            Event::Chord(first),
+            Event::Chord(note(Step::D, 5, NoteValue::Quarter)),
+            Event::Chord(third),
+        ],
+    )])]);
+
+    let xml = assert_round_trips("direction_shift_and_negative_offsets_round_trip", &score);
+    assert_eq!(xml.matches("relative-x=\"15\"").count(), 1, "{xml}");
+    assert_eq!(xml.matches("relative-x=\"-8\"").count(), 1, "{xml}");
+    assert!(!xml.contains("default-x"), "{xml}");
+    assert_eq!(xml.matches("<offset>").count(), 2, "{xml}");
+}
+
+#[test]
+fn direction_an_offset_after_the_last_note_round_trips() {
+    let zero = Beats::from_integer(0);
+    // The reader gives what follows the last note of a staff to that staff's
+    // latest event, so a direction that falls after it is written there.
+    let mut last = note(Step::E, 5, NoteValue::Quarter);
+    last.directions = vec![
+        direction_of(DirectionKind::Dynamic("f".to_owned()), zero, 0),
+        direction_of(
+            DirectionKind::Words {
+                text: "morendo".to_owned(),
+                italic: false,
+                bold: true,
+            },
+            Beats::new(1, 8),
+            0,
+        ),
+    ];
+    let upper = measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![
+            Event::Chord(note(Step::C, 5, NoteValue::Half)),
+            Event::Chord(note(Step::D, 5, NoteValue::Quarter)),
+            Event::Chord(last),
+        ],
+    );
+    let lower = measure_of(
+        1,
+        Some(Clef::BASS),
+        vec![Event::Chord(note(Step::C, 3, NoteValue::Whole))],
+    );
+    let score = score_of(vec![Staff::new(vec![upper]), Staff::new(vec![lower])]);
+
+    assert_round_trips(
+        "direction_an_offset_after_the_last_note_round_trips",
+        &score,
     );
 }
