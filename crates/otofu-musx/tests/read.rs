@@ -5,8 +5,8 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, BeamAction, Beats, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure,
-    NoteValue, Pitch, Placement, Rest, StemDirection, Step, TimeSignature, Transpose,
+    Accidental, BeamAction, Beats, Chord, Clef, Duration, Event, GroupSymbol, Id, Key, Measure,
+    NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step, TimeSignature, Transpose,
     TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
@@ -478,4 +478,172 @@ fn rhythm_a_secondary_beam_break() {
     assert_eq!(chord(&events[2]).beams, [Continue, Begin]);
     assert_eq!(chord(&events[3]).beams, [End, End]);
     assert!(chord(&events[4]).beams.is_empty());
+}
+
+/// Voice numbers of a measure (counted from 1) of a part's staff.
+fn voice_numbers(imported: &Imported, part: usize, staff: usize, number: usize) -> Vec<u8> {
+    imported.score.parts[part].staves[staff].measures[number - 1]
+        .voices
+        .iter()
+        .map(|voice| voice.number)
+        .collect()
+}
+
+#[test]
+fn voices_layers_become_numbered_voices() {
+    let imported = read("voices");
+    let time = TimeSignature::new(4, 4);
+
+    assert_eq!(voice_numbers(&imported, 0, 0, 1), [1, 2]);
+    let upper = &imported.score.parts[0].staves[0].measures[0];
+    assert_eq!(upper.voices[0].events.len(), 4);
+    assert_eq!(upper.voices[1].events.len(), 2);
+    assert!(
+        upper
+            .voices
+            .iter()
+            .all(|voice| voice.length(&time) == time.measure_length())
+    );
+
+    // The lower staff of the grand staff numbers its layers the same way.
+    assert_eq!(voice_numbers(&imported, 0, 1, 1), [1, 2]);
+    let lower = &imported.score.parts[0].staves[1].measures[0];
+    assert_eq!(
+        chord(&lower.voices[1].events[0]).notes[0].pitch(),
+        Some(Pitch::new(Step::A, 0, 2))
+    );
+
+    // Layer 2 alone leaves voice 2 alone, with no rest made up for layer 1.
+    assert_eq!(voice_numbers(&imported, 0, 0, 2), [2]);
+    let second = &imported.score.parts[0].staves[0].measures[1];
+    assert_eq!(second.voices[0].events.len(), 1);
+    assert!(matches!(second.voices[0].events[0], Event::Chord(_)));
+
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn voices_second_voice_entries_are_skipped() {
+    let imported = read("voices");
+    let time = TimeSignature::new(4, 4);
+    let measure = &imported.score.parts[0].staves[0].measures[2];
+    let voice = &measure.voices[0];
+    // The half, and the controller half that launches the second voice.
+    assert_eq!(voice.events.len(), 2);
+    assert_eq!(voice.length(&time), time.measure_length());
+    assert_eq!(
+        chord(&voice.events[1]).notes[0].pitch(),
+        Some(Pitch::new(Step::D, 0, 4))
+    );
+}
+
+#[test]
+fn graces_fold_onto_the_next_chord_with_value_and_slash() {
+    let imported = read("voices");
+    let measure = &imported.score.parts[0].staves[0].measures[3];
+    let events = &measure.voices[0].events;
+    // Graces take no time.
+    assert_eq!(events.len(), 4);
+
+    // Two graces keep their order and values, and a pair is not slashed.
+    let pair = &chord(&events[0]).graces;
+    assert_eq!(
+        pair.iter().map(|grace| grace.value).collect::<Vec<_>>(),
+        [NoteValue::Eighth, NoteValue::Sixteenth]
+    );
+    assert_eq!(pair[0].notes[0].pitch(), Some(Pitch::new(Step::F, 0, 4)));
+    assert!(pair.iter().all(|grace| !grace.slash));
+
+    // A lone flagged grace is slashed by the file's option.
+    let lone = &chord(&events[1]).graces;
+    assert_eq!(lone.len(), 1);
+    assert_eq!(lone[0].value, NoteValue::Eighth);
+    assert!(lone[0].slash);
+
+    // `slashGrace` slashes a grace the option would not, and a lone quarter
+    // grace is not flagged.
+    let marked = &chord(&events[2]).graces;
+    assert_eq!(marked[0].value, NoteValue::Quarter);
+    assert!(marked[0].slash);
+    let plain = &chord(&events[3]).graces;
+    assert_eq!(plain[0].value, NoteValue::Quarter);
+    assert!(!plain[0].slash);
+    assert!(
+        events[1..]
+            .iter()
+            .all(|event| chord(event).graces.len() == 1)
+    );
+
+    // Two eighth graces together are not slashed, and one with no chord after
+    // it in the measure is dropped.
+    let last = &imported.score.parts[0].staves[0].measures[4].voices[0].events;
+    assert_eq!(last.len(), 1);
+    assert_eq!(chord(&last[0]).graces.len(), 2);
+    assert!(chord(&last[0]).graces.iter().all(|grace| !grace.slash));
+
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+/// Where a note sits: measure number, voice number, event and note.
+type Place = (u32, u8, usize, usize);
+
+fn note_place(imported: &Imported, id: Id) -> Place {
+    for measure in &imported.score.parts[0].staves[0].measures {
+        for voice in &measure.voices {
+            for (event, found) in voice.events.iter().enumerate() {
+                if let Event::Chord(chord) = found
+                    && let Some(note) = chord.notes.iter().position(|note| note.id == id)
+                {
+                    return (measure.number, voice.number, event, note);
+                }
+            }
+        }
+    }
+    panic!("no note has id {id:?}");
+}
+
+/// Every tie of the first part as (from, to) places, in order.
+fn ties(imported: &Imported) -> Vec<(Place, Place)> {
+    imported.score.parts[0]
+        .spanners
+        .iter()
+        .inspect(|spanner| assert_eq!(spanner.kind, SpannerKind::Tie))
+        .map(|spanner| {
+            (
+                note_place(imported, spanner.from),
+                note_place(imported, spanner.to),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn ties_join_notes_across_a_barline() {
+    let imported = read("ties");
+    let ties = ties(&imported);
+    // Layer 1 ties to the first note of the next bar's layer 1, and layer 2 to
+    // that bar's layer 2, though both are voices of the same measure.
+    assert!(ties.contains(&((1, 1, 3, 0), (2, 1, 0, 0))));
+    assert!(ties.contains(&((1, 2, 0, 0), (2, 2, 0, 0))));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn ties_between_chord_notes_pair_by_pitch() {
+    let imported = read("ties");
+    let ties = ties(&imported);
+    // The chord's lowest and highest notes are tied; the lowest is the next
+    // chord's second note, which only the pitch shows.
+    assert!(ties.contains(&((3, 1, 0, 0), (3, 1, 1, 1))));
+    assert!(ties.contains(&((3, 1, 0, 2), (3, 1, 1, 2))));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn ties_a_start_with_no_end_is_dropped() {
+    let imported = read("ties");
+    // Four ties; none for a pitch the next entry lacks, a next entry that is a
+    // rest, or the last note of the score.
+    assert_eq!(ties(&imported).len(), 4);
+    assert!(otofu_document::lint(&imported.score).is_empty());
 }

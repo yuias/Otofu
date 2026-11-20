@@ -1,14 +1,15 @@
-//! Frames, entries and their notes: the music of the first layer.
+//! Frames, entries and their notes: the music of each layer.
 
 use std::collections::HashMap;
 
 use otofu_model::{
-    Accidental, BeamAction, Beats, Chord, Duration, Event, Key, Note, NoteValue, Pitch, Placement,
-    Rest, Score, StemDirection, Step, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    Accidental, BeamAction, Beats, Chord, Duration, Event, Grace, Key, Note, NoteValue, Pitch,
+    Placement, Rest, Score, StemDirection, Step, TupletBracket, TupletNumber, TupletRatio,
+    TupletStyle, Voice,
 };
 
 use crate::enigma::{Element, Enigma};
-use crate::score::StaffMap;
+use crate::score::{Spelling, StaffMap};
 
 /// Where an entry's event lives in the model.
 #[derive(Debug)]
@@ -16,6 +17,7 @@ pub(crate) struct EntryAddr {
     pub(crate) part: usize,
     pub(crate) staff: usize,
     pub(crate) measure: usize,
+    /// An index into the measure's voices, not the voice's number.
     pub(crate) voice: usize,
     pub(crate) event: usize,
     /// Finale's id of each note, in the chord's note order. Ties and marks
@@ -46,6 +48,31 @@ fn duration_of(dura: i32) -> Duration {
     } else {
         Duration::Exact(Beats::new(i64::from(dura), 4096))
     }
+}
+
+/// An entry's notes, lowest first, with Finale's id for each.
+fn notes_of(entry: &Element, spelling: Spelling, hidden: bool) -> (Vec<i32>, Vec<Note>) {
+    let key = Key::Fifths(spelling.fifths);
+    let mut note_ids = Vec::new();
+    let mut notes = Vec::new();
+    for note in entry.children_named("note") {
+        // Degrees count from the tonic, which Finale places in the octave of
+        // middle C.
+        let position = spelling.tonic + note.small("harmLev").unwrap_or(0);
+        let step = Step::from_diatonic_index(position);
+        let alter = note.small("harmAlt").unwrap_or(0) + i32::from(key.alteration(step));
+        let pitch = Pitch::new(step, alter as i8, (4 + position.div_euclid(7)) as i8);
+        let mut written = Note::new(pitch);
+        written.visible = !hidden;
+        // The printed accidental is stored, never worked out.
+        if note.flag("showAcci") {
+            written.accidental = Accidental::from_alter(alter as i8);
+            written.accidental_parentheses = note.flag("parenAcci");
+        }
+        note_ids.push(note.small("id").unwrap_or(0));
+        notes.push(written);
+    }
+    (note_ids, notes)
 }
 
 /// An entry's event with what the rhythm passes need to know about it.
@@ -254,11 +281,18 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
     }
 }
 
-/// Reads each staff's first layer into voice 1 of its measures, with its
-/// tuplets and beams. A measure that has no such layer keeps the full-measure
+/// The `gfhold` field naming each layer's frame; layer n is voice n.
+const LAYER_FRAMES: [&str; 4] = ["frame1", "frame2", "frame3", "frame4"];
+
+/// Reads each staff's layers into the voices of its measures, with their
+/// tuplets, beams and graces. A measure with no layer keeps the full-measure
 /// rest it started with.
 pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> EntryMap {
     let mut map = EntryMap::default();
+    let slash_flagged = enigma
+        .options
+        .child("graceNoteOptions")
+        .is_some_and(|options| options.flag("slashFlaggedGraceNotes"));
     // `details_of` runs in key order, so a nested tuplet's definitions stay in
     // their `inci` order.
     let mut tuplet_defs: HashMap<i32, Vec<&Element>> = HashMap::new();
@@ -268,151 +302,171 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
     for (&staff_number, addr) in &staff_map.staves {
         let measures = &mut score.parts[addr.part].staves[addr.staff].measures;
         for (measure_index, measure) in measures.iter_mut().enumerate() {
-            let Some(frame) = enigma
-                .detail("gfhold", (staff_number, measure.number as i32, 0))
-                .and_then(|gfhold| gfhold.small("frame1"))
+            let Some(gfhold) = enigma.detail("gfhold", (staff_number, measure.number as i32, 0))
             else {
                 continue;
             };
-            let Some(first_record) = enigma.other("frameSpec", frame, 0) else {
-                continue;
-            };
-            // A legacy pickup keeps its entries in the second record, and the
-            // first says how far into the measure they start.
-            let (spacer, record) = match first_record.small("startTime").filter(|time| *time > 0) {
-                Some(time) => (time, enigma.other("frameSpec", frame, 1)),
-                None => (0, Some(first_record)),
-            };
-            let Some(record) = record else {
-                continue;
-            };
-
             let spelling = addr.spelling[measure_index];
-            let key = Key::Fifths(spelling.fifths);
-            let mut items: Vec<Item> = Vec::new();
-            if spacer > 0 {
-                items.push(Item {
-                    entry: None,
-                    event: Event::Rest(Rest::spacer(duration_of(spacer))),
-                    note_ids: Vec::new(),
-                    dura: spacer,
-                    beam: false,
-                    hidden: true,
-                });
-            }
-
-            let end = record.small("endEntry");
-            let mut number = record.small("startEntry");
-            // The chain continues into other frames, so it ends at the frame's
-            // last entry; it can hold no more steps than there are entries.
-            for _ in 0..enigma.entries.len() {
-                let Some((entry_number, entry)) = number.and_then(|n| Some((n, enigma.entry(n)?)))
-                else {
-                    break;
+            // Only the layers the measure has: one with layer 2 alone has
+            // voice 2 alone.
+            let mut voices = Vec::new();
+            for (layer, frame_field) in LAYER_FRAMES.iter().enumerate() {
+                let Some(frame) = gfhold.small(frame_field) else {
+                    continue;
                 };
-                // A grace takes no time and belongs to the chord it precedes; a
-                // second voice is not read. Neither is an event of this layer.
-                if let (Some(dura), false, false) = (
-                    entry.small("dura").filter(|dura| *dura > 0),
-                    entry.flag("graceNote"),
-                    entry.flag("v2"),
-                ) {
-                    let duration = duration_of(dura);
-                    let hidden = entry.flag("ignore");
-                    let mut note_ids = Vec::new();
-                    let mut notes = Vec::new();
-                    if entry.flag("isNote") {
-                        for note in entry.children_named("note") {
-                            // Degrees count from the tonic, which Finale places in
-                            // the octave of middle C.
-                            let position = spelling.tonic + note.small("harmLev").unwrap_or(0);
-                            let step = Step::from_diatonic_index(position);
-                            let alter = note.small("harmAlt").unwrap_or(0)
-                                + i32::from(key.alteration(step));
-                            let pitch =
-                                Pitch::new(step, alter as i8, (4 + position.div_euclid(7)) as i8);
-                            let mut written = Note::new(pitch);
-                            written.visible = !hidden;
-                            // The printed accidental is stored, never worked out.
-                            if note.flag("showAcci") {
-                                written.accidental = Accidental::from_alter(alter as i8);
-                                written.accidental_parentheses = note.flag("parenAcci");
-                            }
-                            note_ids.push(note.small("id").unwrap_or(0));
-                            notes.push(written);
-                        }
-                    }
-                    let event = if notes.is_empty() {
-                        let mut rest = Rest::new(duration);
-                        rest.visible = !hidden;
-                        Event::Rest(rest)
-                    } else {
-                        let stem = match (entry.flag("freezeStem"), entry.flag("upStem")) {
-                            (true, true) => StemDirection::Up,
-                            (true, false) => StemDirection::Down,
-                            // Without the freeze the flag is only what Finale
-                            // last chose, not something the user asked for.
-                            (false, _) => StemDirection::Automatic,
-                        };
-                        // `single` supplies every default; its placeholder note
-                        // is replaced.
-                        Event::Chord(Chord {
-                            notes,
-                            stem,
-                            ..Chord::single(Pitch::new(Step::C, 0, 4), duration)
-                        })
+                let Some(first_record) = enigma.other("frameSpec", frame, 0) else {
+                    continue;
+                };
+                // A legacy pickup keeps its entries in the second record, and
+                // the first says how far into the measure they start.
+                let (spacer, record) =
+                    match first_record.small("startTime").filter(|time| *time > 0) {
+                        Some(time) => (time, enigma.other("frameSpec", frame, 1)),
+                        None => (0, Some(first_record)),
                     };
+                let Some(record) = record else {
+                    continue;
+                };
+
+                let mut items: Vec<Item> = Vec::new();
+                if spacer > 0 {
                     items.push(Item {
-                        entry: Some(entry_number),
-                        event,
-                        note_ids,
-                        dura,
-                        beam: entry.flag("beam"),
-                        hidden,
+                        entry: None,
+                        event: Event::Rest(Rest::spacer(duration_of(spacer))),
+                        note_ids: Vec::new(),
+                        dura: spacer,
+                        beam: false,
+                        hidden: true,
                     });
                 }
-                if Some(entry_number) == end {
-                    break;
-                }
-                number = entry.attr("next").and_then(|next| next.trim().parse().ok());
-            }
 
-            // A rest alone in its frame that is a whole rest is Finale's
-            // full-measure rest, whatever the metre.
-            if let [
-                Item {
-                    event: Event::Rest(rest),
-                    ..
-                },
-            ] = items.as_mut_slice()
-                && rest.duration == Duration::new(NoteValue::Whole)
-            {
-                rest.duration = Duration::Measure;
-            }
-
-            if items.is_empty() {
-                continue;
-            }
-            tuplets(&mut items, &tuplet_defs);
-            beams(&mut items, enigma);
-            let mut voice = Voice::new(1);
-            for (event_index, item) in items.into_iter().enumerate() {
-                if let Some(entry_number) = item.entry {
-                    map.entries.insert(
-                        entry_number,
-                        EntryAddr {
-                            part: addr.part,
-                            staff: addr.staff,
-                            measure: measure_index,
-                            voice: 0,
-                            event: event_index,
-                            note_ids: item.note_ids,
-                        },
-                    );
+                // Graces wait for the next chord of the layer, which they
+                // ornament; ones with no chord after them in the measure are
+                // dropped.
+                let mut graces: Vec<Grace> = Vec::new();
+                let end = record.small("endEntry");
+                let mut number = record.small("startEntry");
+                // The chain continues into other frames, so it ends at the
+                // frame's last entry; it can hold no more steps than there are
+                // entries.
+                for _ in 0..enigma.entries.len() {
+                    let Some((entry_number, entry)) =
+                        number.and_then(|n| Some((n, enigma.entry(n)?)))
+                    else {
+                        break;
+                    };
+                    // A second voice is not read, and it is no event of this
+                    // layer.
+                    if let (Some(dura), false) = (
+                        entry.small("dura").filter(|dura| *dura > 0),
+                        entry.flag("v2"),
+                    ) {
+                        let hidden = entry.flag("ignore");
+                        let (note_ids, notes) = if entry.flag("isNote") {
+                            notes_of(entry, spelling, hidden)
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                        if entry.flag("graceNote") {
+                            // The value is the highest set bit; a grace takes
+                            // no dots. A rest has nothing to ornament with.
+                            let top = 31 - dura.leading_zeros();
+                            if !notes.is_empty() && (4..=15).contains(&top) {
+                                graces.push(Grace {
+                                    notes,
+                                    value: NoteValue::ALL[(15 - top) as usize],
+                                    slash: entry.flag("slashGrace"),
+                                    ..Grace::single(Pitch::new(Step::C, 0, 4), NoteValue::Eighth)
+                                });
+                            }
+                        } else {
+                            let duration = duration_of(dura);
+                            let event = if notes.is_empty() {
+                                let mut rest = Rest::new(duration);
+                                rest.visible = !hidden;
+                                Event::Rest(rest)
+                            } else {
+                                let stem = match (entry.flag("freezeStem"), entry.flag("upStem")) {
+                                    (true, true) => StemDirection::Up,
+                                    (true, false) => StemDirection::Down,
+                                    // Without the freeze the flag is only what
+                                    // Finale last chose, not something the user
+                                    // asked for.
+                                    (false, _) => StemDirection::Automatic,
+                                };
+                                // Finale slashes a lone flagged grace, never
+                                // one of several.
+                                if let [only] = graces.as_mut_slice()
+                                    && slash_flagged
+                                    && only.value > NoteValue::Quarter
+                                {
+                                    only.slash = true;
+                                }
+                                // `single` supplies every default; its
+                                // placeholder note is replaced.
+                                Event::Chord(Chord {
+                                    notes,
+                                    stem,
+                                    graces: std::mem::take(&mut graces),
+                                    ..Chord::single(Pitch::new(Step::C, 0, 4), duration)
+                                })
+                            };
+                            items.push(Item {
+                                entry: Some(entry_number),
+                                event,
+                                note_ids,
+                                dura,
+                                beam: entry.flag("beam"),
+                                hidden,
+                            });
+                        }
+                    }
+                    if Some(entry_number) == end {
+                        break;
+                    }
+                    number = entry.attr("next").and_then(|next| next.trim().parse().ok());
                 }
-                voice.events.push(item.event);
+
+                // A rest alone in its frame that is a whole rest is Finale's
+                // full-measure rest, whatever the metre.
+                if let [
+                    Item {
+                        event: Event::Rest(rest),
+                        ..
+                    },
+                ] = items.as_mut_slice()
+                    && rest.duration == Duration::new(NoteValue::Whole)
+                {
+                    rest.duration = Duration::Measure;
+                }
+
+                if items.is_empty() {
+                    continue;
+                }
+                tuplets(&mut items, &tuplet_defs);
+                beams(&mut items, enigma);
+                let mut voice = Voice::new(layer as u8 + 1);
+                for (event_index, item) in items.into_iter().enumerate() {
+                    if let Some(entry_number) = item.entry {
+                        map.entries.insert(
+                            entry_number,
+                            EntryAddr {
+                                part: addr.part,
+                                staff: addr.staff,
+                                measure: measure_index,
+                                voice: voices.len(),
+                                event: event_index,
+                                note_ids: item.note_ids,
+                            },
+                        );
+                    }
+                    voice.events.push(item.event);
+                }
+                voices.push(voice);
             }
-            measure.voices = vec![voice];
+            if !voices.is_empty() {
+                measure.voices = voices;
+            }
         }
     }
     map

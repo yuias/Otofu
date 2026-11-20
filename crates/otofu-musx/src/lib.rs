@@ -10,6 +10,7 @@
 mod enigma;
 mod entries;
 mod score;
+mod spanners;
 
 use otofu_format::{Imported, SourceLayout};
 
@@ -45,8 +46,9 @@ pub enum MusxError {
 pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     let enigma = Enigma::parse(xml)?;
     let (mut score, staff_map) = score::skeleton(&enigma)?;
-    let _entry_map = entries::fill(&enigma, &staff_map, &mut score);
+    let entry_map = entries::fill(&enigma, &staff_map, &mut score);
     score.assign_ids();
+    spanners::gather(&enigma, &entry_map, &mut score);
     Ok(Imported {
         score,
         layout: SourceLayout::default(),
