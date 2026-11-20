@@ -380,6 +380,8 @@ struct Bar<'a> {
     clef: Option<Clef>,
     key: Option<&'a Key>,
     time: Option<&'a TimeSignature>,
+    key_hidden: bool,
+    time_hidden: bool,
     closing_clef: Option<Clef>,
     voices: &'a [Voice],
     left_barline: Option<Barline>,
@@ -495,6 +497,8 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     clef,
                     key,
                     time: stated,
+                    key_hidden,
+                    time_hidden,
                 } = attributes;
                 Some(Bar {
                     staff,
@@ -502,6 +506,8 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     clef: *clef,
                     key: key.as_ref(),
                     time: stated.as_ref(),
+                    key_hidden: *key_hidden,
+                    time_hidden: *time_hidden,
                     closing_clef: *closing_clef,
                     voices,
                     left_barline: *left_barline,
@@ -561,10 +567,10 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 xml.text("divisions", &[], &divisions.to_string());
             }
             if let Some(key) = lead.key {
-                write_key(xml, key);
+                write_key(xml, key, lead.key_hidden);
             }
             if let Some(time) = lead.time {
-                write_time(xml, time);
+                write_time(xml, time, lead.time_hidden);
             }
             if first && staves.len() > 1 {
                 xml.text("staves", &[], &staves.len().to_string());
@@ -807,8 +813,15 @@ fn write_right_barline(xml: &mut Xml, bar: &Bar, closes: Option<(EndingStop, Str
     xml.close("barline");
 }
 
-fn write_key(xml: &mut Xml, key: &Key) {
-    xml.open("key", &[]);
+fn write_key(xml: &mut Xml, key: &Key, hidden: bool) {
+    xml.open(
+        "key",
+        if hidden {
+            &[("print-object", "no")]
+        } else {
+            &[]
+        },
+    );
     match key {
         Key::Fifths(fifths) => xml.text("fifths", &[], &fifths.to_string()),
         Key::Custom(accidentals) => {
@@ -822,7 +835,7 @@ fn write_key(xml: &mut Xml, key: &Key) {
     xml.close("key");
 }
 
-fn write_time(xml: &mut Xml, time: &TimeSignature) {
+fn write_time(xml: &mut Xml, time: &TimeSignature, hidden: bool) {
     match time {
         TimeSignature::Measured {
             groups,
@@ -834,17 +847,27 @@ fn write_time(xml: &mut Xml, time: &TimeSignature) {
                 TimeSymbol::Common => Some("common"),
                 TimeSymbol::Cut => Some("cut"),
             };
-            let attributes: Vec<(&str, &str)> = symbol
+            let mut attributes: Vec<(&str, &str)> = symbol
                 .into_iter()
                 .map(|symbol| ("symbol", symbol))
                 .collect();
+            if hidden {
+                attributes.push(("print-object", "no"));
+            }
             xml.open("time", &attributes);
             let beats: Vec<String> = groups.iter().map(u8::to_string).collect();
             xml.text("beats", &[], &beats.join("+"));
             xml.text("beat-type", &[], &beat_type.to_string());
         }
         TimeSignature::Free => {
-            xml.open("time", &[]);
+            xml.open(
+                "time",
+                if hidden {
+                    &[("print-object", "no")]
+                } else {
+                    &[]
+                },
+            );
             xml.empty("senza-misura", &[]);
         }
     }

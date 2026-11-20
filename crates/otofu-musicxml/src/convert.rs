@@ -1048,13 +1048,23 @@ impl<'a> PartReader<'a> {
             self.transpose = read_transpose(element);
         }
         if let Some(key) = read_key(element) {
+            let hidden = element
+                .child("key")
+                .and_then(|key| key.attribute("print-object"))
+                == Some("no");
             for measure in measures.iter_mut() {
                 measure.attributes.key = Some(key.clone());
+                measure.attributes.key_hidden = hidden;
             }
         }
         if let Some(time) = read_time(element) {
+            let hidden = element
+                .child("time")
+                .and_then(|time| time.attribute("print-object"))
+                == Some("no");
             for measure in measures.iter_mut() {
                 measure.attributes.time = Some(time.clone());
+                measure.attributes.time_hidden = hidden;
             }
             self.time = Some(time);
         }

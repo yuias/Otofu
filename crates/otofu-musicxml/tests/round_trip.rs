@@ -14,7 +14,7 @@ use otofu_format::{
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
-    Fingering, Grace, Id, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament, OrnamentKind,
+    Fingering, Grace, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament, OrnamentKind,
     Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step,
     Syllabic, TimeSignature, Tremolo, Voice,
 };
@@ -670,6 +670,45 @@ fn measure_hidden_staves_and_breaks_round_trip() {
         "{xml}"
     );
     assert_eq!(xml.matches("<print new-page=\"yes\"/>").count(), 1, "{xml}");
+}
+
+#[test]
+fn measure_hidden_key_and_time_round_trip() {
+    let mut measures: Vec<Measure> = (1..=4)
+        .map(|number| {
+            measure_of(
+                number,
+                (number == 1).then_some(Clef::TREBLE),
+                vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+            )
+        })
+        .collect();
+    // Hidden in the first bar, shown in the second, and a hidden senza misura
+    // after that, so that a flag is not carried forward to a later bar.
+    measures[0].attributes.key = Some(Key::Fifths(2));
+    measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[0].attributes.key_hidden = true;
+    measures[0].attributes.time_hidden = true;
+    measures[1].attributes.key = Some(Key::Fifths(-1));
+    measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+    measures[2].attributes.key = Some(Key::Fifths(0));
+    measures[2].attributes.time = Some(TimeSignature::Free);
+    measures[2].attributes.key_hidden = true;
+    measures[2].attributes.time_hidden = true;
+    measures[3].attributes.time = Some(TimeSignature::new(4, 4));
+
+    let xml = assert_round_trips(
+        "measure_hidden_key_and_time_round_trip",
+        &score_of(vec![Staff::new(measures)]),
+    );
+    assert_eq!(xml.matches("<key print-object=\"no\">").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<key>").count(), 1, "{xml}");
+    assert_eq!(
+        xml.matches("<time print-object=\"no\">").count(),
+        2,
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<time>").count(), 2, "{xml}");
 }
 
 #[test]
