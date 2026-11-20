@@ -3,6 +3,20 @@
 //! A `.musx` file holds Finale's score as EnigmaXML. This crate indexes that
 //! XML by the keys its records carry ([`enigma`]) and keeps only the score's
 //! own data, never a linked part's, and builds the score from it.
+//!
+//! Reading only: [`Musx`] writes nothing, and `.mus` (Finale before `.musx`) is
+//! not read. The registry offers this crate only when its `musx` feature is on,
+//! which no default build has. What is read, what is skipped and where the
+//! format's facts came from is in `docs/musx-import.md`.
+//!
+//! ```
+//! use otofu_format::Format;
+//!
+//! assert_eq!(otofu_musx::FORMAT.reads(), ["musx"]);
+//! assert!(otofu_musx::FORMAT.writes().is_empty());
+//! // Bytes that are not a zip archive are refused, not guessed at.
+//! assert!(otofu_musx::read_musx(b"not a score").is_err());
+//! ```
 
 mod container;
 mod enigma;

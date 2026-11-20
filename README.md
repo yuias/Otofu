@@ -27,7 +27,9 @@ cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 
 A MIDI file is a performance rather than a score, so it is quantised on the way
 in. What that decides, and every default it decides it with, is in
-[docs/midi-import.md](docs/midi-import.md).
+[docs/midi-import.md](docs/midi-import.md). A build with the `musx` feature, off
+by default, also reads Finale's `.musx` files (read only, not `.mus`); what is
+read and what is not is in [docs/musx-import.md](docs/musx-import.md).
 
 Each file format is its own crate behind one trait, and a build includes the
 formats whose cargo feature is on. `otofu export` writes a score as MusicXML
@@ -48,6 +50,7 @@ do when changing the model, is in
 | `otofu-format` | What a file format offers the front ends |
 | `otofu-formats` | The formats compiled into this build, one feature each |
 | `otofu-musicxml` | MusicXML import and export |
+| `otofu-musx` | Finale `.musx` import (read only), behind the `musx` feature |
 | `otofu-quantise` | Writing a performance's onsets and lengths as notated rhythm |
 | `otofu-midi` | MIDI file import, on top of the quantiser |
 | `otofu-font` | Font loading: SMuFL metadata, glyph metrics, anchors, outlines |

@@ -12,7 +12,7 @@ always present.
 | Crate | Role |
 | --- | --- |
 | `otofu-format` | The `Format` trait, `Imported`, `SourceLayout` and its parts. Knows no format. Depends on `otofu-model` only. |
-| `otofu-musicxml`, `otofu-midi` | One format each. Each depends on `otofu-format` and `otofu-model` (MIDI also on `otofu-quantise`), never on `otofu-engrave` or `otofu-document`. |
+| `otofu-musicxml`, `otofu-midi`, `otofu-musx` | One format each. Each depends on `otofu-format` and `otofu-model` (MIDI also on `otofu-quantise`), and never, as a normal dependency, on `otofu-engrave` or `otofu-document`. |
 | `otofu-formats` | The registry: the formats whose cargo feature is on. |
 
 After this split, nothing outside a format crate names that crate in a normal
@@ -21,7 +21,7 @@ After this split, nothing outside a format crate names that crate in a normal
 
 A format answers five questions:
 
-- `id()` is a stable name the front ends use (`"musicxml"`, `"midi"`);
+- `id()` is a stable name the front ends use (`"musicxml"`, `"midi"`, `"musx"`);
 - `name()` is what a user sees;
 - `reads()` and `writes()` list lowercase extensions without the dot; a
   read-only format leaves `writes()` empty;
@@ -66,6 +66,29 @@ its own behind the feature. In the browser module each has a
 `#[cfg(not(feature = "…"))]` twin that returns an error, so the exported names
 and the generated type declarations are the same in every build.
 
+## Finale
+
+`otofu-musx` reads Finale's `.musx` files. It reads only: `writes()` is empty,
+and nothing writes `.musx`. It does not read `.mus`, Finale's older binary
+format, so the command line and the editor refuse that extension.
+
+Its `musx` feature is **off by default** in `otofu-formats`, `otofu-cli`,
+`otofu-wasm` and `otofu-app`, unlike `musicxml` and `midi`. A default build, and
+so the deployed editor, does not contain it. Build with it on:
+
+```sh
+cargo build -p otofu-cli --features musx
+./scripts/build-wasm.sh -- --features musx
+cargo build -p otofu-app --features musx
+```
+
+The reader keeps the score's own data and skips linked parts. Finale's page and
+system layout crosses the boundary as `SourceLayout` and `Measure::source_break`,
+as MusicXML's does. Only files from Finale 25 have been checked. What is read,
+what is left out, the choices made where a file is silent, and the sources the
+format's facts came from (MIT and CC0 projects, SMuFL glyph names, and
+observation of Finale 25 files) are in [musx-import.md](musx-import.md).
+
 ## Cutting a format off
 
 Dropping its cargo feature removes it from the CLI, the browser module and the
@@ -79,6 +102,9 @@ test "$(cargo tree -p otofu-cli --no-default-features --features midi -e normal 
 
 # a CLI without MIDI
 cargo build -p otofu-cli --no-default-features --features musicxml
+
+# the default CLI has no Finale reader
+test "$(cargo tree -p otofu-cli -e normal --prefix none | grep -c '^otofu-musx')" -eq 0
 
 # the browser module, with and without MIDI
 ./scripts/build-wasm.sh -- --no-default-features --features musicxml

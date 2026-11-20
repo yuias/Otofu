@@ -1,0 +1,289 @@
+# Finale import
+
+Otofu reads Finale's `.musx` files. This document says what is read, what is
+not, the choices made where a file does not settle a question, and where the
+facts about the format came from.
+
+- **Read only.** Nothing writes `.musx`. Edit the score, then save it as
+  `.otofu` or export it as MusicXML.
+- **`.mus` is not supported.** That is Finale's older, binary format. It is not
+  in the reader's list of extensions, so the command line and the editor refuse
+  it by extension, and no code reads it.
+- **The `musx` feature is off by default.** `otofu-formats`, `otofu-cli`,
+  `otofu-wasm` and `otofu-app` each have a `musx` feature that is not in their
+  default features. A default build, including the deployed editor, does not
+  contain the reader and does not offer `.musx` in its file pickers.
+- **Only the score is read.** A `.musx` can hold linked parts as well as the
+  score. They are skipped.
+- **Only Finale 25 files were checked.** Every file the reader was tried on was
+  written by Finale 25. Files from Finale 26 and later, which can name music
+  symbols by SMuFL code point, are handled from the SMuFL glyph names and are
+  unverified. See *SMuFL fonts* below.
+
+## Building
+
+```sh
+# the command line
+cargo run -p otofu-cli --features musx -- render score.musx -o score.pdf
+cargo run -p otofu-cli --features musx -- save score.musx -o score.otofu
+
+# the browser module
+./scripts/build-wasm.sh -- --features musx
+
+# the desktop editor
+cargo run -p otofu-app --features musx
+```
+
+A `.musx` then opens like any other file: File › Open in the editors and
+`render`, `save` and `inspect` on the command line. The file becomes a document
+whose page and system layout come from the file, as a MusicXML import's do.
+
+Without the feature nothing of the crate is compiled in:
+
+```sh
+test "$(cargo tree -p otofu-cli -e normal --prefix none | grep -c '^otofu-musx')" -eq 0
+test "$(cargo tree -p otofu-cli --features musx -e normal --prefix none | grep -c '^otofu-musx')" -eq 1
+```
+
+The reader is the crate `otofu-musx`. It depends on `otofu-format`,
+`otofu-model`, `quick-xml`, `thiserror`, `zip` and `flate2`, and on no other
+format crate. Its unit and fixture tests run with `cargo test -p otofu-musx`.
+They use hand-written EnigmaXML only; no Finale file is in the repository.
+
+To read a folder of your own files as a check, set `OTOFU_MUSX_SAMPLES` to a
+`:`-separated list of directories of `.musx` files or of decoded EnigmaXML:
+
+```sh
+OTOFU_MUSX_SAMPLES=/path/to/files cargo test -p otofu-musx --test samples samples_read -- --nocapture
+```
+
+Each file must read and each score must pass `otofu_document::lint`. The test
+writes a table of counts per file under `target/`.
+
+## The container
+
+A `.musx` is a zip archive. Its `score.dat` entry is EnigmaXML, compressed with
+gzip and then XORed with a keystream. The keystream comes from a 32-bit linear
+congruential generator that starts again from its seed every 128 KiB. The
+constants are in `crates/otofu-musx/src/container.rs`, and nowhere else. The
+rest of the archive (the metadata and presets) is ignored.
+
+Errors are only for bytes that are not a `.musx`, a `score.dat` that does not
+gunzip or is not UTF-8, malformed XML, a root that is not `<finale>`, and a file
+with no staff or no measure. Anything else the reader does not understand is
+skipped, and the rest of the score is read.
+
+## What is read
+
+### Structure
+
+- **Parts and staves.** One part per instrument. A multi-staff instrument (a
+  piano) is one part with several staves. Part names and abbreviations are
+  read, and a name Finale hides in the score is kept and not printed.
+- **Brackets and braces** between instruments, as part groups. A multi-staff
+  instrument's own brace is left to the engraver.
+- **Measures.** Metres (the printed one, where a measure states a display
+  metre, and a composite metre's groups), keys, clefs at the start of a
+  measure and part-way through it, barlines, repeats with their counts,
+  endings, and multi-measure rests.
+- **Hidden signatures.** A time or key signature that Finale does not show is
+  read as hidden, so the measure keeps its metre and key and the engraver does
+  not print them.
+- **Transposition.** A transposing staff keeps its sounding interval as the
+  part's transposition. See *Pitch* below.
+- **Empty bars.** A measure with no music is one full-measure rest. On a staff
+  that Finale sets to show no rest in empty measures, that rest is hidden.
+
+### Notes and rhythm
+
+- Notes, chords, rests and dots, hidden entries, stem direction overrides, and
+  cue notes (an entry Finale shows at reduced size; the notes still sound).
+- Tuplets with their ratio, their start and stop, and their number and bracket
+  style.
+- Beams. Finale states every beam group, so every beamed chord carries its
+  beam marks and an unbeamed chord has none. Secondary beam breaks and beam
+  stubs are read.
+- Grace notes, each with its value and slash, attached to the next chord of its
+  layer in the measure.
+- Ties, between the matching notes of consecutive chords, across a barline too.
+- Layers 1 to 4 as voices (see *Voices*).
+
+### Marks
+
+- **Articulations** from Finale's articulation definitions: staccato, tenuto,
+  accent, marcato, staccatissimo and the combinations Finale draws as one glyph.
+  A mark Finale hides is dropped.
+- **Fermatas**, placed below the note where Finale places them there. Only
+  the normal shape is checked; the short, long, very short and very long
+  shapes come from SMuFL font rows and are unverified.
+- **Breath marks, caesuras, up-bows and down-bows.**
+- **Single-chord tremolos** (three strokes), **trills and turns** written as
+  articulation glyphs, **rolled-chord arpeggios** written in the music font,
+  and **fingering** (the digits 1 to 5).
+- **Glissandi** between two notes, plain or wavy.
+- **Slurs.** Slurs Finale draws dashed are read as plain slurs.
+- **Hairpins**, with their own numbers, so that overlapping ones stay apart.
+- **Dynamics and text expressions.** A dynamic written in the music font reads
+  as its letters. Other expressions read as words, with their italic and bold.
+  A tempo mark reads as words, with its note symbol and metronome number
+  left out ("Commodo (q = 96)" reads as "Commodo"). A line break inside a text
+  reads as one space, because the engraver sets text on one line.
+- **Lyrics**, verses, sections and choruses, with the syllable position and
+  held-syllable extensions.
+- **Chord symbols**, with root, bass and kind. A suffix Otofu has no kind for
+  reads as the chord's text.
+- **Title block.** Title, subtitle, composer, arranger, lyricist and copyright,
+  each read only when a page text inserts it. Finale keeps template leftovers in
+  those fields otherwise.
+
+### Layout
+
+Finale's page and system layout comes in as `SourceLayout` and as
+`Measure::source_break`, as a MusicXML import's does.
+
+- The page size, and the margins of page 1.
+- The staff space, from the most common (staff height, system percentage) pair
+  in the file, with the page's own percentage. Ties go to the lowest system.
+  Systems of another scale are not scaled separately.
+- The distances between staves, between parts and between systems, as medians
+  over the file's systems. Staff and part distances count in each system's own
+  staff spaces.
+- The first system's indent, line widths (staff line, stem, leger line, thin
+  barline, hairpin and other lines), the grace-note size and the measure
+  numbering (every measure, or the first of each system).
+- The lyric baseline of the first verse, the gap between verses, and the lyric
+  font family.
+- A system break on the first measure of every system after the first, and a
+  page break on the first measure of every page after the first.
+
+## What is not read
+
+Each of these is skipped, and the rest of the score reads normally.
+
+### Not supported, by decision
+
+- **Writing `.musx`.** The format is read only.
+- **`.mus`.** Finale's binary format from before `.musx` is not read.
+- **Linked parts.** Only the score's own data is read.
+- **Playback data:** tempo as a number, instruments and human playback.
+
+### Later
+
+These are not read yet, and are candidates for later work.
+
+- **A second voice inside a layer.** Finale lets a layer hold two voices. The
+  entries of the second are skipped, so the first never overfills its layer.
+- **A tempo mark's metronome number**, and **rehearsal marks**.
+- **Octave lines (8va, 8vb).** The notes under one read at the pitch Finale
+  stores, and no line is drawn.
+- **Trill lines and other wavy lines, pedal marks and text lines (dashes),
+  arpeggio arrows, two-chord tremolos, and ornaments other than the trill and
+  the turn.** Segno and coda signs, and text repeats (D.S., D.C.), are not read
+  either.
+- **Hidden ("optimised") staves.** A system that Finale shortens by hiding
+  empty staves reads with all of its staves, so the layout differs from
+  Finale's there.
+- **Cross-staff notes and beams, percussion maps, tablature, slash and rhythmic
+  notation.**
+- **Independent keys or metres per staff, staff styles, and a composite
+  metre with a composite denominator.** A measure with one keeps the previous
+  metre.
+- **Rest positions, beams across a barline, and a clef after a measure's last
+  event.**
+- **Positions a user dragged:** notes, beams, stems, articulations,
+  expressions and the control points of slurs.
+- **Shape expressions**, and music-font text other than dynamics (a caesura
+  drawn as text, for example).
+- **Per-staff staff sizes.** The model holds one scale for the score.
+- **The left margin of every system after the first**, and mirrored margins for
+  facing pages. The reader leaves the lyric point size unset.
+- **Chromatic transposition.**
+
+### Left out because of how Finale stores it
+
+- **Marks, ties and slurs on grace notes**, and lyrics and expressions attached
+  to one. A grace note has no address the reader can name, so the item is
+  dropped.
+- **Glyphs the reader has no row for.** A mark is a character of a font, and a
+  (font, code point) that is not in the reader's table is dropped. Known cases:
+  note parentheses, handbell marks, a definition Finale draws as a shape, the
+  arpeggio segment when Finale does not copy it up the chord, and a dynamics
+  character the reader's table lacks.
+
+## Pitch
+
+Finale stores concert pitch, as a step from the tonic of the key and an
+alteration against the key signature. The model stores **written** pitch, so
+the reader works the pitch out:
+
+- The staff's written key is the concert key moved by the staff's
+  transposition, respelled by Finale's rule when it would need seven or more
+  sharps or flats.
+- A staff with a written clef of its own reads that clef wherever the staff
+  states a clef.
+- The part's transposition is taken from the same interval, so the sounding
+  pitch is the stored one.
+- Accidentals are stored, not computed. An accidental Finale shows is the one
+  the note carries, in parentheses if Finale parenthesises it, and one Finale
+  does not show is not printed.
+- Chord symbols use the written key of their staff.
+
+## Voices
+
+Finale has four layers per staff. Layer *n* is `Voice::number` *n*, on every
+staff of a part, including the lower staff of a grand staff. A measure holds
+only the layers it has: a measure with layer 2 and no layer 1 has voice 2 only.
+Finale's own MusicXML export does not always number voices this way (it mostly
+numbers a part's voices consecutively, upper staff first, but not in every
+file), so a score read here can number its voices differently from that export.
+
+## Choices where the file does not say
+
+The reader follows these defaults. Where a row says unverified, no file or
+source settled it.
+
+| Question | What the reader does |
+| --- | --- |
+| A measure with no barline stated | No barline is drawn (Finale's default). Unverified. |
+| A slur with no type | Read as a slur below, Finale's default. Unverified. |
+| A tuplet with no number style | The number is hidden. Unverified. |
+| A tuplet whose written and sounding lengths are not a simple ratio | The ratio of the two lengths, so the time stays exact. Two quarters in the time of three eighths reads as 4:3, where Finale prints 2. |
+| The end of an ending bracket | Hooked when the bracket ends with a line or its ending jumps; open when it takes no jump (a last ending). |
+| An expression whose measure position falls between events | It hangs on the event at or before that position, with an offset. Hidden events count. |
+| A legacy pickup spacer | A leading hidden rest of its length. |
+| Two marks of one kind on an entry | The first is kept. |
+| A dynamic with words around the glyph ("subito p") | One `Dynamic` with the words and the letters joined by a space. |
+| A tie that finds no end note | The tie is dropped. |
+
+## SMuFL fonts
+
+Finale 26 and later can store a music symbol by its SMuFL code point, in a font
+named Finale Maestro, Finale Broadway, Finale Jazz, Finale Ash, Finale Legacy or
+Bravura. The reader recognises those fonts by name, with spaces removed, and
+reads the code points of SMuFL's articulations, fermatas, breath marks,
+caesuras, bowings, tremolo, trill and turn. These rows come from the SMuFL
+glyph names and are not checked against any file. The legacy fonts (Maestro,
+Engraver Font Set, Broadway Copyist, Jazz) were checked against Finale 25
+files.
+
+## Sources
+
+The reader uses facts: element names, what a field means, its units and its
+default. No code was copied or translated from any project. The facts came from
+these sources, and from observation.
+
+- **Public documentation and MIT or CC0 projects**, read for facts:
+  - the EnigmaXML documentation of the Project-Attacca project (MIT);
+  - `musxdom`, the object model of the `openmusx` project (MIT), for element
+    names, units, defaults and the rules a field follows;
+  - `denigma` by the `openmusx` project and its original by Chris Roode (MIT),
+    and the `lua-scripts` library of the Finale Lua project (CC0), which
+    publish the container's keystream.
+- **`smufl-mapping`** of the `openmusx` project, for facts about which legacy
+  Finale font and code point is which SMuFL glyph. Its data files are not
+  bundled or copied. Each SMuFL code point is a literal taken by glyph name
+  from `assets/fonts/glyphnames.json`.
+- **Observation.** The structure of decoded files from Finale 25, and the
+  scores they hold, settled what the documents leave open. Those files belong
+  to their owners and are not in the repository.
+- **Not opened.** The Finale import of MuseScore, which is GPL.
