@@ -2,7 +2,7 @@
 
 use otofu_document::Document;
 use otofu_drawlist::{Point, Rect};
-use otofu_engrave::layout::MarkRole;
+use otofu_engrave::layout::{Attached, MarkRole, Source};
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
@@ -1027,12 +1027,24 @@ fn every_piece_of_written_text_reads_back_and_can_be_rewritten() {
         ("Winds".into(), "Reeds".into(), "Winds".into())
     );
     assert_eq!(
-        reworded(&mut session, chord, 0, MarkRole::Lyric, "sung"),
+        reworded(
+            &mut session,
+            chord,
+            Source::attached(chord, Attached::Lyric, 0).nth,
+            MarkRole::Lyric,
+            "sung"
+        ),
         ("sing".into(), "sung".into(), "sing".into())
     );
     // The words are the second direction on the chord; the first is a dynamic.
     assert_eq!(
-        reworded(&mut session, chord, 1, MarkRole::Direction, "cantabile"),
+        reworded(
+            &mut session,
+            chord,
+            Source::attached(chord, Attached::Direction, 1).nth,
+            MarkRole::Direction,
+            "cantabile"
+        ),
         ("dolce".into(), "cantabile".into(), "dolce".into())
     );
 }
@@ -1051,7 +1063,14 @@ fn what_is_not_text_a_person_wrote_reads_nothing() {
 
     // A dynamic is drawn one glyph a letter out of the music font, so it is not
     // a string anybody typed even though its source looks like one.
-    assert_eq!(session.wording(chord, 0, MarkRole::Direction), None);
+    assert_eq!(
+        session.wording(
+            chord,
+            Source::attached(chord, Attached::Direction, 0).nth,
+            MarkRole::Direction
+        ),
+        None
+    );
     // A measure number is a number.
     assert_eq!(session.wording(measure, 0, MarkRole::MeasureNumber), None);
     // Past the six credits.

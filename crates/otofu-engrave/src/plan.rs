@@ -32,8 +32,8 @@ use otofu_font::TextMetrics;
 
 use crate::layout;
 use crate::layout::{
-    GlyphMark, Layout, LineMark, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout,
-    PathMark, Source, StaffLayout, SystemLayout, TextMark,
+    Attached, GlyphMark, Layout, LineMark, Mark, MarkKind, MarkRole, Marks, MeasureLayout,
+    PageLayout, PathMark, Source, StaffLayout, SystemLayout, TextMark,
 };
 use crate::metrics::{Metrics, flag_glyph, time_digit_glyph, tuplet_digit_glyph};
 use crate::skyline::{
@@ -3542,7 +3542,7 @@ fn line_spans(
                                     _ => direction.kind.clone(),
                                 };
                                 (
-                                    Source::nth(id, index as u16),
+                                    Source::attached(id, Attached::Direction, index),
                                     direction.placement == Some(Placement::Below),
                                     carried,
                                 )
@@ -7567,7 +7567,7 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Carried
         // The line belongs to the syllable being held, which is what a click
         // on it should reach even though that syllable is on an earlier
         // system.
-        let source = Source::nth(chord, index as u16);
+        let source = Source::attached(chord, Attached::Lyric, index);
         // A held syllable and a broken word are the two ways a verse reaches
         // past its own system, and a syllable is at most one of them.
         let carried = if lyric.extend {
@@ -9094,7 +9094,10 @@ fn emit_measure(
                 let Some(tremolo) = first.tremolo else {
                     continue;
                 };
-                let mut marks = Marks::of(&mut layout.marks, Source::new(first.id));
+                let mut marks = Marks::of(
+                    &mut layout.marks,
+                    Source::attached(first.id, Attached::Tremolo, 0),
+                );
                 if drawn_value(&first.duration).has_stem() {
                     emit_stemmed_tremolo_pair(
                         &mut marks,
@@ -9585,7 +9588,7 @@ fn emit_chord(
     );
     for (index, lyric) in chord.lyrics.iter().enumerate() {
         curves.spans.lyrics.push(LyricAnchor {
-            source: Source::nth(chord.id, index as u16),
+            source: Source::attached(chord.id, Attached::Lyric, index),
             verse: lyric.number,
             x: x + head * 0.5,
             head,
@@ -10339,7 +10342,7 @@ fn emit_articulations(
     let mut top = f32::MAX;
     let mut bottom = f32::MIN;
     for (index, articulation) in chord.articulations.iter().enumerate() {
-        // The index still counts the skipped marks, so `Source::nth` matches the list.
+        // The index still counts the skipped marks, so the source matches the list.
         if articulation.follows_the_note() || articulation.is_bowing() {
             continue;
         }
@@ -10349,7 +10352,7 @@ fn emit_articulations(
         top = top.min(y + glyph_above);
         bottom = bottom.max(y + glyph_below);
         marks
-            .on(Source::nth(chord.id, index as u16))
+            .on(Source::attached(chord.id, Attached::Articulation, index))
             .push(GlyphMark {
                 role: MarkRole::Articulation,
                 glyph,
@@ -10396,7 +10399,7 @@ fn emit_following_mark(
         }
         - ink_bottom;
     marks
-        .on(Source::nth(chord.id, index as u16))
+        .on(Source::attached(chord.id, Attached::Articulation, index))
         .push(GlyphMark {
             role: MarkRole::BreathMark,
             glyph,
@@ -10515,13 +10518,15 @@ fn emit_fingerings(
                 .sum();
             let mut x = centre - width * 0.5;
             for glyph in glyphs {
-                marks.on(Source::new(note.id)).push(GlyphMark {
-                    role: MarkRole::Fingering,
-                    glyph,
-                    position: Point::new(x, y),
-                    scale: FINGERING_SCALE,
-                    rotation: 0,
-                });
+                marks
+                    .on(Source::attached(note.id, Attached::Fingering, 0))
+                    .push(GlyphMark {
+                        role: MarkRole::Fingering,
+                        glyph,
+                        position: Point::new(x, y),
+                        scale: FINGERING_SCALE,
+                        rotation: 0,
+                    });
                 x += metrics.width(glyph) * FINGERING_SCALE;
             }
             let (top, bottom) = (y + glyph_above, y + glyph_below);
@@ -10571,7 +10576,7 @@ fn emit_bowing(
         let glyph = articulation.glyph_name(above);
         let (y, (top, bottom)) = place_outside(metrics, glyph, 1.0, above, limit, BOWING_GAP);
         marks
-            .on(Source::nth(chord.id, index as u16))
+            .on(Source::attached(chord.id, Attached::Articulation, index))
             .push(GlyphMark {
                 role: MarkRole::Articulation,
                 glyph,
@@ -10760,13 +10765,15 @@ fn emit_fermata(
         beam_tip,
         FERMATA_GAP,
     );
-    marks.on(Source::new(id)).push(GlyphMark {
-        role: MarkRole::Fermata,
-        glyph,
-        position: Point::new(centre - metrics.width(glyph) * 0.5, y),
-        scale: 1.0,
-        rotation: 0,
-    });
+    marks
+        .on(Source::attached(id, Attached::Fermata, 0))
+        .push(GlyphMark {
+            role: MarkRole::Fermata,
+            glyph,
+            position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+            scale: 1.0,
+            rotation: 0,
+        });
 }
 
 /// Clearance between an ornament's ink and whatever it sits over.
@@ -10813,13 +10820,15 @@ fn push_ornament_glyph(
     centre: f32,
     y: f32,
 ) {
-    marks.on(Source::new(chord_id)).push(GlyphMark {
-        role: MarkRole::Ornament,
-        glyph,
-        position: Point::new(centre - metrics.width(glyph) * scale * 0.5, y),
-        scale,
-        rotation: 0,
-    });
+    marks
+        .on(Source::attached(chord_id, Attached::Ornament, 0))
+        .push(GlyphMark {
+            role: MarkRole::Ornament,
+            glyph,
+            position: Point::new(centre - metrics.width(glyph) * scale * 0.5, y),
+            scale,
+            rotation: 0,
+        });
 }
 
 /// Draws a chord's ornament and its accidentals, returning where it landed
@@ -11014,13 +11023,15 @@ fn emit_tremolo(
             (centre, y)
         }
     };
-    marks.on(Source::new(chord.id)).push(GlyphMark {
-        role: MarkRole::Tremolo,
-        glyph,
-        position: Point::new(x, y),
-        scale: 1.0,
-        rotation: 0,
-    });
+    marks
+        .on(Source::attached(chord.id, Attached::Tremolo, 0))
+        .push(GlyphMark {
+            role: MarkRole::Tremolo,
+            glyph,
+            position: Point::new(x, y),
+            scale: 1.0,
+            rotation: 0,
+        });
 }
 
 /// The partner a two-chord tremolo opens at `index`, when the engraver draws
@@ -11326,7 +11337,7 @@ fn emit_arpeggio(
         .map(|note| reading.y(note))
         .fold(f32::MAX, f32::min)
         - ARPEGGIO_OVERHANG;
-    let mut marks = marks.on(Source::new(chord.id));
+    let mut marks = marks.on(Source::attached(chord.id, Attached::Arpeggio, 0));
     match arpeggio {
         Arpeggio::Together => {
             let line_x = right_edge - ARPEGGIO_BRACKET_WIDTH;
@@ -15447,7 +15458,7 @@ fn collect_directions(
             _ => asked,
         };
         let anchor = DirectionAnchor {
-            source: Source::nth(event, index as u16),
+            source: Source::attached(event, Attached::Direction, index),
             kind: direction.kind.clone(),
             x,
             moment,
@@ -25542,7 +25553,10 @@ mod tests {
                 "dash {index} should stand {DASHES_RISE} above the words' baseline"
             );
             assert!(line.from.y < top, "dash {index} should be above the staff");
-            assert_eq!(mark.source, Some(Source::nth(chord, 1)));
+            assert_eq!(
+                mark.source,
+                Some(Source::attached(chord, Attached::Direction, 1))
+            );
         }
         let last = dashes.last().unwrap().1;
         assert!(last.to.x <= stop + 1e-3, "the last dash runs past the stop");

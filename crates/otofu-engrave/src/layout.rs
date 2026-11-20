@@ -154,6 +154,53 @@ impl Source {
     pub fn nth(id: Id, nth: u16) -> Self {
         Self { id, nth }
     }
+
+    /// The `index`th mark of `kind` on `id`, 0 for a kind there is one of.
+    /// The kind takes the top four bits and the index the rest, so indices of
+    /// one kind stay consecutive.
+    pub fn attached(id: Id, kind: Attached, index: usize) -> Self {
+        Self {
+            id,
+            nth: (kind as u16) << 12 | index as u16,
+        }
+    }
+
+    /// What [`Source::attached`] was given, or `None` for a source naming the
+    /// thing itself, a credit, or a part or group name (top four bits zero).
+    pub fn attachment(self) -> Option<(Attached, usize)> {
+        let kind = match self.nth >> 12 {
+            1 => Attached::Articulation,
+            2 => Attached::Direction,
+            3 => Attached::Lyric,
+            4 => Attached::Fermata,
+            5 => Attached::Ornament,
+            6 => Attached::Arpeggio,
+            7 => Attached::Tremolo,
+            8 => Attached::Fingering,
+            _ => return None,
+        };
+        Some((kind, usize::from(self.nth & 0x0fff)))
+    }
+}
+
+/// Which of an event's or a note's own marks a [`Source`] names. Each kind
+/// has its own range of `nth`, so that a front end lighting one mark does
+/// not light the stem, the note or another mark under the same id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Attached {
+    /// An index into `Chord::articulations`, bowings, breath marks and
+    /// caesuras included.
+    Articulation = 1,
+    /// An index into the chord's or rest's directions.
+    Direction = 2,
+    /// An index into `Chord::lyrics`.
+    Lyric = 3,
+    Fermata = 4,
+    Ornament = 5,
+    Arpeggio = 6,
+    Tremolo = 7,
+    /// On a note's id.
+    Fingering = 8,
 }
 
 /// One thing drawn on a page, and what in the score it draws.

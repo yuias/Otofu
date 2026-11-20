@@ -8,12 +8,13 @@
 //! Run with `OTOFU_UPDATE_GOLDEN=1` to rewrite the expected files after a
 //! deliberate change, then read the diff before committing it.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use otofu_drawlist::{PageSize, Point, Rect};
 use otofu_engrave::layout::{
-    Column, Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
+    Attached, Column, Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
 };
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::staffpos;
@@ -2892,7 +2893,7 @@ fn a_dynamic_dodged_off_a_cross_staff_beam_clears_it_and_the_control_does_not_mo
         let beam = beams[0];
 
         let crossing_chord = chord_at(&score, 1, measure, 0, event);
-        let crossing_box = boxes[&Source::new(crossing_chord.id)];
+        let crossing_box = boxes[&Source::attached(crossing_chord.id, Attached::Direction, 0)];
         assert!(
             !overlaps(&crossing_box, &beam),
             "the dynamic over the crossing beam should no longer overlap it: \
@@ -2976,7 +2977,7 @@ fn a_dynamic_dodged_off_a_cross_staff_beam_clears_it_and_the_control_does_not_mo
     }
 
     let control_chord = chord_at(&score, 0, 1, 0, 0);
-    let control_box = boxes[&Source::new(control_chord.id)];
+    let control_box = boxes[&Source::attached(control_chord.id, Attached::Direction, 0)];
     let control_note = control_chord.notes[0].id;
     let notehead = system.staves[0].measures[1]
         .marks
@@ -7982,7 +7983,7 @@ fn mark_of(staff: &StaffLayout, role: MarkRole, id: Id) -> &Mark {
         .measures
         .iter()
         .flat_map(|measure| measure.marks.iter())
-        .find(|mark| mark.role() == role && mark.source == Some(Source::new(id)))
+        .find(|mark| mark.role() == role && mark.source.is_some_and(|source| source.id == id))
         .unwrap_or_else(|| panic!("no {role:?} sourced by id {}", id.number()))
 }
 
@@ -7992,7 +7993,7 @@ fn marks_of(staff: &StaffLayout, role: MarkRole, id: Id) -> Vec<&Mark> {
         .measures
         .iter()
         .flat_map(|measure| measure.marks.iter())
-        .filter(|mark| mark.role() == role && mark.source == Some(Source::new(id)))
+        .filter(|mark| mark.role() == role && mark.source.is_some_and(|source| source.id == id))
         .collect()
 }
 
@@ -8024,7 +8025,10 @@ fn fermatas_engrave_as_expected() {
 
     for chord in [g4, c6, e5, c4, e4] {
         let mark = mark_of(upper, MarkRole::Fermata, chord.id);
-        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            mark.source,
+            Some(Source::attached(chord.id, Attached::Fermata, 0))
+        );
     }
 
     // The default placement draws above, on the side its own staccato was
@@ -8088,7 +8092,7 @@ fn fermatas_engrave_as_expected() {
             .marks
             .iter()
             .all(|mark| !(mark.role() == MarkRole::Fermata
-                && mark.source == Some(Source::new(e4.id)))),
+                && mark.source.is_some_and(|source| source.id == e4.id))),
         "the shifted chord's fermata should have moved off the lower staff"
     );
 }
@@ -8174,7 +8178,10 @@ fn fermatas_on_rests_engrave_as_expected() {
 
     let quarter_rest = rest_at(&score, 0, 0, 0, 0);
     let fermata = mark_of(staff, MarkRole::Fermata, quarter_rest.id);
-    assert_eq!(fermata.source, Some(Source::new(quarter_rest.id)));
+    assert_eq!(
+        fermata.source,
+        Some(Source::attached(quarter_rest.id, Attached::Fermata, 0))
+    );
 
     let spacer = rest_at(&score, 0, 0, 1, 0);
     assert!(
@@ -8183,7 +8190,7 @@ fn fermatas_on_rests_engrave_as_expected() {
             .iter()
             .flat_map(|measure| measure.marks.iter())
             .all(|mark| !(mark.role() == MarkRole::Fermata
-                && mark.source == Some(Source::new(spacer.id)))),
+                && mark.source.is_some_and(|source| source.id == spacer.id))),
         "an invisible rest should draw no fermata"
     );
 
@@ -8300,7 +8307,10 @@ fn ornaments_engrave_as_expected() {
     ];
     for (chord, glyph) in expected_glyphs {
         let mark = mark_of(staff, MarkRole::Ornament, chord.id);
-        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            mark.source,
+            Some(Source::attached(chord.id, Attached::Ornament, 0))
+        );
         assert_eq!(
             glyph_name(mark),
             glyph,
@@ -8448,7 +8458,10 @@ fn ornament_accidentals_engrave_as_expected() {
     // itself stays full size.
     for chord in [bb4, g4, c5, e5] {
         for mark in marks_of(staff, MarkRole::Ornament, chord.id) {
-            assert_eq!(mark.source, Some(Source::new(chord.id)));
+            assert_eq!(
+                mark.source,
+                Some(Source::attached(chord.id, Attached::Ornament, 0))
+            );
             if glyph_name(mark).starts_with("accidental") {
                 assert_eq!(
                     glyph_scale(mark),
@@ -8607,10 +8620,16 @@ fn delayed_turns_engrave_as_expected() {
     // Every delayed/slashed turn mark is role Ornament, sourced by its chord.
     for chord in [g4, b4, c5] {
         let mark = mark_of(staff, MarkRole::Ornament, chord.id);
-        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            mark.source,
+            Some(Source::attached(chord.id, Attached::Ornament, 0))
+        );
     }
     for mark in marks_of(staff, MarkRole::Ornament, a4.id) {
-        assert_eq!(mark.source, Some(Source::new(a4.id)));
+        assert_eq!(
+            mark.source,
+            Some(Source::attached(a4.id, Attached::Ornament, 0))
+        );
     }
 
     // The G4's turn sits between the chord and the A4, centred on the gap.
@@ -9155,7 +9174,7 @@ fn a_dashes_line_continues_across_systems() {
     let systems: Vec<&SystemLayout> = layout.pages.iter().flat_map(|page| &page.systems).collect();
     assert_eq!(systems.len(), 3, "one bar per system");
 
-    let start = Source::nth(chord_at(&score, 0, 0, 0, 0).id, 1);
+    let start = Source::attached(chord_at(&score, 0, 0, 0, 0).id, Attached::Direction, 1);
     let stop_head = notehead_position(
         &systems[2].staves[0],
         chord_at(&score, 0, 2, 0, 2).notes[0].id,
@@ -9379,7 +9398,8 @@ fn arpeggio_marks_of<'a>(staff: &'a StaffLayout, chord: &Chord) -> Vec<&'a Mark>
         .iter()
         .flat_map(|measure| measure.marks.iter())
         .filter(|mark| {
-            mark.role() == MarkRole::Arpeggio && mark.source == Some(Source::new(chord.id))
+            mark.role() == MarkRole::Arpeggio
+                && mark.source == Some(Source::attached(chord.id, Attached::Arpeggio, 0))
         })
         .collect()
 }
@@ -9432,7 +9452,10 @@ fn arpeggios_engrave_as_expected() {
         );
         let left_edge = chord_left_edge(upper, chord, &metrics);
         for mark in &marks {
-            assert_eq!(mark.source, Some(Source::new(chord.id)));
+            assert_eq!(
+                mark.source,
+                Some(Source::attached(chord.id, Attached::Arpeggio, 0))
+            );
             assert!(
                 bounds(mark, &metrics).right < left_edge,
                 "an arpeggio mark should stand left of the chord's accidentals or noteheads"
@@ -9635,7 +9658,10 @@ fn tremolos_engrave_as_expected() {
     ];
     for (chord, glyph) in expected {
         let mark = mark_of(staff, MarkRole::Tremolo, chord.id);
-        assert_eq!(mark.source, Some(Source::new(chord.id)));
+        assert_eq!(
+            mark.source,
+            Some(Source::attached(chord.id, Attached::Tremolo, 0))
+        );
         assert_eq!(
             glyph_name(mark),
             glyph,
@@ -10205,7 +10231,11 @@ fn chord_names_engrave_as_expected() {
     let c_chord_name = chord_symbols
         .iter()
         .find_map(|mark| match &mark.kind {
-            MarkKind::Text(text) if mark.source == Some(Source::new(c5.id)) => Some(text),
+            MarkKind::Text(text)
+                if mark.source == Some(Source::attached(c5.id, Attached::Direction, 0)) =>
+            {
+                Some(text)
+            }
             _ => None,
         })
         .expect("the C chord name is a text mark");
@@ -10236,7 +10266,7 @@ fn chord_names_engrave_as_expected() {
     // two text runs it splits.
     let g7_marks: Vec<&Mark> = chord_symbols
         .iter()
-        .filter(|mark| mark.source == Some(Source::new(g5.id)))
+        .filter(|mark| mark.source == Some(Source::attached(g5.id, Attached::Direction, 0)))
         .copied()
         .collect();
     let flat = g7_marks
@@ -10383,9 +10413,9 @@ fn chord_names_between_notes_engrave_as_expected() {
             .unwrap_or_else(|| panic!("no chord symbol text sourced by {source:?}"))
     };
 
-    let c_mark = chord_symbol(Source::nth(c5.id, 0));
-    let g_mark = chord_symbol(Source::nth(c5.id, 1));
-    let f_mark = chord_symbol(Source::nth(c5.id, 2));
+    let c_mark = chord_symbol(Source::attached(c5.id, Attached::Direction, 0));
+    let g_mark = chord_symbol(Source::attached(c5.id, Attached::Direction, 1));
+    let f_mark = chord_symbol(Source::attached(c5.id, Attached::Direction, 2));
 
     // The upper staff has no note of its own at onset 1/4 or 1/2: those
     // columns exist in its own layout only because the lower staff's quarters
@@ -10613,6 +10643,94 @@ fn first_source(layout: &Layout, role: MarkRole) -> Source {
         .unwrap_or_else(|| panic!("the first {role:?} names nothing"))
 }
 
+/// One chord carrying a mark of every kind that has its own range of `nth`,
+/// so a front end lighting one of them lights nothing else under the id.
+#[test]
+fn marks_on_one_chord_each_have_their_own_source() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 5)));
+    chord.notes[0].fingering = Some(Fingering {
+        text: "3".into(),
+        placement: None,
+    });
+    chord.articulations = vec![Articulation::Staccato];
+    chord.fermata = Some(Fermata::default());
+    chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+    chord.arpeggio = Some(Arpeggio::Rolled { direction: None });
+    chord.tremolo = Some(Tremolo::single(2));
+    chord.lyrics.push(Lyric {
+        number: 1,
+        text: "la".into(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::Center,
+    });
+    chord.directions.push(Direction {
+        kind: DirectionKind::Dynamic("p".into()),
+        placement: None,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    });
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(chord));
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    score.assign_ids();
+
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let found = targets(&layout.pages[0], &metrics);
+    let sources = |role: MarkRole| -> HashSet<Source> {
+        found
+            .iter()
+            .filter(|target| target.role == role)
+            .map(|target| target.source)
+            .collect()
+    };
+    let roles = [
+        MarkRole::Stem,
+        MarkRole::Articulation,
+        MarkRole::Fermata,
+        MarkRole::Ornament,
+        MarkRole::Arpeggio,
+        MarkRole::Tremolo,
+        MarkRole::Lyric,
+        MarkRole::Direction,
+    ];
+    let sets: Vec<HashSet<Source>> = roles.iter().map(|&role| sources(role)).collect();
+    for (role, set) in roles.iter().zip(&sets) {
+        assert!(!set.is_empty(), "nothing drawn with role {role:?}");
+    }
+    for (a, first) in sets.iter().enumerate() {
+        for (b, second) in sets.iter().enumerate().skip(a + 1) {
+            assert!(
+                first.is_disjoint(second),
+                "{:?} and {:?} share a source",
+                roles[a],
+                roles[b]
+            );
+        }
+    }
+    let fingerings = sources(MarkRole::Fingering);
+    assert!(!fingerings.is_empty(), "nothing drawn with role Fingering");
+    let noteheads = sources(MarkRole::Notehead);
+    assert!(!noteheads.is_empty(), "nothing drawn with role Notehead");
+    assert!(fingerings.is_disjoint(&noteheads));
+}
+
 #[test]
 fn a_mark_names_the_thing_it_is_drawn_for() {
     let font = font_or_skip!();
@@ -10725,16 +10843,16 @@ fn a_mark_names_the_thing_it_is_drawn_for() {
     let marked = chord_at(&score, 0, 0, 0, 0);
     assert_eq!(
         first_source(&layout, MarkRole::Direction),
-        Source::nth(marked.id, 0),
+        Source::attached(marked.id, Attached::Direction, 0),
         "the words are the first direction written on the chord"
     );
     assert_eq!(
         first_source(&layout, MarkRole::Hairpin),
-        Source::nth(marked.id, 2)
+        Source::attached(marked.id, Attached::Direction, 2)
     );
     assert_eq!(
         first_source(&layout, MarkRole::Pedal),
-        Source::nth(marked.id, 3)
+        Source::attached(marked.id, Attached::Direction, 3)
     );
 
     let mut score = song_score();
@@ -10746,7 +10864,7 @@ fn a_mark_names_the_thing_it_is_drawn_for() {
     assert_eq!(sung.lyrics[0].number, 1, "the fixture stopped proving this");
     assert_eq!(
         first_source(&layout, MarkRole::Lyric),
-        Source::nth(sung.id, 0)
+        Source::attached(sung.id, Attached::Lyric, 0)
     );
 
     let mut score = articulation_score();
@@ -10755,7 +10873,7 @@ fn a_mark_names_the_thing_it_is_drawn_for() {
     let accented = chord_at(&score, 0, 0, 0, 0);
     assert_eq!(
         first_source(&layout, MarkRole::Articulation),
-        Source::nth(accented.id, 0)
+        Source::attached(accented.id, Attached::Articulation, 0)
     );
 
     let mut score = grand_staff_score();
@@ -12311,8 +12429,8 @@ fn bracket_lines(system: &SystemLayout, start: Source) -> Vec<(Point, Point)> {
 /// The start directions of the two brackets of [`line_brackets_score`].
 fn bracket_starts(score: &Score) -> (Source, Source) {
     (
-        Source::nth(chord_at(score, 0, 0, 0, 0).id, 0),
-        Source::nth(chord_at(score, 0, 0, 0, 2).id, 0),
+        Source::attached(chord_at(score, 0, 0, 0, 0).id, Attached::Direction, 0),
+        Source::attached(chord_at(score, 0, 0, 0, 2).id, Attached::Direction, 0),
     )
 }
 
@@ -12705,7 +12823,11 @@ fn direction_marks_from<'a>(
     measure: usize,
     index: u16,
 ) -> Vec<&'a Mark> {
-    let source = Source::nth(chord_at(score, 0, measure, 0, 0).id, index);
+    let source = Source::attached(
+        chord_at(score, 0, measure, 0, 0).id,
+        Attached::Direction,
+        usize::from(index),
+    );
     direction_marks_of(staff)
         .into_iter()
         .filter(|mark| mark.source == Some(source))

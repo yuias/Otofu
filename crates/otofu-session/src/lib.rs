@@ -24,7 +24,7 @@
 use otofu_document::Document;
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::hit::{self, Target};
-use otofu_engrave::layout::{MarkKind, MarkRole, Source};
+use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
@@ -737,13 +737,14 @@ impl Session {
                     return None;
                 };
                 let mut lyrics = chord.lyrics.clone();
-                lyrics.get_mut(nth as usize)?.text = text.to_owned();
+                lyrics.get_mut(listed(id, nth, Attached::Lyric)?)?.text = text.to_owned();
                 Command::SetLyrics { chord: id, lyrics }
             }
             Written::Said(_) => {
                 let mut directions = self.event_of(id)?.directions().to_vec();
-                let DirectionKind::Words { text: said, .. } =
-                    &mut directions.get_mut(nth as usize)?.kind
+                let DirectionKind::Words { text: said, .. } = &mut directions
+                    .get_mut(listed(id, nth, Attached::Direction)?)?
+                    .kind
                 else {
                     return None;
                 };
@@ -1601,9 +1602,14 @@ impl Session {
                 let Event::Chord(chord) = self.event_of(id)? else {
                     return None;
                 };
-                Written::Sung(chord.lyrics.get(nth as usize)?)
+                Written::Sung(chord.lyrics.get(listed(id, nth, Attached::Lyric)?)?)
             }
-            MarkRole::Direction => match &self.event_of(id)?.directions().get(nth as usize)?.kind {
+            MarkRole::Direction => match &self
+                .event_of(id)?
+                .directions()
+                .get(listed(id, nth, Attached::Direction)?)?
+                .kind
+            {
                 // A dynamic is drawn from the music font, one glyph a letter,
                 // so it is not a string anybody typed into the score.
                 DirectionKind::Words { text, .. } => Written::Said(text),
@@ -2622,6 +2628,15 @@ enum Written<'a> {
     Label(&'a Option<String>),
     Sung(&'a Lyric),
     Said(&'a String),
+}
+
+/// The index into a chord's or rest's list that a source of `kind` names. A
+/// source of another kind, or one naming the thing itself, names none.
+fn listed(id: Id, nth: u16, kind: Attached) -> Option<usize> {
+    match Source::nth(id, nth).attachment()? {
+        (found, index) if found == kind => Some(index),
+        _ => None,
+    }
 }
 
 /// Which credit an `nth` beside a title block's id names.

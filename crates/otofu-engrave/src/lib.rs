@@ -60,7 +60,7 @@ pub mod tuplet;
 
 pub use hit::{Target, at, bounds, targets};
 pub use layout::{
-    Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
+    Attached, Layout, Mark, MarkKind, MarkRole, Marks, MeasureLayout, PageLayout, PathMark, Source,
     StaffLayout, SystemLayout,
 };
 pub use paint::to_drawlist;
