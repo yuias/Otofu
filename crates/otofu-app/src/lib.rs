@@ -5,11 +5,13 @@ pub mod assets;
 pub mod doc;
 pub mod editor;
 pub mod i18n;
+pub mod icons;
 pub mod menu;
 #[cfg(any(target_os = "macos", windows))]
 pub mod menu_native;
 pub mod prefs;
 pub mod scene;
+pub mod style;
 
 use actions::Action;
 use assets::Fonts;
@@ -25,10 +27,6 @@ const MAC: bool = cfg!(target_os = "macos");
 /// Whether a native menu bar takes the accelerators of its items before egui
 /// sees them.
 const NATIVE_MENU: bool = cfg!(any(target_os = "macos", windows));
-
-/// The workspace colour, `--work` in `web/src/tokens.css`, in light and dark.
-const WORK_LIGHT: egui::Color32 = egui::Color32::from_rgb(229, 230, 234);
-const WORK_DARK: egui::Color32 = egui::Color32::from_rgb(11, 12, 15);
 
 /// The editor window.
 pub struct App {
@@ -115,10 +113,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let work = match ui.visuals().dark_mode {
-            true => WORK_DARK,
-            false => WORK_LIGHT,
-        };
+        let work = style::palette_of(ui).work;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
             .show(ui, |_| {});

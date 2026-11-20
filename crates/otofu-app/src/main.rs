@@ -23,6 +23,7 @@ fn main() -> eframe::Result {
         "Otofu",
         options,
         Box::new(|cc| {
+            otofu_app::style::install(&cc.egui_ctx, &fonts.ui);
             let mut app = App::new(fonts, Prefs::load(cc.storage));
             app.attach_menu(cc);
             Ok(Box::new(app))
