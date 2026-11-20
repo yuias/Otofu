@@ -32,6 +32,7 @@
 
 use otofu_document::{Document, Origin, source_layout_of};
 use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
 use otofu_session::{NewDocument, Session};
@@ -401,6 +402,28 @@ impl Otofu {
             .as_ref()
             .map(written)
             .transpose()
+    }
+
+    /// What Delete takes when the selection holds marks, as one batch for
+    /// `apply`, and what to select afterwards.
+    ///
+    /// `picks` is a JSON array of `[{id, nth}, role]` pairs. Answers nothing
+    /// where a pick names a note, rest or other part of one itself, which is
+    /// for `deletion`; an answer with no commands means Delete does nothing.
+    pub fn erasure(&self, picks: &str) -> Result<Option<String>, JsError> {
+        let picks: Vec<(Source, MarkRole)> = serde_json::from_str(picks).map_err(refused)?;
+        self.session
+            .erasure(&picks)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// Whether a hit's `nth` says it is a mark written on a note or chord (a
+    /// fingering, an articulation) and not the note's own drawing. The editor
+    /// starts a drag only from the latter, so that a mark cannot move a note.
+    pub fn attached(&self, nth: u16) -> bool {
+        Source::nth(Id::default(), nth).attachment().is_some()
     }
 
     /// What toggling a selection between notes and rests takes, as one batch

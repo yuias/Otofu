@@ -53,6 +53,7 @@
     type Changed,
     type Command,
     type Entry,
+    type Erasure,
     type FileSummary,
     type FormatInfo,
     type Held,
@@ -67,8 +68,9 @@
   } from './lib/commands';
 
   /// One thing the selection holds: the ink it colours, the id it was read
-  /// from, what was clicked on, and what the engine says it is.
-  type Picked = { key: string; id: number; role: string; reading: Reading | null };
+  /// from, what was clicked on, and what the engine says it is. `nth` says which
+  /// of an id's marks it is, so that Delete can tell them apart.
+  type Picked = { key: string; id: number; nth: number; role: string; reading: Reading | null };
 
   type Box = { left: number; top: number; right: number; bottom: number };
 
@@ -547,6 +549,7 @@
     return {
       key: key(source) ?? `${source.id}.${source.nth}`,
       id: source.id,
+      nth: source.nth,
       role,
       reading: readingOf(source.id),
     };
@@ -586,17 +589,19 @@
     describe();
   }
 
-  /// Whether a press landed on a note, which is what turns the gesture into a
-  /// drag candidate rather than a marquee — the hit test uses the same slack
-  /// a pick does, and asks in both modes, since a note under the pointer
-  /// means the same thing to entry as to selecting.
+  /// Whether a press landed on a note's own drawing, which is what turns the
+  /// gesture into a drag candidate rather than a marquee — the hit test uses
+  /// the same slack a pick does, and asks in both modes, since a note under the
+  /// pointer means the same thing to entry as to selecting. A mark written on
+  /// the note (a fingering, an articulation) is no candidate: marks must not
+  /// move notes.
   function ongrab(x: number, y: number): boolean {
     if (!engine) return false;
     const answer = engine.hit(index, x, y, 3 / zoom);
     if (!answer) return false;
     const hit: Hit = JSON.parse(answer);
     const reading = readingOf(hit.source.id);
-    if (!reading || !isNote(reading)) return false;
+    if (!reading || !isNote(reading) || engine.attached(hit.source.nth)) return false;
     grabbedHit = hit;
     return true;
   }
@@ -857,7 +862,7 @@
     // each one again. Every piece of a note's ink carries the note itself,
     // and a notehead is the first of them.
     picks = changed.added
-      .map((id) => ({ key: `${id}.0`, id, role: 'Notehead', reading: readingOf(id) }))
+      .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
       .filter((pick) => pick.reading !== null && isNote(pick.reading));
     status = m.status_entered({ value: valueName(value), onset: fraction(at.onset) });
   }
@@ -898,13 +903,34 @@
   /// the engine answers nothing: a selection that resolves to no change is
   /// left exactly as it was, the same as any other no-op gesture.
   ///
-  /// The selection is cleared afterwards rather than moved onto whatever the
+  /// A selection of marks alone takes them off and selects what they were
+  /// written on, so that a second Delete removes that; one the engine cannot
+  /// take off (a hairpin, a lyric) does nothing and stays selected.
+  ///
+  /// Otherwise the selection is cleared afterwards rather than moved onto whatever the
   /// batch put back in its place. `settle`, called through `edit`, does get
   /// the refill rests among `Changed.added` — it just never selects from
   /// them, unlike `place`, which is what keeps entry free to choose what it
   /// selects next.
   function erase() {
     if (!engine || picks.length === 0) return;
+    const marks = engine.erasure(
+      JSON.stringify(picks.map((pick) => [{ id: pick.id, nth: pick.nth }, pick.role])),
+    );
+    if (marks) {
+      const erasure: Erasure = JSON.parse(marks);
+      if (erasure.commands.length === 0 || !edit(erasure.commands)) return;
+      // An owner is a note or a rest; a chord's own id answers no reading a
+      // note does and nothing a rest does, and is not worth selecting.
+      picks = erasure.owners.flatMap((id): Picked[] => {
+        const reading = readingOf(id);
+        if (!reading) return [{ key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null }];
+        return isNote(reading) ? [{ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }] : [];
+      });
+      if (entering) announce();
+      else describe();
+      return;
+    }
     const ids = [...new Set(picks.map((pick) => pick.id))];
     const answer = engine.deletion(JSON.stringify(ids));
     if (!answer) return;
@@ -931,12 +957,12 @@
     picks = changed.added.flatMap((id): Picked[] => {
       const reading = readingOf(id);
       if (reading && isNote(reading)) {
-        return [{ key: `${id}.0`, id, role: 'Notehead', reading }];
+        return [{ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }];
       }
       // A chord's own id and its rest's answer no reading a note does; the
       // rest's is the only one of those worth picking up again.
       if (!reading) {
-        return [{ key: `${id}.0`, id, role: 'Rest', reading: null }];
+        return [{ key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null }];
       }
       return [];
     });
@@ -966,8 +992,8 @@
     const reading = readingOf(id);
     const found: Picked =
       reading && isNote(reading)
-        ? { key: `${id}.0`, id, role: 'Notehead', reading }
-        : { key: `${id}.0`, id, role: 'Rest', reading: null };
+        ? { key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }
+        : { key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null };
     picks = [found];
     describe();
     // After the DOM has redrawn the new selection, not a frame from now: a

@@ -192,6 +192,11 @@ export type Command =
 /// once.
 export type Held = { notes: number[]; chords: number[]; graces: number[]; rests: number[] };
 
+/// What Delete takes off when the selection holds marks, as `Otofu.erasure`
+/// answers: the batch for `apply`, and the notes and rests the marks were
+/// written on, to select afterwards. No commands means Delete does nothing.
+export type Erasure = { commands: Command[]; owners: number[] };
+
 /// What putting an event in at a spot takes, as `Otofu.entry` answers: where
 /// it lands, and the batch that puts it there. The commands go straight back
 /// to `apply` unread — entering into silence rewrites the rests around the new
