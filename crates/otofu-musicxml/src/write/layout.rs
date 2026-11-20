@@ -8,13 +8,22 @@ use super::Xml;
 /// A number as the schema's decimals want it. Rounded, so that a value
 /// converted from `f32` or through a scale does not carry float noise.
 fn decimal(value: f64) -> String {
-    ((value * 1e4).round() / 1e4).to_string()
+    round_decimal(value).to_string()
+}
+
+fn round_decimal(value: f64) -> f64 {
+    (value * 1e4).round() / 1e4
 }
 
 /// Millimetres per tenth, from the staff space; `None` when the layout states
-/// none, and nothing given in millimetres can then be written.
+/// none, and nothing given in millimetres can then be written. It is the scale
+/// the file states, from the rounded `<millimeters>`, so that a reader gets
+/// back the sizes written in tenths.
 fn mm_per_tenth(layout: &SourceLayout) -> Option<f64> {
-    layout.staff_space_mm.map(|space| f64::from(space) / 10.0)
+    // Forty tenths are four staff spaces.
+    layout
+        .staff_space_mm
+        .map(|space| round_decimal(f64::from(space) * 4.0) / 40.0)
 }
 
 fn page_margins(xml: &mut Xml, kind: &str, margins: &SourceMargins, mm_per_tenth: f64) {
