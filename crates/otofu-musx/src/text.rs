@@ -1,0 +1,268 @@
+//! Enigma text: plain characters with `^command(args)` tags in between that
+//! switch the font and style or insert a value. Where a character comes from a
+//! music font, its code point stands for a glyph rather than a letter, so the
+//! text is read as runs that each keep their font.
+
+use otofu_model::DirectionKind;
+
+use crate::enigma::Enigma;
+use crate::marks::SMUFL_FONTS;
+
+/// Fonts whose characters are music symbols. This is its own list: a font can
+/// hold glyphs Otofu knows (Arial's digits are fingerings) and still be a text
+/// font.
+const MUSIC_FONTS: &[&str] = &[
+    "Maestro",
+    "EngraverFontSet",
+    "BroadwayCopyist",
+    "Jazz",
+    "MaestroTimes",
+    "EngraverTextT",
+    "FinalePercussion",
+];
+
+/// A run of text in one font and style.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Chunk {
+    /// The font's name with spaces removed; empty for a font the file does not
+    /// name, and for text that Finale inserts.
+    pub(crate) font: String,
+    /// The `^nfx` bit mask in force: 0x01 bold, 0x02 italic.
+    pub(crate) nfx: u32,
+    pub(crate) text: String,
+}
+
+impl Chunk {
+    pub(crate) fn is_music(&self) -> bool {
+        MUSIC_FONTS.contains(&self.font.as_str()) || SMUFL_FONTS.contains(&self.font.as_str())
+    }
+}
+
+/// Splits Enigma text into runs. Style commands only move the run boundary;
+/// accidental and copyright inserts become runs of their own in no font, since
+/// they are characters of text even inside a music-font passage; every other
+/// insert is left out, as there is no value for it to show.
+pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
+    fn flush(chunks: &mut Vec<Chunk>, text: &mut String, font: &str, nfx: u32) {
+        if !text.is_empty() {
+            chunks.push(Chunk {
+                font: font.to_owned(),
+                nfx,
+                text: std::mem::take(text),
+            });
+        }
+    }
+
+    let mut chunks = Vec::new();
+    let mut font = String::new();
+    let mut nfx = 0;
+    let mut text = String::new();
+    let mut rest = raw;
+    while let Some(caret) = rest.find('^') {
+        text.push_str(&rest[..caret]);
+        rest = &rest[caret + 1..];
+        if let Some(after) = rest.strip_prefix('^') {
+            text.push('^');
+            rest = after;
+            continue;
+        }
+        let name_end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        let (name, after_name) = rest.split_at(name_end);
+        // A caret that opens no command is a caret.
+        let Some((args, after_args)) = after_name
+            .strip_prefix('(')
+            .and_then(|args| args.split_once(')'))
+        else {
+            text.push('^');
+            continue;
+        };
+        rest = after_args;
+        match name {
+            "font" | "Font" | "fontid" | "fontMus" | "fontTxt" | "fontNum" => {
+                flush(&mut chunks, &mut text, &font, nfx);
+                // The second argument is a character-set code.
+                let first = args
+                    .rsplit_once(',')
+                    .filter(|(_, code)| code.trim().bytes().all(|b| b.is_ascii_digit()))
+                    .map_or(args, |(first, _)| first)
+                    .trim();
+                let id = if name == "fontid" {
+                    first.parse::<i32>().ok()
+                } else {
+                    first.strip_prefix("Font").and_then(|id| id.parse().ok())
+                };
+                font = match id {
+                    // The document's default music font is Maestro in every
+                    // file seen.
+                    Some(0) => "Maestro".to_owned(),
+                    Some(id) => enigma
+                        .other("fontName", id, 0)
+                        .and_then(|record| record.text_of("name"))
+                        .map(|name| name.split_whitespace().collect::<String>())
+                        .unwrap_or_default(),
+                    None if name == "fontid" => String::new(),
+                    None => first.split_whitespace().collect(),
+                };
+            }
+            "nfx" => {
+                flush(&mut chunks, &mut text, &font, nfx);
+                nfx = args.trim().parse().unwrap_or(0);
+            }
+            "flat" | "natural" | "sharp" | "dbflat" | "dbsharp" | "cprsym" => {
+                flush(&mut chunks, &mut text, &font, nfx);
+                let symbol = match name {
+                    "flat" => "\u{266D}",
+                    "natural" => "\u{266E}",
+                    "sharp" => "\u{266F}",
+                    "dbflat" => "\u{1D12B}",
+                    "dbsharp" => "\u{1D12A}",
+                    _ => "\u{A9}",
+                };
+                chunks.push(Chunk {
+                    font: String::new(),
+                    nfx,
+                    text: symbol.to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+    text.push_str(rest);
+    flush(&mut chunks, &mut text, &font, nfx);
+    chunks
+}
+
+/// The text-font part of the runs as `Words`, in the style of its first
+/// visible character, or `None` when no visible text is left. In a tempo
+/// mark, the note glyphs of a metronome go with the `= 96` that follows them,
+/// and so does the pair of parentheses left empty.
+pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
+    let mut text = String::new();
+    let mut style = None;
+    let mut after_music = false;
+    for chunk in chunks {
+        if chunk.is_music() {
+            after_music = true;
+            continue;
+        }
+        let mut piece = chunk.text.as_str();
+        if tempo
+            && after_music
+            && let Some(number) = piece.trim_start().strip_prefix('=')
+        {
+            piece = number.trim_start().trim_start_matches(|c: char| {
+                c.is_ascii_digit() || matches!(c, '.' | '-' | '\u{2013}')
+            });
+        }
+        after_music = false;
+        if style.is_none() && !piece.trim().is_empty() {
+            style = Some(chunk.nfx);
+        }
+        text.push_str(piece);
+    }
+    if tempo {
+        text = text.replace("()", "");
+    }
+    let text = text.trim();
+    let nfx = style?;
+    (!text.is_empty()).then(|| DirectionKind::Words {
+        text: text.to_owned(),
+        italic: nfx & 0x02 != 0,
+        bold: nfx & 0x01 != 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(chunks: &[Chunk]) -> String {
+        chunks.iter().map(|chunk| chunk.text.as_str()).collect()
+    }
+
+    #[test]
+    fn text_style_tags_are_stripped() {
+        let enigma = Enigma::default();
+        let runs = chunks(
+            "^font(Times New Roman,4096)^size(12)^nfx(2)dolce ^^ ^baseline(4)a^flat()",
+            &enigma,
+        );
+        assert_eq!(plain(&runs), "dolce ^ a\u{266D}");
+        assert_eq!(runs[0].font, "TimesNewRoman");
+        assert_eq!(runs[0].nfx, 2);
+        // The accidental is text even where the font is not.
+        assert_eq!(runs.last().unwrap().font, "");
+    }
+
+    #[test]
+    fn text_fonts_are_found_by_name_or_number() {
+        let enigma = Enigma::parse(
+            r#"<finale xmlns="http://www.makemusic.com/2012/finale"><others>
+  <fontName cmper="4"><name>Engraver Font Set</name></fontName>
+</others></finale>"#,
+        )
+        .unwrap();
+        let runs = chunks(
+            "^fontid(4)a^fontMus(Font0,0)b^fontTxt(Engraver Text T,8191)c^fontid(9)d^Font(Font4)e",
+            &enigma,
+        );
+        let fonts: Vec<_> = runs.iter().map(|run| run.font.as_str()).collect();
+        assert_eq!(
+            fonts,
+            [
+                "EngraverFontSet",
+                "Maestro",
+                "EngraverTextT",
+                "",
+                "EngraverFontSet"
+            ]
+        );
+        assert!(runs[0].is_music() && runs[1].is_music() && runs[2].is_music());
+        assert!(!runs[3].is_music());
+    }
+
+    #[test]
+    fn text_other_inserts_are_removed_and_a_lone_caret_stays() {
+        let enigma = Enigma::default();
+        let runs = chunks("^title()by ^composer() 5^ x ^cprsym()", &enigma);
+        assert_eq!(plain(&runs), "by  5^ x \u{A9}");
+    }
+
+    #[test]
+    fn text_words_take_the_style_of_the_first_visible_character() {
+        let enigma = Enigma::default();
+        let runs = chunks("^nfx(1) ^nfx(2)^fontTxt(Arial)rit.^nfx(1) a tempo", &enigma);
+        assert_eq!(
+            words(&runs, false),
+            Some(DirectionKind::Words {
+                text: "rit. a tempo".to_owned(),
+                italic: true,
+                bold: false,
+            })
+        );
+    }
+
+    #[test]
+    fn text_a_tempo_metronome_goes_with_its_number() {
+        let enigma = Enigma::default();
+        let runs = chunks(
+            "^fontTxt(Arial)Commodo (^fontMus(Engraver Text T,8191)q^fontTxt(Arial) = 96)",
+            &enigma,
+        );
+        assert_eq!(
+            words(&runs, true),
+            Some(DirectionKind::Words {
+                text: "Commodo".to_owned(),
+                italic: false,
+                bold: false,
+            })
+        );
+        // Outside a tempo mark the number is only text.
+        assert!(matches!(
+            words(&runs, false),
+            Some(DirectionKind::Words { text, .. }) if text == "Commodo ( = 96)"
+        ));
+    }
+}

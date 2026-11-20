@@ -1,0 +1,366 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <fontName cmper="0">
+      <name>Maestro</name>
+    </fontName>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>5</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>6</startEntry>
+      <endEntry>6</endEntry>
+    </frameSpec>
+    <frameSpec cmper="4" inci="0">
+      <startEntry>7</startEntry>
+      <endEntry>7</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <markingsCategory cmper="1">
+      <categoryType>dynamics</categoryType>
+      <vertAlign>belowStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <markingsCategory cmper="2">
+      <categoryType>expressiveText</categoryType>
+      <vertAlign>aboveStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <markingsCategory cmper="3">
+      <categoryType>tempoMarks</categoryType>
+      <vertAlign>aboveStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <markingsCategory cmper="4">
+      <categoryType>rehearsalMarks</categoryType>
+      <vertAlign>aboveStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <markingsCategory cmper="5">
+      <categoryType>techniqueText</categoryType>
+      <vertAlign>aboveStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <textExprDef cmper="1">
+      <textIDKey>7</textIDKey>
+      <categoryID>2</categoryID>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="2">
+      <textIDKey>8</textIDKey>
+      <categoryID>1</categoryID>
+      <vertMeasExprAlign>belowStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="3">
+      <textIDKey>9</textIDKey>
+      <categoryID>1</categoryID>
+      <vertMeasExprAlign>manual</vertMeasExprAlign>
+      <useCategoryPos/>
+    </textExprDef>
+    <textExprDef cmper="4">
+      <textIDKey>10</textIDKey>
+      <categoryID>2</categoryID>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="5">
+      <textIDKey>11</textIDKey>
+      <categoryID>3</categoryID>
+    </textExprDef>
+    <textExprDef cmper="6">
+      <textIDKey>12</textIDKey>
+      <categoryID>3</categoryID>
+    </textExprDef>
+    <textExprDef cmper="7">
+      <textIDKey>13</textIDKey>
+      <categoryID>3</categoryID>
+    </textExprDef>
+    <textExprDef cmper="8">
+      <textIDKey>14</textIDKey>
+      <categoryID>1</categoryID>
+    </textExprDef>
+    <textExprDef cmper="9">
+      <textIDKey>15</textIDKey>
+      <categoryID>4</categoryID>
+    </textExprDef>
+    <textExprDef cmper="10">
+      <textIDKey>16</textIDKey>
+      <categoryID>5</categoryID>
+    </textExprDef>
+    <textExprDef cmper="11">
+      <textIDKey>17</textIDKey>
+      <categoryID>1</categoryID>
+    </textExprDef>
+    <textExprDef cmper="12">
+      <textIDKey>99</textIDKey>
+      <categoryID>2</categoryID>
+    </textExprDef>
+    <textBlock cmper="7">
+      <textID>3</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="8">
+      <textID>21</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="9">
+      <textID>22</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="10">
+      <textID>23</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="11">
+      <textID>24</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="12">
+      <textID>25</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="13">
+      <textID>26</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="14">
+      <textID>27</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="15">
+      <textID>28</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="16">
+      <textID>29</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="17">
+      <textID>30</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <measExprAssign cmper="1" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>1536</horzEduOff>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="1">
+      <textExprID>2</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="2">
+      <textExprID>3</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>2048</horzEduOff>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="3">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>0</horzEduOff>
+      <layer>2</layer>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="4">
+      <textExprID>5</textExprID>
+      <staffAssign>-1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="5">
+      <textExprID>4</textExprID>
+      <staffAssign>-2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="6">
+      <textExprID>6</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="7">
+      <textExprID>7</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="8">
+      <textExprID>8</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="9">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <hidden/>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="10">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <showStaffList>partOnly</showStaffList>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="11">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>3072</horzEduOff>
+      <showStaffList>scoreOnly</showStaffList>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="12">
+      <textExprID>9</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="13">
+      <textExprID>11</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="14">
+      <textExprID>10</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="2" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>2048</horzEduOff>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <horzEduOff>0</horzEduOff>
+      <layer>3</layer>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="1">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <graceNoteIndex>1</graceNoteIndex>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="2">
+      <textExprID>1</textExprID>
+      <staffAssign>99</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="3">
+      <textExprID>12</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="4">
+      <shapeExprID>5</shapeExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+      <frame2>2</frame2>
+    </gfhold>
+    <gfhold cmper1="2" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>3</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefID>0</clefID>
+      <frame1>4</frame1>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="5">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="5" prev="4" next="6">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts>
+    <expression number="3">^fontTxt(Times New Roman,4096)^size(12)^nfx(2)dolce</expression>
+    <expression number="21">^fontMus(Font0,0)^size(24)^nfx(0)F</expression>
+    <expression number="22">^fontTxt(Times New Roman,4096)^size(12)^nfx(2)subito ^fontMus(Font0,0)^size(24)^nfx(0)p</expression>
+    <expression number="23">^nfx(1)^fontTxt(Times New Roman,4096)^size(14)Presto</expression>
+    <expression number="24">^fontTxt(Times New Roman,4096)^size(14)^nfx(0)Allegro</expression>
+    <expression number="25">^fontTxt(Times New Roman,4096)^size(14)^nfx(0)Commodo (^fontMus(Engraver Text T,8191)^size(12)q^fontTxt(Times New Roman,4096)^size(14) = 96)</expression>
+    <expression number="26">^fontTxt(Times New Roman,4096)^size(14)^nfx(0)&#160;</expression>
+    <expression number="27">^fontMus(Font0,0)^size(24)^nfx(0)&#32;</expression>
+    <expression number="28">^fontMus(Font0,0)^nfx(0)A</expression>
+    <expression number="29">^fontTxt(Times New Roman,4096)^nfx(0)1</expression>
+    <expression number="30">^fontTxt(Times New Roman,4096)^nfx(0)swing ^fontMus(Font0,0)Ã^fontTxt(Times New Roman,4096)'s</expression>
+    <expression number="7">decoy</expression>
+  </texts>
+</finale>

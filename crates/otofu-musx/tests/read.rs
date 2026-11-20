@@ -5,10 +5,10 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, Duration, EndingStop, Event,
-    Fermata, FermataShape, GroupSymbol, Id, Key, Measure, NoteValue, Pitch, Placement, Rest,
-    SpannerKind, StemDirection, Step, TimeSignature, Transpose, TupletBracket, TupletNumber,
-    TupletRatio,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, Direction, DirectionKind,
+    Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Id, Key, Measure, NoteValue,
+    Pitch, Placement, Rest, SpannerKind, StemDirection, Step, TimeSignature, Transpose,
+    TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -829,4 +829,181 @@ fn marks_an_unknown_glyph_is_dropped() {
     // definition.
     assert_eq!(marks_on(&imported, 5, 2), (Vec::new(), None));
     assert_eq!(marks_on(&imported, 5, 3), (Vec::new(), None));
+}
+
+/// The directions on one event of the expressions fixture: part, measure,
+/// voice and event, all as indices.
+fn directions(
+    imported: &Imported,
+    part: usize,
+    measure: usize,
+    voice: usize,
+    event: usize,
+) -> &[Direction] {
+    imported.score.parts[part].staves[0].measures[measure].voices[voice].events[event].directions()
+}
+
+fn words(text: &str, italic: bool, bold: bool) -> DirectionKind {
+    DirectionKind::Words {
+        text: text.to_owned(),
+        italic,
+        bold,
+    }
+}
+
+fn kinds(directions: &[Direction]) -> Vec<&DirectionKind> {
+    directions.iter().map(|direction| &direction.kind).collect()
+}
+
+#[test]
+fn expressions_the_text_is_found_through_its_text_block() {
+    let imported = read("expressions");
+    // The definition's text key is 7, the text block it names holds text 3, and
+    // text 7 is somebody else's.
+    let on_second = directions(&imported, 0, 0, 0, 1);
+    assert_eq!(kinds(on_second), [&words("dolce", true, false)]);
+}
+
+#[test]
+fn expressions_a_music_font_dynamic_reads_as_its_letters() {
+    let imported = read("expressions");
+    let on_first = directions(&imported, 0, 0, 0, 0);
+    assert_eq!(on_first[0].kind, DirectionKind::Dynamic("mf".to_owned()));
+    assert_eq!(on_first[0].placement, Some(Placement::Below));
+
+    // The words come before the letters, and the category's side applies
+    // because the definition asks for it, whatever the definition's own says.
+    let on_third = directions(&imported, 0, 0, 0, 2);
+    assert_eq!(
+        kinds(on_third),
+        [&DirectionKind::Dynamic("subito p".to_owned())]
+    );
+    assert_eq!(on_third[0].placement, Some(Placement::Below));
+
+    // A dynamics text with no dynamic glyph is words.
+    assert!(
+        on_first
+            .iter()
+            .any(|d| d.kind == words("swing 's", false, false))
+    );
+}
+
+#[test]
+fn expressions_text_keeps_italic_and_bold() {
+    let imported = read("expressions");
+    assert_eq!(
+        directions(&imported, 0, 0, 0, 1)[0].kind,
+        words("dolce", true, false)
+    );
+    assert_eq!(
+        directions(&imported, 1, 0, 0, 0)[0].kind,
+        words("Presto", false, true)
+    );
+    assert_eq!(
+        directions(&imported, 1, 0, 0, 0)[0].placement,
+        Some(Placement::Above)
+    );
+}
+
+#[test]
+fn expressions_a_measure_position_lands_on_the_event_with_its_offset() {
+    let imported = read("expressions");
+    // 1536 EDU is a quarter and a half into the bar: the second quarter, an
+    // eighth after its onset.
+    assert_eq!(
+        directions(&imported, 0, 0, 0, 1)[0].offset,
+        Beats::new(1, 8)
+    );
+    assert_eq!(
+        directions(&imported, 0, 0, 0, 2)[0].offset,
+        Beats::new(0, 1)
+    );
+
+    // A measure with no frame has its full-measure rest to take everything.
+    assert_eq!(
+        directions(&imported, 0, 1, 0, 0)[0].offset,
+        Beats::new(1, 2)
+    );
+
+    // Staff -1 is the first staff and -2 the last, and layer 2 is voice 2.
+    assert!(
+        directions(&imported, 0, 0, 0, 0)
+            .iter()
+            .any(|d| d.kind == words("Allegro", false, false))
+    );
+    assert_eq!(
+        kinds(directions(&imported, 1, 0, 0, 0)),
+        [&words("Presto", false, true)]
+    );
+    assert_eq!(
+        imported.score.parts[0].staves[0].measures[0].voices[1].number,
+        2
+    );
+    assert_eq!(
+        kinds(directions(&imported, 0, 0, 1, 0)),
+        [&words("dolce", true, false)]
+    );
+    // A layer the measure lacks falls back to voice 1.
+    assert_eq!(
+        kinds(directions(&imported, 0, 2, 0, 0)),
+        [&words("dolce", true, false)]
+    );
+}
+
+#[test]
+fn expressions_a_tempo_mark_reads_as_words() {
+    let imported = read("expressions");
+    let on_first = kinds(directions(&imported, 0, 0, 0, 0));
+    assert!(on_first.contains(&&words("Allegro", false, false)));
+    // The metronome's note glyph and its number go; no metronome is made.
+    assert!(on_first.contains(&&words("Commodo", false, false)));
+    assert!(imported.score.parts.iter().all(|part| {
+        part.staves[0].measures.iter().all(|measure| {
+            measure
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .all(|event| {
+                    event
+                        .directions()
+                        .iter()
+                        .all(|d| !matches!(d.kind, DirectionKind::Metronome { .. }))
+                })
+        })
+    }));
+    // A single digit in the technique category is words too.
+    assert!(on_first.contains(&&words("1", false, false)));
+}
+
+#[test]
+fn expressions_an_empty_text_is_dropped() {
+    let imported = read("expressions");
+    // The first event holds exactly the five that have text: the dynamic, the
+    // two tempo marks (the third, a lone no-break space, is gone), the
+    // dynamics words and the digit. The dynamics text of a lone music-font
+    // space adds nothing.
+    assert_eq!(directions(&imported, 0, 0, 0, 0).len(), 5);
+}
+
+#[test]
+fn expressions_hidden_part_only_and_rehearsal_marks_are_dropped() {
+    let imported = read("expressions");
+    // The scoreOnly one stays on the fourth quarter; the hidden and part-only
+    // ones, on the first, do not.
+    assert_eq!(
+        kinds(directions(&imported, 0, 0, 0, 3)),
+        [&words("dolce", true, false)]
+    );
+    // Nothing is left of the rehearsal mark ("A") on the first event.
+    assert!(!kinds(directions(&imported, 0, 0, 0, 0)).contains(&&words("A", false, false)));
+    // A grace assignment, an unlisted staff, a missing text block and a shape
+    // expression all leave the third measure with its one direction.
+    let third = &imported.score.parts[0].staves[0].measures[2];
+    let count: usize = third
+        .voices
+        .iter()
+        .flat_map(|v| &v.events)
+        .map(|e| e.directions().len())
+        .sum();
+    assert_eq!(count, 1);
 }

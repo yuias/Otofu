@@ -1,10 +1,14 @@
 //! Marks on entries: Finale draws an articulation as one character of a font,
 //! so what a mark is depends on both the font and the code point.
 
-use otofu_model::{Articulation, Event, Fermata, FermataShape, Placement, Score};
+use otofu_model::{
+    Articulation, Beats, Direction, DirectionKind, Event, Fermata, FermataShape, Placement, Score,
+};
 
 use crate::enigma::Enigma;
 use crate::entries::EntryMap;
+use crate::score::StaffMap;
+use crate::text::{self, Chunk};
 
 /// What a glyph stands for.
 #[derive(Clone, Copy)]
@@ -22,7 +26,7 @@ const JAZZ: &str = "Jazz";
 /// Fonts whose code points are SMuFL's, which Finale 26 and later writes. No
 /// local file uses them, so the rows below are taken from the SMuFL glyph
 /// names and are unverified.
-const SMUFL_FONTS: &[&str] = &[
+pub(crate) const SMUFL_FONTS: &[&str] = &[
     "FinaleMaestro",
     "FinaleBroadway",
     "FinaleJazz",
@@ -224,5 +228,272 @@ pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut S
             }
             (Event::Rest(_), Symbol::Articulations(_)) => {}
         }
+    }
+}
+
+/// A model event's address: an [`EntryAddr`](crate::entries::EntryAddr) without
+/// the note ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EventAt {
+    pub(crate) part: usize,
+    pub(crate) staff: usize,
+    pub(crate) measure: usize,
+    pub(crate) voice: usize,
+    pub(crate) event: usize,
+}
+
+/// The event a measure-anchored item hangs on, and its offset from that
+/// event's onset. `staff` is a Finale staff number; `layer` is 1 to 4, or
+/// `None` for any layer; `measure` is a model index and `edu` the position in
+/// the measure. `None` when the staff or the measure is not in the score.
+///
+/// The item lands on the event with the largest onset at or before `edu`. Every
+/// event counts, hidden ones too, because Finale matches an item to an entry by
+/// position alone. A position before every onset lands on the first event.
+pub(crate) fn anchor(
+    score: &Score,
+    staff_map: &StaffMap,
+    staff: i32,
+    measure: usize,
+    layer: Option<u8>,
+    edu: i64,
+) -> Option<(EventAt, Beats)> {
+    let addr = staff_map.staves.get(&staff)?;
+    let measures = &score.parts[addr.part].staves[addr.staff].measures;
+    let this = measures.get(measure)?;
+    // A metre is stated only where it changes.
+    let time = measures[..=measure]
+        .iter()
+        .rev()
+        .find_map(|measure| measure.attributes.time.as_ref())?;
+    // Voices run in ascending number, so the first is the lowest.
+    let voice = layer
+        .and_then(|layer| this.voices.iter().position(|voice| voice.number == layer))
+        .or_else(|| this.voices.iter().position(|voice| voice.number == 1))
+        .or_else(|| (!this.voices.is_empty()).then_some(0))?;
+    let events = &this.voices[voice].events;
+    events.first()?;
+
+    let target = Beats::new(edu, 4096);
+    let mut onset = Beats::from_integer(0);
+    let mut landed = (0, onset);
+    for (index, event) in events.iter().enumerate() {
+        if onset > target {
+            break;
+        }
+        landed = (index, onset);
+        onset += event.whole_notes(time);
+    }
+    let at = EventAt {
+        part: addr.part,
+        staff: addr.staff,
+        measure,
+        voice,
+        event: landed.0,
+    };
+    Some((at, target - landed.1))
+}
+
+/// What a music font's character reads as in a dynamic: its letters, or none
+/// for a space. `None` for a character no dynamic uses.
+fn dynamic_letters(font: &str, ch: char) -> Option<&'static str> {
+    if SMUFL_FONTS.contains(&font) {
+        // SMuFL's dynamics glyphs, which are named for the letters they draw.
+        return Some(match ch as u32 {
+            0xE520 => "p",
+            0xE521 => "m",
+            0xE522 => "f",
+            0xE523 => "r",
+            0xE524 => "s",
+            0xE525 => "z",
+            0xE526 => "n",
+            0xE527 => "pppppp",
+            0xE528 => "ppppp",
+            0xE529 => "pppp",
+            0xE52A => "ppp",
+            0xE52B => "pp",
+            0xE52C => "mp",
+            0xE52D => "mf",
+            0xE52E => "pf",
+            0xE52F => "ff",
+            0xE530 => "fff",
+            0xE531 => "ffff",
+            0xE532 => "fffff",
+            0xE533 => "ffffff",
+            0xE534 => "fp",
+            0xE535 => "fz",
+            0xE536 => "sf",
+            0xE537 => "sfp",
+            0xE538 => "sfpp",
+            0xE539 => "sfz",
+            0xE53A => "sfzp",
+            0xE53B => "sffz",
+            0xE53C => "rf",
+            0xE53D => "rfz",
+            0x20 => "",
+            _ => return None,
+        });
+    }
+    if ![MAESTRO, BROADWAY_COPYIST, ENGRAVER_FONT_SET].contains(&font) {
+        return None;
+    }
+    // The three legacy fonts put the dynamics on the same code points.
+    Some(match ch as u32 {
+        184 => "ppp",
+        185 => "pp",
+        112 => "p",
+        80 => "mp",
+        70 => "mf",
+        102 => "f",
+        196 => "ff",
+        236 => "fff",
+        235 => "ffff",
+        83 => "sf",
+        141 => "sfz",
+        32 => "",
+        _ => return None,
+    })
+}
+
+/// The dynamic a text spells, with any words of the text font before or after
+/// it ("subito p"), and whether the text holds nothing else. `None` when no
+/// character decodes.
+fn dynamic(chunks: &[Chunk]) -> Option<(String, bool)> {
+    let mut out = String::new();
+    // Whether `out` ends in letters, which the next letters continue.
+    let mut in_letters = false;
+    let mut decoded = false;
+    let mut only_glyphs = true;
+    for chunk in chunks {
+        if chunk.is_music() {
+            for ch in chunk.text.chars() {
+                match dynamic_letters(&chunk.font, ch) {
+                    Some("") => {}
+                    Some(letters) => {
+                        if !in_letters && !out.is_empty() {
+                            out.push(' ');
+                        }
+                        out.push_str(letters);
+                        in_letters = true;
+                        decoded = true;
+                    }
+                    None => only_glyphs = false,
+                }
+            }
+        } else if !chunk.text.trim().is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(chunk.text.trim());
+            in_letters = false;
+            only_glyphs = false;
+        }
+    }
+    decoded.then_some((out, only_glyphs))
+}
+
+/// Puts each text expression on the event of its staff and measure that
+/// Finale would attach it to. An expression is dropped when any record on the
+/// way to its text is missing, when it is hidden or for a part only, when it
+/// hangs on a grace, when no event can take it, when its text is empty, and
+/// when it is a rehearsal mark, which is not read from Finale for now.
+pub(crate) fn expressions(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) {
+    // The score's first and last staves, which a staff number of -1 and -2
+    // name.
+    let listed: Vec<i32> = enigma
+        .others_of("instUsed")
+        .filter(|((cmper, _), _)| *cmper == 0)
+        .filter_map(|(_, record)| record.small("inst"))
+        .filter(|staff| staff_map.staves.contains_key(staff))
+        .collect();
+
+    for (&(cmper, _), assign) in enigma.others_of("measExprAssign") {
+        if assign.flag("hidden")
+            || assign.text_of("showStaffList") == Some("partOnly")
+            || assign
+                .small("graceNoteIndex")
+                .is_some_and(|index| index > 0)
+        {
+            continue;
+        }
+        let Some(staff) = (match assign.small("staffAssign") {
+            Some(-1) => listed.first().copied(),
+            Some(-2) => listed.last().copied(),
+            staff => staff,
+        }) else {
+            continue;
+        };
+        let Some(def) = assign
+            .small("textExprID")
+            .and_then(|id| enigma.other("textExprDef", id, 0))
+        else {
+            continue;
+        };
+        // The text expression's number is not its key but the `textID` of the
+        // text block the key names.
+        let Some(raw) = def
+            .small("textIDKey")
+            .and_then(|key| enigma.other("textBlock", key, 0))
+            .and_then(|block| block.small("textID"))
+            .and_then(|id| enigma.text("expression", id))
+        else {
+            continue;
+        };
+        let category = def
+            .small("categoryID")
+            .and_then(|id| enigma.other("markingsCategory", id, 0));
+        let kind = category.and_then(|category| category.text_of("categoryType"));
+
+        let runs = text::chunks(raw, enigma);
+        let kind = match kind {
+            Some("rehearsalMarks") => continue,
+            Some("dynamics") => dynamic(&runs)
+                .map(|(letters, _)| DirectionKind::Dynamic(letters))
+                .or_else(|| text::words(&runs, false)),
+            // A caesura glyph, or letters in a music font, with no category
+            // to say which.
+            Some("misc") => dynamic(&runs)
+                .filter(|(_, only_glyphs)| *only_glyphs)
+                .map(|(letters, _)| DirectionKind::Dynamic(letters))
+                .or_else(|| text::words(&runs, false)),
+            Some("tempoMarks" | "tempoAlts") => text::words(&runs, true),
+            _ => text::words(&runs, false),
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+
+        let side = if def.flag("useCategoryPos") {
+            category.and_then(|category| category.text_of("vertAlign"))
+        } else {
+            def.text_of("vertMeasExprAlign")
+        };
+        let placement = match side {
+            Some(side) if side.starts_with("above") => Some(Placement::Above),
+            Some(side) if side.starts_with("below") => Some(Placement::Below),
+            _ => None,
+        };
+
+        let layer = assign
+            .small("layer")
+            .and_then(|layer| u8::try_from(layer).ok())
+            .filter(|layer| *layer > 0);
+        let Some((at, offset)) = usize::try_from(cmper - 1).ok().and_then(|measure| {
+            let edu = i64::from(assign.small("horzEduOff").unwrap_or(0));
+            anchor(score, staff_map, staff, measure, layer, edu)
+        }) else {
+            continue;
+        };
+        score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
+            [at.event]
+            .directions_mut()
+            .push(Direction {
+                kind,
+                placement,
+                source_height: None,
+                offset,
+                shift: 0,
+                align: None,
+            });
     }
 }
