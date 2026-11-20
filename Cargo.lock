@@ -560,6 +560,7 @@ dependencies = [
  "otofu-format",
  "otofu-model",
  "quick-xml",
+ "serde_json",
  "thiserror",
  "zip",
 ]

@@ -21,6 +21,7 @@ zip = { version = "2", default-features = false, features = ["flate2", "deflate-
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 # The test suite writes `.mxl` fixtures in memory; flate2 encodes as well as
 # decodes, so the same feature as the main dependency covers both directions.
 zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }

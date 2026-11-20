@@ -1,0 +1,562 @@
+//! Writes a [`Score`] as a MusicXML 4.0 `score-partwise` document.
+//!
+//! The schema fixes the order of an element's children, and the reader gives
+//! some positions a meaning the schema does not (a clef is a clef change only
+//! past the start of a bar). So the order below is the one both accept, and
+//! each area of the format sits in its own module.
+
+mod note;
+
+use std::collections::HashSet;
+
+use otofu_model::{
+    Accidental, Beats, Clef, ClefShape, Event, GroupSymbol, Key, Measure, MeasureAttributes, Part,
+    PartGroup, Score, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+};
+use quick_xml::Writer;
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
+
+use note::Slot;
+
+/// A quick-xml writer over a `Vec`, which cannot fail to write.
+struct Xml(Writer<Vec<u8>>);
+
+const SINK: &str = "writing to a Vec cannot fail";
+
+impl Xml {
+    fn new() -> Self {
+        Self(Writer::new_with_indent(Vec::new(), b' ', 2))
+    }
+
+    fn declaration(&mut self) {
+        self.0
+            .write_event(XmlEvent::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))
+            .expect(SINK);
+    }
+
+    fn open(&mut self, name: &str, attributes: &[(&str, &str)]) {
+        let start = BytesStart::new(name).with_attributes(attributes.iter().copied());
+        self.0.write_event(XmlEvent::Start(start)).expect(SINK);
+    }
+
+    fn close(&mut self, name: &str) {
+        self.0
+            .write_event(XmlEvent::End(BytesEnd::new(name)))
+            .expect(SINK);
+    }
+
+    fn empty(&mut self, name: &str, attributes: &[(&str, &str)]) {
+        let start = BytesStart::new(name).with_attributes(attributes.iter().copied());
+        self.0.write_event(XmlEvent::Empty(start)).expect(SINK);
+    }
+
+    /// An element holding only text; an empty text is written as an empty
+    /// element, which the reader takes as absent.
+    fn text(&mut self, name: &str, attributes: &[(&str, &str)], text: &str) {
+        if text.is_empty() {
+            return self.empty(name, attributes);
+        }
+        self.0
+            .create_element(name)
+            .with_attributes(attributes.iter().copied())
+            .write_text_content(BytesText::new(text))
+            .expect(SINK);
+    }
+
+    fn finish(self) -> String {
+        let mut document = String::from_utf8(self.0.into_inner()).expect("quick-xml writes UTF-8");
+        document.push('\n');
+        document
+    }
+}
+
+pub(crate) fn score(score: &Score) -> String {
+    // Every field is named, with no `..`, so that a field added to the model
+    // fails to compile here until it is written or skipped on purpose.
+    let Score {
+        next_id: _,
+        info: _,
+        parts,
+        groups,
+    } = score;
+    let ids = part_ids(parts);
+
+    let mut xml = Xml::new();
+    xml.declaration();
+    xml.open("score-partwise", &[("version", "4.0")]);
+    xml.open("identification", &[]);
+    xml.open("encoding", &[]);
+    xml.text("software", &[], "Otofu");
+    // `Note::accidental` is the printed accidental for every note; beams and
+    // stems may be left to the engraver, so they are not claimed.
+    xml.empty("supports", &[("element", "accidental"), ("type", "yes")]);
+    xml.close("encoding");
+    xml.close("identification");
+    part_list(&mut xml, parts, groups, &ids);
+    for (part, id) in parts.iter().zip(&ids) {
+        write_part(&mut xml, part, id);
+    }
+    xml.close("score-partwise");
+    xml.finish()
+}
+
+/// The `id` each part is written under: its own `source_id` where that is a
+/// valid, unused XML name, otherwise `P<n>` for the first `n` from its position
+/// that no other part holds.
+fn part_ids(parts: &[Part]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let usable: Vec<bool> = parts
+        .iter()
+        .map(|part| is_name(&part.source_id) && seen.insert(part.source_id.as_str()))
+        .collect();
+    let mut taken: HashSet<String> = parts
+        .iter()
+        .zip(&usable)
+        .filter(|(_, usable)| **usable)
+        .map(|(part, _)| part.source_id.clone())
+        .collect();
+    parts
+        .iter()
+        .zip(usable)
+        .enumerate()
+        .map(|(index, (part, usable))| {
+            if usable {
+                return part.source_id.clone();
+            }
+            let id = (index + 1..)
+                .map(|number| format!("P{number}"))
+                .find(|id| !taken.contains(id))
+                .expect("an unbounded range has an unused number");
+            taken.insert(id.clone());
+            id
+        })
+        .collect()
+}
+
+/// Whether `text` can be an `xs:ID`, which a `score-part` id is.
+fn is_name(text: &str) -> bool {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && characters.all(|next| next.is_alphanumeric() || matches!(next, '_' | '-' | '.'))
+}
+
+fn part_list(xml: &mut Xml, parts: &[Part], groups: &[PartGroup], ids: &[String]) {
+    xml.open("part-list", &[]);
+    // The number each open group started with; a group takes the lowest number
+    // no open group holds.
+    let mut numbers: Vec<Option<u32>> = vec![None; groups.len()];
+    let mut listed = parts.iter().zip(ids);
+    for position in 0..=parts.len() {
+        // A group ends after the part before `end`; closing the latest-opened
+        // first keeps nested groups properly nested.
+        for (index, group) in groups.iter().enumerate().rev() {
+            if group.end == position
+                && let Some(number) = numbers[index].take()
+            {
+                xml.empty(
+                    "part-group",
+                    &[("type", "stop"), ("number", &number.to_string())],
+                );
+            }
+        }
+        let Some((part, id)) = listed.next() else {
+            break;
+        };
+        for (index, group) in groups.iter().enumerate() {
+            if group.first == position {
+                let number = (1..)
+                    .find(|number| !numbers.contains(&Some(*number)))
+                    .expect("an unbounded range has an unused number");
+                numbers[index] = Some(number);
+                part_group_start(xml, group, number);
+            }
+        }
+        score_part(xml, part, id);
+    }
+    xml.close("part-list");
+}
+
+fn part_group_start(xml: &mut Xml, group: &PartGroup, number: u32) {
+    let PartGroup {
+        id: _,
+        first: _,
+        end: _,
+        symbol,
+        name,
+        abbreviation,
+        barline,
+    } = group;
+    xml.open(
+        "part-group",
+        &[("type", "start"), ("number", &number.to_string())],
+    );
+    if let Some(name) = name {
+        xml.text("group-name", &[], name);
+    }
+    if let Some(abbreviation) = abbreviation {
+        xml.text("group-abbreviation", &[], abbreviation);
+    }
+    xml.text(
+        "group-symbol",
+        &[],
+        match symbol {
+            GroupSymbol::None => "none",
+            GroupSymbol::Bracket => "bracket",
+            GroupSymbol::Brace => "brace",
+            GroupSymbol::Line => "line",
+        },
+    );
+    xml.text("group-barline", &[], if *barline { "yes" } else { "no" });
+    xml.close("part-group");
+}
+
+fn score_part(xml: &mut Xml, part: &Part, id: &str) {
+    let Part {
+        id: _,
+        source_id: _,
+        name,
+        abbreviation,
+        name_display,
+        abbreviation_display,
+        print_name,
+        print_abbreviation,
+        staves: _,
+        spanners: _,
+        transpose: _,
+    } = part;
+    xml.open("score-part", &[("id", id)]);
+    // The schema requires `part-name`; an empty one reads back as no name.
+    // `print-object` sits on the element, so it needs one to sit on.
+    for (tag, display_tag, text, display, print) in [
+        (
+            "part-name",
+            "part-name-display",
+            name,
+            name_display,
+            print_name,
+        ),
+        (
+            "part-abbreviation",
+            "part-abbreviation-display",
+            abbreviation,
+            abbreviation_display,
+            print_abbreviation,
+        ),
+    ] {
+        let attributes: &[(&str, &str)] = if *print {
+            &[]
+        } else {
+            &[("print-object", "no")]
+        };
+        xml.text(tag, attributes, text.as_deref().unwrap_or_default());
+        if let Some(display) = display {
+            xml.open(display_tag, &[]);
+            let mut run = String::new();
+            for character in display.chars() {
+                let accidental = match character {
+                    '\u{266d}' => "flat",
+                    '\u{266f}' => "sharp",
+                    '\u{266e}' => "natural",
+                    '\u{1d12a}' => "double-sharp",
+                    '\u{1d12b}' => "flat-flat",
+                    _ => {
+                        run.push(character);
+                        continue;
+                    }
+                };
+                xml.text("display-text", &[], &std::mem::take(&mut run));
+                xml.text("accidental-text", &[], accidental);
+            }
+            xml.text("display-text", &[], &run);
+            xml.close(display_tag);
+        }
+    }
+    xml.close("score-part");
+}
+
+/// What one staff's measure holds at a measure index.
+struct Bar<'a> {
+    staff: usize,
+    number: u32,
+    clef: Option<Clef>,
+    key: Option<&'a Key>,
+    time: Option<&'a TimeSignature>,
+    voices: &'a [Voice],
+}
+
+/// The metre in force at each measure index: the one a staff last stated, and
+/// 4/4 until one does, as the reader assumes.
+fn metres(staves: &[Staff], count: usize) -> Vec<TimeSignature> {
+    let mut current = TimeSignature::new(4, 4);
+    (0..count)
+        .map(|index| {
+            if let Some(time) = staves
+                .iter()
+                .find_map(|staff| staff.measures.get(index)?.attributes.time.as_ref())
+            {
+                current = time.clone();
+            }
+            current.clone()
+        })
+        .collect()
+}
+
+/// A length in whole notes as a count of `divisions` per quarter note.
+fn ticks(whole_notes: Beats, divisions: i64) -> i64 {
+    (whole_notes * Beats::from_integer(4 * divisions)).to_integer()
+}
+
+/// The least `divisions` that makes every event length and every direction
+/// offset of the part a whole number of ticks.
+fn divisions(staves: &[Staff], metres: &[TimeSignature]) -> i64 {
+    fn gcd(a: i64, b: i64) -> i64 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let mut divisions = 1;
+    let mut include = |whole_notes: Beats| {
+        let denominator = *(whole_notes * Beats::from_integer(4)).denom();
+        divisions = divisions / gcd(divisions, denominator) * denominator;
+    };
+    for staff in staves {
+        for (measure, time) in staff.measures.iter().zip(metres) {
+            for voice in &measure.voices {
+                for event in &voice.events {
+                    include(event.whole_notes(time));
+                    for direction in event.directions() {
+                        include(direction.offset);
+                    }
+                }
+            }
+        }
+    }
+    divisions
+}
+
+fn write_part(xml: &mut Xml, part: &Part, id: &str) {
+    let Part {
+        id: _,
+        source_id: _,
+        name: _,
+        abbreviation: _,
+        name_display: _,
+        abbreviation_display: _,
+        print_name: _,
+        print_abbreviation: _,
+        staves,
+        spanners: _,
+        transpose,
+    } = part;
+    let count = part.measure_count();
+    // The schema wants a measure in every `part`, so a part with none (a
+    // `score-part` the source never filled) is only listed.
+    if count == 0 {
+        return;
+    }
+    let metres = metres(staves, count);
+    let divisions = divisions(staves, &metres);
+
+    xml.open("part", &[("id", id)]);
+    for (index, time) in metres.iter().enumerate() {
+        let bars: Vec<Bar> = staves
+            .iter()
+            .enumerate()
+            .filter_map(|(staff, held)| {
+                let Staff { id: _, measures } = held;
+                let Measure {
+                    id: _,
+                    number,
+                    attributes,
+                    voices,
+                    left_barline: _,
+                    right_barline: _,
+                    ending_start: _,
+                    ending_stop: _,
+                    multiple_rest: _,
+                    repeat_times: _,
+                    hidden_in_source: _,
+                    source_break: _,
+                    closing_clef: _,
+                } = measures.get(index)?;
+                let MeasureAttributes {
+                    clef,
+                    key,
+                    time: stated,
+                } = attributes;
+                Some(Bar {
+                    staff,
+                    number: *number,
+                    clef: *clef,
+                    key: key.as_ref(),
+                    time: stated.as_ref(),
+                    voices,
+                })
+            })
+            .collect();
+        // Every staff holds a measure at each index of a well-formed part; the
+        // first that does gives the number and the metre and key every staff
+        // shares.
+        let lead = &bars[0];
+
+        xml.open("measure", &[("number", &lead.number.to_string())]);
+        let first = index == 0;
+        let clefs: Vec<(usize, Clef)> = bars
+            .iter()
+            .filter_map(|bar| Some((bar.staff, bar.clef?)))
+            .collect();
+        if first || lead.key.is_some() || lead.time.is_some() || !clefs.is_empty() {
+            xml.open("attributes", &[]);
+            if first {
+                xml.text("divisions", &[], &divisions.to_string());
+            }
+            if let Some(key) = lead.key {
+                write_key(xml, key);
+            }
+            if let Some(time) = lead.time {
+                write_time(xml, time);
+            }
+            if first && staves.len() > 1 {
+                xml.text("staves", &[], &staves.len().to_string());
+            }
+            for (staff, clef) in &clefs {
+                write_clef(xml, staves.len() > 1, *staff, clef);
+            }
+            if first && let Some(transpose) = transpose {
+                write_transpose(xml, transpose);
+            }
+            xml.close("attributes");
+        }
+
+        // The cursor is where the reader's own stands: every note moves it, so
+        // each voice and each staff after the first begins by backing up to the
+        // start of the bar.
+        let mut cursor = 0;
+        for bar in &bars {
+            for voice in bar.voices {
+                let Voice { number, events } = voice;
+                if cursor > 0 {
+                    xml.open("backup", &[]);
+                    xml.text("duration", &[], &cursor.to_string());
+                    xml.close("backup");
+                    cursor = 0;
+                }
+                for event in events {
+                    let length = ticks(event.whole_notes(time), divisions);
+                    let slot = Slot {
+                        staff: bar.staff,
+                        voice: *number,
+                        length,
+                    };
+                    match event {
+                        Event::Chord(chord) => note::chord(xml, &slot, chord),
+                        Event::Rest(rest) => note::rest(xml, &slot, rest),
+                    }
+                    cursor += length;
+                }
+            }
+        }
+        xml.close("measure");
+    }
+    xml.close("part");
+}
+
+fn write_key(xml: &mut Xml, key: &Key) {
+    xml.open("key", &[]);
+    match key {
+        Key::Fifths(fifths) => xml.text("fifths", &[], &fifths.to_string()),
+        Key::Custom(accidentals) => {
+            for (step, accidental) in accidentals {
+                xml.text("key-step", &[], step.as_str());
+                xml.text("key-alter", &[], &accidental.alter().to_string());
+                xml.text("key-accidental", &[], accidental_name(*accidental));
+            }
+        }
+    }
+    xml.close("key");
+}
+
+fn write_time(xml: &mut Xml, time: &TimeSignature) {
+    match time {
+        TimeSignature::Measured {
+            groups,
+            beat_type,
+            symbol,
+        } => {
+            let symbol = match symbol {
+                TimeSymbol::Numeric => None,
+                TimeSymbol::Common => Some("common"),
+                TimeSymbol::Cut => Some("cut"),
+            };
+            let attributes: Vec<(&str, &str)> = symbol
+                .into_iter()
+                .map(|symbol| ("symbol", symbol))
+                .collect();
+            xml.open("time", &attributes);
+            let beats: Vec<String> = groups.iter().map(u8::to_string).collect();
+            xml.text("beats", &[], &beats.join("+"));
+            xml.text("beat-type", &[], &beat_type.to_string());
+        }
+        TimeSignature::Free => {
+            xml.open("time", &[]);
+            xml.empty("senza-misura", &[]);
+        }
+    }
+    xml.close("time");
+}
+
+/// `numbered` is false for a part with one staff, whose clef needs no number.
+fn write_clef(xml: &mut Xml, numbered: bool, staff: usize, clef: &Clef) {
+    let Clef {
+        shape,
+        line,
+        octave_change,
+    } = clef;
+    let number = (staff + 1).to_string();
+    let attributes: &[(&str, &str)] = if numbered {
+        &[("number", &number)]
+    } else {
+        &[]
+    };
+    xml.open("clef", attributes);
+    xml.text(
+        "sign",
+        &[],
+        match shape {
+            ClefShape::G => "G",
+            ClefShape::F => "F",
+            ClefShape::C => "C",
+            ClefShape::Percussion => "percussion",
+        },
+    );
+    xml.text("line", &[], &line.to_string());
+    if *octave_change != 0 {
+        xml.text("clef-octave-change", &[], &octave_change.to_string());
+    }
+    xml.close("clef");
+}
+
+fn write_transpose(xml: &mut Xml, transpose: &Transpose) {
+    let Transpose {
+        chromatic,
+        diatonic,
+        octave_change,
+    } = transpose;
+    xml.open("transpose", &[]);
+    xml.text("diatonic", &[], &diatonic.to_string());
+    xml.text("chromatic", &[], &chromatic.to_string());
+    if *octave_change != 0 {
+        xml.text("octave-change", &[], &octave_change.to_string());
+    }
+    xml.close("transpose");
+}
+
+fn accidental_name(accidental: Accidental) -> &'static str {
+    match accidental {
+        Accidental::DoubleFlat => "flat-flat",
+        Accidental::Flat => "flat",
+        Accidental::Natural => "natural",
+        Accidental::Sharp => "sharp",
+        Accidental::DoubleSharp => "double-sharp",
+    }
+}

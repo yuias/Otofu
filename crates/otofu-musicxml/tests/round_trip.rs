@@ -1,0 +1,254 @@
+//! Writing a score as MusicXML and reading it back gives the same score.
+//!
+//! Every export goes to `target/round-trip/`, where `scripts/validate-musicxml.sh`
+//! checks it against the schema.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use otofu_format::SourceLayout;
+use otofu_model::{
+    Beats, Chord, Clef, Duration, Event, Measure, NoteValue, Part, Pitch, Rest, Score, Staff, Step,
+    TimeSignature, Voice,
+};
+use otofu_musicxml::{parse_score, write_score};
+use serde_json::Value;
+
+/// The score as JSON with everything that is not music taken out: ids are
+/// renumbered in the order they are met, a spanner's own id is dropped, its ends
+/// are rewritten through the renumbering, and spanners are sorted.
+fn canonical(score: &Score) -> Value {
+    let mut value = serde_json::to_value(score).expect("a score serialises");
+    let mut ids = HashMap::new();
+    renumber(&mut value, &mut ids);
+    for part in value["parts"].as_array_mut().expect("parts") {
+        let Some(spanners) = part["spanners"].as_array_mut() else {
+            continue;
+        };
+        for spanner in spanners.iter_mut() {
+            spanner["id"] = 0.into();
+            for end in ["from", "to"] {
+                let old = spanner[end].as_u64().expect("a spanner end is an id");
+                spanner[end] = ids
+                    .get(&old)
+                    .copied()
+                    .expect("a spanner end is an id in the score")
+                    .into();
+            }
+        }
+        spanners.sort_by_key(Value::to_string);
+    }
+    value
+}
+
+/// Numbers every `"id"` outside the spanners in the order it is met. Spanners
+/// are left for the caller, which needs the finished numbering for their ends.
+fn renumber(value: &mut Value, ids: &mut HashMap<u64, u64>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == "spanners" {
+                    continue;
+                }
+                match child.as_u64() {
+                    Some(old) if key == "id" => {
+                        let next = ids.len() as u64 + 1;
+                        *child = (*ids.entry(old).or_insert(next)).into();
+                    }
+                    _ => renumber(child, ids),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| renumber(item, ids)),
+        _ => {}
+    }
+}
+
+/// The JSON pointer of the first place the two values differ.
+fn first_difference(written: &Value, read: &Value, pointer: &str) -> Option<String> {
+    match (written, read) {
+        (Value::Object(written), Value::Object(read)) => {
+            for (key, value) in written {
+                let at = format!("{pointer}/{key}");
+                match read.get(key) {
+                    Some(other) => {
+                        if let Some(found) = first_difference(value, other, &at) {
+                            return Some(found);
+                        }
+                    }
+                    None => return Some(format!("{at} (missing after reading)")),
+                }
+            }
+            read.keys()
+                .find(|key| !written.contains_key(*key))
+                .map(|key| format!("{pointer}/{key} (only after reading)"))
+        }
+        (Value::Array(written), Value::Array(read)) => {
+            for (index, (value, other)) in written.iter().zip(read).enumerate() {
+                if let Some(found) = first_difference(value, other, &format!("{pointer}/{index}")) {
+                    return Some(found);
+                }
+            }
+            (written.len() != read.len()).then(|| {
+                format!(
+                    "{pointer} (length {} written, {} read)",
+                    written.len(),
+                    read.len()
+                )
+            })
+        }
+        _ => (written != read).then(|| format!("{pointer}: {written} written, {read} read")),
+    }
+}
+
+fn export_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .expect("the target directory has a parent")
+        .join("round-trip");
+    fs::create_dir_all(&dir).expect("create the export directory");
+    dir
+}
+
+/// Writes `score` to the export directory under `name`, reads the file back,
+/// and asserts that what it reads is `expected`.
+fn assert_reads_back_as(name: &str, score: &Score, expected: &Score) -> String {
+    let xml = write_score(score, &SourceLayout::default());
+    fs::write(export_dir().join(format!("{name}.musicxml")), &xml).expect("write the export");
+    let read = parse_score(&xml)
+        .unwrap_or_else(|error| panic!("{name}: the export does not read back: {error}"));
+    if let Some(found) = first_difference(&canonical(expected), &canonical(&read), "") {
+        panic!("{name}: the score read back differs at {found}");
+    }
+    xml
+}
+
+fn assert_round_trips(name: &str, score: &Score) -> String {
+    assert_reads_back_as(name, score, score)
+}
+
+fn fixture(name: &str) -> Score {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.musicxml"));
+    let xml = fs::read_to_string(&path).expect("read the fixture");
+    parse_score(&xml).expect("the fixture should be readable")
+}
+
+/// A one-measure part holding a single whole note.
+fn whole_note_part(source_id: &str) -> Part {
+    let mut voice = Voice::new(1);
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 4),
+        Duration::new(NoteValue::Whole),
+    )));
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.voices.push(voice);
+    Part {
+        source_id: source_id.to_owned(),
+        staves: vec![Staff::new(vec![measure])],
+        ..Part::default()
+    }
+}
+
+#[test]
+fn core_fixtures_round_trip() {
+    for name in [
+        "chord",
+        "clarinet",
+        "custom_key",
+        "metres",
+        "part_groups",
+        "piano_two_staves",
+        "cursor_moves",
+        "short_duration",
+        "unquantised_duration",
+    ] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+#[test]
+fn core_writing_is_deterministic() {
+    for name in ["piano_two_staves", "part_groups", "clarinet"] {
+        let layout = SourceLayout::default();
+        assert_eq!(
+            write_score(&fixture(name), &layout),
+            write_score(&fixture(name), &layout),
+            "{name}: the same score gave different bytes"
+        );
+    }
+}
+
+#[test]
+fn core_a_part_without_a_usable_id_is_written_as_p_n() {
+    let mut score = Score {
+        parts: vec![whole_note_part(""), whole_note_part("1x")],
+        ..Score::default()
+    };
+    score.assign_ids();
+    // The ids a part cannot keep are the one thing the round trip changes.
+    let mut expected = score.clone();
+    expected.parts[0].source_id = "P1".to_owned();
+    expected.parts[1].source_id = "P2".to_owned();
+
+    let xml = assert_reads_back_as(
+        "core_a_part_without_a_usable_id_is_written_as_p_n",
+        &score,
+        &expected,
+    );
+    for id in ["P1", "P2"] {
+        assert!(xml.contains(&format!("<score-part id=\"{id}\">")), "{xml}");
+        assert!(xml.contains(&format!("<part id=\"{id}\">")), "{xml}");
+    }
+}
+
+#[test]
+fn core_an_exact_spacer_round_trips() {
+    // Shorter than a 256th, so that the reader can only hold it open as an
+    // exact length.
+    let remainder = Beats::new(1, 512);
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::new(NoteValue::Eighth))));
+    voice
+        .events
+        .push(Event::Rest(Rest::spacer(Duration::Exact(remainder))));
+    voice.events.push(Event::Chord(Chord::single(
+        Pitch::new(Step::E, 0, 4),
+        Duration::new(NoteValue::Quarter),
+    )));
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.voices.push(voice);
+    let mut score = Score {
+        parts: vec![Part {
+            source_id: "P1".to_owned(),
+            staves: vec![Staff::new(vec![measure])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+
+    let xml = assert_round_trips("core_an_exact_spacer_round_trips", &score);
+    assert_eq!(
+        xml.matches("<note print-object=\"no\">").count(),
+        1,
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<forward>").count(), 1, "{xml}");
+    // 1/512 of a whole note is one tick at the 128 divisions the part needs.
+    let forward = xml.split("<forward>").nth(1).expect("a forward");
+    assert!(
+        forward
+            .split("</forward>")
+            .next()
+            .is_some_and(|inside| inside.contains("<duration>1</duration>")),
+        "{xml}"
+    );
+}

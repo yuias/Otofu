@@ -72,10 +72,11 @@ mod layout;
 mod mxl;
 mod spanner;
 mod tree;
+mod write;
 
 use std::path::Path;
 
-use otofu_format::{Format, FormatError, Imported};
+use otofu_format::{Format, FormatError, Imported, SourceLayout};
 use otofu_model::Score;
 
 pub use error::MusicXmlError;
@@ -102,6 +103,14 @@ impl Format for MusicXml {
     fn read(&self, bytes: &[u8]) -> Result<Imported, FormatError> {
         Ok(parse_bytes_with_layout(bytes)?)
     }
+}
+
+/// The score as a MusicXML 4.0 `score-partwise` document.
+///
+/// `layout` is meant to give the `<defaults>`; no page settings are written
+/// yet.
+pub fn write_score(score: &Score, _layout: &SourceLayout) -> String {
+    write::score(score)
 }
 
 /// Reads a MusicXML document held in memory.
