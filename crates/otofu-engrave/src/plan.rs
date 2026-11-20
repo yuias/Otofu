@@ -5051,6 +5051,19 @@ fn event_extent(
                     .iter()
                     .find(|articulation| articulation.follows_the_note())
                 {
+                    // Whether the stem points up and whether a beam replaces
+                    // the flag are not known here, so any flagged value keeps
+                    // room for an up-stem flag; a down stem or a beam leaves a
+                    // little of it unused.
+                    let scale = chord_scale(metrics, chord);
+                    let head_glyph = chord_head(metrics, chord);
+                    if let Some(flag_right) = stem_x(metrics, head_glyph, 0.0, true, scale)
+                        .and_then(|stem| {
+                            up_flag_right_edge(metrics, drawn_value(&chord.duration), stem, scale)
+                        })
+                    {
+                        body = body.max(flag_right);
+                    }
                     body += 2.0 * BREATH_GAP + metrics.width(articulation.glyph_name(true));
                 }
                 (chord_ink_lead(metrics, chord, accidental_lead), body)
@@ -9915,7 +9928,16 @@ fn emit_chord(
         ornament_ink,
         placement,
     );
-    emit_following_mark(marks, metrics, chord, right_edge, staff_top);
+    // An unbeamed up-stem flag hangs out to the right of the stem, past the
+    // note's own edge.
+    let flag_edge = match stem_tip {
+        Some(tip) if stem_up && beam_tip.is_none() => {
+            up_flag_right_edge(metrics, drawn_value(&chord.duration), tip.x, scale)
+        }
+        _ => None,
+    };
+    let following_edge = flag_edge.map_or(right_edge, |edge| edge.max(right_edge));
+    emit_following_mark(marks, metrics, chord, following_edge, staff_top);
     emit_fermata(
         marks,
         metrics,
@@ -10384,6 +10406,15 @@ const CAESURA_DROP: f32 = 1.0;
 /// spacing keeps for it. Unmeasured against Finale, which has no sample with
 /// one.
 const BREATH_GAP: f32 = 0.5;
+
+/// The right ink edge of the up-stem flag of `value` on a stem whose centre
+/// is at `stem_x`, or `None` for a value without a flag.
+fn up_flag_right_edge(metrics: &Metrics, value: NoteValue, stem_x: f32, scale: f32) -> Option<f32> {
+    let flag = flag_glyph(value, true)?;
+    let (anchor_x, _) = metrics.anchor(flag, "stemUpNW")?;
+    let (_, ink_right) = metrics.horizontal_extent(flag);
+    Some(stem_x - metrics.stem * scale * 0.5 + (ink_right - anchor_x) * scale)
+}
 
 /// Draws the first breath mark or caesura of a chord, `BREATH_GAP` after the
 /// chord's right ink edge `right_edge`. Both belong to the staff rather than

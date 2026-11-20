@@ -4750,6 +4750,95 @@ fn a_breath_mark_stands_between_its_note_and_the_next() {
     );
 }
 
+/// An unbeamed eighth or sixteenth with its stem up carries a flag out past
+/// the notehead; the comma keeps `BREATH_GAP` clear of the flag's ink, and the
+/// spacing leaves room for both before the next note, at normal and at
+/// squeezed spacing alike.
+#[test]
+fn a_breath_mark_keeps_clear_of_a_flag() {
+    const BREATH_GAP: f32 = 0.5;
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut squeezed = options();
+    squeezed.spacing.quarter = 0.5;
+    squeezed.spacing.minimum = 0.5;
+    // A narrow line holds two bars at their ink floors, with no stretch to
+    // loosen them.
+    squeezed.page.margins.right = 60.0;
+    for value in [NoteValue::Eighth, NoteValue::Sixteenth] {
+        let bar = |number: u32, step: Step| {
+            let mut chord = Chord::single(Pitch::new(step, 0, 4), Duration::new(value));
+            chord.articulations = vec![Articulation::BreathMark(BreathShape::Comma)];
+            let events = vec![
+                Event::Chord(chord),
+                Event::Chord(Chord::single(
+                    Pitch::new(Step::G, 0, 4),
+                    Duration::new(NoteValue::Quarter),
+                )),
+                Event::Rest(Rest::new(Duration::new(NoteValue::Half))),
+            ];
+            let mut measure = treble_measure(TimeSignature::new(4, 4), events);
+            measure.number = number;
+            measure
+        };
+        // One bar per pitch, with the last pitch repeated.
+        let steps = [Step::F, Step::G, Step::A, Step::G];
+        let mut score = Score {
+            parts: vec![part(
+                steps
+                    .iter()
+                    .zip(1..)
+                    .map(|(&step, number)| bar(number, step))
+                    .collect(),
+            )],
+            ..Score::default()
+        };
+        score.assign_ids();
+        for (label, options) in [("loose", options()), ("tight", squeezed.clone())] {
+            let layout = engrave(&score, &font, &NominalText, &options);
+            let systems = &layout.pages[0].systems;
+            for (measure, step) in steps.iter().enumerate() {
+                let chord = chord_at(&score, 0, measure, 0, 0);
+                let next = chord_at(&score, 0, measure, 0, 1);
+                let staff = systems
+                    .iter()
+                    .map(|system| &system.staves[0])
+                    .find(|staff| {
+                        !marks_of(staff, MarkRole::Notehead, chord.notes[0].id).is_empty()
+                    })
+                    .unwrap();
+                let comma = bounds(following_marks(staff, chord.id)[0], &metrics);
+                let flags: Vec<_> = staff
+                    .measures
+                    .iter()
+                    .flat_map(|measure| measure.marks.iter())
+                    .filter(|mark| {
+                        mark.role() == MarkRole::Flag
+                            && mark.source.is_some_and(|source| source.id == chord.id)
+                    })
+                    .collect();
+                assert_eq!(flags.len(), 1, "{value:?} on {step:?} has one flag");
+                let flag = bounds(flags[0], &metrics);
+                assert!(
+                    comma.left >= flag.right + BREATH_GAP - 1e-3,
+                    "{value:?} on {step:?}, {label}: the comma starts {} after the flag",
+                    comma.left - flag.right
+                );
+                let next_left = bounds(
+                    marks_of(staff, MarkRole::Notehead, next.notes[0].id)[0],
+                    &metrics,
+                )
+                .left;
+                assert!(
+                    comma.right <= next_left - BREATH_GAP + 1e-3,
+                    "{value:?} on {step:?}, {label}: the comma ends {} before the next note",
+                    next_left - comma.right
+                );
+            }
+        }
+    }
+}
+
 /// Eight commas to the bar, every second note sharpened, squeezed so that the
 /// ink floors rather than the durations set the spacing: each comma keeps
 /// `BREATH_GAP` clear of its note and of the next note, its sharp included.
@@ -13195,7 +13284,7 @@ fn a_rehearsal_mark_goes_above_the_staff_by_default() {
     let layout = engrave(&score, &font, &NominalText, &options());
     let staff = &layout.pages[0].systems[0].staves[0];
 
-    for measure in 0..2 {
+    for measure in 0..3 {
         let marks = direction_marks_from(staff, &score, measure, 0);
         assert!(!marks.is_empty(), "no mark drawn in measure {measure}");
         for mark in marks {
