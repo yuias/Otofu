@@ -283,6 +283,52 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         }));
     }
 
+    if notes || chords || rests {
+        let marked = editor.marked();
+        if chords {
+            kinds.push(Entry::Item(Item {
+                checked: Some(marked.breath),
+                ..item(Action::Breath, Msg::CtxBreath)
+            }));
+        }
+        // A rest can be a cue too.
+        if chords || rests {
+            kinds.push(Entry::Item(Item {
+                checked: Some(marked.cue),
+                ..item(Action::Cue, Msg::CtxCue)
+            }));
+        }
+        if notes {
+            let fingers = [
+                (None, Msg::FingeringNone),
+                (Some(1), Msg::Fingering1),
+                (Some(2), Msg::Fingering2),
+                (Some(3), Msg::Fingering3),
+                (Some(4), Msg::Fingering4),
+                (Some(5), Msg::Fingering5),
+            ];
+            // "12" ticks nothing: it matches no choice.
+            let current = marked.fingering.as_deref().map_or(Some(None), |text| {
+                text.parse::<u8>()
+                    .ok()
+                    .filter(|n| (1..=5).contains(n))
+                    .map(Some)
+            });
+            kinds.push(Entry::Submenu(Menu {
+                kind: Kind::Plain(Msg::CtxFingering),
+                entries: fingers
+                    .into_iter()
+                    .map(|(finger, text)| {
+                        Entry::Item(Item {
+                            checked: Some(current == Some(finger)),
+                            ..item(Action::Fingering(finger), text)
+                        })
+                    })
+                    .collect(),
+            }));
+        }
+    }
+
     // Beside the signs, as in the web: it too edits what the click found.
     if editor.can_edit_text() {
         kinds.push(plain(Action::EditText, Msg::CtxEditText));

@@ -7,12 +7,14 @@ use otofu_app::{
     doc::Doc,
     editor::{Editor, Effect},
     i18n::Msg,
-    menu::{Entry, Kind, Menu, MenuModel, Standard},
+    menu::{Entry, Kind, Menu, MenuModel, Standard, context},
     prefs::Paper,
 };
+use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
-use otofu_model::Command;
-use otofu_session::NewDocument;
+use otofu_model::{Command, NoteValue};
+use otofu_session::{NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
     let Ok(fonts) = Fonts::load() else {
@@ -262,4 +264,109 @@ fn each_platform_has_its_own_layout() {
     let actions = actions_of(&windows);
     assert!(actions.contains(&Action::Quit));
     assert!(!actions.contains(&Action::About));
+}
+
+#[test]
+fn the_page_menu_offers_marks_for_what_is_held() {
+    let Some(mut editor) = editor() else { return };
+    let session = editor.doc().session();
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + 2.0);
+    let entry = session
+        .placing(0, point, NoteValue::Quarter, None)
+        .expect("the point is on the staff");
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(entry.commands)
+        .expect("the measure takes the note");
+    editor.settle(&changed);
+    let note = *changed
+        .added
+        .iter()
+        .find(|&&id| matches!(editor.doc().session().read(id), Some(Reading::Note { .. })))
+        .expect("a note was entered");
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let head = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| target.source.id == note && target.role == MarkRole::Notehead)
+        .expect("the note is drawn");
+    let at = Point::new(
+        (head.rect.left + head.rect.right) / 2.0,
+        (head.rect.top + head.rect.bottom) / 2.0,
+    );
+    editor.click(at, false);
+    assert!(!editor.held().notes.is_empty(), "a click holds the note");
+
+    let fingering = |editor: &Editor| {
+        let entries = context(editor);
+        let submenu = entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(menu) if matches!(menu.kind, Kind::Plain(Msg::CtxFingering)) => {
+                Some(menu)
+            }
+            _ => None,
+        });
+        submenu.map(|menu| {
+            menu.entries
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Item(item) => (item.action, item.checked),
+                    _ => panic!("the fingering submenu holds items only"),
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let toggles = |editor: &Editor| {
+        context(editor)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) if matches!(item.action, Action::Breath | Action::Cue) => {
+                    Some((item.action, item.checked))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let choices = |ticked: Option<u8>| {
+        [None, Some(1), Some(2), Some(3), Some(4), Some(5)]
+            .map(|finger| (Action::Fingering(finger), Some(finger == ticked)))
+            .to_vec()
+    };
+
+    // A note: both toggles, unticked, and the fingering group with None ticked.
+    assert_eq!(
+        toggles(&editor),
+        [(Action::Breath, Some(false)), (Action::Cue, Some(false))]
+    );
+    assert_eq!(fingering(&editor), Some(choices(None)));
+
+    // The ticks follow what is marked.
+    editor.perform(Action::Breath);
+    editor.perform(Action::Cue);
+    editor.perform(Action::Fingering(Some(3)));
+    assert_eq!(
+        toggles(&editor),
+        [(Action::Breath, Some(true)), (Action::Cue, Some(true))]
+    );
+    assert_eq!(fingering(&editor), Some(choices(Some(3))));
+    editor.perform(Action::Fingering(None));
+    assert_eq!(fingering(&editor), Some(choices(None)));
+
+    // A rest takes Cue alone.
+    editor.perform(Action::Rest);
+    assert!(!editor.held().rests.is_empty(), "the rest stays held");
+    assert_eq!(toggles(&editor), [(Action::Cue, Some(false))]);
+    assert_eq!(fingering(&editor), None);
+    editor.perform(Action::Cue);
+    assert_eq!(toggles(&editor), [(Action::Cue, Some(true))]);
 }

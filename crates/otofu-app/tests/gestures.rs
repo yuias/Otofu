@@ -15,7 +15,7 @@ use otofu_app::{
     assets::Fonts,
     editor::Editor,
     i18n::{Locale, Msg, tr},
-    menu::{self, Entry},
+    menu::{self, Entry, Kind},
     prefs::Prefs,
     style,
 };
@@ -445,7 +445,9 @@ fn the_notehead_submenu_sets_every_held_head() {
     let checked: Vec<_> = menu::context(&harness.state().editor)
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::Submenu(submenu) => Some(submenu),
+            Entry::Submenu(submenu) if matches!(submenu.kind, Kind::Plain(Msg::CtxNotehead)) => {
+                Some(submenu)
+            }
             _ => None,
         })
         .flat_map(|submenu| submenu.entries)
