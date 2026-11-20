@@ -4,6 +4,7 @@
 
 mod reference;
 mod support;
+mod ui_font;
 
 use std::{
     path::Path,
@@ -50,7 +51,7 @@ fn turn() -> MutexGuard<'static, ()> {
 /// The fonts, or `None` with a notice where the assets have not been fetched.
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        Ok(fonts) if ui_font::ui_font().is_some() => Some(fonts),
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
@@ -62,10 +63,10 @@ fn fonts() -> Option<Fonts> {
 fn window(
     theme: Theme,
     size: egui::Vec2,
-    fonts: &Fonts,
+    _fonts: &Fonts,
     open: impl FnOnce(&mut App),
 ) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     Locale::Ja.set();
     let mut harness = Harness::builder()
@@ -73,6 +74,7 @@ fn window(
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| {
             let mut app = App::new(app_fonts, Prefs::default());

@@ -2,18 +2,19 @@
 //! gallery of every control kind is pinned as an image in each theme.
 
 mod reference;
+mod ui_font;
 
 use eframe::egui::{
     self, Color32, FontFamily, Frame, Margin, RichText, TextStyle, Theme, Tooltip, vec2,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use otofu_app::{
-    assets::Fonts,
     icons::Icon,
     style::{
         self, KeycapOn, MenuItem, Palette, icon_button, keycap, menu_body, menu_heading, menu_item,
         menu_separator, palette, primary_button, select, text_button, text_field,
     },
+    ui_font::UiFont,
 };
 use reference::HarnessExt;
 
@@ -225,14 +226,12 @@ fn shadows_follow_the_tokens() {
     );
 }
 
-fn ui_fonts() -> Option<Vec<(u16, Vec<u8>)>> {
-    match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts.ui),
-        _ => {
-            eprintln!("skipping: no UI font found; run scripts/fetch-assets.sh");
-            None
-        }
+fn ui_fonts() -> Option<UiFont> {
+    let font = ui_font::ui_font();
+    if font.is_none() {
+        eprintln!("skipping: no UI font found; run scripts/fetch-assets.sh");
     }
+    font
 }
 
 const SIDE: f32 = 24.0;
@@ -379,12 +378,13 @@ fn dialog(ui: &mut egui::Ui) {
     });
 }
 
-fn harness(fonts: Vec<(u16, Vec<u8>)>, theme: Theme) -> Harness<'static> {
+fn harness(fonts: UiFont, theme: Theme) -> Harness<'static> {
     Harness::builder()
         .with_size(vec2(900.0, 640.0))
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_ui(gallery)
 }
@@ -429,6 +429,7 @@ fn a_popup_menu_has_the_menu_width() {
         .with_size(vec2(600.0, 400.0))
         .with_theme(Theme::Light)
         .with_context_setup(move |ctx| style::install(ctx, &fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_ui(|ui| {
             let _ = ui.button("File");

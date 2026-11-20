@@ -25,7 +25,7 @@ paper colours (`#f3f3f1`, `#f7f4ec`, `#ffffff`) are the same in both themes.
 
 | Token | Value | In egui |
 | --- | --- | --- |
-| UI font | M PLUS 2 at 400, 500, 600 | Font families `ui`, `ui-medium`, `ui-semibold`. `Proportional` is `ui`. `style::regular`, `medium` and `semibold` give a `FontId`. |
+| UI font | The system UI font at 400, 500, 600 | Font families `ui`, `ui-medium`, `ui-semibold`. `Proportional` is `ui`. `style::regular`, `medium` and `semibold` give a `FontId`. |
 | Mono | egui's bundled monospace, 11 px | `Monospace`. Shortcut labels and keycaps. |
 | Text sizes | xs 10, sm 12, md 13, lg 15, xl 19, menu heading 11 | `Small` 10, `Body` and `Button` 13, `Heading` 19 in weight 600, `Monospace` 11, and the named styles `sm`, `lg` and `menu-heading`. |
 | Spacing scale | 2, 4, 6, 8, 12, 16, 22 | `item_spacing` (8, 6). Dialog sections are 16 apart and a heading's gap is 6; the dialog's own widgets set these. |
@@ -45,9 +45,16 @@ The widgets that egui's own cannot be styled into are `icon_button`, `keycap`,
 trailing check in a menu row, and no way to colour a tooltip. Each takes an
 accessible name where the control has no text of its own.
 
-`style::install` registers the fonts and the styles of both themes. A UI font
-weight that has not been fetched falls back to the next weight down, and
-without any the bundled egui fonts stand in.
+`style::install` registers the fonts and the styles of both themes. The UI font
+is not bundled: `UiFont::resolve` finds it among the installed fonts, and
+Settings can choose a family instead. By default it is the operating system's
+UI font (SF with Hiragino Sans on macOS, Segoe UI with Yu Gothic UI on Windows,
+and Noto Sans with a Noto CJK or other Japanese font on Linux), and a chosen
+family is followed by those, so that Japanese still shows. A family that lacks
+a weight is drawn at the nearest it has, never synthesised; a variable font is
+set to the weight. egui's bundled fonts stand behind all of these. egui centres
+a fallback face's line on the lead's, which puts Japanese text off the Latin
+baseline, so `UiFont` shifts each fallback face to the lead's baseline.
 
 ## Where egui differs from the web
 
@@ -60,11 +67,12 @@ without any the bundled egui fonts stand in.
   light layers.
 - **Mono face.** The web uses the system monospace font; egui uses its bundled
   one. The size is the same.
-- **Key symbols.** Neither egui's fonts nor M PLUS 2 have the key symbols of
-  the shortcuts (`⌘`, `⌫`, `⌦`). The web gets them from the browser's fallback
+- **Key symbols.** Neither egui's fonts nor many UI fonts have the key symbols
+  of the shortcuts (`⌘`, `⌫`, `⌦`). The web gets them from the browser's fallback
   fonts, and the app does the same: it adds the operating system's symbol font
-  (Apple Symbols on macOS, Segoe UI Symbol on Windows) behind the others. Where
-  there is none, such as on Linux, egui draws a box.
+  (Apple Symbols on macOS, Segoe UI Symbol on Windows, Noto Sans Symbols 2 or
+  DejaVu Sans on Linux) behind the others. Where there is none, egui draws a
+  box.
 - **Text colour.** Plain labels use `--text` and `RichText::weak()` gives
   `--muted`, because most text on the web is `--text` and only descriptions,
   field labels and headings are muted.
@@ -98,8 +106,10 @@ themes. `Icon::ALL` is what the gallery iterates.
   rendered headless on wgpu at 2x, and generated on macOS. A pixel passes
   within egui_kittest's default colour threshold of 0.6, and no pixel may fail.
 
-The gallery tests need the UI font, so they print a notice and skip when
-`assets/fonts` is empty; run `./scripts/fetch-assets.sh` first. After a change
+The window tests do not use the system's font, which differs between machines:
+they install Source Han Sans JP from `assets/fonts` (`tests/ui_font`), and
+print a notice and skip when it is missing; run `./scripts/fetch-assets.sh`
+first. After a change
 to the style, review the gallery images, then update them:
 
 ```sh

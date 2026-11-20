@@ -2,17 +2,21 @@
 //! is chosen.
 
 mod reference;
+mod ui_font;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Theme, accesskit::Role, vec2};
-use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use egui_kittest::{
+    Harness, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
 use otofu_app::{
     App,
     actions::Action,
     assets::Fonts,
     i18n::{Locale, Msg, tr},
-    prefs::{Language, Prefs, Theme as ThemeChoice},
+    prefs::{FontChoice, Language, Prefs, Theme as ThemeChoice},
     style,
 };
 use reference::HarnessExt;
@@ -30,7 +34,7 @@ fn turn() -> MutexGuard<'static, ()> {
 /// The fonts, or `None` with a notice where the assets have not been fetched.
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        Ok(fonts) if ui_font::ui_font().is_some() => Some(fonts),
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
@@ -39,8 +43,8 @@ fn fonts() -> Option<Fonts> {
 }
 
 /// A window in `language`, drawn in `theme`, with the dialog open.
-fn window(theme: Theme, language: Language, fonts: &Fonts) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+fn window(theme: Theme, language: Language, _fonts: &Fonts) -> Harness<'static, App> {
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     language.apply(&egui::Context::default());
     let mut harness = Harness::builder()
@@ -48,6 +52,7 @@ fn window(theme: Theme, language: Language, fonts: &Fonts) -> Harness<'static, A
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| {
             let prefs = Prefs {
@@ -139,6 +144,44 @@ fn language_change_applies_without_restart() {
     assert_eq!(harness.state().prefs.language, Language::English);
     assert_eq!(harness.state().prefs.theme, ThemeChoice::Light);
     assert_eq!(harness.ctx.theme(), Theme::Light);
+}
+
+/// Which families are installed depends on the machine, so this takes the
+/// first one the list offers.
+#[test]
+fn font_change_applies_and_cancel_restores() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    assert_eq!(harness.state().prefs.font, FontChoice::System);
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, tr(Msg::AppPrefsFont))
+        .click();
+    harness.run();
+    let rows: Vec<_> = harness.get_all_by_role(Role::MenuItem).collect();
+    assert_eq!(
+        rows[0].accesskit_node().label().unwrap(),
+        tr(Msg::AppPrefsFontSystem)
+    );
+    let Some(row) = rows.get(1) else {
+        eprintln!("skipping: no installed fonts to choose from");
+        return;
+    };
+    let family = row.accesskit_node().label().unwrap().to_owned();
+    row.click();
+    harness.run();
+    assert_eq!(
+        harness.state().prefs.font,
+        FontChoice::Family(family.clone())
+    );
+    // Still open: the choice did not need an answer.
+    assert!(harness.state().dialog_open());
+
+    harness.get_by_label(tr(Msg::InfoCancel)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.state().prefs.font, FontChoice::System);
 }
 
 #[test]

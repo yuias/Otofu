@@ -285,5 +285,7 @@
   "app_prefs_theme_light": "ライト",
   "app_prefs_theme_dark": "ダーク",
   "app_prefs_language": "言語",
-  "app_prefs_language_system": "システム"
+  "app_prefs_language_system": "システム",
+  "app_prefs_font": "フォント",
+  "app_prefs_font_system": "システム"
 }

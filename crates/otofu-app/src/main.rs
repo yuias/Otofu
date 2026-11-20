@@ -1,7 +1,7 @@
 // A release build on Windows has no console window behind the app's own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use otofu_app::{App, assets::Fonts, prefs::Prefs};
+use otofu_app::{App, assets::Fonts, prefs::Prefs, ui_font::UiFont};
 
 fn main() -> eframe::Result {
     let fonts = match Fonts::load() {
@@ -26,8 +26,8 @@ fn main() -> eframe::Result {
         "Otofu",
         options,
         Box::new(|cc| {
-            otofu_app::style::install(&cc.egui_ctx, &fonts.ui);
             let prefs = Prefs::load(cc.storage);
+            otofu_app::style::install(&cc.egui_ctx, &UiFont::resolve(prefs.font.family()));
             prefs.theme.apply(&cc.egui_ctx);
             prefs.language.apply(&cc.egui_ctx);
             let mut app = App::new(fonts, prefs);

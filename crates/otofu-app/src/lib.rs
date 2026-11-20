@@ -31,6 +31,7 @@ pub mod scene;
 pub mod status;
 pub mod style;
 pub mod typing;
+pub mod ui_font;
 
 use actions::Action;
 use assets::Fonts;

@@ -3,6 +3,7 @@
 #![cfg(feature = "musicxml")]
 
 mod reference;
+mod ui_font;
 
 use std::{collections::HashMap, path::Path};
 
@@ -32,7 +33,7 @@ const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
 
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        Ok(fonts) if ui_font::ui_font().is_some() => Some(fonts),
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
@@ -42,11 +43,11 @@ fn fonts() -> Option<Fonts> {
 
 fn harness(
     theme: Theme,
-    fonts: &Fonts,
+    _fonts: &Fonts,
     prefs: Prefs,
     open: impl FnOnce(&mut App),
 ) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     Locale::En.set();
     let mut harness = Harness::builder()
@@ -54,6 +55,7 @@ fn harness(
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| {
             let mut app = App::new(app_fonts, prefs);

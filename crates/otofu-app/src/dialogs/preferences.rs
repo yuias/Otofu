@@ -1,17 +1,19 @@
-//! The Settings dialog: the theme and the language.
+//! The Settings dialog: the theme, the language and the font.
 
 use eframe::egui::{Context, vec2};
 
 use crate::{
     i18n::{Msg, tr},
-    prefs::{Language, Prefs, Theme},
-    style::{self, Sheet, SheetText, radio, well},
+    prefs::{FontChoice, Language, Prefs, Theme},
+    style::{self, MenuItem, Sheet, SheetText, menu_item, radio, select, well},
+    ui_font::UiFont,
 };
 
 /// What the choices were when the dialog opened, to go back to on Cancel.
 pub struct Wanted {
     theme: Theme,
     language: Language,
+    font: FontChoice,
 }
 
 impl Wanted {
@@ -19,6 +21,7 @@ impl Wanted {
         Self {
             theme: prefs.theme,
             language: prefs.language,
+            font: prefs.font.clone(),
         }
     }
 }
@@ -33,7 +36,7 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
         cancel: tr(Msg::InfoCancel),
         submit: tr(Msg::InfoOk),
     };
-    let applied = (prefs.theme, prefs.language);
+    let applied = (prefs.theme, prefs.language, prefs.font.clone());
     let Sheet {
         cancelled,
         submitted,
@@ -55,8 +58,6 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 }
             });
         });
-        // The gap after the last well is the dialog's own.
-        ui.spacing_mut().item_spacing.y = 16.0;
         well(ui, across, tr(Msg::AppPrefsLanguage), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
@@ -73,16 +74,58 @@ pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
                 }
             });
         });
+        // The gap after the last well is the dialog's own.
+        ui.spacing_mut().item_spacing.y = 16.0;
+        well(ui, across, tr(Msg::AppPrefsFont), |ui| {
+            let current = prefs
+                .font
+                .family()
+                .unwrap_or(tr(Msg::AppPrefsFontSystem))
+                .to_owned();
+            select(
+                ui,
+                "preferences-font",
+                tr(Msg::AppPrefsFont),
+                &current,
+                across - 28.0,
+                |ui| {
+                    let system = MenuItem {
+                        label: tr(Msg::AppPrefsFontSystem),
+                        checked: prefs.font == FontChoice::System,
+                        ..MenuItem::default()
+                    };
+                    if menu_item(ui, &system).clicked() {
+                        prefs.font = FontChoice::System;
+                        ui.close();
+                    }
+                    for name in UiFont::installed_families() {
+                        let row = MenuItem {
+                            label: name,
+                            checked: prefs.font.family() == Some(name),
+                            ..MenuItem::default()
+                        };
+                        if menu_item(ui, &row).clicked() {
+                            prefs.font = FontChoice::Family(name.clone());
+                            ui.close();
+                        }
+                    }
+                },
+            );
+        });
     });
     if cancelled {
         prefs.theme = wanted.theme;
         prefs.language = wanted.language;
+        prefs.font = wanted.font.clone();
     }
     if prefs.theme != applied.0 {
         prefs.theme.apply(ctx);
     }
     if prefs.language != applied.1 {
         prefs.language.apply(ctx);
+    }
+    if prefs.font != applied.2 {
+        prefs.font.apply(ctx);
     }
     cancelled || submitted
 }

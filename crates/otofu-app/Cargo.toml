@@ -43,9 +43,11 @@ eframe = { version = "0.37", default-features = false, features = [
     "wayland",
     "x11",
 ] }
+fontdb = "0.24"
 rfd = "0.18"
 sys-locale = "0.3"
 tiny-skia = "0.11"
+ttf-parser.workspace = true
 
 # muda's Linux backend needs the GTK 3 development packages, so it is built
 # only where the menu bar is native. On Linux the app has no menu bar.

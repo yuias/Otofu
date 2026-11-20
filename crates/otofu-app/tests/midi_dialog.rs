@@ -3,6 +3,7 @@
 
 mod reference;
 mod support;
+mod ui_font;
 
 use eframe::egui::{
     self, Key, Modifiers, Theme,
@@ -48,7 +49,7 @@ const WINDOW: egui::Vec2 = vec2(900.0, 760.0);
 /// The fonts, or `None` with a notice where the assets have not been fetched.
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        Ok(fonts) if ui_font::ui_font().is_some() => Some(fonts),
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
@@ -58,8 +59,8 @@ fn fonts() -> Option<Fonts> {
 
 /// A window whose document is a blank score and whose MIDI file `path` waits
 /// in the options dialog.
-fn harness(theme: Theme, fonts: &Fonts, path: &std::path::Path) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+fn harness(theme: Theme, _fonts: &Fonts, path: &std::path::Path) -> Harness<'static, App> {
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     let path = path.to_owned();
     Locale::En.set();
@@ -68,6 +69,7 @@ fn harness(theme: Theme, fonts: &Fonts, path: &std::path::Path) -> Harness<'stat
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| {
             let mut app = App::new(app_fonts, Prefs::default());
@@ -79,8 +81,8 @@ fn harness(theme: Theme, fonts: &Fonts, path: &std::path::Path) -> Harness<'stat
 }
 
 /// A window over a blank score, with no file waiting.
-fn plain(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+fn plain(theme: Theme, _fonts: &Fonts) -> Harness<'static, App> {
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     Locale::En.set();
     let mut harness = Harness::builder()
@@ -88,6 +90,7 @@ fn plain(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| App::new(app_fonts, Prefs::default()));
     harness.run();

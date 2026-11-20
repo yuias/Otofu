@@ -3,7 +3,7 @@
 use eframe::{Storage, egui};
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::Locale;
+use crate::{i18n::Locale, style, ui_font::UiFont};
 
 const KEY: &str = "otofu.prefs";
 
@@ -62,6 +62,32 @@ impl Language {
     /// the frame after, so a frame is asked for here.
     pub fn apply(self, ctx: &egui::Context) {
         Locale::initial(self.stored()).set();
+        ctx.request_repaint();
+    }
+}
+
+/// The font the window's text is set in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FontChoice {
+    /// The operating system's UI font.
+    #[default]
+    System,
+    /// An installed family, by name. The system's font stands in where it is
+    /// no longer installed.
+    Family(String),
+}
+
+impl FontChoice {
+    pub fn family(&self) -> Option<&str> {
+        match self {
+            FontChoice::System => None,
+            FontChoice::Family(name) => Some(name),
+        }
+    }
+
+    /// Sets the window's text in this font from the next frame.
+    pub fn apply(&self, ctx: &egui::Context) {
+        style::set_ui_font(ctx, &UiFont::resolve(self.family()));
         ctx.request_repaint();
     }
 }
@@ -170,6 +196,7 @@ impl Default for MidiImport {
 pub struct Prefs {
     pub theme: Theme,
     pub language: Language,
+    pub font: FontChoice,
     pub paper: Paper,
     pub palette: Placement,
     pub midi_import: MidiImport,
@@ -225,6 +252,7 @@ mod tests {
         let chosen = Prefs {
             theme: Theme::Dark,
             language: Language::Japanese,
+            font: FontChoice::Family("Example Sans".to_owned()),
             paper: Paper::Warm,
             palette: Placement {
                 dock: Some(Dock::Right),

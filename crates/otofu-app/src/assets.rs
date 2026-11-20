@@ -4,21 +4,12 @@ use std::{io, path::PathBuf, sync::Arc};
 
 use otofu_font::{FontError, FontLibrary, SmuflFont};
 
-/// The UI font's weights and the files that hold them.
-const UI_FACES: [(u16, &str); 3] = [
-    (400, "MPLUS2-Regular.ttf"),
-    (500, "MPLUS2-Medium.ttf"),
-    (600, "MPLUS2-SemiBold.ttf"),
-];
-
 /// The fonts every document opens with.
 pub struct Fonts {
     dir: PathBuf,
     /// Bravura and its two metadata files. `SmuflFont` is not `Clone` and a
     /// session consumes one, so each open builds its own from these bytes.
     music: (Vec<u8>, String, String),
-    /// The UI font weights that are in the asset directory, for `style.rs`.
-    pub ui: Vec<(u16, Vec<u8>)>,
 }
 
 impl Fonts {
@@ -47,12 +38,7 @@ impl Fonts {
         );
         // Parsed here once, so that `music` can rely on the bytes being good.
         build_music(&music)?;
-        // The UI font is optional: egui's bundled fonts stand in without it.
-        let ui = UI_FACES
-            .iter()
-            .filter_map(|(weight, name)| Some((*weight, std::fs::read(dir.join(name)).ok()?)))
-            .collect();
-        Ok(Fonts { dir, music, ui })
+        Ok(Fonts { dir, music })
     }
 
     pub fn music(&self) -> SmuflFont {

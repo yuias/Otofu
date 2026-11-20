@@ -16,7 +16,10 @@ use eframe::egui::{
     vec2,
 };
 
-use crate::icons::{self, Icon};
+use crate::{
+    icons::{self, Icon},
+    ui_font::{UiFont, WEIGHTS},
+};
 
 /// `oklch()` as the CSS writes it: lightness 0..1, chroma, hue in degrees.
 /// Out-of-gamut colours are clipped, which no token here needs more than a
@@ -207,54 +210,58 @@ pub fn menu_heading_style() -> TextStyle {
     TextStyle::Name("menu-heading".into())
 }
 
-/// Registers the UI font weights and both themes' styles. `ui_fonts` is
-/// `Fonts::ui`; a weight that is missing uses the next one down, and without
-/// any the bundled egui fonts stand in.
-pub fn install(ctx: &egui::Context, ui_fonts: &[(u16, Vec<u8>)]) {
-    ctx.set_fonts(font_definitions(ui_fonts));
+/// Registers the UI font and both themes' styles.
+pub fn install(ctx: &egui::Context, ui_font: &UiFont) {
+    set_ui_font(ctx, ui_font);
     ctx.set_style_of(Theme::Light, style(false));
     ctx.set_style_of(Theme::Dark, style(true));
 }
 
-fn font_definitions(ui_fonts: &[(u16, Vec<u8>)]) -> FontDefinitions {
+/// Replaces the UI font. The families `score_family` added are dropped, and it
+/// adds them again on the next frame that asks for them.
+pub fn set_ui_font(ctx: &egui::Context, ui_font: &UiFont) {
+    ctx.set_fonts(font_definitions(ui_font));
+}
+
+fn font_definitions(ui_font: &UiFont) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let mut chain = fonts.families[&FontFamily::Proportional].clone();
-    // Neither egui's fonts nor M PLUS 2 draw the key symbols of the shortcuts
-    // (⌘ ⌫ ⌦), which the web gets from the browser's fallback fonts.
-    if let Some(bytes) = system_symbols().and_then(|path| std::fs::read(path).ok()) {
-        fonts
-            .font_data
-            .insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
-        chain.push("symbols".into());
+    // egui's own fonts stand behind the UI font, and in front of the symbols.
+    let defaults = fonts.families[&FontFamily::Proportional].clone();
+    let mut add = |key: String, face: &FontData| {
+        fonts.font_data.insert(key.clone(), Arc::new(face.clone()));
+        key
+    };
+    let symbols: Vec<String> = ui_font
+        .symbols
+        .iter()
+        .enumerate()
+        .map(|(n, face)| add(format!("ui-symbols-{n}"), face))
+        .collect();
+    let mut chains = Vec::new();
+    for (weight, faces) in WEIGHTS.into_iter().zip(&ui_font.weights) {
+        let mut chain: Vec<String> = faces
+            .iter()
+            .enumerate()
+            .map(|(n, face)| add(format!("ui-{weight}-{n}"), face))
+            .collect();
+        chain.extend(defaults.iter().cloned());
+        chain.extend(symbols.iter().cloned());
+        chains.push(chain);
     }
-    let mut previous = None;
-    for (name, weight) in [("ui", 400), ("ui-medium", 500), ("ui-semibold", 600)] {
-        if let Some((_, bytes)) = ui_fonts.iter().find(|(w, _)| *w == weight) {
-            let key = format!("mplus2-{weight}");
-            fonts
-                .font_data
-                .insert(key.clone(), Arc::new(FontData::from_owned(bytes.clone())));
-            let mut faces = chain.clone();
-            faces.insert(0, key);
-            previous = Some(faces);
-        }
-        let faces = previous.clone().unwrap_or_else(|| chain.clone());
-        if name == "ui" {
-            // Weight 400 is the default text.
-            chain = faces.clone();
-        }
-        fonts.families.insert(family(name), faces);
-    }
+    // Weight 400 is the default text.
     fonts
         .families
-        .insert(FontFamily::Proportional, chain.clone());
+        .insert(FontFamily::Proportional, chains[0].clone());
     // The glyphs the bundled monospace font lacks (arrows, key symbols) come
     // from the UI font.
     fonts
         .families
         .get_mut(&FontFamily::Monospace)
         .expect("egui defines a monospace family")
-        .extend(chain);
+        .extend(chains[0].iter().cloned());
+    for (name, chain) in ["ui", "ui-medium", "ui-semibold"].into_iter().zip(chains) {
+        fonts.families.insert(family(name), chain);
+    }
     fonts
 }
 
@@ -321,18 +328,6 @@ pub fn score_family(
     ctx.set_fonts(definitions);
     ctx.request_repaint();
     None
-}
-
-/// The operating system's symbol font, if it has a known place.
-fn system_symbols() -> Option<std::path::PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some("/System/Library/Fonts/Apple Symbols.ttf".into())
-    } else if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot")?;
-        Some(std::path::Path::new(&root).join("Fonts/seguisym.ttf"))
-    } else {
-        None
-    }
 }
 
 /// The whole `Style` of one theme.

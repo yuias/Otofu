@@ -241,9 +241,8 @@ names the families to try, in order, and matches them against what the asset
 directory holds, so any other face can be dropped in beside them and asked for
 by name.
 
-M PLUS 2, in three weights (regular, medium and semibold), is the desktop
-app's interface font. The engraver never uses it, and the app falls back to
-its bundled font where it is missing.
+The desktop app's interface font is not one of these: it is the operating
+system's UI font, found at run time, or an installed family chosen in Settings.
 
 ## Building
 

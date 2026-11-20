@@ -1,6 +1,7 @@
 //! The New Score and File Info dialogs, driven through the window.
 
 mod reference;
+mod ui_font;
 
 use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Theme, accesskit::Role, vec2};
 use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
@@ -23,7 +24,7 @@ const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
 /// The fonts, or `None` with a notice where the assets have not been fetched.
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        Ok(fonts) if ui_font::ui_font().is_some() => Some(fonts),
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
@@ -31,8 +32,8 @@ fn fonts() -> Option<Fonts> {
     }
 }
 
-fn harness(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
-    let ui_fonts = fonts.ui.clone();
+fn harness(theme: Theme, _fonts: &Fonts) -> Harness<'static, App> {
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     let app_fonts = Fonts::load().expect("the fonts loaded above");
     Locale::En.set();
     let mut harness = Harness::builder()
@@ -40,6 +41,7 @@ fn harness(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| App::new(app_fonts, Prefs::default()));
     harness.run();

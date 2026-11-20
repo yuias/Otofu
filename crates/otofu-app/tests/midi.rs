@@ -20,8 +20,8 @@ use support::{SONG, Scratch};
 /// The fonts, or `None` with a notice where the assets have not been fetched.
 fn fonts() -> Option<Fonts> {
     match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
-        _ => {
+        Ok(fonts) => Some(fonts),
+        Err(_) => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             None
         }

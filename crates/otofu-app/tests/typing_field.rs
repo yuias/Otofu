@@ -1,6 +1,8 @@
 //! Typing over a title in the window: where the field stands, and which keys
 //! and input-method events end the edit.
 
+mod ui_font;
+
 use eframe::egui::{
     self, Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2,
 };
@@ -26,13 +28,13 @@ const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
 /// fonts have not been fetched.
 fn titled() -> Option<Harness<'static, App>> {
     let fonts = match Fonts::load() {
-        Ok(fonts) if fonts.ui.len() == 3 => fonts,
+        Ok(fonts) if ui_font::ui_font().is_some() => fonts,
         _ => {
             eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
             return None;
         }
     };
-    let ui_fonts = fonts.ui.clone();
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
     Locale::En.set();
     let mut harness = Harness::builder()
         .with_size(WINDOW)
@@ -43,6 +45,7 @@ fn titled() -> Option<Harness<'static, App>> {
         .with_step_dt(0.05)
         .with_max_steps(20)
         .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
         .wgpu()
         .build_eframe(move |_| {
             let mut editor = Editor::new(Doc::new_blank(&NewDocument::default(), &fonts));
