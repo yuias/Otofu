@@ -24,6 +24,7 @@
   "menu_import_musicxml": "MusicXML…",
   "menu_export": "書き出し",
   "menu_export_musicxml": "MusicXML…",
+  "menu_export_pdf": "PDF…",
   "menu_save": "複製を保存",
   "menu_file_info": "ファイル情報…",
   "menu_undo": "元に戻す",

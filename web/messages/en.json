@@ -24,6 +24,7 @@
   "menu_import_musicxml": "MusicXML…",
   "menu_export": "Export",
   "menu_export_musicxml": "MusicXML…",
+  "menu_export_pdf": "PDF…",
   "menu_save": "Save a copy",
   "menu_file_info": "File Info…",
   "menu_undo": "Undo",
