@@ -69,7 +69,12 @@ fn notes_of(entry: &Element, spelling: Spelling, hidden: bool) -> (Vec<i32>, Vec
             written.accidental = Accidental::from_alter(alter as i8);
             written.accidental_parentheses = note.flag("parenAcci");
         }
-        note_ids.push(note.small("id").unwrap_or(0));
+        // The id is an attribute of `<note>`, not a child.
+        note_ids.push(
+            note.attr("id")
+                .and_then(|id| id.trim().parse().ok())
+                .unwrap_or(0),
+        );
         notes.push(written);
     }
     (note_ids, notes)
@@ -370,6 +375,12 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                         } else {
                             (Vec::new(), Vec::new())
                         };
+                        // Finale has no cue flag; a note is a cue when its size is
+                        // cut. The notes still sound, as the model keeps.
+                        let cue = enigma
+                            .detail("entrySize", (entry_number, 0, 0))
+                            .and_then(|size| size.small("percent"))
+                            .is_some_and(|percent| percent < 100);
                         if entry.flag("graceNote") {
                             // The value is the highest set bit; a grace takes
                             // no dots. A rest has nothing to ornament with.
@@ -387,6 +398,7 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                             let event = if notes.is_empty() {
                                 let mut rest = Rest::new(duration);
                                 rest.visible = !hidden;
+                                rest.cue = cue;
                                 Event::Rest(rest)
                             } else {
                                 let stem = match (entry.flag("freezeStem"), entry.flag("upStem")) {
@@ -411,6 +423,8 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                                     notes,
                                     stem,
                                     graces: std::mem::take(&mut graces),
+                                    cue,
+                                    cue_sounds: cue,
                                     ..Chord::single(Pitch::new(Step::C, 0, 4), duration)
                                 })
                             };

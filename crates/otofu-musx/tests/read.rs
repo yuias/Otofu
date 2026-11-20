@@ -5,11 +5,11 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef, Direction,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin,
-    Harmony, HarmonyNote, Id, Key, Lyric, Measure, NoteValue, Pitch, Placement, Rest, SpannerKind,
-    StemDirection, Step, Syllabic, TimeSignature, Transpose, TupletBracket, TupletNumber,
-    TupletRatio,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
+    Chord, ChordKind, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
+    FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric,
+    Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SpannerKind, StemDirection,
+    Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -1396,4 +1396,155 @@ fn info_a_hidden_name_is_kept_and_not_printed() {
     assert_eq!((score.groups[1].first, score.groups[1].end), (2, 4));
     assert_eq!(score.groups[1].name, None);
     assert_eq!(score.groups[1].abbreviation, None);
+}
+
+#[test]
+fn symbols_marks_breath_marks_and_caesuras() {
+    let imported = read("missing_symbols");
+    let first = events(&imported, 0, 1);
+    assert_eq!(
+        chord(&first[0]).articulations,
+        [Articulation::BreathMark(BreathShape::Comma)]
+    );
+    // Maestro and Engraver Font Set both draw the caesura as character 34.
+    let caesura = [Articulation::Caesura(CaesuraShape::Normal)];
+    assert_eq!(chord(&first[1]).articulations, caesura);
+    assert_eq!(chord(&first[2]).articulations, caesura);
+    // A rest holds no articulation.
+    assert_eq!(rest(&first[3]).fermata, None);
+}
+
+#[test]
+fn symbols_marks_bowings() {
+    let imported = read("missing_symbols");
+    let second = events(&imported, 0, 2);
+    assert_eq!(chord(&second[0]).articulations, [Articulation::UpBow]);
+    assert_eq!(chord(&second[1]).articulations, [Articulation::DownBow]);
+}
+
+#[test]
+fn symbols_marks_tremolo_ornaments_and_arpeggio() {
+    let imported = read("missing_symbols");
+    let third = events(&imported, 0, 3);
+    assert_eq!(chord(&third[0]).tremolo, Some(Tremolo::single(3)));
+    // The trill that comes first is kept, with its side.
+    assert_eq!(
+        chord(&third[1]).ornament,
+        Some(Ornament {
+            placement: Some(Placement::Below),
+            ..Ornament::new(OrnamentKind::Trill)
+        })
+    );
+    assert_eq!(
+        chord(&third[2]).ornament,
+        Some(Ornament::new(OrnamentKind::Turn))
+    );
+    assert_eq!(
+        chord(&third[3]).arpeggio,
+        Some(Arpeggio::Rolled { direction: None })
+    );
+    // The same glyph with no `copyMode` is not an arpeggio.
+    assert_eq!(chord(&events(&imported, 0, 4)[0]).arpeggio, None);
+}
+
+#[test]
+fn symbols_marks_arial_digits_are_fingering() {
+    let imported = read("missing_symbols");
+    let fourth = events(&imported, 0, 4);
+    // The first digit by stacking order is kept, on the top note only.
+    let notes = &chord(&fourth[1]).notes;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes[0].fingering, None);
+    assert_eq!(notes[1].fingering, None);
+    let finger = notes[2].fingering.as_ref().unwrap();
+    assert_eq!((finger.text.as_str(), finger.placement), ("3", None));
+    let below = chord(&fourth[2]).notes[2].fingering.as_ref().unwrap();
+    assert_eq!(
+        (below.text.as_str(), below.placement),
+        ("3", Some(Placement::Below))
+    );
+    assert!(chord(&fourth[0]).notes[0].fingering.is_none());
+    assert_eq!(rest(&fourth[3]).fermata, None);
+}
+
+#[test]
+fn symbols_marks_from_smufl_glyphs() {
+    let imported = read("missing_symbols");
+    let fifth = events(&imported, 0, 5);
+    assert_eq!(
+        chord(&fifth[0]).articulations,
+        [Articulation::BreathMark(BreathShape::Comma)]
+    );
+    assert_eq!(
+        chord(&fifth[1]).articulations,
+        [Articulation::Caesura(CaesuraShape::Normal)]
+    );
+    assert_eq!(chord(&fifth[2]).articulations, [Articulation::UpBow]);
+    assert_eq!(chord(&fifth[3]).tremolo, Some(Tremolo::single(3)));
+    assert_eq!(
+        chord(&events(&imported, 0, 6)[0]).ornament,
+        Some(Ornament::new(OrnamentKind::Trill))
+    );
+}
+
+#[test]
+fn symbols_cue_a_reduced_entry_is_a_cue() {
+    let imported = read("cue_glissando");
+    let first = events(&imported, 0, 1);
+    let cue = chord(&first[0]);
+    assert!(cue.cue && cue.cue_sounds);
+    assert!(rest(&first[1]).cue);
+    // No `entrySize`, and a full-size one, are ordinary notes.
+    for plain in [chord(&first[2]), chord(&first[3])] {
+        assert!(!plain.cue && !plain.cue_sounds);
+    }
+}
+
+/// Every glissando of the first part as (line, from, to), where each end is
+/// (measure, event, note) counted from 0.
+type GlissandoEnds = (GlissandoLine, (usize, usize, usize), (usize, usize, usize));
+
+fn glissandi(imported: &Imported) -> Vec<GlissandoEnds> {
+    let note_place = |id: Id| {
+        for (measure, number) in (0..4).zip(1..) {
+            for (event, candidate) in events(imported, 0, number).iter().enumerate() {
+                if let Event::Chord(chord) = candidate
+                    && let Some(note) = chord.notes.iter().position(|note| note.id == id)
+                {
+                    return (measure, event, note);
+                }
+            }
+        }
+        panic!("no note has id {id:?}");
+    };
+    imported.score.parts[0]
+        .spanners
+        .iter()
+        .map(|spanner| {
+            let SpannerKind::Glissando { line } = spanner.kind else {
+                panic!("expected a glissando");
+            };
+            (line, note_place(spanner.from), note_place(spanner.to))
+        })
+        .collect()
+}
+
+#[test]
+fn symbols_glissando_joins_its_notes() {
+    let imported = read("cue_glissando");
+    let glissandi = glissandi(&imported);
+    // `solidParams` is a straight line and `charParams` a wavy one; a line
+    // style that is missing leaves it straight.
+    assert!(glissandi.contains(&(GlissandoLine::Straight, (1, 0, 0), (1, 1, 1))));
+    assert!(glissandi.contains(&(GlissandoLine::Wavy, (2, 0, 1), (2, 1, 0))));
+    assert!(glissandi.contains(&(GlissandoLine::Straight, (1, 0, 1), (1, 1, 0))));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn symbols_glissando_with_a_missing_note_is_dropped() {
+    let imported = read("cue_glissando");
+    // Three more shapes name a note that is not there, end on a grace, or are
+    // hidden; none of them is read.
+    assert_eq!(glissandi(&imported).len(), 3);
 }

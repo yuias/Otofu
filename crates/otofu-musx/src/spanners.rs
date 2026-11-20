@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use otofu_model::{Event, Id, Placement, Score, Spanner, SpannerKind};
+use otofu_model::{Event, GlissandoLine, Id, Placement, Score, Spanner, SpannerKind};
 
 use crate::enigma::{Element, Enigma};
 use crate::entries::{EntryAddr, EntryMap};
@@ -139,13 +139,57 @@ pub(crate) fn gather(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
         }
     }
 
+    // A glissando joins one note of its start entry to one note of its end
+    // entry, which the shape names by Finale's note id. Both ends must be
+    // notes of one part; a grace has no address.
+    let mut glissandi: Vec<(usize, Spanner)> = Vec::new();
+    for (_, shape) in enigma.others_of("smartShape") {
+        if shape.text_of("shapeType") != Some("glissando") || shape.flag("hidden") {
+            continue;
+        }
+        let (Some(from), Some(to)) = (
+            end_entry(shape, "startTermSeg").and_then(|number| entry_map.entries.get(&number)),
+            end_entry(shape, "endTermSeg").and_then(|number| entry_map.entries.get(&number)),
+        ) else {
+            continue;
+        };
+        if from.part != to.part {
+            continue;
+        }
+        let note = |addr: &EntryAddr, field: &str| {
+            let id = shape.small(field)?;
+            let index = addr.note_ids.iter().position(|&note| note == id)?;
+            note_id(
+                addr.part,
+                addr.staff,
+                (addr.measure, addr.voice, addr.event),
+                index,
+            )
+        };
+        let (Some(start), Some(end)) = (note(from, "startNoteID"), note(to, "endNoteID")) else {
+            continue;
+        };
+        // A line drawn from repeated characters is the wavy one.
+        let line = match shape
+            .small("lineStyleID")
+            .and_then(|id| enigma.other("ssLineStyle", id, 0))
+        {
+            Some(style) if style.flag("charParams") => GlissandoLine::Wavy,
+            _ => GlissandoLine::Straight,
+        };
+        glissandi.push((
+            from.part,
+            Spanner::new(SpannerKind::Glissando { line }, start, end),
+        ));
+    }
+
     for (part, from, to) in ties {
         score.parts[part]
             .spanners
             .push(Spanner::new(SpannerKind::Tie, from, to));
     }
-    for (part, slur) in slurs {
-        score.parts[part].spanners.push(slur);
+    for (part, spanner) in slurs.into_iter().chain(glissandi) {
+        score.parts[part].spanners.push(spanner);
     }
     score.assign_ids();
 }

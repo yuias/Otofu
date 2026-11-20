@@ -2,8 +2,9 @@
 //! so what a mark is depends on both the font and the code point.
 
 use otofu_model::{
-    Articulation, Beats, ChordKind, Direction, DirectionKind, Event, Fermata, FermataShape,
-    Harmony, HarmonyNote, Key, Placement, Score, Step,
+    Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Direction, DirectionKind,
+    Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key, Ornament, OrnamentKind,
+    Placement, Score, Step, Tremolo,
 };
 
 use crate::enigma::Enigma;
@@ -17,12 +18,22 @@ enum Symbol {
     /// Marks pushed in this order; a combined glyph holds more than one.
     Articulations(&'static [Articulation]),
     Fermata(FermataShape),
+    /// A single-chord tremolo with this many strokes.
+    Tremolo(u8),
+    Ornament(OrnamentKind),
+    /// A wavy segment that Finale copies up the chord, so only a definition
+    /// with `copyMode` is the arpeggio; the same glyph alone is a loose
+    /// segment.
+    Arpeggio,
+    /// A digit of a text font; the character is the finger.
+    Fingering,
 }
 
 const MAESTRO: &str = "Maestro";
 const ENGRAVER_FONT_SET: &str = "EngraverFontSet";
 const BROADWAY_COPYIST: &str = "BroadwayCopyist";
 const JAZZ: &str = "Jazz";
+const ARIAL: &str = "Arial";
 
 /// Fonts whose code points are SMuFL's, which Finale 26 and later writes. No
 /// local file uses them, so the rows below are taken from the SMuFL glyph
@@ -37,6 +48,9 @@ pub(crate) const SMUFL_FONTS: &[&str] = &[
 ];
 
 use Articulation::{Accent, Marcato, Staccatissimo, Staccato, Tenuto};
+
+const BREATH_MARK: Articulation = Articulation::BreathMark(BreathShape::Comma);
+const CAESURA: Articulation = Articulation::Caesura(CaesuraShape::Normal);
 
 /// (fonts, code points, symbol). A symbol has one code point per side of the
 /// note and either can be a definition's main character. The legacy rows are
@@ -159,12 +173,63 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
         &[0xE4C8, 0xE4C9],
         Symbol::Fermata(FermataShape::VeryLong),
     ),
+    // SMuFL: breathMarkComma, caesura, stringsUpBow, stringsDownBow, tremolo3,
+    // ornamentTrill and ornamentTurn. The Maestro arpeggio segment has no
+    // SMuFL form here.
+    (
+        SMUFL_FONTS,
+        &[0xE4CE],
+        Symbol::Articulations(&[BREATH_MARK]),
+    ),
+    (SMUFL_FONTS, &[0xE4D1], Symbol::Articulations(&[CAESURA])),
+    (
+        SMUFL_FONTS,
+        &[0xE612],
+        Symbol::Articulations(&[Articulation::UpBow]),
+    ),
+    (
+        SMUFL_FONTS,
+        &[0xE610],
+        Symbol::Articulations(&[Articulation::DownBow]),
+    ),
+    (SMUFL_FONTS, &[0xE222], Symbol::Tremolo(3)),
+    (
+        SMUFL_FONTS,
+        &[0xE566],
+        Symbol::Ornament(OrnamentKind::Trill),
+    ),
+    (SMUFL_FONTS, &[0xE567], Symbol::Ornament(OrnamentKind::Turn)),
+    // Legacy Maestro, and Engraver Font Set for the caesura.
+    (&[MAESTRO], &[44], Symbol::Articulations(&[BREATH_MARK])),
+    (
+        &[MAESTRO, ENGRAVER_FONT_SET],
+        &[34],
+        Symbol::Articulations(&[CAESURA]),
+    ),
+    (
+        &[MAESTRO],
+        &[178],
+        Symbol::Articulations(&[Articulation::UpBow]),
+    ),
+    (
+        &[MAESTRO],
+        &[179],
+        Symbol::Articulations(&[Articulation::DownBow]),
+    ),
+    (&[MAESTRO], &[190], Symbol::Tremolo(3)),
+    (&[MAESTRO], &[217], Symbol::Ornament(OrnamentKind::Trill)),
+    (&[MAESTRO], &[84], Symbol::Ornament(OrnamentKind::Turn)),
+    (&[MAESTRO], &[103], Symbol::Arpeggio),
+    // Finale writes a finger as the digit's character in a text font.
+    (&[ARIAL], &[49, 50, 51, 52, 53], Symbol::Fingering),
 ];
 
-/// Puts each entry's articulations and fermata on its event. A mark is
-/// dropped when its definition, its font or its glyph is unknown, when it is
-/// hidden, or when its entry became no event of its own (a grace). A rest
-/// takes a fermata and nothing else.
+/// Puts each entry's articulations, fermata, tremolo, ornament, arpeggio and
+/// fingering on its event. A mark is dropped when its definition, its font or
+/// its glyph is unknown, when it is hidden, or when its entry became no event
+/// of its own (a grace). A rest takes a fermata and nothing else. A chord
+/// keeps the first tremolo, ornament, arpeggio and fermata by stacking order,
+/// and a note the first fingering.
 pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
     // `details_of` runs in key order, which is the stacking order of the marks
     // on one entry.
@@ -208,12 +273,9 @@ pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut S
             continue;
         };
 
-        // The engraver draws a fermata above unless the source says below.
-        let fermata = |shape| Fermata {
-            shape,
-            placement: (def.text_of("autoVertMode") == Some("belowEntry"))
-                .then_some(Placement::Below),
-        };
+        // The engraver draws a mark above unless the source says below.
+        let placement =
+            (def.text_of("autoVertMode") == Some("belowEntry")).then_some(Placement::Below);
         let events = &mut score.parts[addr.part].staves[addr.staff].measures[addr.measure].voices
             [addr.voice]
             .events;
@@ -222,12 +284,37 @@ pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut S
                 chord.articulations.extend_from_slice(marks);
             }
             (Event::Chord(chord), Symbol::Fermata(shape)) => {
-                chord.fermata.get_or_insert(fermata(shape));
+                chord.fermata.get_or_insert(Fermata { shape, placement });
+            }
+            (Event::Chord(chord), Symbol::Tremolo(strokes)) => {
+                chord.tremolo.get_or_insert(Tremolo::single(strokes));
+            }
+            (Event::Chord(chord), Symbol::Ornament(kind)) => {
+                chord.ornament.get_or_insert(Ornament {
+                    placement,
+                    ..Ornament::new(kind)
+                });
+            }
+            (Event::Chord(chord), Symbol::Arpeggio) if def.flag("copyMode") => {
+                chord
+                    .arpeggio
+                    .get_or_insert(Arpeggio::Rolled { direction: None });
+            }
+            // The finger goes on the top note, where Finale draws it.
+            (Event::Chord(chord), Symbol::Fingering) => {
+                if let Some(note) = chord.notes.last_mut()
+                    && let Some(digit) = char::from_u32(code)
+                {
+                    note.fingering.get_or_insert(Fingering {
+                        text: digit.to_string(),
+                        placement,
+                    });
+                }
             }
             (Event::Rest(rest), Symbol::Fermata(shape)) => {
-                rest.fermata.get_or_insert(fermata(shape));
+                rest.fermata.get_or_insert(Fermata { shape, placement });
             }
-            (Event::Rest(_), Symbol::Articulations(_)) => {}
+            (Event::Chord(_), Symbol::Arpeggio) | (Event::Rest(_), _) => {}
         }
     }
 }

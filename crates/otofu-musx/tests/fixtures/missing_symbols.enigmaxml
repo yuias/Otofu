@@ -1,0 +1,450 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <fontName cmper="0">
+      <charsetBank>Mac</charsetBank>
+      <charsetNum>0</charsetNum>
+      <pitch>0</pitch>
+      <name>Maestro</name>
+    </fontName>
+    <fontName cmper="1">
+      <charsetBank>Mac</charsetBank>
+      <charsetNum>0</charsetNum>
+      <pitch>0</pitch>
+      <name>EngraverFontSet</name>
+    </fontName>
+    <fontName cmper="2">
+      <charsetBank>Mac</charsetBank>
+      <charsetNum>0</charsetNum>
+      <pitch>0</pitch>
+      <name>Arial</name>
+    </fontName>
+    <fontName cmper="3">
+      <charsetBank>Mac</charsetBank>
+      <charsetNum>0</charsetNum>
+      <pitch>0</pitch>
+      <name>Finale Maestro</name>
+    </fontName>
+    <articDef cmper="1">
+      <charMain>44</charMain>
+    </articDef>
+    <articDef cmper="2">
+      <charMain>34</charMain>
+    </articDef>
+    <articDef cmper="3">
+      <charMain>34</charMain>
+      <fontMain>1</fontMain>
+    </articDef>
+    <articDef cmper="4">
+      <charMain>178</charMain>
+    </articDef>
+    <articDef cmper="5">
+      <charMain>179</charMain>
+    </articDef>
+    <articDef cmper="6">
+      <charMain>190</charMain>
+    </articDef>
+    <articDef cmper="7">
+      <charMain>217</charMain>
+      <autoVertMode>belowEntry</autoVertMode>
+    </articDef>
+    <articDef cmper="8">
+      <charMain>217</charMain>
+      <autoVertMode>aboveEntry</autoVertMode>
+    </articDef>
+    <articDef cmper="9">
+      <charMain>84</charMain>
+    </articDef>
+    <articDef cmper="10">
+      <charMain>103</charMain>
+      <copyMode>both</copyMode>
+    </articDef>
+    <articDef cmper="11">
+      <charMain>103</charMain>
+    </articDef>
+    <articDef cmper="12">
+      <charMain>51</charMain>
+      <fontMain>2</fontMain>
+    </articDef>
+    <articDef cmper="13">
+      <charMain>51</charMain>
+      <fontMain>2</fontMain>
+      <autoVertMode>belowEntry</autoVertMode>
+    </articDef>
+    <articDef cmper="14">
+      <charMain>52</charMain>
+      <fontMain>2</fontMain>
+    </articDef>
+    <articDef cmper="15">
+      <charMain>58574</charMain>
+      <fontMain>3</fontMain>
+    </articDef>
+    <articDef cmper="16">
+      <charMain>58577</charMain>
+      <fontMain>3</fontMain>
+    </articDef>
+    <articDef cmper="17">
+      <charMain>58898</charMain>
+      <fontMain>3</fontMain>
+    </articDef>
+    <articDef cmper="18">
+      <charMain>57890</charMain>
+      <fontMain>3</fontMain>
+    </articDef>
+    <articDef cmper="19">
+      <charMain>58726</charMain>
+      <fontMain>3</fontMain>
+    </articDef>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>8</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>9</startEntry>
+      <endEntry>12</endEntry>
+    </frameSpec>
+    <frameSpec cmper="4" inci="0">
+      <startEntry>13</startEntry>
+      <endEntry>16</endEntry>
+    </frameSpec>
+    <frameSpec cmper="5" inci="0">
+      <startEntry>17</startEntry>
+      <endEntry>20</endEntry>
+    </frameSpec>
+    <frameSpec cmper="6" inci="0">
+      <startEntry>21</startEntry>
+      <endEntry>21</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="6">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <clefID>0</clefID>
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefID>0</clefID>
+      <frame1>3</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="4">
+      <clefID>0</clefID>
+      <frame1>4</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="5">
+      <clefID>0</clefID>
+      <frame1>5</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="6">
+      <clefID>0</clefID>
+      <frame1>6</frame1>
+    </gfhold>
+    <articAssign entnum="1" inci="0">
+      <articDef>1</articDef>
+    </articAssign>
+    <articAssign entnum="2" inci="0">
+      <articDef>2</articDef>
+    </articAssign>
+    <articAssign entnum="3" inci="0">
+      <articDef>3</articDef>
+    </articAssign>
+    <articAssign entnum="4" inci="0">
+      <articDef>2</articDef>
+    </articAssign>
+    <articAssign entnum="5" inci="0">
+      <articDef>4</articDef>
+    </articAssign>
+    <articAssign entnum="6" inci="0">
+      <articDef>5</articDef>
+    </articAssign>
+    <articAssign entnum="9" inci="0">
+      <articDef>6</articDef>
+    </articAssign>
+    <articAssign entnum="10" inci="0">
+      <articDef>7</articDef>
+    </articAssign>
+    <articAssign entnum="10" inci="1">
+      <articDef>8</articDef>
+    </articAssign>
+    <articAssign entnum="11" inci="0">
+      <articDef>9</articDef>
+    </articAssign>
+    <articAssign entnum="12" inci="0">
+      <articDef>10</articDef>
+    </articAssign>
+    <articAssign entnum="13" inci="0">
+      <articDef>11</articDef>
+    </articAssign>
+    <articAssign entnum="14" inci="0">
+      <articDef>12</articDef>
+    </articAssign>
+    <articAssign entnum="14" inci="1">
+      <articDef>14</articDef>
+    </articAssign>
+    <articAssign entnum="15" inci="0">
+      <articDef>13</articDef>
+    </articAssign>
+    <articAssign entnum="16" inci="0">
+      <articDef>12</articDef>
+    </articAssign>
+    <articAssign entnum="17" inci="0">
+      <articDef>15</articDef>
+    </articAssign>
+    <articAssign entnum="18" inci="0">
+      <articDef>16</articDef>
+    </articAssign>
+    <articAssign entnum="19" inci="0">
+      <articDef>17</articDef>
+    </articAssign>
+    <articAssign entnum="20" inci="0">
+      <articDef>18</articDef>
+    </articAssign>
+    <articAssign entnum="21" inci="0">
+      <articDef>19</articDef>
+    </articAssign>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="5">
+      <dura>1024</dura>
+      <floatRest/>
+    </entry>
+    <entry entnum="5" prev="4" next="6">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="8" prev="7" next="9">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="9" prev="8" next="10">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="10" prev="9" next="11">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="11" prev="10" next="12">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="12" prev="11" next="13">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="13" prev="12" next="14">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="14" prev="13" next="15">
+      <dura>1024</dura>
+      <numNotes>3</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="2">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="3">
+        <harmLev>4</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="15" prev="14" next="16">
+      <dura>1024</dura>
+      <numNotes>3</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="2">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="3">
+        <harmLev>4</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="16" prev="15" next="17">
+      <dura>1024</dura>
+      <floatRest/>
+    </entry>
+    <entry entnum="17" prev="16" next="18">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="18" prev="17" next="19">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="19" prev="18" next="20">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="20" prev="19" next="21">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="21" prev="20" next="22">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts/>
+</finale>
