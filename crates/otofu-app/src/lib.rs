@@ -9,6 +9,7 @@ pub mod dialogs {
     pub mod midi_import;
     pub mod new_score;
     pub mod notice;
+    pub mod preferences;
     #[cfg(feature = "midi")]
     pub mod quantisation;
     #[cfg(feature = "midi")]
@@ -36,6 +37,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, new_score,
     notice::{self, Answer, Notice},
+    preferences,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -73,6 +75,7 @@ enum Ask {
 enum Form {
     NewScore,
     FileInfo(Box<file_info::Wanted>),
+    Preferences(preferences::Wanted),
     /// A MIDI file waits for the choices of its import options.
     #[cfg(feature = "midi")]
     MidiImport(Box<dialogs::midi_import::Wanted>),
@@ -330,6 +333,11 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        if action == Action::Preferences {
+            self.form = Some(Form::Preferences(preferences::Wanted::new(&self.prefs)));
+            ctx.request_repaint();
+            return;
+        }
         match self.editor.perform(action) {
             Effect::None => {}
             Effect::Redraw => {
@@ -466,6 +474,7 @@ impl eframe::App for App {
                     true
                 }
             },
+            Some(Form::Preferences(wanted)) => preferences::show(&ctx, wanted, &mut self.prefs),
             #[cfg(feature = "midi")]
             Some(Form::MidiImport(wanted)) => {
                 match dialogs::midi_import::show(&ctx, wanted, &mut self.prefs.quantisation) {

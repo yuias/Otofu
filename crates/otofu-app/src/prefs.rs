@@ -1,7 +1,9 @@
 //! What the user chose and the app remembers between runs.
 
-use eframe::Storage;
+use eframe::{Storage, egui};
 use serde::{Deserialize, Serialize};
+
+use crate::i18n::Locale;
 
 const KEY: &str = "otofu.prefs";
 
@@ -13,6 +15,55 @@ pub enum Paper {
     Neutral,
     Warm,
     White,
+}
+
+/// Which theme the window is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Theme {
+    /// Whatever the operating system is set to, followed as it changes.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn apply(self, ctx: &egui::Context) {
+        ctx.set_theme(match self {
+            Theme::System => egui::ThemePreference::System,
+            Theme::Light => egui::ThemePreference::Light,
+            Theme::Dark => egui::ThemePreference::Dark,
+        });
+        ctx.request_repaint();
+    }
+}
+
+/// The language of the window's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    /// The operating system's language, English where the app has not got it.
+    #[default]
+    System,
+    English,
+    Japanese,
+}
+
+impl Language {
+    /// The language chosen, or `None` to leave it to the system.
+    pub fn stored(self) -> Option<Locale> {
+        match self {
+            Language::System => None,
+            Language::English => Some(Locale::En),
+            Language::Japanese => Some(Locale::Ja),
+        }
+    }
+
+    /// Makes this the language of the process. The window shows the words of
+    /// the frame after, so a frame is asked for here.
+    pub fn apply(self, ctx: &egui::Context) {
+        Locale::initial(self.stored()).set();
+        ctx.request_repaint();
+    }
 }
 
 /// The side of the workspace the tool palette is held against.
@@ -117,6 +168,8 @@ impl Default for MidiImport {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub theme: Theme,
+    pub language: Language,
     pub paper: Paper,
     pub palette: Placement,
     pub midi_import: MidiImport,
@@ -170,6 +223,8 @@ mod tests {
         assert_eq!(Prefs::load(Some(&storage)), Prefs::default());
 
         let chosen = Prefs {
+            theme: Theme::Dark,
+            language: Language::Japanese,
             paper: Paper::Warm,
             palette: Placement {
                 dock: Some(Dock::Right),

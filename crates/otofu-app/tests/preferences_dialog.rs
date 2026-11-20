@@ -1,0 +1,173 @@
+//! The Settings dialog, driven through the window: what is chosen applies as it
+//! is chosen.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use eframe::egui::{self, Theme, accesskit::Role, vec2};
+use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use otofu_app::{
+    App,
+    actions::Action,
+    assets::Fonts,
+    i18n::{Locale, Msg, tr},
+    prefs::{Language, Prefs, Theme as ThemeChoice},
+    style,
+};
+
+const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
+
+/// The language is one setting for the whole process, so these tests take
+/// turns.
+static LANGUAGE: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The fonts, or `None` with a notice where the assets have not been fetched.
+fn fonts() -> Option<Fonts> {
+    match Fonts::load() {
+        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        _ => {
+            eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+            None
+        }
+    }
+}
+
+/// A window in `language`, drawn in `theme`, with the dialog open.
+fn window(theme: Theme, language: Language, fonts: &Fonts) -> Harness<'static, App> {
+    let ui_fonts = fonts.ui.clone();
+    let app_fonts = Fonts::load().expect("the fonts loaded above");
+    language.apply(&egui::Context::default());
+    let mut harness = Harness::builder()
+        .with_size(WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_theme(theme)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .wgpu()
+        .build_eframe(move |_| {
+            let prefs = Prefs {
+                theme: if theme == Theme::Dark {
+                    ThemeChoice::Dark
+                } else {
+                    ThemeChoice::Light
+                },
+                language,
+                ..Prefs::default()
+            };
+            App::new(app_fonts, prefs)
+        });
+    harness.run();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Preferences);
+    harness.run();
+    harness
+}
+
+fn choose(harness: &mut Harness<'_, App>, name: &str) {
+    harness
+        .get_by_role_and_label(Role::RadioButton, name)
+        .click();
+    harness.run();
+}
+
+/// The mouse and the dialog's own hover state out of the picture, for a snapshot.
+fn settle(harness: &mut Harness<'_, App>) {
+    harness.event(egui::Event::PointerGone);
+    harness.run();
+}
+
+#[test]
+fn dark_theme_applies_without_restart() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    assert!(harness.state().dialog_open());
+    assert_eq!(harness.ctx.theme(), Theme::Light);
+    assert!(!harness.ctx.global_style().visuals.dark_mode);
+
+    choose(&mut harness, tr(Msg::AppPrefsThemeDark));
+    assert_eq!(harness.ctx.theme(), Theme::Dark);
+    assert!(harness.ctx.global_style().visuals.dark_mode);
+    assert_eq!(harness.state().prefs.theme, ThemeChoice::Dark);
+    // Still open: the choice did not need an answer.
+    assert!(harness.state().dialog_open());
+
+    choose(&mut harness, tr(Msg::AppPrefsThemeLight));
+    assert_eq!(harness.ctx.theme(), Theme::Light);
+
+    // OK keeps the choice and closes the dialog.
+    choose(&mut harness, tr(Msg::AppPrefsThemeDark));
+    harness.get_by_label(tr(Msg::InfoOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.ctx.theme(), Theme::Dark);
+    assert_eq!(harness.state().prefs.theme, ThemeChoice::Dark);
+}
+
+#[test]
+fn language_change_applies_without_restart() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = window(Theme::Light, Language::English, &fonts);
+    harness.get_by_label(tr(Msg::AppPrefsTitle));
+    assert_eq!(Locale::current(), Locale::En);
+
+    choose(&mut harness, "日本語");
+    assert_eq!(Locale::current(), Locale::Ja);
+    assert_eq!(harness.state().prefs.language, Language::Japanese);
+    assert_eq!(tr(Msg::AppPrefsTitle), "設定");
+    harness.get_by_label("設定");
+    harness.get_by_label(tr(Msg::AppPrefsLanguage));
+    assert!(harness.state().dialog_open());
+
+    choose(&mut harness, "English");
+    assert_eq!(Locale::current(), Locale::En);
+    harness.get_by_label("Settings");
+
+    // Cancel puts back what the dialog opened with, theme and language alike.
+    choose(&mut harness, tr(Msg::AppPrefsThemeDark));
+    choose(&mut harness, "日本語");
+    harness.get_by_label(tr(Msg::InfoCancel)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(Locale::current(), Locale::En);
+    assert_eq!(harness.state().prefs.language, Language::English);
+    assert_eq!(harness.state().prefs.theme, ThemeChoice::Light);
+    assert_eq!(harness.ctx.theme(), Theme::Light);
+}
+
+#[test]
+fn english_preferences() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "preferences_light"),
+        (Theme::Dark, "preferences_dark"),
+    ] {
+        let mut harness = window(theme, Language::English, &fonts);
+        settle(&mut harness);
+        harness.snapshot(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+#[test]
+fn japanese_preferences() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "japanese_preferences_light"),
+        (Theme::Dark, "japanese_preferences_dark"),
+    ] {
+        let mut harness = window(theme, Language::Japanese, &fonts);
+        harness.get_by_role_and_label(Role::Button, tr(Msg::InfoOk));
+        harness.get_by_label("設定");
+        settle(&mut harness);
+        harness.snapshot(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}

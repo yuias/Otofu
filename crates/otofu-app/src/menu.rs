@@ -94,6 +94,8 @@ impl MenuModel {
                 entries: vec![
                     Entry::Item(item(Action::About, Msg::AppMenuAbout)),
                     Entry::Separator,
+                    Entry::Item(item(Action::Preferences, Msg::AppMenuSettings)),
+                    Entry::Separator,
                     Entry::Standard(Standard::Hide, Msg::AppMenuHide),
                     Entry::Standard(Standard::HideOthers, Msg::AppMenuHideOthers),
                     Entry::Standard(Standard::ShowAll, Msg::AppMenuShowAll),
@@ -131,18 +133,27 @@ impl MenuModel {
             entries: file,
         });
 
+        let mut edit = vec![
+            Entry::Item(Item {
+                enabled: session.can_undo(),
+                ..item(Action::Undo, Msg::MenuUndo)
+            }),
+            Entry::Item(Item {
+                enabled: session.can_redo(),
+                ..item(Action::Redo, Msg::MenuRedo)
+            }),
+        ];
+        // On macOS the system puts Settings in the application menu.
+        if !mac {
+            edit.push(Entry::Separator);
+            edit.push(Entry::Item(item(
+                Action::Preferences,
+                Msg::AppMenuPreferences,
+            )));
+        }
         menus.push(Menu {
             kind: Kind::Plain(Msg::MenuEdit),
-            entries: vec![
-                Entry::Item(Item {
-                    enabled: session.can_undo(),
-                    ..item(Action::Undo, Msg::MenuUndo)
-                }),
-                Entry::Item(Item {
-                    enabled: session.can_redo(),
-                    ..item(Action::Redo, Msg::MenuRedo)
-                }),
-            ],
+            entries: edit,
         });
 
         if has("midi") {

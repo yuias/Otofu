@@ -1,0 +1,88 @@
+//! The Settings dialog: the theme and the language.
+
+use eframe::egui::{Context, vec2};
+
+use crate::{
+    i18n::{Msg, tr},
+    prefs::{Language, Prefs, Theme},
+    style::{self, Sheet, SheetText, radio, well},
+};
+
+/// What the choices were when the dialog opened, to go back to on Cancel.
+pub struct Wanted {
+    theme: Theme,
+    language: Language,
+}
+
+impl Wanted {
+    pub fn new(prefs: &Prefs) -> Self {
+        Self {
+            theme: prefs.theme,
+            language: prefs.language,
+        }
+    }
+}
+
+/// Shows the dialog over the window until it is answered, and says whether it
+/// was. A choice takes effect as it is made, so that the dialog shows what it
+/// will leave; Cancel puts back what the dialog opened with.
+pub fn show(ctx: &Context, wanted: &Wanted, prefs: &mut Prefs) -> bool {
+    let text = SheetText {
+        heading: tr(Msg::AppPrefsTitle),
+        description: None,
+        cancel: tr(Msg::InfoCancel),
+        submit: tr(Msg::InfoOk),
+    };
+    let applied = (prefs.theme, prefs.language);
+    let Sheet {
+        cancelled,
+        submitted,
+        ..
+    } = style::sheet(ctx, "otofu-preferences", &text, &mut false, |ui| {
+        let across = ui.available_width();
+        ui.spacing_mut().item_spacing.y = 8.0;
+        well(ui, across, tr(Msg::AppPrefsTheme), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+                for (choice, name) in [
+                    (Theme::System, Msg::AppPrefsThemeSystem),
+                    (Theme::Light, Msg::AppPrefsThemeLight),
+                    (Theme::Dark, Msg::AppPrefsThemeDark),
+                ] {
+                    if radio(ui, prefs.theme == choice, tr(name)).clicked() {
+                        prefs.theme = choice;
+                    }
+                }
+            });
+        });
+        // The gap after the last well is the dialog's own.
+        ui.spacing_mut().item_spacing.y = 16.0;
+        well(ui, across, tr(Msg::AppPrefsLanguage), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(12.0, 6.0);
+                // A language is named in itself, so that it can be found
+                // when the one now shown is not understood.
+                for (choice, name) in [
+                    (Language::System, tr(Msg::AppPrefsLanguageSystem)),
+                    (Language::English, "English"),
+                    (Language::Japanese, "日本語"),
+                ] {
+                    if radio(ui, prefs.language == choice, name).clicked() {
+                        prefs.language = choice;
+                    }
+                }
+            });
+        });
+    });
+    if cancelled {
+        prefs.theme = wanted.theme;
+        prefs.language = wanted.language;
+    }
+    if prefs.theme != applied.0 {
+        prefs.theme.apply(ctx);
+    }
+    if prefs.language != applied.1 {
+        prefs.language.apply(ctx);
+    }
+    cancelled || submitted
+}

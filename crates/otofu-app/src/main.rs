@@ -24,7 +24,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             otofu_app::style::install(&cc.egui_ctx, &fonts.ui);
-            let mut app = App::new(fonts, Prefs::load(cc.storage));
+            let prefs = Prefs::load(cc.storage);
+            prefs.theme.apply(&cc.egui_ctx);
+            prefs.language.apply(&cc.egui_ctx);
+            let mut app = App::new(fonts, prefs);
             if let Some(path) = std::env::args_os().nth(1)
                 && let Err(error) = app.open_path(path.as_ref())
             {
