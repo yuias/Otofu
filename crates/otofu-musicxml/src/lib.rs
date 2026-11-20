@@ -1,4 +1,4 @@
-//! MusicXML import for Otofu.
+//! MusicXML import and export for Otofu.
 //!
 //! Reads MusicXML 4.x `score-partwise` documents into [`otofu_model::Score`].
 //! The reader keeps what a user could edit — pitches, written durations,
@@ -100,8 +100,25 @@ impl Format for MusicXml {
         &["musicxml", "xml", "mxl"]
     }
 
+    fn writes(&self) -> &'static [&'static str] {
+        &["musicxml", "mxl"]
+    }
+
     fn read(&self, bytes: &[u8]) -> Result<Imported, FormatError> {
         Ok(parse_bytes_with_layout(bytes)?)
+    }
+
+    fn write(
+        &self,
+        score: &Score,
+        layout: &SourceLayout,
+        extension: &str,
+    ) -> Result<Vec<u8>, FormatError> {
+        match extension.to_ascii_lowercase().as_str() {
+            "musicxml" => Ok(write_score(score, layout).into_bytes()),
+            "mxl" => Ok(write_mxl(score, layout)),
+            _ => Err(format!("MusicXML cannot write .{extension} files").into()),
+        }
     }
 }
 
@@ -110,6 +127,11 @@ impl Format for MusicXml {
 /// `layout` gives the `<defaults>`, and a `SourceLayout::default()` writes none.
 pub fn write_score(score: &Score, layout: &SourceLayout) -> String {
     write::score(score, layout)
+}
+
+/// The same document in a compressed `.mxl` container.
+pub fn write_mxl(score: &Score, layout: &SourceLayout) -> Vec<u8> {
+    write::mxl(score, layout)
 }
 
 /// Reads a MusicXML document held in memory.

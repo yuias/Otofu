@@ -11,6 +11,7 @@ mod notations;
 mod note;
 
 use std::collections::HashSet;
+use std::io::{Cursor, Write};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
@@ -20,6 +21,8 @@ use otofu_model::{
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::spanner::Place;
 use notations::Spans;
@@ -75,6 +78,34 @@ impl Xml {
         document.push('\n');
         document
     }
+}
+
+/// The score in a compressed `.mxl` container.
+///
+/// The container's rules are the MusicXML 4.0 specification's: `mimetype` first,
+/// stored, with no extra field, then the container description and the score.
+/// `zip` is built without its `time` feature, so every entry is stamped
+/// 1980-01-01 and the same score gives the same bytes.
+pub(crate) fn mxl(score: &Score, layout: &SourceLayout) -> Vec<u8> {
+    const SCORE_ENTRY: &str = "score.musicxml";
+    let container = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container><rootfiles><rootfile \
+         full-path=\"{SCORE_ENTRY}\" media-type=\"application/vnd.recordare.musicxml+xml\"/>\
+         </rootfiles></container>\n"
+    );
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, options, contents) in [
+        ("mimetype", stored, "application/vnd.recordare.musicxml"),
+        ("META-INF/container.xml", deflated, container.as_str()),
+        (SCORE_ENTRY, deflated, self::score(score, layout).as_str()),
+    ] {
+        archive.start_file(name, options).expect(SINK);
+        archive.write_all(contents.as_bytes()).expect(SINK);
+    }
+    archive.finish().expect(SINK).into_inner()
 }
 
 pub(crate) fn score(score: &Score, layout: &SourceLayout) -> String {

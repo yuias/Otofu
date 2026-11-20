@@ -13,8 +13,8 @@ thiserror.workspace = true
 # Default features pull in native backends (zstd, bzip2, aes, time's native
 # feature) that do not build for wasm32-unknown-unknown. `deflate-flate2`
 # reads through flate2, whose own default backend (`rust_backend`, i.e.
-# miniz_oxide) is pure Rust; `.mxl` containers only ever use deflate, and this
-# crate only reads archives, so `deflate`'s zopfli encoder is not needed.
+# miniz_oxide) is pure Rust; `.mxl` containers only ever use deflate, which
+# flate2 also writes, so `deflate`'s zopfli encoder is not needed.
 zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }
 # zip's own `flate2` optional dependency carries no default features, so its
 # backend is chosen here; `rust_backend` is miniz_oxide, pure Rust.

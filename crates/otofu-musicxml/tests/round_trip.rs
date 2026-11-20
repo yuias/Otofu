@@ -18,7 +18,7 @@ use otofu_model::{
     Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step,
     Syllabic, TimeSignature, Tremolo, Voice,
 };
-use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
+use otofu_musicxml::{MusicXmlError, parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
 
 /// The score as JSON with everything that is not music taken out: ids are
@@ -250,20 +250,21 @@ fn layout_difference(
     })
 }
 
-/// Writes `score` with `layout` to the export directory under `name`, reads the
-/// file back, and asserts that what it reads is `expected` and `layout`.
-fn assert_reads_back_with_layout(
+/// Writes `score` with `layout` to `path`, reads the file back, and says where
+/// what it reads differs from `expected` and `layout`.
+fn check_round_trip(
+    path: &Path,
     name: &str,
     score: &Score,
     layout: &SourceLayout,
     expected: &Score,
-) -> String {
+) -> Result<String, String> {
     let xml = write_score(score, layout);
-    fs::write(export_dir().join(format!("{name}.musicxml")), &xml).expect("write the export");
+    fs::write(path, &xml).expect("write the export");
     let read = parse_score_with_layout(&xml)
-        .unwrap_or_else(|error| panic!("{name}: the export does not read back: {error}"));
+        .map_err(|error| format!("{name}: the export does not read back: {error}"))?;
     if let Some(found) = first_difference(&canonical(expected), &canonical(&read.score), "") {
-        panic!("{name}: the score read back differs at {found}");
+        return Err(format!("{name}: the score read back differs at {found}"));
     }
     let has_breaks = score
         .parts
@@ -272,9 +273,22 @@ fn assert_reads_back_with_layout(
         .flat_map(|staff| &staff.measures)
         .any(|measure| measure.source_break.is_some());
     if let Some(found) = layout_difference(layout, &read.layout, has_breaks) {
-        panic!("{name}: the layout read back differs at {found}");
+        return Err(format!("{name}: the layout read back differs at {found}"));
     }
-    xml
+    Ok(xml)
+}
+
+/// Writes `score` with `layout` to the export directory under `name`, reads the
+/// file back, and asserts that what it reads is `expected` and `layout`.
+fn assert_reads_back_with_layout(
+    name: &str,
+    score: &Score,
+    layout: &SourceLayout,
+    expected: &Score,
+) -> String {
+    let path = export_dir().join(format!("{name}.musicxml"));
+    check_round_trip(&path, name, score, layout, expected)
+        .unwrap_or_else(|failure| panic!("{failure}"))
 }
 
 /// A score written with no layout. It reads back with none either, which is
@@ -285,16 +299,6 @@ fn assert_reads_back_as(name: &str, score: &Score, expected: &Score) -> String {
 
 fn assert_round_trips(name: &str, score: &Score) -> String {
     assert_reads_back_as(name, score, score)
-}
-
-/// A fixture is written with the layout it declares, which must read back too.
-fn assert_fixture_round_trips(name: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(format!("{name}.musicxml"));
-    let xml = fs::read_to_string(&path).expect("read the fixture");
-    let imported = parse_score_with_layout(&xml).expect("the fixture should be readable");
-    assert_reads_back_with_layout(name, &imported.score, &imported.layout, &imported.score);
 }
 
 fn fixture(name: &str) -> Score {
@@ -322,23 +326,103 @@ fn whole_note_part(source_id: &str) -> Part {
     }
 }
 
+/// Every fixture is written with the layout it declares, which must read back
+/// too. A fixture added later is covered without being listed.
 #[test]
-fn core_fixtures_round_trip() {
-    for name in [
-        "chord",
-        "clarinet",
-        "custom_key",
-        "metres",
-        "part_groups",
-        "piano_two_staves",
-        "cursor_moves",
-        "short_duration",
-        "unquantised_duration",
-        "accidental_parentheses",
-        "part_name_display",
-    ] {
-        assert_fixture_round_trips(name);
+fn every_fixture_round_trips() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut paths: Vec<_> = fs::read_dir(&directory)
+        .expect("read the fixture directory")
+        .map(|entry| entry.expect("read a directory entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "musicxml")
+        })
+        .collect();
+    paths.sort();
+    let mut skipped = Vec::new();
+    for path in &paths {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .expect("a UTF-8 file name");
+        let xml = fs::read_to_string(path).expect("read the fixture");
+        match parse_score_with_layout(&xml) {
+            Ok(imported) => {
+                assert_reads_back_with_layout(
+                    name,
+                    &imported.score,
+                    &imported.layout,
+                    &imported.score,
+                );
+            }
+            Err(MusicXmlError::TimewiseNotSupported) => skipped.push(name.to_owned()),
+            Err(error) => panic!("{name}: the fixture does not read: {error}"),
+        }
     }
+    assert_eq!(
+        skipped,
+        ["timewise"],
+        "only the timewise fixture is not read"
+    );
+}
+
+/// Round-trips every MusicXML file in the directories `OTOFU_ROUND_TRIP_SAMPLES`
+/// lists, separated by `:`, so that scores outside the repository can be checked.
+#[test]
+fn samples_round_trip() {
+    let Some(directories) = std::env::var_os("OTOFU_ROUND_TRIP_SAMPLES") else {
+        println!("OTOFU_ROUND_TRIP_SAMPLES not set");
+        return;
+    };
+    let out = export_dir().join("samples");
+    fs::create_dir_all(&out).expect("create the samples export directory");
+    let (mut read, mut failures) = (0, Vec::new());
+    for directory in std::env::split_paths(&directories) {
+        let mut paths: Vec<_> = fs::read_dir(&directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+            .map(|entry| entry.expect("read a directory entry").path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["musicxml", "xml", "mxl"]
+                            .iter()
+                            .any(|known| extension.eq_ignore_ascii_case(known))
+                    })
+            })
+            .collect();
+        paths.sort();
+        for path in paths {
+            read += 1;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a UTF-8 file name");
+            let result = match otofu_musicxml::parse_bytes_with_layout(
+                &fs::read(&path).expect("read the sample"),
+            ) {
+                Ok(imported) => check_round_trip(
+                    &out.join(format!("{name}.musicxml")),
+                    name,
+                    &imported.score,
+                    &imported.layout,
+                    &imported.score,
+                )
+                .map(drop),
+                Err(error) => Err(format!("{name}: the sample does not read: {error}")),
+            };
+            if let Err(failure) = result {
+                failures.push(failure);
+            }
+        }
+    }
+    println!("round-tripped {read} files, {} failed", failures.len());
+    for failure in &failures {
+        println!("{failure}");
+    }
+    assert!(failures.is_empty(), "{} samples failed", failures.len());
+    assert!(read > 0, "OTOFU_ROUND_TRIP_SAMPLES holds no MusicXML files");
 }
 
 #[test]
@@ -422,25 +506,6 @@ fn core_an_exact_spacer_round_trips() {
             .is_some_and(|inside| inside.contains("<duration>1</duration>")),
         "{xml}"
     );
-}
-
-#[test]
-fn rhythm_fixtures_round_trip() {
-    for name in [
-        "triplet",
-        "beams",
-        "chord_beam",
-        "percussion",
-        "cross_staff_chord",
-        "cross_staff_beam",
-        "mid_measure_clef",
-        "grace_notes",
-        "cue_notes",
-        "hidden_notes",
-        "rest_positions",
-    ] {
-        assert_fixture_round_trips(name);
-    }
 }
 
 /// A measure whose first voice holds `events`; a measure with none has no voice.
@@ -562,13 +627,6 @@ fn rhythm_cue_notes_write_cue_or_size() {
 }
 
 #[test]
-fn measure_fixtures_round_trip() {
-    for name in ["repeats", "multiple_rest", "dots_rests_accidentals"] {
-        assert_fixture_round_trips(name);
-    }
-}
-
-#[test]
 fn measure_hidden_staves_and_breaks_round_trip() {
     let measures = |staff_clef: Clef| -> Vec<Measure> {
         (1..=6)
@@ -650,23 +708,6 @@ fn measure_every_barline_and_ending_round_trips() {
         xml.contains("<ending number=\"1, 2\" type=\"stop\"/>"),
         "{xml}"
     );
-}
-
-#[test]
-fn notation_fixtures_round_trip() {
-    for name in [
-        "articulations",
-        "bowing",
-        "fermatas",
-        "arpeggios",
-        "tremolos",
-        "tremolo_pairs",
-        "ornaments",
-        "fingering",
-        "breath_marks",
-    ] {
-        assert_fixture_round_trips(name);
-    }
 }
 
 #[test]
@@ -781,22 +822,6 @@ fn notation_marks_keep_their_order_and_their_heads() {
         1,
         "{xml}"
     );
-}
-
-#[test]
-fn spanner_fixtures_round_trip() {
-    for name in [
-        "tie_placement",
-        "slurs",
-        "slurs_two_voices",
-        "cross_staff_tie",
-        "octave_shift",
-        "wavy_lines",
-        "orphan_spanners",
-        "glissando",
-    ] {
-        assert_fixture_round_trips(name);
-    }
 }
 
 /// The id of an event of the first part's first measure.
@@ -953,23 +978,6 @@ fn spanner_a_tied_cue_note_writes_only_tied() {
     assert_eq!(xml.matches("<tie ").count(), 2, "{xml}");
 }
 
-#[test]
-fn direction_fixtures_round_trip() {
-    for name in [
-        "directions",
-        "directions_placed",
-        "dashes",
-        "pedal",
-        "harmony",
-        "segno_coda",
-        "line_brackets",
-        "metronome",
-        "rehearsal",
-    ] {
-        assert_fixture_round_trips(name);
-    }
-}
-
 fn direction_of(kind: DirectionKind, offset: Beats, shift: i32) -> Direction {
     Direction {
         kind,
@@ -1090,13 +1098,6 @@ fn direction_an_offset_after_the_last_note_round_trips() {
         "direction_an_offset_after_the_last_note_round_trips",
         &score,
     );
-}
-
-#[test]
-fn text_fixtures_round_trip() {
-    for name in ["single_voice", "spellings", "untyped_credits", "text_runs"] {
-        assert_fixture_round_trips(name);
-    }
 }
 
 fn lyric(number: u8, text: &str, syllabic: Syllabic, extend: bool, align: LyricAlign) -> Lyric {

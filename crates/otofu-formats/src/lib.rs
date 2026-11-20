@@ -46,6 +46,8 @@ mod tests {
         assert_eq!(reader("mid").map(|f| f.id()), Some("midi"));
         assert!(reader("pdf").is_none());
         assert!(writer("mid").is_none());
+        assert_eq!(writer("mxl").map(|f| f.id()), Some("musicxml"));
+        assert_eq!(writer("MusicXML").map(|f| f.id()), Some("musicxml"));
     }
 
     #[cfg(not(feature = "musicxml"))]
