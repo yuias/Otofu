@@ -1,0 +1,59 @@
+[package]
+name = "otofu-app"
+description = "Otofu's desktop score editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "otofu_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "otofu-app"
+path = "src/main.rs"
+
+# Each format is a feature, as in the CLI and the wasm shell, so that a build
+# without one does not offer it in the menus and file pickers.
+[features]
+default = ["musicxml", "midi"]
+musicxml = ["otofu-formats/musicxml"]
+midi = ["otofu-formats/midi", "dep:otofu-midi"]
+
+[dependencies]
+otofu-document.workspace = true
+otofu-drawlist.workspace = true
+otofu-font.workspace = true
+otofu-format.workspace = true
+otofu-formats.workspace = true
+otofu-midi = { workspace = true, optional = true }
+otofu-model.workspace = true
+otofu-quantise.workspace = true
+otofu-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.37", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "persistence",
+    "wgpu",
+    "wayland",
+    "x11",
+] }
+rfd = "0.18"
+sys-locale = "0.3"
+tiny-skia = "0.11"
+
+# muda's Linux backend needs the GTK 3 development packages, so it is built
+# only where the menu bar is native. On Linux the app has no menu bar.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+muda = "0.21"
+
+[build-dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }
+otofu-render-svg.workspace = true
+resvg.workspace = true
