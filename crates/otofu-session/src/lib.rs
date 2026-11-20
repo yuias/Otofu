@@ -216,6 +216,20 @@ pub struct Held {
     pub rests: Vec<Id>,
 }
 
+/// What Delete takes when the selection holds marks and nothing that names a
+/// note, chord or rest itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Erasure {
+    /// Empty where no held mark is one this can take off; the caller then does
+    /// nothing and keeps the selection.
+    pub commands: Vec<Command>,
+    /// What the erased marks were written on, for the caller to select so that
+    /// Delete again removes it: every note of the chord for a chord's mark, the
+    /// note for a fingering, the rest for a rest's. Each once, in the order
+    /// first met; ids that no longer exist are dropped.
+    pub owners: Vec<Id>,
+}
+
 /// A score, its settings, and everything derived from them.
 pub struct Session {
     score: Score,
@@ -1014,6 +1028,197 @@ impl Session {
         commands.extend(pair_repairs);
 
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What Delete takes off when the selection holds marks, as one batch.
+    ///
+    /// `None` where any pick names the thing itself — a notehead, a rest, an
+    /// accidental, a dot, a stem, a flag, a beam or a ledger line — and the
+    /// caller runs [`Session::deletion`] instead. Anything else is a mark: a
+    /// pick of one this cannot take off (a hairpin, a slur, a lyric) answers
+    /// `Some` with no commands, so that pressing Delete over it does not
+    /// delete the note it hangs on.
+    ///
+    /// Every mark of one owner and one list goes in a single `Set…` command:
+    /// a second would name indices the first one moved. One batch, so one undo
+    /// restores everything.
+    pub fn erasure(&self, picks: &[(Source, MarkRole)]) -> Option<Erasure> {
+        #[derive(Default)]
+        struct Taken {
+            articulations: BTreeSet<usize>,
+            directions: BTreeSet<usize>,
+            fermata: bool,
+            ornament: bool,
+            arpeggio: bool,
+            tremolo: bool,
+            fingering: bool,
+        }
+
+        if picks.iter().any(|(_, role)| {
+            matches!(
+                role,
+                MarkRole::Notehead
+                    | MarkRole::Rest
+                    | MarkRole::Accidental
+                    | MarkRole::AugmentationDot
+                    | MarkRole::Stem
+                    | MarkRole::Flag
+                    | MarkRole::Beam
+                    | MarkRole::LedgerLine
+            )
+        }) {
+            return None;
+        }
+
+        // A vector rather than a map, so that owners come out in the order the
+        // picks first named them.
+        let mut taken: Vec<(Id, Taken)> = Vec::new();
+        for (source, _) in picks {
+            let Some((kind, index)) = source.attachment() else {
+                continue;
+            };
+            let at = match taken.iter().position(|(id, _)| *id == source.id) {
+                Some(at) => at,
+                None => {
+                    taken.push((source.id, Taken::default()));
+                    taken.len() - 1
+                }
+            };
+            let wanted = &mut taken[at].1;
+            match kind {
+                Attached::Articulation => {
+                    wanted.articulations.insert(index);
+                }
+                Attached::Direction => {
+                    wanted.directions.insert(index);
+                }
+                Attached::Fermata => wanted.fermata = true,
+                Attached::Ornament => wanted.ornament = true,
+                Attached::Arpeggio => wanted.arpeggio = true,
+                Attached::Tremolo => wanted.tremolo = true,
+                Attached::Fingering => wanted.fingering = true,
+                Attached::Lyric => {}
+            }
+        }
+
+        let mut commands = Vec::new();
+        let mut owners: Vec<Id> = Vec::new();
+        for (id, wanted) in &taken {
+            let before = commands.len();
+            let mut owner_ids = vec![*id];
+            if wanted.fingering {
+                if self
+                    .score
+                    .note(*id)
+                    .is_some_and(|note| note.fingering.is_some())
+                {
+                    commands.push(Command::SetFingering {
+                        note: *id,
+                        fingering: None,
+                    });
+                }
+            } else if let Some(event) = self.event_of(*id) {
+                let directions: Vec<Direction> = event
+                    .directions()
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, direction)| {
+                        !(wanted.directions.contains(index)
+                            && matches!(
+                                direction.kind,
+                                DirectionKind::Dynamic(_) | DirectionKind::Words { .. }
+                            ))
+                    })
+                    .map(|(_, direction)| direction.clone())
+                    .collect();
+                if directions.len() != event.directions().len() {
+                    commands.push(Command::SetDirections {
+                        event: *id,
+                        directions,
+                    });
+                }
+
+                match event {
+                    Event::Chord(chord) => {
+                        owner_ids = chord.notes.iter().map(|note| note.id).collect();
+                        let articulations: Vec<_> = chord
+                            .articulations
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| !wanted.articulations.contains(index))
+                            .map(|(_, articulation)| *articulation)
+                            .collect();
+                        if articulations.len() != chord.articulations.len() {
+                            commands.push(Command::SetArticulations {
+                                chord: *id,
+                                articulations,
+                            });
+                        }
+                        if wanted.fermata && chord.fermata.is_some() {
+                            commands.push(Command::SetFermata {
+                                event: *id,
+                                fermata: None,
+                            });
+                        }
+                        if wanted.ornament && chord.ornament.is_some() {
+                            commands.push(Command::SetOrnament {
+                                chord: *id,
+                                ornament: None,
+                            });
+                        }
+                        if wanted.arpeggio && chord.arpeggio.is_some() {
+                            commands.push(Command::SetArpeggio {
+                                chord: *id,
+                                arpeggio: None,
+                            });
+                        }
+                        if wanted.tremolo && chord.tremolo.is_some() {
+                            // The pair's other chord keeps its value under the
+                            // pairing ratio unless it is brought down too, as
+                            // `deletion` does for a chord it leaves standing.
+                            commands.push(Command::SetTremolo {
+                                chord: *id,
+                                tremolo: None,
+                            });
+                            if let Some(Located::Chord(at)) = self.score.locate(*id) {
+                                let voice = &self.score.parts[at.part].staves[at.staff].measures
+                                    [at.measure]
+                                    .voices[at.voice];
+                                for slot in voice
+                                    .tremolo_pair_of(at.event)
+                                    .into_iter()
+                                    .flat_map(|(first, second)| [first, second])
+                                {
+                                    if let Event::Chord(chord) = &voice.events[slot] {
+                                        commands.push(Command::SetDuration {
+                                            event: chord.id,
+                                            duration: broken_pair_duration(chord.duration),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Event::Rest(rest) => {
+                        if wanted.fermata && rest.fermata.is_some() {
+                            commands.push(Command::SetFermata {
+                                event: *id,
+                                fermata: None,
+                            });
+                        }
+                    }
+                }
+            }
+            if commands.len() != before {
+                for owner in owner_ids {
+                    if !owners.contains(&owner) {
+                        owners.push(owner);
+                    }
+                }
+            }
+        }
+
+        Some(Erasure { commands, owners })
     }
 
     /// What toggling a selection between notes and rests takes, as one batch.

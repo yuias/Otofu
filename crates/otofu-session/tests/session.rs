@@ -8,13 +8,14 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Barline, Beats, Blank, Chord, ChordKind, Clef, Command, Direction,
-    DirectionKind, Duration, Event, Fermata, Grace, GroupSymbol, Harmony, HarmonyNote, Id, Key,
-    Lyric, LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part, PartGroup,
-    Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step,
-    Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Accidental, Arpeggio, Articulation, Barline, Beats, Blank, BreathShape, CaesuraShape, Chord,
+    ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event, Fermata, Fingering, Grace,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
+    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
+    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
+    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
-use otofu_session::{Entry, Reading, Session, Toward};
+use otofu_session::{Entry, Erasure, Reading, Session, Toward};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -4637,4 +4638,329 @@ fn a_rest_is_found_where_it_is_drawn() {
         .map(|target| target.rect)
         .collect();
     assert_eq!(boxes, vec![rect]);
+}
+
+/// Every pick on the first page for `id` whose source is a mark of `kind`,
+/// read from the engraved targets so that the encoding is exercised end to
+/// end.
+fn picks_of(session: &Session, id: Id, kind: Attached) -> Vec<(Source, MarkRole)> {
+    session
+        .within(0, Rect::new(-1e4, -1e4, 1e4, 1e4))
+        .into_iter()
+        .filter(|target| {
+            target.source.id == id
+                && target
+                    .source
+                    .attachment()
+                    .is_some_and(|(found, _)| found == kind)
+        })
+        .map(|target| (target.source, target.role))
+        .collect()
+}
+
+/// The picks of `id` drawn with `role`, whatever they are attached as.
+fn picks_with(session: &Session, id: Id, role: MarkRole) -> Vec<(Source, MarkRole)> {
+    session
+        .within(0, Rect::new(-1e4, -1e4, 1e4, 1e4))
+        .into_iter()
+        .filter(|target| target.source.id == id && target.role == role)
+        .map(|target| (target.source, target.role))
+        .collect()
+}
+
+fn direction(kind: DirectionKind) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    }
+}
+
+/// A bar of one chord, whatever `mark` makes of it, and a quarter after it.
+fn marked_bar(mark: impl FnOnce(&mut Chord)) -> Score {
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    mark(&mut chord);
+    scored(vec![vec![Event::Chord(chord), quarter_at(Step::D)]])
+}
+
+fn first_chord(session: &Session) -> &Chord {
+    match &voice_events(session, 0, 0)[0] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("the bar opens on a chord"),
+    }
+}
+
+#[test]
+fn erasure_of_two_articulations_is_one_command_and_selects_the_chord() {
+    let font = font_or_skip!();
+    let score = marked_bar(|chord| {
+        chord.articulations = vec![
+            Articulation::Staccato,
+            Articulation::Accent,
+            Articulation::BreathMark(BreathShape::Comma),
+        ];
+    });
+    let chord = event_id(&score, 0, 0, 0);
+    let notes = vec![
+        note_id_at(&score, 0, 0, 0, 0),
+        note_id_at(&score, 0, 0, 0, 1),
+    ];
+    let mut session = opened(score, font);
+
+    let picks: Vec<_> = picks_of(&session, chord, Attached::Articulation)
+        .into_iter()
+        .filter(|(source, _)| source.attachment().is_some_and(|(_, index)| index != 1))
+        .collect();
+    assert_eq!(picks.len(), 2, "the staccato and the breath mark are drawn");
+
+    let erasure = session.erasure(&picks).expect("marks are erasable");
+    assert_eq!(
+        erasure,
+        Erasure {
+            commands: vec![Command::SetArticulations {
+                chord,
+                articulations: vec![Articulation::Accent],
+            }],
+            owners: notes,
+        }
+    );
+    session.apply(erasure.commands).expect("the batch applies");
+    assert_eq!(
+        first_chord(&session).articulations,
+        vec![Articulation::Accent]
+    );
+    session.undo().expect("undoable");
+    assert_eq!(first_chord(&session).articulations.len(), 3);
+}
+
+#[test]
+fn erasure_takes_off_every_kind_of_mark() {
+    type Setup = fn(&mut Chord);
+    type Present = fn(&Chord) -> bool;
+    let cases: Vec<(&str, Attached, Setup, Present)> = vec![
+        (
+            "bowing",
+            Attached::Articulation,
+            |chord| chord.articulations = vec![Articulation::DownBow],
+            |chord| !chord.articulations.is_empty(),
+        ),
+        (
+            "caesura",
+            Attached::Articulation,
+            |chord| chord.articulations = vec![Articulation::Caesura(CaesuraShape::Normal)],
+            |chord| !chord.articulations.is_empty(),
+        ),
+        (
+            "fermata",
+            Attached::Fermata,
+            |chord| chord.fermata = Some(Fermata::default()),
+            |chord| chord.fermata.is_some(),
+        ),
+        (
+            "ornament",
+            Attached::Ornament,
+            |chord| chord.ornament = Some(Ornament::new(OrnamentKind::Trill)),
+            |chord| chord.ornament.is_some(),
+        ),
+        (
+            "arpeggio",
+            Attached::Arpeggio,
+            |chord| chord.arpeggio = Some(Arpeggio::Rolled { direction: None }),
+            |chord| chord.arpeggio.is_some(),
+        ),
+        (
+            "tremolo",
+            Attached::Tremolo,
+            |chord| chord.tremolo = Some(Tremolo::single(3)),
+            |chord| chord.tremolo.is_some(),
+        ),
+        (
+            "dynamic",
+            Attached::Direction,
+            |chord| chord.directions = vec![direction(DirectionKind::Dynamic("mf".into()))],
+            |chord| !chord.directions.is_empty(),
+        ),
+        (
+            "words",
+            Attached::Direction,
+            |chord| {
+                chord.directions = vec![direction(DirectionKind::Words {
+                    text: "dolce".into(),
+                    italic: true,
+                    bold: false,
+                })]
+            },
+            |chord| !chord.directions.is_empty(),
+        ),
+    ];
+
+    for (name, kind, setup, present) in cases {
+        let score = marked_bar(setup);
+        let chord = event_id(&score, 0, 0, 0);
+        let notes = vec![
+            note_id_at(&score, 0, 0, 0, 0),
+            note_id_at(&score, 0, 0, 0, 1),
+        ];
+        let before = score.clone();
+        let mut session = opened(score, font_or_skip!());
+
+        let picks = picks_of(&session, chord, kind);
+        assert!(!picks.is_empty(), "{name} is drawn");
+        let erasure = session.erasure(&picks).expect("marks are erasable");
+        assert_eq!(erasure.owners, notes, "{name}");
+        session.apply(erasure.commands).expect("the batch applies");
+        assert!(!present(first_chord(&session)), "{name} is still there");
+
+        session.undo().expect("undoable");
+        assert!(present(first_chord(&session)), "{name} did not come back");
+        assert_eq!(session.score(), &before, "{name}");
+    }
+
+    let score = marked_bar(|chord| {
+        chord.notes[1].fingering = Some(Fingering {
+            text: "3".into(),
+            placement: None,
+        });
+    });
+    let fingered = note_id_at(&score, 0, 0, 0, 1);
+    let before = score.clone();
+    let mut session = opened(score, font_or_skip!());
+    let picks = picks_of(&session, fingered, Attached::Fingering);
+    assert!(!picks.is_empty(), "the fingering is drawn");
+    let erasure = session.erasure(&picks).expect("a fingering is erasable");
+    assert_eq!(erasure.owners, vec![fingered], "its note, not the chord");
+    session.apply(erasure.commands).expect("the batch applies");
+    assert_eq!(first_chord(&session).notes[1].fingering, None);
+    session.undo().expect("undoable");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn erasure_of_a_two_chord_tremolo_gives_both_chords_their_own_value() {
+    let font = font_or_skip!();
+    let score = tremolo_pair_score(3);
+    let before = score.clone();
+    let first = event_id(&score, 0, 0, 0);
+    let first_notes = vec![note_id_at(&score, 0, 0, 0, 0)];
+    let mut session = opened(score, font);
+
+    let picks = picks_of(&session, first, Attached::Tremolo);
+    assert!(!picks.is_empty(), "the pair's bars carry the first chord");
+    let erasure = session.erasure(&picks).expect("a tremolo is erasable");
+    assert_eq!(erasure.owners, first_notes);
+    session.apply(erasure.commands).expect("the batch applies");
+
+    let quarter = Duration::new(NoteValue::Quarter);
+    let events = voice_events(&session, 0, 0);
+    for event in &events[..2] {
+        let Event::Chord(chord) = event else {
+            panic!("the pair is two chords")
+        };
+        assert_eq!(chord.duration, quarter);
+        assert_eq!(chord.tremolo, None);
+    }
+
+    session.undo().expect("undoable");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn erasure_of_a_fermata_on_a_rest_selects_the_rest() {
+    let font = font_or_skip!();
+    let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+    rest.fermata = Some(Fermata::default());
+    let score = scored(vec![vec![quarter_at(Step::C), Event::Rest(rest)]]);
+    let rest = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let picks = picks_of(&session, rest, Attached::Fermata);
+    assert!(!picks.is_empty(), "the fermata is drawn over the rest");
+    let erasure = session.erasure(&picks).expect("a fermata is erasable");
+    assert_eq!(
+        erasure,
+        Erasure {
+            commands: vec![Command::SetFermata {
+                event: rest,
+                fermata: None,
+            }],
+            owners: vec![rest],
+        }
+    );
+    session.apply(erasure.commands).expect("the batch applies");
+    let Event::Rest(held) = &voice_events(&session, 0, 0)[1] else {
+        panic!("the second event is a rest")
+    };
+    assert_eq!(held.fermata, None);
+}
+
+#[test]
+fn erasure_leaves_a_pick_of_the_note_itself_to_deletion() {
+    let font = font_or_skip!();
+    let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+    rest.fermata = Some(Fermata::default());
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.articulations = vec![Articulation::Staccato];
+    let score = scored(vec![vec![Event::Chord(chord), Event::Rest(rest)]]);
+    let chord = event_id(&score, 0, 0, 0);
+    let rest = event_id(&score, 0, 0, 1);
+    let note = note_id_at(&score, 0, 0, 0, 0);
+    let session = opened(score, font);
+
+    let mark = picks_of(&session, chord, Attached::Articulation);
+    assert!(!mark.is_empty(), "the staccato is drawn");
+    let fermata = picks_of(&session, rest, Attached::Fermata);
+    for (name, itself) in [
+        ("notehead", picks_with(&session, note, MarkRole::Notehead)),
+        ("stem", picks_with(&session, chord, MarkRole::Stem)),
+        ("rest", picks_with(&session, rest, MarkRole::Rest)),
+    ] {
+        assert!(!itself.is_empty(), "the {name} is drawn");
+        let picks: Vec<_> = mark
+            .iter()
+            .chain(&fermata)
+            .chain(&itself)
+            .copied()
+            .collect();
+        assert_eq!(session.erasure(&picks), None, "{name}");
+    }
+}
+
+#[test]
+fn erasure_has_nothing_to_do_for_pairs_and_lyrics() {
+    let font = font_or_skip!();
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    first.directions = vec![direction(DirectionKind::HairpinStart {
+        number: 1,
+        shape: Hairpin::Crescendo,
+    })];
+    first.lyrics = vec![Lyric {
+        number: 1,
+        text: "sing".into(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::Center,
+    }];
+    let mut second = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+    second.directions = vec![direction(DirectionKind::HairpinStop { number: 1 })];
+    let score = scored(vec![vec![Event::Chord(first), Event::Chord(second)]]);
+    let first = event_id(&score, 0, 0, 0);
+    let session = opened(score, font);
+
+    let hairpin = picks_with(&session, first, MarkRole::Hairpin);
+    assert!(!hairpin.is_empty(), "the hairpin is drawn");
+    let lyric = picks_with(&session, first, MarkRole::Lyric);
+    assert!(!lyric.is_empty(), "the lyric is drawn");
+
+    let nothing = Some(Erasure {
+        commands: Vec::new(),
+        owners: Vec::new(),
+    });
+    assert_eq!(session.erasure(&hairpin), nothing);
+    assert_eq!(session.erasure(&lyric), nothing);
+    let both: Vec<_> = hairpin.into_iter().chain(lyric).collect();
+    assert_eq!(session.erasure(&both), nothing);
 }
