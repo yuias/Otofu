@@ -5043,6 +5043,16 @@ fn event_extent(
                     // is not known here.
                     body += head - metrics.stem;
                 }
+                // The mark is drawn at a fixed offset from the note's edge, so
+                // the room has to cover both gaps: the next column's accidental
+                // is not known where the mark is placed.
+                if let Some(articulation) = chord
+                    .articulations
+                    .iter()
+                    .find(|articulation| articulation.follows_the_note())
+                {
+                    body += 2.0 * BREATH_GAP + metrics.width(articulation.glyph_name(true));
+                }
                 (chord_ink_lead(metrics, chord, accidental_lead), body)
             };
             let ink_lead = lead;
@@ -9496,16 +9506,15 @@ fn emit_chord(
         dot_column
     };
 
-    // A delayed ornament, a breath mark and a caesura sit between the chord and
-    // the next onset rather than over it, so their centre is not the
-    // notehead's; computed once here (dot_column just settled) for both the
-    // stemmed and stemless paths below.
+    // A delayed ornament sits midway between the chord and the next onset, and
+    // a breath mark or caesura a fixed gap after the chord's right edge, so
+    // their places are not the notehead's; computed once here (dot_column just
+    // settled) for both the stemmed and stemless paths below. The edge is the
+    // last dot's own, not `dots_width`'s spacing width (which folds in the gap
+    // before the first dot).
+    let right_edge = dot_column
+        + f32::from(chord.duration.dots()) * (metrics.width("augmentationDot") * scale + DOT_GAP);
     let after_centre = {
-        // The last dot's own right edge, not `dots_width`'s spacing width
-        // (which folds in the gap before the first dot).
-        let right_edge = dot_column
-            + f32::from(chord.duration.dots())
-                * (metrics.width("augmentationDot") * scale + DOT_GAP);
         let next_x = event_end_x(
             placement.columns,
             placement.next_onset,
@@ -9819,7 +9828,7 @@ fn emit_chord(
             ornament_ink,
             placement,
         );
-        emit_following_mark(marks, metrics, chord, after_centre, staff_top);
+        emit_following_mark(marks, metrics, chord, right_edge, staff_top);
         emit_fermata(
             marks,
             metrics,
@@ -9906,7 +9915,7 @@ fn emit_chord(
         ornament_ink,
         placement,
     );
-    emit_following_mark(marks, metrics, chord, after_centre, staff_top);
+    emit_following_mark(marks, metrics, chord, right_edge, staff_top);
     emit_fermata(
         marks,
         metrics,
@@ -10371,15 +10380,20 @@ const BREATH_LIFT: f32 = 0.5;
 /// it across the top two spaces.
 const CAESURA_DROP: f32 = 1.0;
 
-/// Draws the first breath mark or caesura of a chord, centred at `centre`
-/// between the chord and the next onset. Both belong to the staff rather than
+/// Clear space either side of a breath mark or caesura, inside the room the
+/// spacing keeps for it. Unmeasured against Finale, which has no sample with
+/// one.
+const BREATH_GAP: f32 = 0.5;
+
+/// Draws the first breath mark or caesura of a chord, `BREATH_GAP` after the
+/// chord's right ink edge `right_edge`. Both belong to the staff rather than
 /// to the note, so they stand at fixed heights from the top line whatever the
 /// note does; the rest of the marks that follow the note are ignored.
 fn emit_following_mark(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     chord: &Chord,
-    centre: f32,
+    right_edge: f32,
     staff_top: f32,
 ) {
     let Some((index, articulation)) = chord
@@ -10403,7 +10417,7 @@ fn emit_following_mark(
         .push(GlyphMark {
             role: MarkRole::BreathMark,
             glyph,
-            position: Point::new(centre - metrics.width(glyph) * 0.5, y),
+            position: Point::new(right_edge + BREATH_GAP, y),
             scale: 1.0,
             rotation: 0,
         });
