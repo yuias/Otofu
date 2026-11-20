@@ -45,9 +45,11 @@ impl Fonts {
         build_music(&self.music).expect("Bravura was parsed when the fonts were loaded")
     }
 
-    /// The text faces for one document. They are read from disk on each open,
-    /// since the lyric family is the document's own.
-    pub fn text_for(&self, lyric_family: Option<&str>) -> Arc<FontLibrary> {
+    /// The fonts for one document: its text faces and Bravura. The text faces
+    /// are read from disk on each open, since the lyric family is the
+    /// document's own. Bravura is in the library because a backend that
+    /// writes the whole drawing looks the music font up there.
+    pub fn library_for(&self, lyric_family: Option<&str>) -> Arc<FontLibrary> {
         let (faces, _missing) = otofu_font::choose_text_faces(
             otofu_font::text_fonts_in(&self.dir),
             &otofu_font::DEFAULT_TEXT_FAMILIES,
@@ -57,6 +59,7 @@ impl Fonts {
         for face in faces {
             library.insert_text(face);
         }
+        library.insert(self.music());
         Arc::new(library)
     }
 }
@@ -85,7 +88,7 @@ mod tests {
         };
         assert!(fonts.music().glyph_id("noteheadBlack").is_ok());
 
-        let library = fonts.text_for(None);
+        let library = fonts.library_for(None);
         if !library.has_text_family("Source Serif 4") {
             eprintln!("skipping: Source Serif 4 not found; run scripts/fetch-assets.sh");
             return;

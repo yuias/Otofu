@@ -2870,6 +2870,7 @@ dependencies = [
  "otofu-midi",
  "otofu-model",
  "otofu-quantise",
+ "otofu-render-pdf",
  "otofu-render-svg",
  "otofu-session",
  "resvg",

@@ -68,8 +68,8 @@ impl From<DocumentError> for OpenError {
     }
 }
 
-/// An open document: the session that edits it, the text faces it is set in,
-/// and where it came from.
+/// An open document: the session that edits it, the fonts it is set in, and
+/// where it came from.
 pub struct Doc {
     session: Session,
     text: Arc<FontLibrary>,
@@ -87,7 +87,7 @@ impl Doc {
         name: String,
         fonts: &Fonts,
     ) -> Doc {
-        let text = fonts.text_for(document.options.lyrics.family.as_deref());
+        let text = fonts.library_for(document.options.lyrics.family.as_deref());
         Doc {
             session: Session::open(document, fonts.music(), Box::new(text.clone())),
             text,
@@ -189,7 +189,8 @@ impl Doc {
         &mut self.session
     }
 
-    /// The text faces the session was opened with, for painting its pages.
+    /// The fonts the session was opened with, for painting its pages: the text
+    /// faces, and Bravura for a backend that looks the music font up.
     pub fn text_fonts(&self) -> &Arc<FontLibrary> {
         &self.text
     }
@@ -231,6 +232,16 @@ impl Doc {
         // The file on disk now is this build's version.
         self.origin = Origin::Current;
         self.unsaved = false;
+        Ok(())
+    }
+
+    /// Writes the score as it now stands, unsaved edits included, as the PDF
+    /// `otofu render` writes for the same score and settings with no print flags.
+    pub fn write_pdf(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        fs::write(
+            path,
+            otofu_render_pdf::render(self.session.drawing(), &self.text)?,
+        )?;
         Ok(())
     }
 

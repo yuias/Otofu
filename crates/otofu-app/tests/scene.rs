@@ -48,9 +48,7 @@ fn fonts() -> Option<Fonts> {
 /// The faces a page draws with: the document's text faces and Bravura, which
 /// the SVG backend also looks up in the library.
 fn library(fonts: &Fonts) -> Arc<FontLibrary> {
-    let mut library = Arc::into_inner(fonts.text_for(None)).expect("a new library has one owner");
-    library.insert(fonts.music());
-    Arc::new(library)
+    fonts.library_for(None)
 }
 
 fn open(fonts: &Fonts, library: &Arc<FontLibrary>, path: &Path) -> Session {

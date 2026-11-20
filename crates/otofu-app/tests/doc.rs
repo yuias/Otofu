@@ -7,6 +7,8 @@ use otofu_app::{
     doc::{Doc, Opening},
 };
 use otofu_document::{Document, Origin, VERSION};
+use otofu_engrave::{engrave, to_drawlist};
+use otofu_font::{DEFAULT_TEXT_FAMILIES, FontLibrary, SmuflFont, choose_text_faces, text_fonts_in};
 use otofu_model::Command;
 use otofu_session::NewDocument;
 
@@ -43,6 +45,12 @@ fn fonts() -> Option<Fonts> {
 fn single_voice() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../otofu-musicxml/tests/fixtures/single_voice.musicxml")
+}
+
+#[cfg(feature = "musicxml")]
+fn text_runs() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/text_runs.musicxml")
 }
 
 fn ready(opening: Opening) -> Doc {
@@ -222,4 +230,37 @@ fn an_older_file_asks_before_its_first_save() {
 
     doc.save_to(&path).unwrap();
     assert!(!doc.needs_older_confirmation());
+}
+
+/// The file the command line writes for the same score, built from the same
+/// pieces `otofu render` uses when given no print flags.
+#[cfg(feature = "musicxml")]
+#[test]
+fn pdf_export_matches_the_command_line_pipeline() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("pdf");
+    let doc = ready(Doc::open_path(&text_runs(), &fonts).unwrap());
+    let written = dir.path("out.pdf");
+    doc.write_pdf(&written).unwrap();
+
+    let assets = otofu_font::assets_dir().unwrap();
+    let bravura = SmuflFont::load_bravura(&assets).unwrap();
+    let options = doc.session().options();
+    let (faces, _missing) = choose_text_faces(
+        text_fonts_in(&assets),
+        &DEFAULT_TEXT_FAMILIES,
+        options.lyrics.family.as_deref(),
+    );
+    let mut library = FontLibrary::new();
+    for face in faces {
+        library.insert_text(face);
+    }
+    let layout = engrave(doc.session().score(), &bravura, &library, options);
+    let drawing = to_drawlist(&layout, &bravura);
+    library.insert(bravura);
+    let expected = otofu_render_pdf::render(&drawing, &library).unwrap();
+
+    let bytes = fs::read(&written).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(bytes == expected, "the export differs from the CLI's PDF");
 }
