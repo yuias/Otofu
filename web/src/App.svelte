@@ -1000,13 +1000,17 @@
       versionOpen = true;
       return;
     }
-    const url = URL.createObjectURL(new Blob([engine.save()], { type: 'application/json' }));
+    download(new Blob([engine.save()], { type: 'application/json' }), opened);
+    status = m.status_saved({ name: opened });
+  }
+
+  function download(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = opened;
+    link.download = name;
     link.click();
     URL.revokeObjectURL(url);
-    status = m.status_saved({ name: opened });
   }
 
   /// Hands the document to the reader as a MusicXML file, named after the one
@@ -1016,16 +1020,22 @@
     const dot = opened.lastIndexOf('.');
     const name = `${dot > 0 ? opened.slice(0, dot) : opened}.musicxml`;
     // `slice` copies into a plain `ArrayBuffer`, which is what `BlobPart` accepts.
-    const url = URL.createObjectURL(
+    download(
       new Blob([engine.export('musicxml').slice()], {
         type: 'application/vnd.recordare.musicxml+xml',
       }),
+      name,
     );
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
+    status = m.status_exported({ name });
+  }
+
+  /// Hands the score as it now stands to the reader as a PDF, named like the
+  /// MusicXML export.
+  function exportPdf() {
+    if (!engine) return;
+    const dot = opened.lastIndexOf('.');
+    const name = `${dot > 0 ? opened.slice(0, dot) : opened}.pdf`;
+    download(new Blob([engine.pdf().slice()], { type: 'application/pdf' }), name);
     status = m.status_exported({ name });
   }
 
@@ -1303,6 +1313,7 @@
       onopen={() => opening?.click()}
       onimport={() => importing?.click()}
       onexport={exportMusicXml}
+      onexportpdf={exportPdf}
       onsave={save}
       oninfo={openInfo}
       onundo={undo}

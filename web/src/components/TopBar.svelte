@@ -27,6 +27,7 @@
     onopen,
     onimport,
     onexport,
+    onexportpdf,
     onsave,
     oninfo,
     onundo,
@@ -57,6 +58,8 @@
     onimport: () => void;
     /// Downloads the open document as MusicXML.
     onexport: () => void;
+    /// Downloads the open document as a PDF.
+    onexportpdf: () => void;
     onsave: () => void;
     oninfo: () => void;
     onundo: () => void;
@@ -133,17 +136,18 @@
               </Menubar.SubContent>
             </Menubar.Sub>
           {/if}
-          {#if writesMusicXml}
-            <Menubar.Sub>
-              <Menubar.SubTrigger class="menu-item" disabled={!ready}>
-                <span>{m.menu_export()}</span>
-                <Icon name="right" size={14} />
-              </Menubar.SubTrigger>
-              <Menubar.SubContent class="menu">
+          <Menubar.Sub>
+            <Menubar.SubTrigger class="menu-item" disabled={!ready}>
+              <span>{m.menu_export()}</span>
+              <Icon name="right" size={14} />
+            </Menubar.SubTrigger>
+            <Menubar.SubContent class="menu">
+              {#if writesMusicXml}
                 {@render item(m.menu_export_musicxml(), !ready, onexport)}
-              </Menubar.SubContent>
-            </Menubar.Sub>
-          {/if}
+              {/if}
+              {@render item(m.menu_export_pdf(), !ready, onexportpdf)}
+            </Menubar.SubContent>
+          </Menubar.Sub>
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
           {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
         </Menubar.Content>
