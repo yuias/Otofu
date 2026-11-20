@@ -137,3 +137,18 @@ fn render_warns_about_a_newer_document() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// The fixture lists five parts but holds music for only the first; the rest
+/// have no staff in the score.
+#[test]
+fn a_part_list_longer_than_the_parts_present_still_renders() {
+    if !have_assets() {
+        return;
+    }
+    let score = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/part_groups.musicxml");
+    let pdf = scratch("part-groups.pdf");
+    render(&score, &pdf, &[]);
+    assert!(std::fs::metadata(&pdf).unwrap().len() > 0);
+    let _ = std::fs::remove_file(pdf);
+}

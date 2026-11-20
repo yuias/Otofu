@@ -13421,3 +13421,18 @@ fn every_accidental_parenthesis_glyph_is_in_the_font() {
         assert!(font.glyph_id(name).is_ok(), "{name} is not in the font");
     }
 }
+
+/// A part the file declares but gives no `<part>` for has no staff in the
+/// score, yet the engraver still draws one for it.
+#[test]
+fn a_part_with_no_staves_is_engraved_as_an_empty_staff() {
+    let font = font_or_skip!();
+    let mut score = scale_score();
+    score.parts.push(Part {
+        source_id: "P2".into(),
+        ..Part::default()
+    });
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    assert_eq!(layout.pages[0].systems[0].staves.len(), 2);
+}

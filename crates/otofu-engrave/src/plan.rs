@@ -7532,21 +7532,12 @@ fn emit_labels(
     }
 }
 
-/// Which verses of a staff are still under a held syllable when the measure at
-/// `from` begins.
-///
-/// A syllable sung across the notes after it carries a line out from it, and
-/// one still holding at a system break has to reopen that line on the next
-/// system. Nothing is carried for a word broken at a break: its hyphen stays
-/// with the syllable it belongs to.
-///
-/// Read from the score rather than handed on from the previous system, so that
-/// engraving one system stays independent of the others. The scan runs measure
-/// by measure and voice by voice within one, which is the order the anchors
-/// themselves are collected in.
 /// The id the score gives the staff a key names.
 fn staff_id(score: &Score, key: StaffKey) -> Id {
-    score.parts[key.part].staves[key.staff].id
+    let part = &score.parts[key.part];
+    // `staff_keys` gives a staffless part a staff to draw, which the score has
+    // no id for.
+    part.staves.get(key.staff).map_or(part.id, |staff| staff.id)
 }
 
 /// One staff's lyrics, held between the staff loop and the post-pass that
@@ -7566,6 +7557,18 @@ enum Carried {
     Broken,
 }
 
+/// Which verses of a staff are still under a held syllable when the measure at
+/// `from` begins.
+///
+/// A syllable sung across the notes after it carries a line out from it, and
+/// one still holding at a system break has to reopen that line on the next
+/// system. Nothing is carried for a word broken at a break: its hyphen stays
+/// with the syllable it belongs to.
+///
+/// Read from the score rather than handed on from the previous system, so that
+/// engraving one system stays independent of the others. The scan runs measure
+/// by measure and voice by voice within one, which is the order the anchors
+/// themselves are collected in.
 fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Carried, Source)> {
     let Some(staff) = score
         .parts
