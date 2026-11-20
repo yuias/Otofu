@@ -596,7 +596,8 @@ impl OutlineBuilder for OutlineToPath {
 /// Assets are not vendored into the repository; `scripts/fetch-assets.sh`
 /// downloads them into `assets/fonts`. The lookup order is the
 /// [`ASSETS_DIR_ENV`] override, then `assets/fonts` beneath the current
-/// directory, then beside the running executable.
+/// directory, then beside the running executable, then in the `Resources`
+/// directory of the macOS app bundle the executable sits in.
 pub fn assets_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(ASSETS_DIR_ENV) {
         let dir = PathBuf::from(dir);
@@ -615,6 +616,9 @@ pub fn assets_dir() -> Option<PathBuf> {
                 .take(4)
                 .map(|dir| dir.join("assets").join("fonts")),
         );
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../Resources/assets/fonts"));
+        }
     }
     candidates.into_iter().find(|dir| dir.is_dir())
 }

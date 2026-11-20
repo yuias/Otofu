@@ -1,3 +1,6 @@
+// A release build on Windows has no console window behind the app's own.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use otofu_app::{App, assets::Fonts, prefs::Prefs};
 
 fn main() -> eframe::Result {

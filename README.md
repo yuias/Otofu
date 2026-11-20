@@ -61,6 +61,7 @@ do when changing the model, is in
 | `otofu-document` | The save format: a score and its settings as one file |
 | `otofu-session` | A document being edited: its pages, its undo stacks, and what a click lands on |
 | `otofu-cli` | The `otofu` command |
+| `otofu-app` | The editor as a desktop application |
 | `otofu-wasm` | The engine as it is reached from JavaScript |
 
 The dependency arrow only ever points from the front end towards the model: the
@@ -113,6 +114,27 @@ npm run deploy       # wasm + Vite build, then wrangler deploy
 For deploys on push, connect the repository in Workers Builds with the settings
 noted at the top of `scripts/cloudflare-build.sh`. That script installs Rust and
 wasm-pack and fetches the fonts, since the build image has none of them.
+
+## The desktop app
+
+The editor also runs as a desktop application for macOS and Windows, built on
+the same engine. It reads the fonts that `scripts/fetch-assets.sh` downloads.
+
+```sh
+./scripts/fetch-assets.sh
+cargo build -p otofu-app
+cargo run -p otofu-app
+```
+
+`./scripts/package-macos.sh` builds a release and lays out
+`target/package/Otofu.app`, with the fonts and their licences inside, so that
+the bundle runs with no repository around it. On Windows,
+`.\scripts\package-windows.ps1` does the same into `target\package\Otofu\`:
+`otofu-app.exe` with `assets\fonts` beside it. Neither is signed or notarised.
+
+`crates/otofu-app/icon/` holds the app icon, the web editor's mark. After
+editing `otofu.svg`, `cargo run -p otofu-app --example icon` regenerates
+`Otofu.icns` (it needs macOS's `iconutil`) and `otofu.ico`.
 
 ## Page layout
 

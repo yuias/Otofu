@@ -1,6 +1,6 @@
 //! Generates the message tables from the web editor's catalogue, so that the
 //! two front ends share one set of strings and a misspelled key does not
-//! compile.
+//! compile, and embeds the Windows icon.
 
 use std::{collections::BTreeMap, env, fs, path::Path};
 
@@ -56,6 +56,17 @@ fn main() {
 
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("messages.rs");
     fs::write(out, code).unwrap();
+
+    // The resource compiler exists only on a Windows host, so a cross check for
+    // Windows from another system skips the icon.
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        println!("cargo:rerun-if-changed=icon/otofu.ico");
+        winresource::WindowsResource::new()
+            .set_icon("icon/otofu.ico")
+            .compile()
+            .unwrap();
+    }
 }
 
 /// `menu_import_midi` -> `MenuImportMidi`.
