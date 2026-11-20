@@ -1,0 +1,258 @@
+//! What a window shows of its document: which page, and at what zoom.
+
+use otofu_drawlist::Page;
+use otofu_session::Changed;
+
+use crate::doc::Doc;
+
+/// What the zoom follows as the window changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Width,
+    Page,
+}
+
+/// The widest a fitted page is drawn, against its printed size: past this a
+/// wide window spends its width on a page too large to read whole.
+const FIT_MOST: f32 = 2.0;
+/// The room kept around the sheet, in logical points, widened on both sides by
+/// the palette's reach so that a page fitted to the width does not run under
+/// it.
+const GUTTER: (f32, f32) = (160.0, 76.0);
+/// The zoom range is this far either side of the printed size.
+const ZOOM_RANGE: f32 = 4.0;
+const ZOOM_IN: f32 = 1.25;
+const ZOOM_OUT: f32 = 0.8;
+
+/// Logical points per staff space at which the page is its printed size on a
+/// screen of the CSS reference density (96 points per inch).
+pub fn printed_size(page: &Page) -> f32 {
+    page.staff_space_mm * 96.0 / 25.4
+}
+
+/// The zoom at which `page` fills the room that is left once the gutter is
+/// taken off, kept within a quarter and `FIT_MOST` times its printed size.
+fn fitted(fit: Fit, page: &Page, room: (f32, f32)) -> f32 {
+    let across = (room.0 - GUTTER.0) / (page.size.width_mm / page.staff_space_mm);
+    let down = (room.1 - GUTTER.1) / (page.size.height_mm / page.staff_space_mm);
+    let wanted = match fit {
+        Fit::Width => across,
+        Fit::Page => across.min(down),
+    };
+    let printed = printed_size(page);
+    wanted.min(printed * FIT_MOST).max(printed / ZOOM_RANGE)
+}
+
+/// One zoom step, kept within the zoom range.
+fn stepped(zoom: f32, page: &Page, factor: f32) -> f32 {
+    let printed = printed_size(page);
+    (zoom * factor)
+        .max(printed / ZOOM_RANGE)
+        .min(printed * ZOOM_RANGE)
+}
+
+/// The open document and how it is being looked at.
+pub struct Editor {
+    doc: Doc,
+    index: usize,
+    /// Logical points per staff space.
+    zoom: f32,
+    /// `None` once the zoom has been set by hand.
+    fit: Option<Fit>,
+    /// The workspace's size in logical points, once it has been measured.
+    room: Option<(f32, f32)>,
+}
+
+impl Editor {
+    /// Shows the first page, fitted to the width.
+    pub fn new(doc: Doc) -> Self {
+        let zoom = printed_size(doc.session().draw(0).expect("a score has a first page"));
+        Self {
+            doc,
+            index: 0,
+            zoom,
+            fit: Some(Fit::Width),
+            room: None,
+        }
+    }
+
+    pub fn doc(&self) -> &Doc {
+        &self.doc
+    }
+
+    /// An edit made through this has to be followed by [`Editor::settle`].
+    pub fn doc_mut(&mut self) -> &mut Doc {
+        &mut self.doc
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn page(&self) -> Option<&Page> {
+        self.doc.session().draw(self.index)
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn fit(&self) -> Option<Fit> {
+        self.fit
+    }
+
+    /// The zoom as a percentage of the printed size.
+    pub fn percent(&self) -> u32 {
+        self.page().map_or(100, |page| {
+            (self.zoom / printed_size(page) * 100.0).round() as u32
+        })
+    }
+
+    /// Shows another page. A page the score does not have is ignored.
+    pub fn show(&mut self, wanted: usize) {
+        if wanted < self.doc.session().page_count() {
+            self.index = wanted;
+            self.refit();
+        }
+    }
+
+    /// Brings the view up to date with an edit. Returns whether the page shown
+    /// has to be drawn again.
+    pub fn settle(&mut self, changed: &Changed) -> bool {
+        let last = changed.pages.saturating_sub(1);
+        let moved = self.index > last;
+        if moved {
+            self.index = last;
+        }
+        self.refit();
+        moved || changed.redraw.contains(&self.index)
+    }
+
+    /// Tells the view how large the workspace is, so that a fit follows the
+    /// window.
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.room = Some((width, height));
+        self.refit();
+    }
+
+    pub fn zoom_in(&mut self) {
+        self.step(ZOOM_IN);
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.step(ZOOM_OUT);
+    }
+
+    /// Sets the zoom to a percentage of the printed size.
+    pub fn zoom_to_percent(&mut self, percent: u32) {
+        if let Some(page) = self.page() {
+            self.zoom = printed_size(page) * percent as f32 / 100.0;
+            self.fit = None;
+        }
+    }
+
+    pub fn fit_to(&mut self, fit: Fit) {
+        self.fit = Some(fit);
+        self.refit();
+    }
+
+    /// Stepping stops the zoom following the window.
+    fn step(&mut self, factor: f32) {
+        if let Some(page) = self.page() {
+            self.zoom = stepped(self.zoom, page, factor);
+            self.fit = None;
+        }
+    }
+
+    fn refit(&mut self) {
+        if let (Some(fit), Some(room), Some(page)) = (self.fit, self.room, self.page()) {
+            self.zoom = fitted(fit, page, room);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use otofu_drawlist::PageSize;
+    use otofu_session::NewDocument;
+
+    use super::*;
+    use crate::assets::Fonts;
+
+    fn a4() -> Page {
+        Page::new(PageSize::new(210.0, 297.0), 1.6)
+    }
+
+    #[test]
+    fn fit_width_stops_at_twice_printed_size() {
+        let page = a4();
+        let printed = printed_size(&page);
+        // Wide enough that the width alone would ask for far more.
+        assert_eq!(fitted(Fit::Width, &page, (100_000.0, 800.0)), printed * 2.0);
+        // Inside the limits the page takes the width the gutter leaves.
+        let width = fitted(Fit::Width, &page, (1000.0, 800.0));
+        assert!((width - 840.0 / (210.0 / 1.6)).abs() < 1e-4);
+        // A window narrower than the gutter still shows a page.
+        assert_eq!(fitted(Fit::Width, &page, (100.0, 800.0)), printed / 4.0);
+        // Fitting the page also respects the height.
+        let whole = fitted(Fit::Page, &page, (1000.0, 800.0));
+        assert!((whole - 724.0 / (297.0 / 1.6)).abs() < 1e-4);
+        assert!(whole < width);
+    }
+
+    #[test]
+    fn zoom_steps_stay_within_a_quarter_and_four_times() {
+        let page = a4();
+        let printed = printed_size(&page);
+        assert!((stepped(printed, &page, ZOOM_IN) - printed * 1.25).abs() < 1e-4);
+        assert!((stepped(printed, &page, ZOOM_OUT) - printed * 0.8).abs() < 1e-4);
+        let mut zoom = printed;
+        for _ in 0..40 {
+            zoom = stepped(zoom, &page, ZOOM_IN);
+        }
+        assert_eq!(zoom, printed * 4.0);
+        for _ in 0..40 {
+            zoom = stepped(zoom, &page, ZOOM_OUT);
+        }
+        assert_eq!(zoom, printed / 4.0);
+    }
+
+    #[test]
+    fn the_page_index_follows_a_shrinking_score() {
+        let Ok(fonts) = Fonts::load() else {
+            eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+            return;
+        };
+        let settings = NewDocument {
+            measures: 300,
+            ..NewDocument::default()
+        };
+        let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));
+        let pages = editor.doc().session().page_count();
+        assert!(
+            pages > 2,
+            "the score stopped being long enough to prove this"
+        );
+        editor.show(pages - 1);
+        assert_eq!(editor.index(), pages - 1);
+        // A page the score does not have is ignored.
+        editor.show(pages);
+        assert_eq!(editor.index(), pages - 1);
+
+        let shrunk = Changed {
+            pages: pages - 2,
+            redraw: vec![],
+            ..Changed::default()
+        };
+        assert!(editor.settle(&shrunk), "the page shown changed");
+        assert_eq!(editor.index(), pages - 3);
+
+        let same = Changed {
+            pages: pages - 2,
+            redraw: vec![0],
+            ..Changed::default()
+        };
+        assert!(!editor.settle(&same));
+        assert_eq!(editor.index(), pages - 3);
+    }
+}

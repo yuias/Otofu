@@ -2,7 +2,9 @@
 
 pub mod assets;
 pub mod doc;
+pub mod editor;
 pub mod i18n;
+pub mod prefs;
 pub mod scene;
 
 use assets::Fonts;
