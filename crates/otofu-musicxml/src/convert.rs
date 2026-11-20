@@ -932,6 +932,9 @@ impl<'a> PartReader<'a> {
                 }
             })
             .collect();
+        for staff_measure in &mut measures {
+            reland_drifted_directions(staff_measure, &time);
+        }
 
         // A clef nothing followed this bar opens the next one instead, since
         // there is no event left to print it in front of. Inserting in read
@@ -2667,6 +2670,78 @@ fn duration_in_whole_notes(element: &Element, divisions: Option<Beats>) -> Beats
 /// a `<type>` was read as a written value.
 fn model_onset(earlier: &[Event], time: &TimeSignature) -> Beats {
     earlier.iter().map(|event| event.whole_notes(time)).sum()
+}
+
+/// Moves every direction standing after its event onto the event it would be
+/// read back on.
+///
+/// `align_landed` adds the drift between the source's onsets and the model's
+/// to a landed direction's offset, which can leave a positive offset on an
+/// event that is not the staff's latest. A positive offset has no MusicXML form
+/// there: written before its event it is read onto a later one. So the
+/// direction is moved to the first later event of its voice, then of the later
+/// voices, that starts at or after the moment it falls on, or else to the
+/// staff's latest event, which a direction after the last note is read onto.
+/// Moved directions go ahead of the target's own, in the order they were read.
+fn reland_drifted_directions(measure: &mut StaffMeasure, time: &TimeSignature) {
+    // Voices in ascending number, as the finished measure holds them and the
+    // writer writes them.
+    let mut order: Vec<usize> = (0..measure.voices.len()).collect();
+    order.sort_by_key(|&voice| measure.voices[voice].number);
+    let mut slots = Vec::new();
+    for &voice in &order {
+        let mut onset = Beats::from_integer(0);
+        for (event, held) in measure.voices[voice].events.iter().enumerate() {
+            slots.push((voice, event, onset));
+            onset += held.whole_notes(time);
+        }
+    }
+    let Some(&latest) = slots
+        .iter()
+        .reduce(|best, slot| if slot.2 > best.2 { slot } else { best })
+    else {
+        return;
+    };
+
+    let mut moved: Vec<((usize, usize), Vec<Direction>)> = Vec::new();
+    for (position, &(voice, event, onset)) in slots.iter().enumerate() {
+        if (voice, event, onset) == latest {
+            continue;
+        }
+        let directions = event_directions_mut(&mut measure.voices[voice].events[event]);
+        if !directions
+            .iter()
+            .any(|direction| direction.offset > Beats::from_integer(0))
+        {
+            continue;
+        }
+        for mut direction in std::mem::take(directions) {
+            if direction.offset > Beats::from_integer(0) {
+                let at = onset + direction.offset;
+                // `slots` is in reading order, so what follows this event in
+                // it is the rest of its voice and then the later voices.
+                let target = slots[position + 1..]
+                    .iter()
+                    .find(|slot| slot.2 >= at)
+                    .unwrap_or(&latest);
+                direction.offset = at - target.2;
+                match moved
+                    .iter_mut()
+                    .find(|(key, _)| *key == (target.0, target.1))
+                {
+                    Some((_, held)) => held.push(direction),
+                    None => moved.push(((target.0, target.1), vec![direction])),
+                }
+            } else {
+                event_directions_mut(&mut measure.voices[voice].events[event]).push(direction);
+            }
+        }
+    }
+    for ((voice, event), mut held) in moved {
+        let directions = event_directions_mut(&mut measure.voices[voice].events[event]);
+        held.append(directions);
+        *directions = held;
+    }
 }
 
 /// Sets a landed direction's offset to the distance between where it was

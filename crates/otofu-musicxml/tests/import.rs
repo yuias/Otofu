@@ -879,6 +879,40 @@ const QUARTER: &str = "<pitch><step>C</step><octave>4</octave></pitch>\
     <duration>8</duration><type>quarter</type>";
 
 #[test]
+fn direction_a_drifted_offset_lands_on_the_next_event() {
+    // Quarter notes of 5, 5 and 6 ticks at four ticks a quarter: the model's
+    // onsets (0, 1/4, 1/2) run behind the source's (0, 5/16, 5/8). The chord
+    // name is written after the first note, so it falls on the second at 5/16,
+    // which is a sixteenth after that note's onset in the model. A positive
+    // offset there has no form in MusicXML, where it is read onto the next
+    // note; it is put there already.
+    let note = |ticks: u8| {
+        format!(
+            "<note><pitch><step>C</step><octave>4</octave></pitch>\
+            <duration>{ticks}</duration><type>quarter</type></note>"
+        )
+    };
+    let score = parse(&format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>4</divisions></attributes>{}\
+        <harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>{}{}\
+        </measure></part></score-partwise>",
+        note(5),
+        note(5),
+        note(6),
+    ));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+
+    assert!(events[0].directions().is_empty());
+    assert!(events[1].directions().is_empty());
+    let [name] = events[2].directions() else {
+        panic!("the chord name is on the third note")
+    };
+    assert!(matches!(name.kind, DirectionKind::Harmony(_)));
+    assert_eq!(name.offset, Beats::new(-3, 16));
+}
+
+#[test]
 fn a_direction_written_between_notes_keeps_its_moment() {
     let score = parse(&bar(&format!(
         "<note>{QUARTER}</note>\

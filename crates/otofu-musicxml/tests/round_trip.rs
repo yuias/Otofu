@@ -1281,6 +1281,38 @@ fn layout_every_field_round_trips() {
 }
 
 #[test]
+fn layout_a_staff_space_with_five_decimals_round_trips() {
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+    )])]);
+    // Four staff spaces are 7.11104 mm, which `<millimeters>` states as 7.111;
+    // sizes in tenths have to be taken with that scale, or the page drifts by
+    // more than a thousandth of a millimetre.
+    let layout = SourceLayout {
+        page: Some(SourcePage {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        }),
+        margins: Some(SourceMargins {
+            top: 10.0,
+            right: 14.0,
+            bottom: 11.0,
+            left: 30.0,
+        }),
+        staff_space_mm: Some(1.77776),
+        ..SourceLayout::default()
+    };
+    assert_reads_back_with_layout(
+        "layout_a_staff_space_with_five_decimals_round_trips",
+        &score,
+        &layout,
+        &score,
+    );
+}
+
+#[test]
 fn layout_an_empty_layout_writes_no_defaults() {
     let score = score_of(vec![Staff::new(vec![measure_of(
         1,
