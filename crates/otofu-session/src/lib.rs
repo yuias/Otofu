@@ -290,6 +290,12 @@ impl Session {
         self.drawing.pages.get(page)
     }
 
+    /// Every page at once, with the fonts its items name, for a backend that
+    /// writes the whole document in one file.
+    pub fn drawing(&self) -> &DrawList {
+        &self.drawing
+    }
+
     /// The fonts every page's items refer to by index.
     pub fn fonts(&self) -> &[otofu_drawlist::FontSpec] {
         &self.drawing.fonts

@@ -152,6 +152,19 @@ fn a_refused_edit_leaves_everything_where_it_was() {
 }
 
 #[test]
+fn the_whole_drawing_is_the_pages_drawn_one_at_a_time() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let drawing = session.drawing();
+
+    assert_eq!(drawing.pages.len(), session.page_count());
+    assert_eq!(drawing.fonts, session.fonts());
+    for (index, page) in drawing.pages.iter().enumerate() {
+        assert_eq!(session.draw(index), Some(page));
+    }
+}
+
+#[test]
 fn an_edit_late_in_a_long_score_leaves_the_earlier_pages_alone() {
     let font = font_or_skip!();
     let mut score = imported();
