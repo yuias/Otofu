@@ -298,7 +298,8 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 ..item(Action::Cue, Msg::CtxCue)
             }));
         }
-        if notes {
+        // A fingering belongs to a chord, not to a grace.
+        if notes && chords {
             let fingers = [
                 (None, Msg::FingeringNone),
                 (Some(1), Msg::Fingering1),
@@ -307,20 +308,17 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
                 (Some(4), Msg::Fingering4),
                 (Some(5), Msg::Fingering5),
             ];
-            // "12" ticks nothing: it matches no choice.
-            let current = marked.fingering.as_deref().map_or(Some(None), |text| {
-                text.parse::<u8>()
-                    .ok()
-                    .filter(|n| (1..=5).contains(n))
-                    .map(Some)
-            });
             kinds.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::CtxFingering),
                 entries: fingers
                     .into_iter()
                     .map(|(finger, text)| {
                         Entry::Item(Item {
-                            checked: Some(current == Some(finger)),
+                            // "12" ticks nothing: it matches no choice.
+                            checked: Some(
+                                marked.fingering.as_deref()
+                                    == finger.map(|n| n.to_string()).as_deref(),
+                            ),
                             ..item(Action::Fingering(finger), text)
                         })
                     })

@@ -1314,15 +1314,28 @@
 
 <svelte:window onkeydown={typed} />
 
-{#snippet menuItem(label: string, run: () => void, keys: string[] = [], checked = false)}
+{#snippet menuItem(label: string, run: () => void, keys: string[] = [])}
   <!-- Run once the menu has closed and handed focus back, the same as
        `TopBar`'s own items, so a dialog one of them opens is not closed
        again by that hand-back. -->
   <ContextMenu.Item class="menu-item" onSelect={() => setTimeout(run)}>
     <span>{label}</span>
     {#if keys.length > 0}<span class="shortcut">{keys.join(' ')}</span>{/if}
-    {#if checked}<Icon name="check" size={14} />{/if}
   </ContextMenu.Item>
+{/snippet}
+
+{#snippet menuToggle(label: string, run: () => void, checked: boolean)}
+  <!-- Run after the menu has closed, as `menuItem` does. -->
+  <ContextMenu.CheckboxItem
+    class="menu-item"
+    {checked}
+    onCheckedChange={() => setTimeout(run)}
+  >
+    {#snippet children({ checked })}
+      <span>{label}</span>
+      {#if checked}<Icon name="check" size={14} />{/if}
+    {/snippet}
+  </ContextMenu.CheckboxItem>
 {/snippet}
 
 <!-- Hidden, because a file input cannot be styled into a menu item; the
@@ -1467,13 +1480,13 @@
                     </ContextMenu.Sub>
                   {/if}
                   {#if chords.length > 0}
-                    {@render menuItem(m.ctx_breath(), breath, [], marked.breath)}
+                    {@render menuToggle(m.ctx_breath(), breath, marked.breath)}
                   {/if}
                   <!-- A rest can be a cue too. -->
                   {#if chords.length > 0 || holding.rests.length > 0}
-                    {@render menuItem(m.ctx_cue(), cue, [], marked.cue)}
+                    {@render menuToggle(m.ctx_cue(), cue, marked.cue)}
                   {/if}
-                  {#if notes.length > 0}
+                  {#if notes.length > 0 && chords.length > 0}
                     <ContextMenu.Sub>
                       <ContextMenu.SubTrigger class="menu-item">
                         <span>{m.ctx_fingering()}</span>
