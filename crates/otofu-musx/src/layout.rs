@@ -1,0 +1,478 @@
+//! Finale's page and system layout, as the source layout a front end folds
+//! into its own settings, and the system and page starts that become
+//! `Measure::source_break`.
+//!
+//! Three units meet here. Page sizes, page margins and a system's side margins
+//! are in page EVPU (288 to the inch). A system's own distances and lyric
+//! baselines are in that system's EVPU, 24 to a space of its staves whatever
+//! their scale; the scale `s` below turns them into page EVPU. Line widths are
+//! in 1/1536 of a space.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use otofu_format::{
+    SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
+    SourcePage,
+};
+use otofu_model::{Event, Score, SourceBreak};
+
+use crate::enigma::{Element, Enigma};
+use crate::score::{StaffAddr, StaffMap};
+
+const EVPU_PER_SPACE: f64 = 24.0;
+const MM_PER_EVPU: f64 = 25.4 / 288.0;
+const EFIX_PER_SPACE: f64 = 1536.0;
+
+/// A page that holds systems.
+struct Page {
+    cmper: i32,
+    first_system: i32,
+    /// `None` when the page states no usable scale.
+    percent: Option<f64>,
+}
+
+/// A system's scale: page EVPU per system EVPU.
+struct Scale {
+    /// (`staffHeight`, `ssysPercent`), which is what two systems share when
+    /// they are drawn at one size.
+    size: (i32, i32),
+    s: f64,
+    page: i32,
+}
+
+/// A staff in one system.
+struct Placed<'a> {
+    staff: i32,
+    addr: &'a StaffAddr,
+    /// The reference line's place below the system's first staff, negative
+    /// downward.
+    from_top: f64,
+    /// The top and bottom lines against the reference line.
+    top: f64,
+    bottom: f64,
+}
+
+/// Reads the layout, and sets `Measure::source_break` where a system or page
+/// starts.
+pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> SourceLayout {
+    let positive =
+        |record: &Element, name: &str| record.small(name).filter(|value| *value > 0).map(f64::from);
+
+    // A blank page states `firstSystem` -1 and holds no system.
+    let pages: Vec<Page> = enigma
+        .others_of("pageSpec")
+        .filter_map(|(&(cmper, _), record)| {
+            Some(Page {
+                cmper,
+                first_system: record.small("firstSystem").filter(|first| *first > 0)?,
+                percent: positive(record, "percent"),
+            })
+        })
+        .collect();
+    let systems: Vec<(i32, &Element)> = enigma
+        .others_of("staffSystemSpec")
+        .map(|(&(cmper, _), record)| (cmper, record))
+        .collect();
+    // A system with no usable scale takes no part in anything measured in
+    // spaces of the page.
+    let scales: Vec<Option<Scale>> = systems
+        .iter()
+        .map(|&(cmper, record)| {
+            let page = pages.iter().rev().find(|page| page.first_system <= cmper)?;
+            let height = positive(record, "staffHeight")?;
+            let reduction = positive(record, "ssysPercent")?;
+            Some(Scale {
+                size: (record.small("staffHeight")?, record.small("ssysPercent")?),
+                // 6144 is four spaces of 1536.
+                s: height / 6144.0 * reduction / 100.0 * page.percent? / 100.0,
+                page: page.cmper,
+            })
+        })
+        .collect();
+
+    // One space of the system drawn most often, in page EVPU, ties to the
+    // lowest-numbered system: every field the front end multiplies by its one
+    // staff space is divided by it.
+    let mut tally: Vec<((i32, i32), usize, f64)> = Vec::new();
+    for scale in scales.iter().flatten() {
+        match tally.iter_mut().find(|(size, _, _)| *size == scale.size) {
+            Some((_, count, _)) => *count += 1,
+            None => tally.push((scale.size, 1, scale.s)),
+        }
+    }
+    let space = tally
+        .iter()
+        .fold(None, |best: Option<&((i32, i32), usize, f64)>, entry| {
+            if best.is_none_or(|best| entry.1 > best.1) {
+                Some(entry)
+            } else {
+                best
+            }
+        })
+        .map(|(_, _, s)| EVPU_PER_SPACE * s);
+
+    // Page size and margins are page 1's: the first page is the only one the
+    // front end can apply them to.
+    let first_page = enigma.other("pageSpec", 1, 0);
+    let page = first_page.and_then(|record| {
+        Some(SourcePage {
+            width_mm: (f64::from(record.small("width")?) * MM_PER_EVPU) as f32,
+            height_mm: (f64::from(record.small("height")?) * MM_PER_EVPU) as f32,
+        })
+    });
+    // The top and right margins are stored with their sign reversed.
+    let margins = first_page.map(|record| {
+        let edge = |name: &str, sign: f64| {
+            (sign * f64::from(record.small(name).unwrap_or(0)) * MM_PER_EVPU) as f32
+        };
+        SourceMargins {
+            top: edge("margTop", -1.0),
+            right: edge("margRight", -1.0),
+            bottom: edge("margBottom", 1.0),
+            left: edge("margLeft", 1.0),
+        }
+    });
+    let first_system_indent = space
+        .zip(systems.iter().find(|(cmper, _)| *cmper == 1))
+        .map(|(space, (_, record))| (f64::from(record.small("left").unwrap_or(0)) / space) as f32);
+
+    // Each system's staves, with their lines against the reference line.
+    let placed: Vec<Vec<Placed>> = systems
+        .iter()
+        .map(|&(cmper, record)| {
+            let scaling = record.flag("hasStaffScaling");
+            enigma
+                .others
+                .get("instUsed")
+                .into_iter()
+                .flat_map(|records| records.range((cmper, i32::MIN)..=(cmper, i32::MAX)))
+                .filter_map(|(_, used)| {
+                    let staff = used.small("inst")?;
+                    let addr = staff_map.staves.get(&staff)?;
+                    let (top, bottom) = staff_lines(enigma.other("staffSpec", staff, 0)?);
+                    let percent = if scaling {
+                        enigma
+                            .detail("staffSize", (cmper, staff, 0))
+                            .and_then(|record| record.small("staffPercent"))
+                            .map_or(1.0, |percent| f64::from(percent) / 100.0)
+                    } else {
+                        1.0
+                    };
+                    Some(Placed {
+                        staff,
+                        addr,
+                        from_top: f64::from(used.small("distFromTop").unwrap_or(0)),
+                        top: top * percent,
+                        bottom: bottom * percent,
+                    })
+                })
+                .collect()
+        })
+        .collect();
+
+    // Bottom line to top line, from the top-to-top distances.
+    let (mut staff_gaps, mut part_gaps) = (Vec::new(), Vec::new());
+    for staves in &placed {
+        for pair in staves.windows(2) {
+            let gap = (pair[0].from_top - pair[1].from_top + pair[0].bottom - pair[1].top)
+                / EVPU_PER_SPACE;
+            if pair[0].addr.part == pair[1].addr.part {
+                staff_gaps.push(gap);
+            } else {
+                part_gaps.push(gap);
+            }
+        }
+    }
+    // Each side of a gap between two systems is in its own system's units.
+    let mut system_gaps = Vec::new();
+    if let Some(space) = space {
+        for index in 1..systems.len() {
+            let (Some(above), Some(below)) = (&scales[index - 1], &scales[index]) else {
+                continue;
+            };
+            let (Some(last), Some(first)) = (placed[index - 1].last(), placed[index].first())
+            else {
+                continue;
+            };
+            if above.page != below.page {
+                continue;
+            }
+            let field =
+                |index: usize, name: &str| f64::from(systems[index].1.small(name).unwrap_or(0));
+            let above_side = -field(index - 1, "bottom") + last.bottom;
+            let below_side = -field(index, "distanceToPrev") - field(index, "top") - first.top;
+            system_gaps.push((above_side * above.s + below_side * below.s) / space);
+        }
+    }
+
+    // Lyric baselines: per verse, the depth below the staff's top line at each
+    // (system, staff) that sings it.
+    let verses = enigma
+        .texts
+        .get("verse")
+        .and_then(|texts| texts.keys().next_back().copied())
+        .unwrap_or(0);
+    let offsets = |tag: &str| -> HashMap<(i32, i32, i32), f64> {
+        enigma
+            .details_of(tag)
+            .filter_map(|(&(first, second, _), record)| {
+                Some((
+                    (first, second, record.small("lyricNumber")?),
+                    f64::from(record.small("basedisp").unwrap_or(0)),
+                ))
+            })
+            .collect()
+    };
+    let (staff_offsets, system_offsets) = (
+        offsets("baselinesLyricsVerse"),
+        offsets("baselinesSysLyricsVerse"),
+    );
+    let mut depths: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
+    for (&(cmper, record), staves) in systems.iter().zip(&placed) {
+        let measures = record.small("startMeas").unwrap_or(0)..record.small("endMeas").unwrap_or(0);
+        for staff in staves {
+            // Only verses: sections and choruses are numbered after them.
+            let sung: BTreeSet<i32> = score.parts[staff.addr.part].staves[staff.addr.staff]
+                .measures
+                .iter()
+                .filter(|measure| measures.contains(&(measure.number as i32)))
+                .flat_map(|measure| &measure.voices)
+                .flat_map(|voice| &voice.events)
+                .filter_map(|event| match event {
+                    Event::Chord(chord) => Some(chord),
+                    Event::Rest(_) => None,
+                })
+                .flat_map(|chord| &chord.lyrics)
+                .map(|lyric| i32::from(lyric.number))
+                .filter(|number| *number <= verses)
+                .collect();
+            for verse in sung {
+                let offset = |offsets: &HashMap<_, f64>, first, second| {
+                    offsets.get(&(first, second, verse)).copied().unwrap_or(0.0)
+                };
+                // The baseline starts half the bottom line down, and each of the
+                // three records moves it.
+                let position = staff.bottom / 2.0
+                    + offset(&staff_offsets, 0, 0)
+                    + offset(&staff_offsets, 0, staff.staff)
+                    + offset(&system_offsets, cmper, staff.staff);
+                depths
+                    .entry(verse)
+                    .or_default()
+                    .push((staff.top - position) / EVPU_PER_SPACE);
+            }
+        }
+    }
+    let medians: BTreeMap<i32, f64> = depths
+        .into_iter()
+        .filter_map(|(verse, depths)| Some((verse, median(depths)?)))
+        .collect();
+    let lyric_baseline = medians.values().next().map(|depth| *depth as f32);
+    let lyric_verse_gap = medians
+        .values()
+        .next()
+        .zip(medians.values().next_back())
+        .filter(|_| medians.len() > 1)
+        .map(|(first, last)| ((last - first) / (medians.len() - 1) as f64) as f32);
+    let font_name = |id: i32| {
+        enigma
+            .other("fontName", id, 0)
+            .and_then(|record| record.text_of("name"))
+    };
+    // A text sets its own font; the option is the font of one that does not.
+    let lyric_family = medians
+        .keys()
+        .next()
+        .and_then(|verse| enigma.text("verse", *verse))
+        .and_then(|raw| leading_font(raw, &font_name))
+        .or_else(|| {
+            enigma
+                .options
+                .child("fontOptions")
+                .into_iter()
+                .flat_map(|fonts| fonts.children_named("font"))
+                .find(|font| font.attr("type") == Some("lyricVerse"))
+                .and_then(|font| font.small("fontID"))
+                .and_then(font_name)
+        })
+        .map(str::to_owned);
+
+    let width = |block: &str, name: &str| {
+        enigma
+            .options
+            .child(block)
+            .and_then(|options| options.small(name))
+            .filter(|width| *width > 0)
+            .map(|width| (f64::from(width) / EFIX_PER_SPACE) as f32)
+    };
+    let lines = SourceLineWidths {
+        staff_line: width("lineCurveOptions", "staffLineWidth"),
+        stem: width("stemOptions", "stemWidth"),
+        leger_line: width("lineCurveOptions", "legerLineWidth"),
+        thin_barline: width("barlineOptions", "barlineWidth"),
+        hairpin: width("smartShapeOptions", "crescLineWidth"),
+        smart_line: width("smartShapeOptions", "smartLineWidth"),
+        dashes: None,
+        octave_line: None,
+        pedal: None,
+    };
+    let grace_size = enigma
+        .options
+        .child("graceNoteOptions")
+        .and_then(|options| options.small("gracePerc"))
+        .filter(|percent| (1..=100).contains(percent))
+        .map(|percent| percent as f32 / 100.0);
+
+    // `multipleOf` numbers every nth measure, but no variant states n.
+    let measure_numbers = enigma
+        .others_of("measNumbRegion")
+        .next()
+        .and_then(|(_, region)| region.child("scoreData"))
+        .and_then(|numbering| {
+            let multiple = numbering.flag("multipleOf");
+            let incidence = numbering.small("incidence").unwrap_or(0);
+            if multiple && incidence == 1 {
+                Some(SourceMeasureNumbers::Measure)
+            } else if numbering.flag("startOfLine") {
+                Some(SourceMeasureNumbers::System)
+            } else if multiple && incidence > 1 {
+                None
+            } else {
+                Some(SourceMeasureNumbers::None)
+            }
+        });
+
+    // A page starts a system, so its first system is a page break; the first
+    // page and the first measure need none.
+    let mut breaks: HashMap<i32, SourceBreak> = HashMap::new();
+    for &(cmper, record) in &systems {
+        if let Some(start) = record.small("startMeas").filter(|start| *start > 1) {
+            let on_page_start = pages
+                .iter()
+                .any(|page| page.cmper > 1 && page.first_system == cmper);
+            let kind = if on_page_start {
+                SourceBreak::Page
+            } else {
+                SourceBreak::System
+            };
+            breaks.insert(start, kind);
+        }
+    }
+    for measure in score
+        .parts
+        .iter_mut()
+        .flat_map(|part| &mut part.staves)
+        .flat_map(|staff| &mut staff.measures)
+    {
+        measure.source_break = breaks.get(&(measure.number as i32)).copied();
+    }
+
+    SourceLayout {
+        page,
+        margins,
+        staff_space_mm: space.map(|space| (space * MM_PER_EVPU) as f32),
+        // The size is the stated point size, scaled or not, and which one the
+        // file means is not settled.
+        lyric_size_pt: None,
+        distances: SourceDistances {
+            system: median(system_gaps).map(|gap| gap as f32),
+            staff: median(staff_gaps).map(|gap| gap as f32),
+            part: median(part_gaps).map(|gap| gap as f32),
+        },
+        system_breaks: systems.len() > 1,
+        first_system_indent,
+        lyric_baseline,
+        lyric_verse_gap,
+        lyric_family,
+        lines,
+        grace_size,
+        // The system and page reductions are already in `staff_space_mm`.
+        staff_scale: None,
+        measure_numbers,
+        // No sample mirrors its margins.
+        even_margins: None,
+    }
+}
+
+/// The median; the mean of the middle two for an even count.
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    Some(if values.is_empty() {
+        return None;
+    } else if values.len().is_multiple_of(2) {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    })
+}
+
+/// The font a text's leading commands name: `^fontid(n)` by its font number,
+/// `^font(name)` by name.
+fn leading_font<'a>(
+    mut raw: &'a str,
+    font_name: &impl Fn(i32) -> Option<&'a str>,
+) -> Option<&'a str> {
+    while let Some(tag) = raw.strip_prefix('^') {
+        let (name, rest) = tag.split_once('(')?;
+        let (args, after) = rest.split_once(')')?;
+        match name {
+            "fontid" => return font_name(args.trim().parse().ok()?),
+            // The second argument, when there is one, is a character-set code.
+            "font" => return Some(args.rsplit_once(',').map_or(args, |(name, _)| name).trim()),
+            _ => raw = after,
+        }
+    }
+    None
+}
+
+/// A staff's top and bottom lines against its reference line, in EVPU:
+/// negative downward.
+fn staff_lines(spec: &Element) -> (f64, f64) {
+    let custom: Vec<i32> = spec
+        .child("customStaff")
+        .into_iter()
+        .flat_map(|staff| staff.children_named("staffLine"))
+        .filter_map(Element::value)
+        .collect();
+    match (custom.iter().min(), custom.iter().max()) {
+        // Lines 11 to 15 are the standard five.
+        (Some(&lowest), Some(&highest)) => (
+            EVPU_PER_SPACE * f64::from(11 - lowest),
+            EVPU_PER_SPACE * f64::from(11 - highest),
+        ),
+        _ => {
+            let lines = spec.small("staffLines").unwrap_or(5);
+            let spacing = spec.small("lineSpace").unwrap_or(24);
+            (0.0, -f64::from(lines - 1) * f64::from(spacing))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_staff_lines_follow_the_staff_kind() {
+        let enigma = Enigma::parse(
+            r#"<finale xmlns="http://www.makemusic.com/2012/finale"><others>
+  <staffSpec cmper="1"/>
+  <staffSpec cmper="2"><staffLines>4</staffLines><lineSpace>36</lineSpace></staffSpec>
+  <staffSpec cmper="3"><customStaff><staffLine>13</staffLine></customStaff></staffSpec>
+  <staffSpec cmper="4"><customStaff>
+    <staffLine>11</staffLine><staffLine>12</staffLine><staffLine>13</staffLine>
+    <staffLine>14</staffLine><staffLine>15</staffLine>
+  </customStaff></staffSpec>
+</others></finale>"#,
+        )
+        .unwrap();
+        let lines = |staff| staff_lines(enigma.other("staffSpec", staff, 0).unwrap());
+        // No lines stated is Finale's standard staff.
+        assert_eq!(lines(1), (0.0, -96.0));
+        assert_eq!(lines(2), (0.0, -108.0));
+        // One line, the middle one, sits two spaces below the top of a five-line staff.
+        assert_eq!(lines(3), (-48.0, -48.0));
+        assert_eq!(lines(4), (0.0, -96.0));
+    }
+}

@@ -3,13 +3,14 @@
 use std::fs;
 use std::path::Path;
 
-use otofu_format::Imported;
+use otofu_format::{Imported, SourceMeasureNumbers};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
     FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric,
-    Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SpannerKind, StemDirection,
-    Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
+    Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak, SpannerKind,
+    StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber,
+    TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -1547,4 +1548,107 @@ fn symbols_glissando_with_a_missing_note_is_dropped() {
     // Three more shapes name a note that is not there, end on a grace, or are
     // hidden; none of them is read.
     assert_eq!(glissandi(&imported).len(), 3);
+}
+
+fn close(actual: Option<f32>, expected: f32) {
+    let actual = actual.expect("the field is set");
+    assert!(
+        (actual - expected).abs() < 1e-3,
+        "{actual} is not {expected}"
+    );
+}
+
+#[test]
+fn layout_page_margins_and_staff_space() {
+    let layout = read("layout").layout;
+
+    let page = layout.page.unwrap();
+    close(Some(page.width_mm), 215.9);
+    close(Some(page.height_mm), 279.4);
+    // Page 1's margins; the second page's top is 12.7.
+    let margins = layout.margins.unwrap();
+    close(Some(margins.top), 15.875);
+    close(Some(margins.right), 9.525);
+    close(Some(margins.bottom), 19.05);
+    close(Some(margins.left), 12.7);
+    // Two systems are drawn at 80 % and one at 60 %, so the space is the 80 %
+    // one: 24 x 4608 / 6144 x 0.8 = 14.4 page units, not the 10.8 of system 3.
+    close(layout.staff_space_mm, 1.27);
+    // 144 page units over that space.
+    close(layout.first_system_indent, 10.0);
+    // The reductions are already in the space, and the size is undecided.
+    assert_eq!(layout.staff_scale, None);
+    assert_eq!(layout.even_margins, None);
+    assert_eq!(layout.lyric_size_pt, None);
+}
+
+#[test]
+fn layout_distances_are_bottom_to_top_medians() {
+    let distances = read("layout").layout.distances;
+
+    // Staves 1 and 2 are one part: (300 - 96) / 24, (324 - 96) / 24 and
+    // (300 - 96) / 24, in each system's own spaces. The mean would be 8.83.
+    close(distances.staff, 8.5);
+    // Staves 2 and 3 are two parts: 10.0, 11.0 and, in the 60 % system, 11.0
+    // as well, since a system's staves are counted in its own spaces.
+    close(distances.part, 11.0);
+    // Systems 1 and 2 share a page: (240 - 96 + 24 + 144) = 312 system units
+    // at 0.6 page units each, over 14.4, is 13; without the 24 it would be 12.
+    close(distances.system, 13.0);
+}
+
+#[test]
+fn layout_line_widths_grace_size_and_measure_numbers() {
+    let layout = read("layout").layout;
+
+    close(layout.lines.staff_line, 0.125);
+    close(layout.lines.stem, 0.0625);
+    close(layout.lines.leger_line, 0.1875);
+    close(layout.lines.thin_barline, 0.09375);
+    close(layout.lines.hairpin, 0.15625);
+    close(layout.lines.smart_line, 0.25);
+    assert_eq!(layout.lines.dashes, None);
+    assert_eq!(layout.lines.octave_line, None);
+    assert_eq!(layout.lines.pedal, None);
+    close(layout.grace_size, 0.7);
+    assert_eq!(layout.measure_numbers, Some(SourceMeasureNumbers::System));
+}
+
+#[test]
+fn layout_lyric_baseline_gap_and_family() {
+    let layout = read("layout").layout;
+
+    // Half the bottom line (-48) + the global and the staff offsets: -210 is
+    // 8.75 spaces below the top line. Verse 2 has no staff offset: -264, 11.
+    close(layout.lyric_baseline, 8.75);
+    close(layout.lyric_verse_gap, 2.25);
+    // The text names its own font; the option names another.
+    assert_eq!(layout.lyric_family.as_deref(), Some("Times New Roman"));
+}
+
+#[test]
+fn layout_system_and_page_starts_become_source_breaks() {
+    let imported = read("layout");
+
+    assert!(imported.layout.system_breaks);
+    // Systems start at measures 1, 3 and 5, and the second page at the third.
+    for part in &imported.score.parts {
+        for staff in &part.staves {
+            let breaks: Vec<_> = staff
+                .measures
+                .iter()
+                .map(|measure| measure.source_break)
+                .collect();
+            assert_eq!(
+                breaks,
+                [
+                    None,
+                    None,
+                    Some(SourceBreak::System),
+                    None,
+                    Some(SourceBreak::Page)
+                ]
+            );
+        }
+    }
 }

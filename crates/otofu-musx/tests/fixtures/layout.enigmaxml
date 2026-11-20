@@ -1,0 +1,233 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <fontOptions>
+      <font type="lyricVerse">
+        <fontID>27</fontID>
+        <fontSize>12</fontSize>
+      </font>
+    </fontOptions>
+    <graceNoteOptions>
+      <gracePerc>70</gracePerc>
+    </graceNoteOptions>
+    <lineCurveOptions>
+      <staffLineWidth>192</staffLineWidth>
+      <legerLineWidth>288</legerLineWidth>
+    </lineCurveOptions>
+    <stemOptions>
+      <stemWidth>96</stemWidth>
+    </stemOptions>
+    <barlineOptions>
+      <barlineWidth>144</barlineWidth>
+    </barlineOptions>
+    <smartShapeOptions>
+      <crescLineWidth>240</crescLineWidth>
+      <smartLineWidth>384</smartLineWidth>
+    </smartShapeOptions>
+  </options>
+  <others>
+    <fontName cmper="26">
+      <name>Times New Roman</name>
+    </fontName>
+    <fontName cmper="27">
+      <name>Arial</name>
+    </fontName>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>1</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="2">
+      <inst>3</inst>
+    </instUsed>
+    <!-- Each system lists its staves with their distance below the first. -->
+    <instUsed cmper="1" inci="0">
+      <inst>1</inst>
+      <distFromTop>0</distFromTop>
+    </instUsed>
+    <instUsed cmper="1" inci="1">
+      <inst>2</inst>
+      <distFromTop>-300</distFromTop>
+    </instUsed>
+    <instUsed cmper="1" inci="2">
+      <inst>3</inst>
+      <distFromTop>-636</distFromTop>
+    </instUsed>
+    <instUsed cmper="2" inci="0">
+      <inst>1</inst>
+      <distFromTop>0</distFromTop>
+    </instUsed>
+    <instUsed cmper="2" inci="1">
+      <inst>2</inst>
+      <distFromTop>-324</distFromTop>
+    </instUsed>
+    <instUsed cmper="2" inci="2">
+      <inst>3</inst>
+      <distFromTop>-684</distFromTop>
+    </instUsed>
+    <instUsed cmper="3" inci="0">
+      <inst>1</inst>
+      <distFromTop>0</distFromTop>
+    </instUsed>
+    <instUsed cmper="3" inci="1">
+      <inst>2</inst>
+      <distFromTop>-300</distFromTop>
+    </instUsed>
+    <instUsed cmper="3" inci="2">
+      <inst>3</inst>
+      <distFromTop>-660</distFromTop>
+    </instUsed>
+    <!-- Staves 1 and 2 are one instrument; staff 3 is a part of its own. -->
+    <multiStaffInstGroup cmper="1">
+      <staffNum1>1</staffNum1>
+      <staffNum2>2</staffNum2>
+    </multiStaffInstGroup>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <!-- Systems 1 and 2 are on the first page, system 3 on the second, whose
+         top margin differs. -->
+    <pageSpec cmper="1">
+      <height>3168</height>
+      <width>2448</width>
+      <percent>100</percent>
+      <firstSystem>1</firstSystem>
+      <margTop>-180</margTop>
+      <margLeft>144</margLeft>
+      <margBottom>216</margBottom>
+      <margRight>-108</margRight>
+    </pageSpec>
+    <pageSpec cmper="2">
+      <height>3168</height>
+      <width>2448</width>
+      <percent>100</percent>
+      <firstSystem>3</firstSystem>
+      <margTop>-144</margTop>
+      <margLeft>144</margLeft>
+      <margBottom>216</margBottom>
+      <margRight>-108</margRight>
+    </pageSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="3">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSystemSpec cmper="1">
+      <startMeas>1</startMeas>
+      <endMeas>3</endMeas>
+      <ssysPercent>80</ssysPercent>
+      <staffHeight>4608</staffHeight>
+      <top>-144</top>
+      <left>144</left>
+      <bottom>-240</bottom>
+      <scaleVert/>
+      <scaleContentOnly/>
+    </staffSystemSpec>
+    <staffSystemSpec cmper="2">
+      <startMeas>3</startMeas>
+      <endMeas>5</endMeas>
+      <ssysPercent>80</ssysPercent>
+      <staffHeight>4608</staffHeight>
+      <top>-144</top>
+      <left>0</left>
+      <bottom>-240</bottom>
+      <scaleVert/>
+      <scaleContentOnly/>
+      <distanceToPrev>-24</distanceToPrev>
+    </staffSystemSpec>
+    <staffSystemSpec cmper="3">
+      <startMeas>5</startMeas>
+      <endMeas>6</endMeas>
+      <ssysPercent>60</ssysPercent>
+      <staffHeight>4608</staffHeight>
+      <top>-144</top>
+      <left>0</left>
+      <bottom>-240</bottom>
+      <scaleVert/>
+      <scaleContentOnly/>
+    </staffSystemSpec>
+    <measNumbRegion cmper="1">
+      <scoreData>
+        <incidence>1</incidence>
+        <startOfLine/>
+      </scoreData>
+    </measNumbRegion>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <!-- Two verses on the one note of staff 1; the baselines are measured
+         from half the bottom line down. -->
+    <lyrDataVerse entnum="1" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="1" inci="1">
+      <lyricNumber>2</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <baselinesLyricsVerse cmper1="0" cmper2="0" inci="0">
+      <basedisp>-150</basedisp>
+      <lyricNumber>1</lyricNumber>
+    </baselinesLyricsVerse>
+    <baselinesLyricsVerse cmper1="0" cmper2="0" inci="1">
+      <basedisp>-216</basedisp>
+      <lyricNumber>2</lyricNumber>
+    </baselinesLyricsVerse>
+    <baselinesLyricsVerse cmper1="0" cmper2="1" inci="0">
+      <basedisp>-12</basedisp>
+      <lyricNumber>1</lyricNumber>
+    </baselinesLyricsVerse>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="0">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts>
+    <verse number="1">^fontid(26)^size(12)^nfx(0)la</verse>
+    <verse number="2">^fontid(26)^size(12)^nfx(0)la</verse>
+  </texts>
+</finale>

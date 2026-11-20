@@ -4,18 +4,16 @@
 //! XML by the keys its records carry ([`enigma`]) and keeps only the score's
 //! own data, never a linked part's, and builds the score from it.
 
-// The passes land one at a time; removed once all of them are in.
-#![allow(dead_code)]
-
 mod enigma;
 mod entries;
+mod layout;
 mod marks;
 mod score;
 mod shapes;
 mod spanners;
 mod text;
 
-use otofu_format::{Imported, SourceLayout};
+use otofu_format::Imported;
 
 use crate::enigma::Enigma;
 
@@ -58,8 +56,6 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     text::title_block(&enigma, &mut score);
     score.assign_ids();
     spanners::gather(&enigma, &entry_map, &mut score);
-    Ok(Imported {
-        score,
-        layout: SourceLayout::default(),
-    })
+    let layout = layout::read(&enigma, &staff_map, &mut score);
+    Ok(Imported { score, layout })
 }
