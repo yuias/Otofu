@@ -30,8 +30,13 @@ impl Scratch {
 
     /// Writes `SONG` as `name` and returns its path.
     pub fn song(&self, name: &str) -> PathBuf {
+        self.write(name, &SONG)
+    }
+
+    /// Writes `bytes` as `name` and returns its path.
+    pub fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
-        fs::write(&path, SONG).unwrap();
+        fs::write(&path, bytes).unwrap();
         path
     }
 }

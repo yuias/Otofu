@@ -11,7 +11,9 @@ use eframe::egui::{
     Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2, WidgetInfo,
     accesskit::Role,
     containers::menu::{MenuState, SubMenu},
-    pos2, vec2,
+    pos2,
+    text::LayoutJob,
+    vec2,
 };
 
 use crate::icons::{self, Icon};
@@ -416,7 +418,12 @@ pub fn dialog_frame(style: &Style) -> Frame {
 
 /// `min(520, window - 32)`.
 pub fn dialog_width(ctx: &egui::Context) -> f32 {
-    520.0_f32.min(ctx.content_rect().width() - 32.0)
+    sheet_width(ctx, 520.0)
+}
+
+/// `min(most, window - 32)`.
+pub fn sheet_width(ctx: &egui::Context, most: f32) -> f32 {
+    most.min(ctx.content_rect().width() - 32.0)
 }
 
 /// A painter that ignores the dimming egui applies to a disabled `Ui`, since
@@ -654,6 +661,19 @@ pub fn sheet_with<T>(
     leading: impl FnOnce(&mut Ui) -> bool,
     content: impl FnOnce(&mut Ui) -> T,
 ) -> Sheet<T> {
+    sheet_sized(ctx, id, 520.0, text, composing, leading, content)
+}
+
+/// [`sheet_with`] at most `most` points wide.
+pub fn sheet_sized<T>(
+    ctx: &egui::Context,
+    id: &'static str,
+    most: f32,
+    text: &SheetText<'_>,
+    composing: &mut bool,
+    leading: impl FnOnce(&mut Ui) -> bool,
+    content: impl FnOnce(&mut Ui) -> T,
+) -> Sheet<T> {
     let p = palette(ctx.theme() == egui::Theme::Dark);
     ctx.input_mut(|input| {
         input.events.retain(|event| match event {
@@ -677,7 +697,7 @@ pub fn sheet_with<T>(
         .frame(dialog_frame(&ctx.global_style()))
         .show(ctx, |ui| {
             // The frame's padding and its 1 px border come off the width.
-            ui.set_width(dialog_width(ctx) - 46.0);
+            ui.set_width(sheet_width(ctx, most) - 46.0);
             ui.spacing_mut().item_spacing.y = 16.0;
             ui.horizontal(|ui| {
                 // The row is as tall as the heading, not as a control.
@@ -741,6 +761,125 @@ pub fn well<T>(ui: &mut Ui, width: f32, label: &str, content: impl FnOnce(&mut U
             .inner
         })
         .inner
+}
+
+/// A round choice with its label, 16 points across. Setting `chosen` is the
+/// caller's.
+pub fn radio(ui: &mut Ui, chosen: bool, label: &str) -> egui::Response {
+    let p = palette_of(ui);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), regular(13.0), p.text);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(22.0 + galley.size().x, 20.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, label));
+    let painter = opaque(ui);
+    let centre = pos2(rect.left() + 8.0, rect.center().y);
+    painter.circle(
+        centre,
+        7.25,
+        p.field,
+        Stroke::new(1.5, if chosen { p.accent } else { p.border }),
+    );
+    if chosen {
+        painter.circle_filled(centre, 3.2, p.accent);
+    }
+    painter.galley(
+        pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    response
+}
+
+/// A square choice with its label, 16 points across.
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) {
+    let p = palette_of(ui);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), regular(13.0), p.text);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(22.0 + galley.size().x, 20.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *checked, label));
+    let painter = opaque(ui);
+    let square =
+        egui::Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(16.0, 16.0));
+    painter.rect(
+        square.shrink(0.75),
+        4,
+        if *checked { p.accent } else { p.field },
+        Stroke::new(1.5, if *checked { p.accent } else { p.border }),
+        StrokeKind::Middle,
+    );
+    if *checked {
+        icons::paint(ui, Icon::Check, square.center(), 12.0, p.on_accent);
+    }
+    painter.galley(
+        pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    if response.clicked() {
+        *checked = !*checked;
+    }
+}
+
+/// A row of choices as buttons of equal width and height, the one chosen
+/// filled and checked. Long names wrap inside the button.
+pub fn options<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) {
+    let p = palette_of(ui);
+    let gap = 4.0;
+    let width = (ui.available_width() - (choices.len() - 1) as f32 * gap) / choices.len() as f32;
+    // The text wraps inside the button's padding, and short of the check
+    // that only the chosen one shows.
+    let wrap_for = |chosen: bool| width - 28.0 - if chosen { 18.0 } else { 0.0 };
+    let galleys: Vec<_> = choices
+        .iter()
+        .map(|(choice, name)| {
+            let chosen = *value == *choice;
+            let font = if chosen { medium(13.0) } else { regular(13.0) };
+            let mut job =
+                LayoutJob::simple((*name).to_owned(), font, Color32::WHITE, wrap_for(chosen));
+            job.halign = Align::Center;
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        })
+        .collect();
+    let height = galleys
+        .iter()
+        .map(|galley| galley.size().y + 12.0)
+        .fold(DIALOG_BUTTON_HEIGHT, f32::max);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (&(choice, name), galley) in choices.iter().zip(galleys) {
+            let chosen = *value == choice;
+            let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, name));
+            let painter = opaque(ui);
+            painter.rect_filled(rect, 10, if chosen { p.accent_soft } else { p.well });
+            let ink = if chosen { p.accent_strong } else { p.muted };
+            // One line stands at the left and the check at the right, as the
+            // web's space-between row does; wrapped lines centre in the width.
+            let at = if galley.rows.len() == 1 {
+                pos2(rect.left() + 14.0, rect.center().y) - galley.rect.left_center().to_vec2()
+            } else {
+                pos2(rect.left() + 14.0 + wrap_for(chosen) / 2.0, rect.center().y)
+                    - galley.rect.center().to_vec2()
+            };
+            painter.galley_with_override_text_color(at, galley, ink);
+            if chosen {
+                icons::paint(
+                    ui,
+                    Icon::Check,
+                    pos2(rect.right() - 21.0, rect.center().y),
+                    14.0,
+                    ink,
+                );
+            }
+            if response.clicked() {
+                *value = choice;
+            }
+        }
+    });
 }
 
 /// Sets up the `Ui` of a menu: the web's width and the 1 px between items.

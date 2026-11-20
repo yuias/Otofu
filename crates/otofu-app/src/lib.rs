@@ -9,6 +9,10 @@ pub mod dialogs {
     pub mod midi_import;
     pub mod new_score;
     pub mod notice;
+    #[cfg(feature = "midi")]
+    pub mod quantisation;
+    #[cfg(feature = "midi")]
+    pub mod track_mapping;
 }
 pub mod doc;
 pub mod editor;
@@ -72,6 +76,9 @@ enum Form {
     /// A MIDI file waits for the choices of its import options.
     #[cfg(feature = "midi")]
     MidiImport(Box<dialogs::midi_import::Wanted>),
+    /// MIDI › Quantization Settings….
+    #[cfg(feature = "midi")]
+    Quantisation(Box<dialogs::quantisation::Wanted>),
 }
 
 /// Work that waits for the end of the frame's `ui`: file dialogs block until
@@ -308,6 +315,14 @@ impl App {
                 ctx.request_repaint();
             }
         }
+        #[cfg(feature = "midi")]
+        if action == Action::Quantisation {
+            self.form = Some(Form::Quantisation(Box::new(
+                dialogs::quantisation::Wanted::new(self.prefs.quantisation.as_ref()),
+            )));
+            ctx.request_repaint();
+            return;
+        }
         match self.editor.perform(action) {
             Effect::None => {}
             Effect::Redraw => {
@@ -441,18 +456,31 @@ impl eframe::App for App {
                 }
             },
             #[cfg(feature = "midi")]
-            Some(Form::MidiImport(wanted)) => match dialogs::midi_import::show(&ctx, wanted) {
-                None => false,
-                Some(dialogs::midi_import::Outcome::Cancel) => true,
-                Some(dialogs::midi_import::Outcome::Import(stored)) => {
-                    let bytes = std::mem::take(&mut wanted.bytes);
-                    let name = std::mem::take(&mut wanted.name);
-                    let options = midi::to_options(&stored, &[], self.prefs.quantisation.as_ref());
-                    self.prefs.midi_import = stored;
-                    match Doc::import_midi(&bytes, &name, &options, &self.fonts) {
-                        Ok(doc) => self.install(doc),
-                        Err(error) => self.ask = Some(Ask::Failed(format!("{name}: {error}"))),
+            Some(Form::MidiImport(wanted)) => {
+                match dialogs::midi_import::show(&ctx, wanted, &mut self.prefs.quantisation) {
+                    None => false,
+                    Some(dialogs::midi_import::Outcome::Cancel) => true,
+                    Some(dialogs::midi_import::Outcome::Import(stored)) => {
+                        let bytes = std::mem::take(&mut wanted.bytes);
+                        let name = std::mem::take(&mut wanted.name);
+                        let mapping = std::mem::take(&mut wanted.mapping);
+                        let options =
+                            midi::to_options(&stored, &mapping, self.prefs.quantisation.as_ref());
+                        self.prefs.midi_import = stored;
+                        match Doc::import_midi(&bytes, &name, &options, &self.fonts) {
+                            Ok(doc) => self.install(doc),
+                            Err(error) => self.ask = Some(Ask::Failed(format!("{name}: {error}"))),
+                        }
+                        true
                     }
+                }
+            }
+            #[cfg(feature = "midi")]
+            Some(Form::Quantisation(wanted)) => match dialogs::quantisation::show(&ctx, wanted) {
+                None => false,
+                Some(dialogs::quantisation::Outcome::Cancel) => true,
+                Some(dialogs::quantisation::Outcome::Apply(settings)) => {
+                    self.prefs.quantisation = Some(settings);
                     true
                 }
             },
