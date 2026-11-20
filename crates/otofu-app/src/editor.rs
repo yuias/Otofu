@@ -9,7 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
-use otofu_session::{Changed, Reading, Toward};
+use otofu_session::{Changed, Marked, Reading, Toward};
 
 use crate::{
     actions::Action,
@@ -798,6 +798,11 @@ impl Editor {
         }
     }
 
+    /// What the page menu ticks for the selection.
+    pub fn marked(&self) -> Marked {
+        self.doc.session().marked(&self.ids())
+    }
+
     /// Moves the selection to the entry next to its last pick, showing the
     /// page it is on. Nothing changes where there is nowhere to go.
     fn navigate(&mut self, toward: Toward) {
@@ -971,6 +976,18 @@ impl Editor {
             }
             Action::Notehead(head) => {
                 let commands = self.doc.session().reheading(&self.ids(), head);
+                self.carry_out(commands)
+            }
+            Action::Breath => {
+                let commands = self.doc.session().breath_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Cue => {
+                let commands = self.doc.session().cue_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Fingering(finger) => {
+                let commands = self.doc.session().refingering(&self.ids(), finger);
                 self.carry_out(commands)
             }
             // While entering, a digit chooses what the next click puts in rather

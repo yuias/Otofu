@@ -410,3 +410,77 @@ fn a_key_with_nothing_to_act_on_does_nothing() {
     }
     assert_eq!(editor.doc().session().score(), &score);
 }
+
+#[test]
+fn breath_and_cue_toggle_through_the_editor() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    select(&mut editor, notes[0], false);
+    let score = editor.doc().session().score().clone();
+    assert!(!editor.marked().breath && !editor.marked().cue);
+
+    assert_eq!(editor.perform(Action::Breath), Effect::Redraw);
+    assert!(editor.marked().breath);
+    assert_eq!(editor.perform(Action::Cue), Effect::Redraw);
+    assert!(editor.marked().cue);
+    assert_eq!(editor.picks().len(), 1, "the selection stands");
+
+    // A second press takes each off again.
+    editor.perform(Action::Breath);
+    assert!(!editor.marked().breath);
+    editor.perform(Action::Cue);
+    assert!(!editor.marked().cue);
+
+    // Each press is one undo step.
+    editor.perform(Action::Undo);
+    assert!(editor.marked().cue);
+    editor.perform(Action::Undo);
+    assert!(editor.marked().breath);
+    editor.perform(Action::Undo);
+    assert!(!editor.marked().cue && editor.marked().breath);
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &score);
+}
+
+#[test]
+fn a_finger_choice_sets_every_held_note() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0, 3.0]) else {
+        return;
+    };
+    let fingering = |editor: &Editor, note: Id| {
+        editor
+            .doc()
+            .session()
+            .score()
+            .note(note)
+            .unwrap()
+            .fingering
+            .as_ref()
+            .map(|fingering| fingering.text.clone())
+    };
+    // One note starts with another finger than the choice.
+    finger(&mut editor, notes[0]);
+    select(&mut editor, notes[0], false);
+    select(&mut editor, notes[1], true);
+    let score = editor.doc().session().score().clone();
+    assert_eq!(editor.marked().fingering.as_deref(), Some("3"));
+
+    assert_eq!(editor.perform(Action::Fingering(Some(2))), Effect::Redraw);
+    for &note in &notes {
+        assert_eq!(fingering(&editor, note).as_deref(), Some("2"));
+    }
+    assert_eq!(editor.marked().fingering.as_deref(), Some("2"));
+
+    assert_eq!(editor.perform(Action::Fingering(None)), Effect::Redraw);
+    for &note in &notes {
+        assert_eq!(fingering(&editor, note), None);
+    }
+    assert_eq!(editor.marked().fingering, None);
+
+    // Each choice is one undo step.
+    editor.perform(Action::Undo);
+    assert_eq!(fingering(&editor, notes[1]).as_deref(), Some("2"));
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &score);
+}

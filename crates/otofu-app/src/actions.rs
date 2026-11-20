@@ -59,6 +59,12 @@ pub enum Action {
     Notehead(NoteheadShape),
     /// The page menu's Edit Text, which acts on the point the menu was opened at.
     EditText,
+    /// The page menu's Breath Mark, a toggle.
+    Breath,
+    /// The page menu's Cue Note, a toggle.
+    Cue,
+    /// A choice from the page menu's Fingering submenu: a finger, or `None` for none.
+    Fingering(Option<u8>),
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),
