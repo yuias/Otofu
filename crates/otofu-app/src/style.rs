@@ -353,7 +353,7 @@ pub fn dialog_width(ctx: &egui::Context) -> f32 {
 
 /// A painter that ignores the dimming egui applies to a disabled `Ui`, since
 /// the widgets here draw their disabled state in `--faint` themselves.
-fn opaque(ui: &Ui) -> Painter {
+pub fn opaque(ui: &Ui) -> Painter {
     let mut painter = ui.painter().clone();
     painter.set_opacity(1.0);
     painter

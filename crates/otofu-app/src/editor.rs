@@ -4,13 +4,13 @@ use std::collections::HashSet;
 
 use otofu_drawlist::{Page, Point, Rect};
 use otofu_engrave::layout::{MarkRole, Source};
-use otofu_model::{Accidental, Command, Id};
+use otofu_model::{Accidental, Command, Id, NoteValue};
 use otofu_session::{Changed, Reading, Toward};
 
 use crate::{
     actions::Action,
     doc::Doc,
-    i18n::{Msg, trf},
+    i18n::{Msg, tr, trf},
     prefs::Paper,
     status::{self, Hint},
 };
@@ -129,6 +129,15 @@ pub struct Editor {
     /// Where the page should scroll to once it is next drawn, in staff
     /// spaces: the entry that navigation moved the selection to.
     reveal: Option<Rect>,
+    /// Whether a click puts a note in rather than selecting.
+    entering: bool,
+    /// The value a click enters, kept while selecting so that the mode comes
+    /// back where it was left.
+    value: NoteValue,
+    /// The voice a new note joins, or the bar's own.
+    voice: Option<u8>,
+    /// Set when a click edited the page shown, for the window to draw it again.
+    redraw: bool,
 }
 
 impl Editor {
@@ -152,6 +161,10 @@ impl Editor {
             hovered: None,
             status,
             reveal: None,
+            entering: false,
+            value: NoteValue::Quarter,
+            voice: None,
+            redraw: false,
         }
     }
 
@@ -213,9 +226,112 @@ impl Editor {
         &self.status
     }
 
-    /// What the keys offer for the selection.
+    /// What the keys offer for the selection, or for entering notes.
     pub fn hints(&self, mac: bool) -> Vec<Hint> {
-        status::hints(&self.doc.session().held(&self.ids()), mac)
+        status::hints(
+            &self.doc.session().held(&self.ids()),
+            self.entering.then_some(!self.picks.is_empty()),
+            mac,
+        )
+    }
+
+    /// What the selection resolves to, which says what the signs can act on.
+    pub fn held(&self) -> otofu_session::Held {
+        self.doc.session().held(&self.ids())
+    }
+
+    pub fn entering(&self) -> bool {
+        self.entering
+    }
+
+    pub fn value(&self) -> NoteValue {
+        self.value
+    }
+
+    pub fn voice(&self) -> Option<u8> {
+        self.voice
+    }
+
+    /// Switches between entering and selecting. Entering starts with nothing
+    /// held, since a click is about to mean something else.
+    fn set_mode(&mut self, entering: bool) {
+        self.entering = entering;
+        if entering {
+            self.picks.clear();
+            self.announce();
+        } else {
+            self.describe();
+        }
+    }
+
+    /// Chooses what the next click enters. It does not touch the selection:
+    /// only the value keys do that, and not while entering.
+    pub fn choose_value(&mut self, value: NoteValue) {
+        self.value = value;
+        if self.entering {
+            self.announce();
+        }
+    }
+
+    pub fn choose_voice(&mut self, voice: Option<u8>) {
+        self.voice = voice;
+        if self.entering {
+            self.announce();
+        }
+    }
+
+    /// What the status line says while entering.
+    fn announce(&mut self) {
+        let voice = self.voice.map_or_else(
+            || tr(Msg::VoiceAuto).to_owned(),
+            |number| number.to_string(),
+        );
+        self.status = trf(
+            Msg::StatusEntering,
+            &[
+                ("value", &status::value_name(self.value)),
+                ("voice", &voice),
+            ],
+        );
+    }
+
+    /// Whether the page shown was edited by a click since this was last asked.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
+    /// Puts a note where a click fell, at `point` on the page shown. Nothing is
+    /// hit-tested: in this mode the click is about where the point is rather
+    /// than about what is drawn there.
+    fn place(&mut self, point: Point) {
+        let entry = self
+            .doc
+            .session()
+            .placing(self.index, point, self.value, self.voice);
+        let Some(entry) = entry else {
+            self.status = tr(Msg::StatusNothing).to_owned();
+            return;
+        };
+        let Some(changed) = self.carry_out(Some(entry.commands)) else {
+            return;
+        };
+        self.redraw |= self.settle(&changed);
+        // The note that went in is what the next gesture is about, so a run of
+        // notes can be respelled or stepped without clicking each one again.
+        let entered: Vec<Pick> = changed
+            .added
+            .iter()
+            .filter(|&&id| matches!(self.doc.session().read(id), Some(Reading::Note { .. })))
+            .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
+            .collect();
+        self.picks = entered;
+        self.status = trf(
+            Msg::StatusEntered,
+            &[
+                ("value", &status::value_name(self.value)),
+                ("onset", &status::fraction(entry.onset)),
+            ],
+        );
     }
 
     /// The ids of what is picked, each once: a note's notehead and its
@@ -263,6 +379,10 @@ impl Editor {
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
     /// the selection what is hit, or takes it away where it is held already.
     pub fn click(&mut self, point: Point, additive: bool) {
+        if self.entering {
+            self.place(point);
+            return;
+        }
         let target = self
             .doc
             .session()
@@ -290,6 +410,9 @@ impl Editor {
     /// drawn wholly inside it is selected, so a box over two chords takes
     /// their notes, stems and accidentals alike.
     pub fn sweep(&mut self, area: Rect, additive: bool) {
+        if self.entering {
+            return;
+        }
         let mut gathered = if additive {
             std::mem::take(&mut self.picks)
         } else {
@@ -392,6 +515,14 @@ impl Editor {
         let changed = match action {
             Action::Undo if self.doc.session().can_undo() => self.doc.session_mut().undo(),
             Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
+            Action::Enter => {
+                self.set_mode(true);
+                None
+            }
+            Action::Select if self.entering => {
+                self.set_mode(false);
+                None
+            }
             Action::Deselect => {
                 self.picks.clear();
                 self.describe();
@@ -456,6 +587,12 @@ impl Editor {
             Action::StemAuto => {
                 let commands = self.doc.session().stem_auto(&self.ids());
                 self.carry_out(commands)
+            }
+            // While entering, a digit chooses what the next click puts in rather
+            // than changing the note just entered, which is still selected.
+            Action::Value(value) if self.entering => {
+                self.choose_value(value);
+                None
             }
             Action::Value(value) => {
                 let commands = self.doc.session().revaluing(&self.ids(), value);
@@ -529,10 +666,16 @@ impl Editor {
             }
             _ => None,
         };
-        match changed {
+        let effect = match changed {
             Some(changed) if self.settle(&changed) => Effect::Redraw,
             _ => Effect::None,
+        };
+        // `settle` describes the selection; while entering the line says what
+        // the next click does instead.
+        if self.entering && matches!(action, Action::Deselect | Action::Delete | Action::Rest) {
+            self.announce();
         }
+        effect
     }
 
     /// The window title: the file's name, marked while it has unsaved edits.

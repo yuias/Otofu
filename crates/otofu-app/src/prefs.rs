@@ -15,12 +15,44 @@ pub enum Paper {
     White,
 }
 
+/// The side of the workspace the tool palette is held against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dock {
+    Left,
+    Right,
+}
+
+/// Where the tool palette stands and whether it is folded. `x` and `y` are in
+/// logical points from the workspace's top left; `dock` holds the palette
+/// against a side as the window is resized, and `x` means nothing while it is
+/// set.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    pub collapsed: bool,
+    pub dock: Option<Dock>,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            x: 14.0,
+            y: 14.0,
+            collapsed: false,
+            dock: None,
+        }
+    }
+}
+
 /// A field missing from what was stored takes its default, so that a field
 /// added in a later version does not discard the choices already made.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub paper: Paper,
+    pub palette: Placement,
 }
 
 impl Prefs {
@@ -67,7 +99,14 @@ mod tests {
         let mut storage = Memory::default();
         assert_eq!(Prefs::load(Some(&storage)), Prefs::default());
 
-        let chosen = Prefs { paper: Paper::Warm };
+        let chosen = Prefs {
+            paper: Paper::Warm,
+            palette: Placement {
+                dock: Some(Dock::Right),
+                collapsed: true,
+                ..Placement::default()
+            },
+        };
         chosen.save(&mut storage);
         assert_eq!(Prefs::load(Some(&storage)), chosen);
 

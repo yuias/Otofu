@@ -1,0 +1,433 @@
+//! The tool palette and entering notes with it, driven through the window as a
+//! user would.
+#![cfg(feature = "musicxml")]
+
+use std::{collections::HashMap, path::Path};
+
+use eframe::{
+    Storage,
+    egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2},
+};
+use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use otofu_app::{
+    App,
+    actions::Action,
+    assets::Fonts,
+    doc::Doc,
+    editor::Editor,
+    i18n::{Locale, Msg, tr, trf},
+    prefs::{Dock, Prefs},
+    style,
+};
+use otofu_drawlist::Point;
+use otofu_engrave::layout::MarkRole;
+use otofu_model::{Duration, NoteValue};
+use otofu_session::{NewDocument, Reading};
+
+/// The size the web editor's reference screenshots were taken at.
+const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
+
+fn fonts() -> Option<Fonts> {
+    match Fonts::load() {
+        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        _ => {
+            eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+            None
+        }
+    }
+}
+
+fn harness(
+    theme: Theme,
+    fonts: &Fonts,
+    prefs: Prefs,
+    open: impl FnOnce(&mut App),
+) -> Harness<'static, App> {
+    let ui_fonts = fonts.ui.clone();
+    let app_fonts = Fonts::load().expect("the fonts loaded above");
+    Locale::En.set();
+    let mut harness = Harness::builder()
+        .with_size(WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_theme(theme)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .wgpu()
+        .build_eframe(move |_| {
+            let mut app = App::new(app_fonts, prefs);
+            open(&mut app);
+            app
+        });
+    harness.run();
+    harness
+}
+
+/// A blank score, which is all rests, for entering notes into.
+fn blank(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
+    let doc = Doc::new_blank(&NewDocument::default(), &Fonts::load().unwrap());
+    harness(theme, fonts, Prefs::default(), move |app| {
+        app.editor = Editor::new(doc);
+    })
+}
+
+/// The window's score of two staves, as the web's reference screenshot has it.
+fn piano(theme: Theme, fonts: &Fonts, prefs: Prefs) -> Harness<'static, App> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/piano_two_staves.musicxml");
+    harness(theme, fonts, prefs, |app| app.open_path(&path).unwrap())
+}
+
+/// Where a point of the page, in staff spaces, is on the screen.
+fn screen(harness: &Harness<'_, App>, point: Point) -> Pos2 {
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    sheet.min + vec2(point.x, point.y) * harness.state().editor.zoom()
+}
+
+/// A spot in the second measure of the first staff, `down` staff spaces below
+/// its top line.
+fn on_staff(harness: &Harness<'_, App>, down: f32) -> Point {
+    let session = harness.state().editor.doc().session();
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[1];
+    Point::new((bar.left + bar.right) / 2.0, staff.top + down)
+}
+
+fn press(harness: &Harness<'_, App>, at: Pos2, pressed: bool) {
+    harness.event(Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+fn click(harness: &mut Harness<'_, App>, at: Pos2) {
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    press(harness, at, true);
+    harness.run();
+    press(harness, at, false);
+    harness.run();
+}
+
+fn key(harness: &mut Harness<'_, App>, key: Key) {
+    harness.key_press(key);
+    harness.run();
+}
+
+/// The control named `label`. A tooltip of the same name can be showing too,
+/// so the role tells them apart.
+fn control<'a>(harness: &'a Harness<'_, App>, label: &'a str) -> egui_kittest::Node<'a> {
+    harness.get_by_role_and_label(Role::Button, label)
+}
+
+fn centre_of(harness: &Harness<'_, App>, label: &str) -> Pos2 {
+    control(harness, label).rect().center()
+}
+
+/// The chord the first selected note belongs to, as the session reads it.
+fn selected_chord(harness: &Harness<'_, App>) -> Option<Reading> {
+    let editor = &harness.state().editor;
+    let note = editor.picks().first()?.source.id;
+    match editor.doc().session().read(note)? {
+        Reading::Note {
+            chord: Some(chord), ..
+        } => editor.doc().session().read(chord),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_click_in_entry_mode_enters_the_chosen_value() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+
+    key(&mut harness, Key::E);
+    assert!(harness.state().editor.entering());
+    // While entering, a digit chooses the value instead of editing the
+    // selection.
+    key(&mut harness, Key::Num8);
+    assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
+    harness.get_by_label("Entering \u{b7} Eighth note \u{b7} voice Auto");
+    assert_eq!(harness.state().editor.doc().session().score(), &before);
+
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    assert_ne!(harness.state().editor.doc().session().score(), &before);
+    assert_eq!(
+        selected_chord(&harness),
+        Some(Reading::Chord {
+            duration: Duration::new(NoteValue::Eighth),
+            stem: otofu_model::StemDirection::Automatic,
+        })
+    );
+    harness.get_by_label_contains("Eighth note at");
+
+    // The palette's own value button chooses the value too.
+    control(&harness, "Quarter note").click();
+    harness.run();
+    assert_eq!(harness.state().editor.value(), NoteValue::Quarter);
+
+    // Escape leaves the mode, and a digit then revalues what is selected.
+    key(&mut harness, Key::Escape);
+    assert!(!harness.state().editor.entering());
+    key(&mut harness, Key::Num2);
+    assert_eq!(
+        selected_chord(&harness),
+        Some(Reading::Chord {
+            duration: Duration::new(NoteValue::Half),
+            stem: otofu_model::StemDirection::Automatic,
+        })
+    );
+}
+
+#[test]
+fn the_entered_note_comes_back_selected() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+
+    control(&harness, tr(Msg::ToolEnter)).click();
+    harness.run();
+    assert!(harness.state().editor.entering());
+
+    let at = screen(&harness, on_staff(&harness, 2.0));
+    click(&mut harness, at);
+    let editor = &harness.state().editor;
+    let [pick] = editor.picks() else {
+        panic!("one note was entered and selected")
+    };
+    assert_eq!(pick.role, MarkRole::Notehead);
+    assert!(matches!(pick.reading, Some(Reading::Note { .. })));
+    assert_eq!(editor.selected().len(), 1);
+    // The page was drawn again, and the note is on it.
+    let page = editor.page().unwrap();
+    let whole = otofu_drawlist::Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    assert!(
+        editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .iter()
+            .any(|target| target.source.id == pick.source.id),
+        "the page does not draw the new note"
+    );
+
+    // One gesture, one undo.
+    harness.state_mut().editor.perform(Action::Undo);
+    harness.run();
+    assert!(harness.state().editor.picks().iter().all(|pick| {
+        harness
+            .state()
+            .editor
+            .doc()
+            .session()
+            .read(pick.source.id)
+            .is_none()
+    }));
+}
+
+#[test]
+fn a_press_on_the_palette_reaches_neither_the_page_nor_the_keyboard_focus() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+    control(&harness, tr(Msg::ToolEnter)).click();
+    harness.run();
+
+    // The padding below the voices is part of the palette, over the page.
+    let name = trf(Msg::VoiceNumber, &[("number", "4")]);
+    let rect = control(&harness, &name).rect();
+    let below = rect.center() + vec2(0.0, rect.height() / 2.0 + 3.0);
+    click(&mut harness, below);
+    assert_eq!(harness.state().editor.doc().session().score(), &before);
+
+    // A real press on a control, then a key: the key still reaches the score.
+    let value = centre_of(&harness, "Half note");
+    click(&mut harness, value);
+    assert_eq!(harness.state().editor.value(), NoteValue::Half);
+    assert!(
+        !harness.ctx.egui_wants_keyboard_input(),
+        "a control kept the keyboard focus"
+    );
+    key(&mut harness, Key::Num8);
+    assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
+
+    // Voices are chosen while entering.
+    let voice = centre_of(&harness, &trf(Msg::VoiceNumber, &[("number", "2")]));
+    click(&mut harness, voice);
+    assert_eq!(harness.state().editor.voice(), Some(2));
+}
+
+#[derive(Default)]
+struct Memory(HashMap<String, String>);
+
+impl Storage for Memory {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn the_palette_remembers_where_it_was_docked() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    assert_eq!(harness.state().prefs.palette.dock, None);
+
+    // Dragged to the middle it stays where it was dropped.
+    let grip = centre_of(&harness, tr(Msg::PaletteMove));
+    harness.event(Event::PointerMoved(grip));
+    harness.run();
+    press(&harness, grip, true);
+    harness.run();
+    for step in 1..=10 {
+        harness.event(Event::PointerMoved(grip + vec2(40.0 * step as f32, 20.0)));
+        harness.run();
+    }
+    press(&harness, grip + vec2(400.0, 20.0), false);
+    harness.run();
+    let placed = harness.state().prefs.palette;
+    assert_eq!(placed.dock, None);
+    assert!(placed.x > 100.0, "the palette did not follow the pointer");
+
+    // Dropped within the snap distance of the right side it docks there.
+    let grip = centre_of(&harness, tr(Msg::PaletteMove));
+    harness.event(Event::PointerMoved(grip));
+    harness.run();
+    press(&harness, grip, true);
+    harness.run();
+    for step in 1..=10 {
+        harness.event(Event::PointerMoved(grip + vec2(110.0 * step as f32, 0.0)));
+        harness.run();
+    }
+    press(&harness, grip + vec2(1100.0, 0.0), false);
+    harness.run();
+    assert_eq!(harness.state().prefs.palette.dock, Some(Dock::Right));
+
+    // And back against the left side.
+    let grip = centre_of(&harness, tr(Msg::PaletteMove));
+    harness.event(Event::PointerMoved(grip));
+    harness.run();
+    press(&harness, grip, true);
+    harness.run();
+    for step in 1..=10 {
+        harness.event(Event::PointerMoved(grip - vec2(123.0 * step as f32, 0.0)));
+        harness.run();
+    }
+    press(&harness, grip - vec2(1230.0, 0.0), false);
+    harness.run();
+    assert_eq!(harness.state().prefs.palette.dock, Some(Dock::Left));
+    let left = control(&harness, tr(Msg::PaletteMove)).rect().min.x;
+    assert!(left < 12.0, "a docked palette stands against the side");
+
+    // Folding is kept as well, and all of it survives a restart.
+    control(&harness, tr(Msg::PaletteCollapse)).click();
+    harness.run();
+    assert!(harness.state().prefs.palette.collapsed);
+    let mut storage = Memory::default();
+    harness.state().prefs.save(&mut storage);
+    let restored = Prefs::load(Some(&storage));
+    assert_eq!(restored.palette.dock, Some(Dock::Left));
+    assert!(restored.palette.collapsed);
+
+    let harness = blank_with(Theme::Light, &fonts, restored);
+    control(&harness, tr(Msg::PaletteExpand));
+    assert!(harness.query_by_label(tr(Msg::VoiceAuto)).is_none());
+}
+
+fn blank_with(theme: Theme, fonts: &Fonts, prefs: Prefs) -> Harness<'static, App> {
+    harness(theme, fonts, prefs, |_| {})
+}
+
+#[test]
+fn the_palette_expanded_and_folded() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, light) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
+        // The web's reference screenshots have a note selected.
+        let mut harness = piano(theme, &fonts, Prefs::default());
+        let head = harness
+            .state()
+            .editor
+            .doc()
+            .session()
+            .within(0, otofu_drawlist::Rect::new(0.0, 0.0, 200.0, 200.0))
+            .into_iter()
+            .find(|target| {
+                target.role == MarkRole::Notehead
+                    && matches!(
+                        harness.state().editor.doc().session().read(target.source.id),
+                        Some(Reading::Note {
+                            placement: otofu_model::NotePlacement::Pitched(pitch),
+                            ..
+                        }) if pitch.step == otofu_model::Step::C && pitch.octave == 5
+                    )
+            })
+            .expect("the score has a C5");
+        let at = screen(
+            &harness,
+            Point::new(
+                (head.rect.left + head.rect.right) / 2.0,
+                (head.rect.top + head.rect.bottom) / 2.0,
+            ),
+        );
+        click(&mut harness, at);
+        harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+        harness.run();
+        harness.snapshot(format!("palette_expanded_{light}"));
+        results.extend(harness.take_snapshot_results());
+
+        control(&harness, tr(Msg::PaletteCollapse)).click();
+        harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+        harness.run();
+        harness.snapshot(format!("palette_folded_{light}"));
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+#[test]
+fn a_smaller_window_keeps_the_palette_inside_it() {
+    let Some(fonts) = fonts() else { return };
+    let placed = Prefs {
+        palette: otofu_app::prefs::Placement {
+            x: 900.0,
+            y: 500.0,
+            ..Default::default()
+        },
+        ..Prefs::default()
+    };
+    let mut harness = harness(Theme::Light, &fonts, placed, |_| {});
+    let inside = |harness: &Harness<'_, App>| {
+        let window = egui::Rect::from_min_size(Pos2::ZERO, harness.ctx.content_rect().size());
+        let grip = control(harness, tr(Msg::PaletteMove)).rect();
+        let palette =
+            egui::Rect::from_min_size(grip.min - vec2(9.0, 6.0), harness.state().palette.size());
+        window.contains_rect(palette)
+    };
+    assert!(inside(&harness));
+
+    harness.set_size(vec2(500.0, 700.0));
+    harness.run();
+    assert!(inside(&harness), "the palette was left outside the window");
+    // What was stored is not rewritten by looking at a small window.
+    assert_eq!(harness.state().prefs.palette.x, 900.0);
+
+    harness.set_size(WINDOW);
+    harness.run();
+    let grip = control(&harness, tr(Msg::PaletteMove)).rect();
+    assert!(grip.min.x > 800.0, "the palette did not come back");
+}

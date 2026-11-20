@@ -35,7 +35,12 @@ fn named(prefix: &str, variant: &impl Debug) -> String {
         .map_or_else(|| format!("{variant:?}"), |msg| tr(msg).to_owned())
 }
 
-fn fraction(beats: otofu_model::Beats) -> String {
+/// A note value as the catalogue names it.
+pub fn value_name(value: NoteValue) -> String {
+    named("value", &value)
+}
+
+pub(crate) fn fraction(beats: otofu_model::Beats) -> String {
     match *beats.denom() {
         1 => beats.numer().to_string(),
         denom => format!("{}/{denom}", beats.numer()),
@@ -116,7 +121,9 @@ pub fn describe(picks: &[Pick]) -> String {
 
 /// What the keys offer for what is held. A note, a chord and a rest each
 /// stand for a different set; anything else (a barline, a slur) offers none.
-pub fn hints(held: &Held, mac: bool) -> Vec<Hint> {
+/// While entering, `entering` says whether anything is picked, and the keys
+/// are those of entry.
+pub fn hints(held: &Held, entering: Option<bool>, mac: bool) -> Vec<Hint> {
     let keys = |actions: &[Action]| -> Vec<String> {
         actions.iter().flat_map(|action| action.keys(mac)).collect()
     };
@@ -140,6 +147,22 @@ pub fn hints(held: &Held, mac: bool) -> Vec<Hint> {
     let stem = hint(&[Action::Stem], Msg::HintStem);
     let dot = hint(&[Action::Dot], Msg::HintDot);
     let navigate = hint(&[Action::Next, Action::Previous], Msg::HintNavigate);
+    if let Some(picked) = entering {
+        let mut hints = vec![
+            Hint {
+                keys: Vec::new(),
+                label: tr(Msg::HintPlace),
+            },
+            values,
+        ];
+        // Nothing is there to delete or toggle until entry has left a note
+        // selected.
+        if picked {
+            hints.extend([delete, rest]);
+        }
+        hints.push(hint(&[Action::Select], Msg::HintLeave));
+        return hints;
+    }
     if !held.notes.is_empty() {
         vec![
             hint(&[Action::Up, Action::Down], Msg::HintMove),

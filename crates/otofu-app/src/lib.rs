@@ -14,6 +14,7 @@ pub mod menu;
 #[cfg(any(target_os = "macos", windows))]
 pub mod menu_native;
 pub mod page;
+pub mod palette;
 pub mod prefs;
 pub mod scene;
 pub mod status;
@@ -72,6 +73,7 @@ pub struct App {
     pub prefs: Prefs,
     pub editor: Editor,
     pub page: PageView,
+    pub palette: palette::ToolPalette,
     ask: Option<Ask>,
     job: Option<Job>,
     /// Set when the user has chosen to close with unsaved edits, so that the
@@ -92,6 +94,7 @@ impl App {
             prefs,
             editor,
             page: PageView::default(),
+            palette: palette::ToolPalette::default(),
             ask: None,
             job: None,
             closing: false,
@@ -307,9 +310,27 @@ impl eframe::App for App {
         status::show(ui, self.editor.status(), &hints);
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
-        egui::CentralPanel::default()
+        let workspace = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
-            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper));
+            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper))
+            .response
+            .rect;
+        // A click that entered a note edited the page after it was drawn.
+        if self.editor.take_redraw() {
+            self.page.invalidate();
+            ui.ctx().request_repaint();
+        }
+        let asked = self.palette.show(
+            ui.ctx(),
+            workspace,
+            &mut self.editor,
+            &mut self.prefs.palette,
+            MAC,
+        );
+        if let Some(action) = asked {
+            let ctx = ui.ctx().clone();
+            self.perform(&ctx, action);
+        }
 
         let ctx = ui.ctx().clone();
         let name = self.editor.doc().name();

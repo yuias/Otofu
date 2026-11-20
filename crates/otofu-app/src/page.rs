@@ -193,7 +193,7 @@ impl PageView {
             let marquee = self
                 .press
                 .zip(here)
-                .filter(|(from, here)| from.distance(*here) >= SLIP)
+                .filter(|(from, here)| from.distance(*here) >= SLIP && !editor.entering())
                 .map(|(from, here)| Rect::from_two_pos(from, here));
             if let Some(rect) = editor.take_reveal() {
                 let min = top_left + vec2(rect.left, rect.top) * zoom;

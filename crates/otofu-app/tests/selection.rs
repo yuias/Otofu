@@ -4,7 +4,7 @@
 
 use std::{collections::HashSet, path::Path};
 
-use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, vec2};
+use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2};
 use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
 use otofu_app::{
     App,
@@ -338,7 +338,8 @@ fn the_status_names_the_note_and_offers_its_keys() {
         Msg::HintDelete,
         Msg::HintRest,
     ] {
-        harness.get_by_label(tr(hint));
+        // The palette's Dot button has the hint's name, so the role says which.
+        harness.get_by_role_and_label(Role::Label, tr(hint));
     }
     // The keys are keycaps of their own.
     harness.get_by_label("\u{2191}");
