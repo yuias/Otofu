@@ -1,0 +1,251 @@
+//! The menus are one model, and what they do goes through `perform`.
+
+use eframe::egui::{Event, Key, Modifiers};
+use otofu_app::{
+    actions::{Action, pressed},
+    assets::Fonts,
+    doc::Doc,
+    editor::{Editor, Effect},
+    i18n::Msg,
+    menu::{Entry, Kind, Menu, MenuModel, Standard},
+    prefs::Paper,
+};
+use otofu_formats::{Format, FormatError, Imported};
+use otofu_model::Command;
+use otofu_session::NewDocument;
+
+fn editor() -> Option<Editor> {
+    let Ok(fonts) = Fonts::load() else {
+        eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+        return None;
+    };
+    Some(Editor::new(Doc::new_blank(&NewDocument::default(), &fonts)))
+}
+
+struct Stub(&'static str);
+
+impl Format for Stub {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn read(&self, _bytes: &[u8]) -> Result<Imported, FormatError> {
+        Err("a stub reads nothing".into())
+    }
+}
+
+fn actions_of(model: &MenuModel) -> Vec<Action> {
+    model.items().iter().map(|item| item.action).collect()
+}
+
+fn titled(model: &MenuModel, title: Msg) -> Option<&Menu> {
+    fn find(menu: &Menu, title: Msg) -> Option<&Menu> {
+        if matches!(menu.kind, Kind::Plain(t) if t == title) {
+            return Some(menu);
+        }
+        menu.entries.iter().find_map(|entry| match entry {
+            Entry::Submenu(inner) => find(inner, title),
+            _ => None,
+        })
+    }
+    model.menus.iter().find_map(|menu| find(menu, title))
+}
+
+#[test]
+fn the_menu_hides_formats_the_build_lacks() {
+    let Some(editor) = editor() else { return };
+    let model =
+        |formats: &[&dyn Format], mac| MenuModel::new(&editor, Paper::Neutral, formats, mac);
+    let formats = [
+        Action::ImportMusicXml,
+        Action::ImportMidi,
+        Action::Quantisation,
+    ];
+
+    for mac in [true, false] {
+        let none = actions_of(&model(&[], mac));
+        assert!(formats.iter().all(|action| !none.contains(action)));
+        assert!(titled(&model(&[], mac), Msg::MenuMidi).is_none());
+        assert!(titled(&model(&[], mac), Msg::MenuImport).is_none());
+
+        let xml = actions_of(&model(&[&Stub("musicxml")], mac));
+        assert!(xml.contains(&Action::ImportMusicXml));
+        assert!(!xml.contains(&Action::ImportMidi) && !xml.contains(&Action::Quantisation));
+
+        let midi_model = model(&[&Stub("midi")], mac);
+        let midi = actions_of(&midi_model);
+        assert!(midi.contains(&Action::ImportMidi) && midi.contains(&Action::Quantisation));
+        assert!(!midi.contains(&Action::ImportMusicXml));
+        assert!(titled(&midi_model, Msg::MenuMidi).is_some());
+    }
+
+    // The build's own list gives the build's own menus.
+    let built = actions_of(&model(otofu_formats::all(), true));
+    assert_eq!(
+        built.contains(&Action::ImportMusicXml),
+        cfg!(feature = "musicxml")
+    );
+    assert_eq!(built.contains(&Action::ImportMidi), cfg!(feature = "midi"));
+}
+
+#[test]
+fn undo_is_disabled_with_nothing_to_undo() {
+    let Some(mut editor) = editor() else { return };
+    let state = |editor: &Editor| {
+        let model = MenuModel::new(editor, Paper::Neutral, &[], true);
+        let enabled = |action| {
+            model
+                .items()
+                .iter()
+                .find(|item| item.action == action)
+                .unwrap()
+                .enabled
+        };
+        (enabled(Action::Undo), enabled(Action::Redo))
+    };
+    assert_eq!(state(&editor), (false, false));
+
+    let info = editor.doc().session().score().info.clone();
+    editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetInfo { info }])
+        .unwrap();
+    assert_eq!(state(&editor), (true, false));
+
+    editor.perform(Action::Undo);
+    assert_eq!(state(&editor), (false, true));
+}
+
+#[test]
+fn paper_colour_is_a_radio_group() {
+    let Some(mut editor) = editor() else { return };
+    let choices = [Paper::Neutral, Paper::Warm, Paper::White];
+    for current in choices {
+        let model = MenuModel::new(&editor, current, &[], true);
+        let group = titled(&model, Msg::PaperColour).expect("View has a Paper colour menu");
+        let ticked: Vec<Action> = group
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) if item.checked == Some(true) => Some(item.action),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ticked, [Action::Paper(current)]);
+        let members = group
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Item(item) if item.checked.is_some()))
+            .count();
+        assert_eq!(members, choices.len());
+    }
+
+    // Choosing one goes through perform, and the model then ticks it alone.
+    let Effect::Paper(chosen) = editor.perform(Action::Paper(Paper::White)) else {
+        panic!("the paper colour is for the app to keep");
+    };
+    assert_eq!(chosen, Paper::White);
+    let model = MenuModel::new(&editor, chosen, &[], true);
+    let ticked: Vec<_> = model
+        .items()
+        .into_iter()
+        .filter(|item| item.checked == Some(true))
+        .map(|item| item.action)
+        .collect();
+    assert_eq!(ticked, [Action::Paper(Paper::White)]);
+}
+
+#[test]
+fn accelerators_are_the_first_binding_and_leave_egui_alone() {
+    let Some(editor) = editor() else { return };
+    for mac in [true, false] {
+        let model = MenuModel::new(&editor, Paper::Neutral, &[], mac);
+        for item in model.items() {
+            let Some(binding) = item.accelerator else {
+                continue;
+            };
+            // A key the platform takes as an accelerator is left out of egui's
+            // dispatch, so that it acts once.
+            let key = Key::from_name(&binding.code).expect("the code names a key");
+            let modifiers = Modifiers {
+                shift: binding.shift,
+                ctrl: binding.primary && !mac,
+                mac_cmd: binding.primary && mac,
+                command: binding.primary,
+                ..Modifiers::NONE
+            };
+            let event = Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            assert!(
+                pressed(&[event], mac, true).is_empty(),
+                "{:?} has an accelerator that egui would act on too",
+                item.action
+            );
+        }
+        let keys = |action| {
+            model
+                .items()
+                .into_iter()
+                .find(|item| item.action == action)
+                .and_then(|item| item.accelerator)
+                .map(|binding| (binding.code.clone(), binding.primary, binding.shift))
+        };
+        assert_eq!(keys(Action::Undo), Some(("KeyZ".into(), true, false)));
+        assert_eq!(keys(Action::Redo), Some(("KeyZ".into(), true, true)));
+        assert_eq!(keys(Action::Quit), Some(("KeyQ".into(), true, false)));
+        assert_eq!(keys(Action::Paper(Paper::Warm)), None);
+    }
+}
+
+#[test]
+fn each_platform_has_its_own_layout() {
+    let Some(editor) = editor() else { return };
+    let title = |menu: &Menu| match menu.kind {
+        Kind::App => "app".to_owned(),
+        Kind::Window => "window".to_owned(),
+        Kind::Plain(title) => format!("{title:?}"),
+    };
+    let model = |mac| MenuModel::new(&editor, Paper::Neutral, &[], mac);
+
+    let mac = model(true);
+    assert_eq!(
+        mac.menus.iter().map(title).collect::<Vec<_>>(),
+        ["app", "MenuEdit", "MenuView", "window"]
+    );
+    // Quit is an item of ours, never the system's, so that it reaches the
+    // close request.
+    let app = &mac.menus[0];
+    assert!(
+        app.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.action == Action::Quit))
+    );
+    assert!(
+        app.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Standard(Standard::Hide, _)))
+    );
+
+    let windows = model(false);
+    assert_eq!(
+        windows.menus.iter().map(title).collect::<Vec<_>>(),
+        ["MenuFile", "MenuEdit", "MenuView"]
+    );
+    let actions = actions_of(&windows);
+    assert!(actions.contains(&Action::Quit));
+    assert!(!actions.contains(&Action::About));
+}

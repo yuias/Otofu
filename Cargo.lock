@@ -2854,6 +2854,8 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tiny-skia",
+ "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]

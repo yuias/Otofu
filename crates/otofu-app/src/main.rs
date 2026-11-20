@@ -13,11 +13,19 @@ fn main() -> eframe::Result {
             .with_title("Otofu")
             .with_app_id("Otofu")
             .with_inner_size([1200.0, 800.0]),
+        // Without this hook the message loop never offers a key to the menu's
+        // accelerators.
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(otofu_app::menu_native::event_loop_builder)),
         ..Default::default()
     };
     eframe::run_native(
         "Otofu",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(fonts, Prefs::load(cc.storage))))),
+        Box::new(|cc| {
+            let mut app = App::new(fonts, Prefs::load(cc.storage));
+            app.attach_menu(cc);
+            Ok(Box::new(app))
+        }),
     )
 }

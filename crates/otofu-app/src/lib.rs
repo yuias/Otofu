@@ -5,6 +5,9 @@ pub mod assets;
 pub mod doc;
 pub mod editor;
 pub mod i18n;
+pub mod menu;
+#[cfg(any(target_os = "macos", windows))]
+pub mod menu_native;
 pub mod prefs;
 pub mod scene;
 
@@ -13,6 +16,7 @@ use assets::Fonts;
 use doc::Doc;
 use editor::{Editor, Effect};
 use eframe::egui;
+use menu::MenuModel;
 use otofu_session::NewDocument;
 use prefs::Prefs;
 
@@ -32,6 +36,9 @@ pub struct App {
     pub fonts: Fonts,
     pub prefs: Prefs,
     pub editor: Editor,
+    /// Attached once the window exists, so a test's `App` has none.
+    #[cfg(any(target_os = "macos", windows))]
+    menu: Option<menu_native::NativeMenu>,
 }
 
 impl App {
@@ -41,7 +48,28 @@ impl App {
             fonts,
             prefs,
             editor,
+            #[cfg(any(target_os = "macos", windows))]
+            menu: None,
         }
+    }
+
+    pub fn menu_model(&self) -> MenuModel {
+        MenuModel::new(&self.editor, self.prefs.paper, otofu_formats::all(), MAC)
+    }
+
+    /// Puts the menu bar on the window. Menus belong to the main thread, so
+    /// this is called from the creation closure.
+    pub fn attach_menu(&mut self, cc: &eframe::CreationContext<'_>) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.menu = Some(menu_native::NativeMenu::new(
+                &cc.egui_ctx,
+                cc,
+                &self.menu_model(),
+            ));
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = cc;
     }
 
     /// The one path every action takes into the editor, whether it came from a
@@ -58,13 +86,27 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // A text field being typed in keeps its keys.
-        if ctx.egui_wants_keyboard_input() {
-            return;
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(menu) = &mut self.menu {
+            for action in menu.events() {
+                self.perform(ctx, action);
+            }
         }
-        let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
-        for action in actions {
-            self.perform(ctx, action);
+        // A text field being typed in keeps its keys.
+        if !ctx.egui_wants_keyboard_input() {
+            let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
+            for action in actions {
+                self.perform(ctx, action);
+            }
+        }
+        // After every way an action can arrive, so that an item turned off by
+        // this frame's edit does not swallow its key in the next one.
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let model = self.menu_model();
+            if let Some(menu) = &mut self.menu {
+                menu.sync(&model);
+            }
         }
     }
 
