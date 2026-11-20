@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod i18n;
+pub mod scene;
 
 use assets::Fonts;
 use eframe::egui;
