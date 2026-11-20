@@ -18,9 +18,9 @@ use crate::duration::{Duration, NoteValue, NoteheadShape};
 use crate::pitch::Accidental;
 use crate::score::{
     Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
-    Fermata, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement, Ornament, Part,
-    PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Transpose,
-    Tremolo, Voice,
+    Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
+    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
+    StemDirection, Transpose, Tremolo, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -430,6 +430,21 @@ pub enum Command {
         start: bool,
         stop: bool,
     },
+    /// The finger number written against this note, or `None` to take it off.
+    /// Refuses on anything but a note of a chord or a grace.
+    SetFingering {
+        note: Id,
+        fingering: Option<Fingering>,
+    },
+    /// Whether this chord or rest is drawn at cue size. `sounds` is
+    /// `Chord::cue_sounds`, carried so that undoing restores an imported
+    /// sounding cue exactly; a rest has no such flag, ignores it and answers
+    /// `false` in the inverse.
+    SetCue {
+        event: Id,
+        cue: bool,
+        sounds: bool,
+    },
     SetRestVisible {
         rest: Id,
         visible: bool,
@@ -644,6 +659,24 @@ impl Score {
                     event,
                     start: was_start,
                     stop: was_stop,
+                })
+            }
+            Command::SetFingering { note, fingering } => Ok(Command::SetFingering {
+                note,
+                fingering: mem::replace(&mut self.note_mut(note)?.fingering, fingering),
+            }),
+            Command::SetCue { event, cue, sounds } => {
+                let (was_cue, was_sounds) = match self.event_mut(event)? {
+                    Event::Chord(chord) => (
+                        mem::replace(&mut chord.cue, cue),
+                        mem::replace(&mut chord.cue_sounds, sounds),
+                    ),
+                    Event::Rest(rest) => (mem::replace(&mut rest.cue, cue), false),
+                };
+                Ok(Command::SetCue {
+                    event,
+                    cue: was_cue,
+                    sounds: was_sounds,
                 })
             }
             Command::SetRestVisible { rest, visible } => Ok(Command::SetRestVisible {
@@ -1494,6 +1527,24 @@ mod tests {
                 },
             ),
             (
+                "SetFingering",
+                Command::SetFingering {
+                    note: at.note,
+                    fingering: Some(Fingering {
+                        text: "3".to_owned(),
+                        placement: None,
+                    }),
+                },
+            ),
+            (
+                "SetCue",
+                Command::SetCue {
+                    event: at.chord,
+                    cue: true,
+                    sounds: true,
+                },
+            ),
+            (
                 "SetRestVisible",
                 Command::SetRestVisible {
                     rest: at.rest,
@@ -2060,6 +2111,85 @@ mod tests {
             clef: Some(Clef::TREBLE),
         });
         assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+    }
+
+    #[test]
+    fn set_cue_undo_restores_a_sounding_cue() {
+        let mut score = score();
+        let at = named(&score);
+        let sounding = |score: &Score| {
+            let chord = chord_of(score);
+            (chord.cue, chord.cue_sounds)
+        };
+        score
+            .apply(Command::SetCue {
+                event: at.chord,
+                cue: true,
+                sounds: true,
+            })
+            .expect("a chord takes a cue");
+        assert_eq!(sounding(&score), (true, true));
+
+        let before = score.clone();
+        let inverse = score
+            .apply(Command::SetCue {
+                event: at.chord,
+                cue: false,
+                sounds: false,
+            })
+            .expect("a chord takes a cue");
+        assert_eq!(sounding(&score), (false, false));
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(score, before);
+    }
+
+    #[test]
+    fn set_cue_on_a_rest_answers_silent() {
+        let mut score = score();
+        let at = named(&score);
+        let inverse = score
+            .apply(Command::SetCue {
+                event: at.rest,
+                cue: true,
+                sounds: true,
+            })
+            .expect("a rest takes a cue");
+        assert_eq!(
+            inverse,
+            Command::SetCue {
+                event: at.rest,
+                cue: false,
+                sounds: false,
+            }
+        );
+    }
+
+    #[test]
+    fn set_fingering_refuses_a_chord_id() {
+        let mut score = score();
+        let at = named(&score);
+        let finger = Some(Fingering {
+            text: "2".to_owned(),
+            placement: Some(Placement::Below),
+        });
+
+        let inverse = score
+            .apply(Command::SetFingering {
+                note: at.note,
+                fingering: finger.clone(),
+            })
+            .expect("a note takes a fingering");
+        assert_eq!(chord_of(&score).notes[0].fingering, finger);
+        score.apply(inverse).expect("the inverse applies");
+        assert_eq!(chord_of(&score).notes[0].fingering, None);
+
+        for id in [at.chord, at.rest] {
+            let refused = score.apply(Command::SetFingering {
+                note: id,
+                fingering: finger.clone(),
+            });
+            assert!(matches!(refused, Err(EditError::WrongKind { .. })));
+        }
     }
 
     #[test]
