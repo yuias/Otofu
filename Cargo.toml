@@ -13,6 +13,7 @@ otofu-format = { path = "crates/otofu-format" }
 otofu-formats = { path = "crates/otofu-formats", default-features = false }
 otofu-midi = { path = "crates/otofu-midi" }
 otofu-musicxml = { path = "crates/otofu-musicxml" }
+otofu-musx = { path = "crates/otofu-musx" }
 otofu-quantise = { path = "crates/otofu-quantise" }
 otofu-font = { path = "crates/otofu-font" }
 otofu-engrave = { path = "crates/otofu-engrave" }

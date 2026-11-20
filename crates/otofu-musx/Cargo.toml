@@ -1,0 +1,12 @@
+[package]
+name = "otofu-musx"
+description = "Finale .musx import for Otofu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-format.workspace = true
+otofu-model.workspace = true
+quick-xml.workspace = true
+thiserror.workspace = true
