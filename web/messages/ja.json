@@ -297,5 +297,12 @@
   "app_prefs_language": "言語",
   "app_prefs_language_system": "システム",
   "app_prefs_font": "フォント",
-  "app_prefs_font_system": "システム"
+  "app_prefs_font_system": "システム",
+  "pdf_title": "PDF の書き出し",
+  "pdf_for_print": "印刷用 (CMYK)",
+  "pdf_for_screen": "画面用 (RGB)",
+  "pdf_bleed": "塗り足し (mm)",
+  "pdf_crop_marks": "トンボ",
+  "pdf_export": "書き出す",
+  "pdf_cancel": "キャンセル"
 }

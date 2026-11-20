@@ -1,18 +1,28 @@
-//! The New Score and File Info dialogs, driven through the window.
+//! The New Score, File Info and Export PDF dialogs, driven through the window.
 
 mod reference;
 mod ui_font;
 
-use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Theme, accesskit::Role, vec2};
-use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use eframe::egui::{
+    self, Event, ImeEvent, Key, Modifiers, Theme,
+    accesskit::{Role, Toggled},
+    vec2,
+};
+use egui_kittest::{
+    Harness, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
 use otofu_app::{
     App,
     actions::Action,
     assets::Fonts,
-    dialogs::new_score::{PAPERS, Wanted},
+    dialogs::{
+        new_score::{PAPERS, Wanted},
+        pdf_export,
+    },
     i18n::{Locale, Msg, tr},
     menu::{self, Entry},
-    prefs::Prefs,
+    prefs::{PdfExport, Prefs},
     style,
 };
 use otofu_model::{Command, Instrument};
@@ -409,6 +419,134 @@ fn file_info_dialog_looks_right() {
     ] {
         let mut harness = harness(theme, &fonts);
         open(&mut harness, Action::FileInfo);
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
+/// `pdf_export::show` alone in a window, with the answer it gave. Export in
+/// the full window opens the native save panel, which a test cannot answer.
+fn pdf_harness(
+    theme: Theme,
+    stored: PdfExport,
+) -> Harness<'static, (pdf_export::Wanted, Option<pdf_export::Outcome>)> {
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
+    Locale::En.set();
+    let mut harness = Harness::builder()
+        .with_size(WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_theme(theme)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_ui_state(
+            |ui, (wanted, answer)| {
+                if let Some(outcome) = pdf_export::show(ui.ctx(), wanted) {
+                    *answer = Some(outcome);
+                }
+            },
+            (pdf_export::Wanted::new(&stored), None),
+        );
+    harness.run();
+    harness
+}
+
+/// Whether the radio or checkbox called `name` is on.
+fn is_on<S>(harness: &Harness<'_, S>, role: Role, name: &str) -> bool {
+    harness
+        .get_by_role_and_label(role, name)
+        .accesskit_node()
+        .toggled()
+        == Some(Toggled::True)
+}
+
+#[test]
+fn pdf_export_dialog() {
+    let Some(_fonts) = fonts() else { return };
+
+    let mut harness = pdf_harness(Theme::Light, PdfExport::default());
+    assert!(is_on(&harness, Role::RadioButton, tr(Msg::PdfForPrint)));
+    assert!(!is_on(&harness, Role::RadioButton, tr(Msg::PdfForScreen)));
+    assert!(!is_on(&harness, Role::CheckBox, tr(Msg::PdfCropMarks)));
+    harness
+        .get_by_role_and_label(Role::RadioButton, tr(Msg::PdfForScreen))
+        .click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::TextInput, tr(Msg::PdfBleed))
+        .click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::TextInput, tr(Msg::PdfBleed))
+        .type_text("3");
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::PdfCropMarks))
+        .click();
+    harness.run();
+    harness.get_by_label(tr(Msg::PdfExport)).click();
+    harness.run();
+    assert_eq!(
+        harness.state().1,
+        Some(pdf_export::Outcome::Export(PdfExport {
+            for_screen: true,
+            bleed_mm: 3.0,
+            crop_marks: true,
+        }))
+    );
+
+    // A dialog opened on earlier choices shows them.
+    let harness = pdf_harness(
+        Theme::Light,
+        PdfExport {
+            for_screen: true,
+            bleed_mm: 3.0,
+            crop_marks: true,
+        },
+    );
+    assert!(is_on(&harness, Role::RadioButton, tr(Msg::PdfForScreen)));
+    assert!(is_on(&harness, Role::CheckBox, tr(Msg::PdfCropMarks)));
+
+    let mut harness = pdf_harness(Theme::Light, PdfExport::default());
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::PdfCropMarks))
+        .click();
+    harness.run();
+    harness.get_by_label(tr(Msg::PdfCancel)).click();
+    harness.run();
+    assert_eq!(harness.state().1, Some(pdf_export::Outcome::Cancel));
+}
+
+#[test]
+fn pdf_export_opens_a_dialog_first() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    let before = harness.state().prefs.pdf;
+    open(&mut harness, Action::ExportPdf);
+    assert!(harness.state().dialog_open());
+    harness
+        .get_by_role_and_label(Role::CheckBox, tr(Msg::PdfCropMarks))
+        .click();
+    harness.run();
+    harness.get_by_label(tr(Msg::PdfCancel)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    assert_eq!(harness.state().prefs.pdf, before);
+}
+
+#[test]
+fn pdf_export_dialog_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "pdf_export_light"),
+        (Theme::Dark, "pdf_export_dark"),
+    ] {
+        let mut harness = harness(theme, &fonts);
+        open(&mut harness, Action::ExportPdf);
         settle(&mut harness);
         harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());

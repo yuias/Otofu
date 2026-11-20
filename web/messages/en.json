@@ -297,5 +297,12 @@
   "app_prefs_language": "Language",
   "app_prefs_language_system": "System",
   "app_prefs_font": "Font",
-  "app_prefs_font_system": "System"
+  "app_prefs_font_system": "System",
+  "pdf_title": "Export PDF",
+  "pdf_for_print": "For print (CMYK)",
+  "pdf_for_screen": "For screen (RGB)",
+  "pdf_bleed": "Bleed (mm)",
+  "pdf_crop_marks": "Crop marks",
+  "pdf_export": "Export",
+  "pdf_cancel": "Cancel"
 }

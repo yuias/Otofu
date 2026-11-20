@@ -9,6 +9,7 @@ pub mod dialogs {
     pub mod midi_import;
     pub mod new_score;
     pub mod notice;
+    pub mod pdf_export;
     pub mod preferences;
     #[cfg(feature = "midi")]
     pub mod quantisation;
@@ -38,7 +39,7 @@ use assets::Fonts;
 use dialogs::{
     file_info, new_score,
     notice::{self, Answer, Notice},
-    preferences,
+    pdf_export, preferences,
 };
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
@@ -77,6 +78,8 @@ enum Form {
     NewScore,
     FileInfo(Box<file_info::Wanted>),
     Preferences(preferences::Wanted),
+    /// File › Export › PDF…: the options of the job, before the save panel.
+    PdfExport(pdf_export::Wanted),
     /// A MIDI file waits for the choices of its import options.
     #[cfg(feature = "midi")]
     MidiImport(Box<dialogs::midi_import::Wanted>),
@@ -371,7 +374,10 @@ impl App {
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
-            Effect::ExportPdf => self.job = Some(Job::ExportPdf),
+            Effect::ExportPdf => {
+                self.form = Some(Form::PdfExport(pdf_export::Wanted::new(&self.prefs.pdf)));
+                ctx.request_repaint();
+            }
         }
     }
 }
@@ -493,6 +499,15 @@ impl eframe::App for App {
                 }
             },
             Some(Form::Preferences(wanted)) => preferences::show(&ctx, wanted, &mut self.prefs),
+            Some(Form::PdfExport(wanted)) => match pdf_export::show(&ctx, wanted) {
+                None => false,
+                Some(pdf_export::Outcome::Cancel) => true,
+                Some(pdf_export::Outcome::Export(chosen)) => {
+                    self.prefs.pdf = chosen;
+                    self.job = Some(Job::ExportPdf);
+                    true
+                }
+            },
             #[cfg(feature = "midi")]
             Some(Form::MidiImport(wanted)) => {
                 match dialogs::midi_import::show(&ctx, wanted, &mut self.prefs.quantisation) {
