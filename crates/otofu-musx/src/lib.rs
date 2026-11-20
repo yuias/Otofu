@@ -9,6 +9,7 @@
 
 mod enigma;
 mod entries;
+mod marks;
 mod score;
 mod spanners;
 
@@ -47,6 +48,7 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     let enigma = Enigma::parse(xml)?;
     let (mut score, staff_map) = score::skeleton(&enigma)?;
     let entry_map = entries::fill(&enigma, &staff_map, &mut score);
+    marks::articulations(&enigma, &entry_map, &mut score);
     score.assign_ids();
     spanners::gather(&enigma, &entry_map, &mut score);
     Ok(Imported {

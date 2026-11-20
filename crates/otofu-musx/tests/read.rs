@@ -5,9 +5,10 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, Barline, BeamAction, Beats, Chord, Clef, Duration, EndingStop, Event, GroupSymbol,
-    Id, Key, Measure, NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step,
-    TimeSignature, Transpose, TupletBracket, TupletNumber, TupletRatio,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, Duration, EndingStop, Event,
+    Fermata, FermataShape, GroupSymbol, Id, Key, Measure, NoteValue, Pitch, Placement, Rest,
+    SpannerKind, StemDirection, Step, TimeSignature, Transpose, TupletBracket, TupletNumber,
+    TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -729,4 +730,103 @@ fn mmrest_a_linked_part_rest_is_not_read() {
         imported.score.parts[0].staves[0].measures[0].multiple_rest,
         None
     );
+}
+
+/// The articulations and fermata of the event at (measure, event) in the
+/// first voice of the articulations fixture's one staff.
+fn marks_on(
+    imported: &Imported,
+    measure: usize,
+    event: usize,
+) -> (Vec<Articulation>, Option<Fermata>) {
+    match &imported.score.parts[0].staves[0].measures[measure].voices[0].events[event] {
+        Event::Chord(chord) => (chord.articulations.clone(), chord.fermata),
+        Event::Rest(rest) => (Vec::new(), rest.fermata),
+    }
+}
+
+#[test]
+fn marks_articulations_from_maestro_glyphs() {
+    let imported = read("articulations");
+    // No `fontMain`: the default music font, which is Maestro.
+    assert_eq!(marks_on(&imported, 0, 0).0, [Articulation::Staccato]);
+    assert_eq!(marks_on(&imported, 0, 1).0, [Articulation::Tenuto]);
+    assert_eq!(marks_on(&imported, 0, 2).0, [Articulation::Marcato]);
+    assert_eq!(
+        marks_on(&imported, 0, 3).0,
+        [Articulation::Accent, Articulation::Staccato]
+    );
+    // The font name has no spaces, and the alternate marcato is a marcato too.
+    assert_eq!(marks_on(&imported, 1, 0).0, [Articulation::Accent]);
+    assert_eq!(marks_on(&imported, 1, 1).0, [Articulation::Marcato]);
+}
+
+#[test]
+fn marks_the_font_decides_the_symbol() {
+    let imported = read("articulations");
+    // Code point 85 is a fermata in Maestro and a letter in Arial.
+    assert_eq!(
+        marks_on(&imported, 2, 0).1,
+        Some(Fermata {
+            shape: FermataShape::Normal,
+            placement: None
+        })
+    );
+    assert_eq!(marks_on(&imported, 2, 1), (Vec::new(), None));
+}
+
+#[test]
+fn marks_articulations_from_smufl_glyphs() {
+    let imported = read("articulations");
+    // The font is named with a space, as Finale writes it.
+    assert_eq!(marks_on(&imported, 3, 0).0, [Articulation::Staccato]);
+    assert_eq!(
+        marks_on(&imported, 3, 1).1,
+        Some(Fermata {
+            shape: FermataShape::Long,
+            placement: None
+        })
+    );
+}
+
+#[test]
+fn marks_a_fermata_on_a_rest_and_a_chord() {
+    let imported = read("articulations");
+    let below = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: Some(Placement::Below),
+    });
+    let above = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: None,
+    });
+    assert_eq!(marks_on(&imported, 4, 0).1, below);
+    assert_eq!(marks_on(&imported, 4, 1).1, above);
+    assert_eq!(marks_on(&imported, 4, 2).1, above);
+    assert!(matches!(
+        imported.score.parts[0].staves[0].measures[4].voices[0].events[2],
+        Event::Rest(_)
+    ));
+    // Two fermatas on one chord: the first stays.
+    assert_eq!(marks_on(&imported, 5, 1).1, below);
+}
+
+#[test]
+fn marks_hidden_marks_and_other_marks_on_rests_are_dropped() {
+    let imported = read("articulations");
+    // A hidden mark goes, and the visible one stacked with it stays.
+    assert_eq!(marks_on(&imported, 5, 0).0, [Articulation::Staccato]);
+    // An accent on a rest has nowhere to go.
+    assert_eq!(marks_on(&imported, 4, 3), (Vec::new(), None));
+}
+
+#[test]
+fn marks_an_unknown_glyph_is_dropped() {
+    let imported = read("articulations");
+    // Maestro 200 is in no row.
+    assert_eq!(marks_on(&imported, 2, 2), (Vec::new(), None));
+    // A definition naming a font with no record, and an assignment naming no
+    // definition.
+    assert_eq!(marks_on(&imported, 5, 2), (Vec::new(), None));
+    assert_eq!(marks_on(&imported, 5, 3), (Vec::new(), None));
 }
