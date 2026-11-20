@@ -151,19 +151,27 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
     let mut text = String::new();
     let mut style = None;
     let mut after_music = false;
+    // Whether the music run just before ends in the metronome's `=`, which
+    // some files set in the music font.
+    let mut equals_in_music = false;
     for chunk in chunks {
         if chunk.is_music() {
             after_music = true;
+            equals_in_music = chunk.text.trim_end().ends_with('=');
             continue;
         }
         let mut piece = chunk.text.as_str();
-        if tempo
-            && after_music
-            && let Some(number) = piece.trim_start().strip_prefix('=')
-        {
-            piece = number.trim_start().trim_start_matches(|c: char| {
-                c.is_ascii_digit() || matches!(c, '.' | '-' | '\u{2013}')
-            });
+        if tempo && after_music {
+            let number = if equals_in_music {
+                Some(piece)
+            } else {
+                piece.trim_start().strip_prefix('=')
+            };
+            if let Some(number) = number {
+                piece = number.trim_start().trim_start_matches(|c: char| {
+                    c.is_ascii_digit() || matches!(c, '.' | '-' | '\u{2013}')
+                });
+            }
         }
         after_music = false;
         if style.is_none() && !piece.trim().is_empty() {
@@ -174,6 +182,7 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
     if tempo {
         text = text.replace("()", "");
     }
+    let text = line_breaks_as_spaces(&text);
     let text = text.trim();
     let nfx = style?;
     (!text.is_empty()).then(|| DirectionKind::Words {
@@ -181,6 +190,27 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
         italic: nfx & 0x02 != 0,
         bold: nfx & 0x01 != 0,
     })
+}
+
+/// Finale stores a line break inside a text as LF, which the engraver cannot
+/// draw in one line of text; each run of CR and LF becomes one space.
+fn line_breaks_as_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_break = false;
+    for ch in text.chars() {
+        match (matches!(ch, '\r' | '\n'), in_break) {
+            (true, true) => {}
+            (true, false) => {
+                out.push(' ');
+                in_break = true;
+            }
+            (false, _) => {
+                out.push(ch);
+                in_break = false;
+            }
+        }
+    }
+    out
 }
 
 /// The raw Enigma text of the text block `cmper` names.
@@ -237,6 +267,7 @@ pub(crate) fn title_block(enigma: &Enigma, score: &mut Score) {
             .contains(name)
             .then(|| plain(enigma.file_info.get(name)?, enigma))
             .flatten()
+            .map(|text| line_breaks_as_spaces(&text))
     };
     score.info.title = field("title");
     score.info.subtitle = field("subtitle");
@@ -456,6 +487,53 @@ mod tests {
             words(&runs, false),
             Some(DirectionKind::Words { text, .. }) if text == "Commodo ( = 96)"
         ));
+    }
+
+    #[test]
+    fn text_tempo_metronome_with_its_equals_in_the_music_font() {
+        let enigma = Enigma::default();
+        let runs = chunks(
+            "^fontTxt(Arial)Commodo (^fontMus(Engraver Text T,8191)q ^fontNum(Engraver Text T)= ^fontTxt(Arial)96)",
+            &enigma,
+        );
+        assert_eq!(
+            words(&runs, true),
+            Some(DirectionKind::Words {
+                text: "Commodo".to_owned(),
+                italic: false,
+                bold: false,
+            })
+        );
+    }
+
+    #[test]
+    fn text_line_break_in_words_reads_as_a_space() {
+        let enigma = Enigma::default();
+        let runs = chunks("^fontTxt(Arial)poco\r\n\nrit.\n", &enigma);
+        assert!(matches!(
+            words(&runs, false),
+            Some(DirectionKind::Words { text, .. }) if text == "poco rit."
+        ));
+    }
+
+    #[test]
+    fn text_line_break_in_file_info_reads_as_a_space() {
+        let enigma = Enigma::parse(
+            r#"<finale xmlns="http://www.makemusic.com/2012/finale"><others>
+  <textBlock cmper="1"><textID>1</textID></textBlock>
+  <pageTextAssign cmper="0" inci="0"><block>1</block></pageTextAssign>
+</others><texts>
+  <fileInfo type="copyright">Copyright 2000&#13;&#10;&#10;Somebody</fileInfo>
+  <blockText number="1">^copyright()</blockText>
+</texts></finale>"#,
+        )
+        .unwrap();
+        let mut score = Score::new();
+        title_block(&enigma, &mut score);
+        assert_eq!(
+            score.info.copyright.as_deref(),
+            Some("Copyright 2000 Somebody")
+        );
     }
 
     #[test]
