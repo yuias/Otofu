@@ -907,8 +907,8 @@
   /// written on, so that a second Delete removes that; one the engine cannot
   /// take off (a hairpin, a lyric) does nothing and stays selected.
   ///
-  /// Otherwise the selection is cleared afterwards rather than moved onto whatever the
-  /// batch put back in its place. `settle`, called through `edit`, does get
+  /// Otherwise the selection is cleared afterwards rather than moved onto
+  /// whatever the batch put back in its place. `settle`, called through `edit`, does get
   /// the refill rests among `Changed.added` — it just never selects from
   /// them, unlike `place`, which is what keeps entry free to choose what it
   /// selects next.
@@ -919,13 +919,13 @@
     );
     if (marks) {
       const erasure: Erasure = JSON.parse(marks);
-      if (erasure.commands.length === 0 || !edit(erasure.commands)) return;
-      // An owner is a note or a rest; a chord's own id answers no reading a
-      // note does and nothing a rest does, and is not worth selecting.
-      picks = erasure.owners.flatMap((id): Picked[] => {
+      if (!edit(erasure.commands)) return;
+      // An owner is a note or a rest.
+      picks = erasure.owners.map((id): Picked => {
         const reading = readingOf(id);
-        if (!reading) return [{ key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null }];
-        return isNote(reading) ? [{ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }] : [];
+        return reading
+          ? { key: `${id}.0`, id, nth: 0, role: 'Notehead', reading }
+          : { key: `${id}.0`, id, nth: 0, role: 'Rest', reading: null };
       });
       if (entering) announce();
       else describe();

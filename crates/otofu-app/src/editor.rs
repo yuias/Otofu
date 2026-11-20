@@ -986,9 +986,10 @@ impl Editor {
             Action::Delete => {
                 let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();
                 match self.doc.session().erasure(&picks) {
+                    // Nothing the engine can take off: keep the selection.
+                    Some(erasure) if erasure.commands.is_empty() => None,
                     // Marks alone: they come off and what they sat on is
                     // selected, so that a second Delete takes that.
-                    Some(erasure) if erasure.commands.is_empty() => None,
                     Some(erasure) => {
                         let changed = self.carry_out(Some(erasure.commands));
                         if changed.is_some() {
