@@ -1,0 +1,33 @@
+# Architecture
+
+The engine is a set of library crates with no user-interface dependency. The
+command line, the browser editor and the desktop app are front ends over it.
+
+## Dependency direction
+
+Dependencies point from the front ends towards `otofu-model`, never the other
+way:
+
+- The engraver (`otofu-engrave`) knows nothing about output formats; it
+  produces a draw list (`otofu-drawlist`).
+- A backend (`otofu-render-pdf`, `otofu-render-svg`) knows nothing about music.
+- File formats are reached only through `otofu-formats`; see
+  [formats.md](formats.md).
+
+## The browser build
+
+`otofu-wasm` compiles the engine to WebAssembly and is driven from JavaScript
+through a thin layer: JSON in, a call, JSON out.
+
+- The front end fetches the font files and passes the bytes in at startup.
+  Nothing in the engine is asynchronous and nothing calls back into
+  JavaScript.
+- The engine holds the document being edited (`otofu-session`); the front end
+  holds no score state, only view state such as the selection.
+- A command returns the numbers of the pages that changed, and the front end
+  redraws only those.
+- A click is sent as a point on a page and answered with the item in the score
+  it landed on.
+
+The bindings are generated into `web/src/wasm` by `scripts/build-wasm.sh` and
+are not committed.

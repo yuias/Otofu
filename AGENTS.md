@@ -14,3 +14,14 @@
 - Prefer `const` over `let`; avoid `var`
 - Use async/await over Promise chains
 - Use meaningful variable and function names
+
+## Project goals
+
+- Print a high-quality score as PDF from MusicXML or MIDI, judged against what
+  a professional engraver would set.
+- A notation editor like Finale, in the browser first and then as a desktop
+  application for macOS and Windows, over the same engine.
+
+Keep the engine crates free of user-interface dependencies, and keep
+dependencies pointing from the front ends towards `otofu-model`. See
+`docs/architecture.md`.

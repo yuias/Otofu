@@ -1,0 +1,58 @@
+# Supported notation
+
+What the engraver draws today.
+
+## Staves and systems
+
+- Staves, clefs (including mid-measure clef changes), key and time signatures,
+  barlines
+- Key changes that cancel the previous signature's accidentals
+- Braces for multi-staff parts, with barlines running between the staves
+- Brackets for instrument families, with barlines carried through when the
+  score asks
+- Repeat barlines, and bracketed, numbered first- and second-time bars
+- Measure numbers at the start of each system after the first
+- Multi-measure rests
+
+## Notes and rests
+
+- Noteheads, accidentals (including parenthesised), augmentation dots, ledger
+  lines, stems, flags, rests
+- Beams from the source, or reconstructed from the time signature when the
+  source leaves them out; cross-staff beams
+- Ties, slurs, tuplets
+- Seconds within a chord set either side of the stem
+- Two voices on one staff: rests moved apart, and the upper voice shifted on a
+  unison or second
+- Cue-sized notes at three quarters of full size
+
+## Markings
+
+- Articulations, fermatas, arpeggios, tremolos (single and two-note)
+- Trills with wavy lines, mordents and turns with their accidentals
+- Dynamics, hairpins, written instructions, placed in one row per side of a
+  staff (between the hands on a grand staff)
+- Pedal marks: bracket with retake notches, or the word and release sign
+- Octave lines
+- Fingering, bowing marks
+- Breath marks and caesuras
+- Glissandos and slides
+- Segno and coda signs, metronome marks, boxed rehearsal marks, line brackets
+- Chord names
+
+## Text
+
+- Title block: title, subtitle, composer, arranger, lyricist, and rights at the
+  foot of the page
+- Part names in full on the first system and abbreviated after it, over several
+  lines when the source breaks them, with flat and sharp drawn as music glyphs
+- Lyrics, one row per verse, with hyphens and extender lines
+- Text set from the supplied fonts with font fallback per character, kerning
+  and ligatures; italic and bold from the source
+
+## Not supported
+
+- Guitar tablature (fret and string numbers, the `TAB` clef, bends)
+- Staff sizes or margins that change from page to page
+
+Playback, notation recognition and live MIDI input are out of scope.

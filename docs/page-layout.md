@@ -1,0 +1,104 @@
+# Page layout
+
+How a score is placed on the paper, and the command-line flags that change it.
+All of it is one value, `EngraveOptions`, in `otofu-engrave`. Anything a flag
+does not set follows the built-in style. A `.otofu` document is engraved with
+the settings it holds, and a flag changes only the setting it names.
+
+```sh
+cargo run -p otofu-cli -- render score.musicxml -o score.pdf \
+  --paper a4 --staff-size 1.75 --margin 20 --systems-per-page 5
+```
+
+## Units
+
+Everything is laid out in **staff spaces** (the distance between two adjacent
+staff lines), with the origin at the top-left of the page and `y` growing
+downwards. Physical size enters only on a page: the page size in millimetres
+and the size of one staff space. A backend converts to points or pixels at the
+end. SMuFL font metadata is also defined in staff spaces; one em of a music font
+is four staff spaces.
+
+## Vertical spacing
+
+`EngraveOptions` groups the paper and its margins, the staff size, and how
+staves and systems stack. The vertical gaps form a hierarchy: two staves of one
+instrument, two instruments of one family, two families, two systems. A page is
+filled by spreading the height left over between its systems, up to a ceiling.
+
+A page is filled and divided by its ink (ledger lines, dynamics) rather than by
+its last staff line. The top margin is the exception: it fixes where the first
+staff line goes, so the staff sits at the same height on every page. Two systems
+keep clear only of ink over the same part of the line, and never come closer
+than the system gap.
+
+When filling by ink would cost the score a page, two steps run in order, each
+only if it keeps the original page count:
+
+1. Close the gaps between staves and between systems, down to floors in staff
+   spaces. A gap the style already sets below its floor is left as it is.
+   `--least-gaps STAFF,PART,GROUP,SYSTEM` sets the floors (default
+   `4.5,6.5,7.7,7.7`).
+2. Draw the whole score a little smaller, down to a floor the style sets.
+
+`--no-shrink` turns both off. An imported score keeps the distances its file
+sets between staves and systems.
+
+## Horizontal spacing
+
+Spacing grows with the logarithm of a note's duration. A quarter gets 3.5 staff
+spaces and each doubling of the note value multiplies that by the golden ratio:
+an eighth is 2.16, a sixteenth 1.34, a half 5.66. The number of measures in a
+system follows from that.
+
+Each staff, and each verse of lyrics, keeps clear only of its own ink. A system
+may close below its natural spacing, down to 0.65 of it, to take one more
+measure; ink never moves closer than it would at natural spacing.
+
+Flags that restore the older behaviour:
+
+| Flag | Effect |
+| --- | --- |
+| `--clearance all-staves` | Each column clears the ink of every staff and lyric line together |
+| `--least-stretch 1` | A system never compresses below natural spacing |
+| `--system-breaks own` | Fill each system with as many measures as fit, ignoring the source's breaks |
+
+## Layout read from the source file
+
+A MusicXML file that breaks its own systems keeps those breaks; a source system
+too wide for the line is split into even lines. The following are also read
+from the source:
+
+- page size, margins, staff size, lyric size and font
+- staff and system distances, first-system indent, verse positions, line widths
+- grace-note size, measure-number choice (read from the first part)
+- a `<staff-size>` that every staff gives in its first measure; the distances
+  between staves, systems and parts scale with it
+- mirrored margins: even pages take their own left margin and keep the odd
+  pages' line width
+
+Not read: a staff size that differs between staves or changes later in the
+score, and margins that differ between pages in more than the left side.
+
+The source's lyric font is used only if its family is among the text fonts in
+the asset directory; otherwise lyrics use the document's text fonts.
+
+`--no-source-layout` ignores all of the above. It has no effect on a `.otofu`
+document, which has no source file.
+
+## Part and group names
+
+A part's name stands outside any group symbols beside its staves, and a
+family's name outside the part names it holds. Families at one nesting level
+share a column. Names are written in full on the first system and abbreviated
+after it. The system indent is measured from the names, so a long name widens
+the indent.
+
+## Text fonts
+
+A score whose text is plain ASCII renders without any text font, in one of the
+PDF standard fonts. By default Source Serif 4 sets Latin text and Source Han
+Serif JP sets Japanese; Overused Grotesk and Source Han Sans JP are fetched for
+a sans setting. `--text-font` names the families to try, in order, and matches
+them against the fonts in the asset directory, so any other font placed there
+can be used by name.
