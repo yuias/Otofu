@@ -197,8 +197,7 @@ impl Otofu {
             bleed_mm,
             crop_marks,
         };
-        otofu_render_pdf::render_with(self.session.drawing(), &self.fonts, options)
-            .map_err(refused)
+        otofu_render_pdf::render_with(self.session.drawing(), &self.fonts, options).map_err(refused)
     }
 
     #[wasm_bindgen(js_name = pageCount)]
