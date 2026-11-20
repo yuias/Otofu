@@ -8,7 +8,7 @@ use otofu_engrave::{
     layout::{MarkRole, Source},
 };
 use otofu_font::TextMetrics;
-use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
+use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
 use otofu_session::{Changed, Reading, Toward};
 
 use crate::{
@@ -103,6 +103,8 @@ fn stepped(zoom: f32, page: &Page, factor: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leave {
     Close,
+    /// Start a score from the New Score dialog.
+    New,
     Open,
     /// Import a MusicXML file.
     Import,
@@ -141,6 +143,8 @@ pub enum Effect {
     Leave(Leave),
     /// The same, but the document has edits to ask about first.
     Unsaved(Leave),
+    /// Show the File Info dialog.
+    FileInfo,
     /// Write the document, to a file picked first when `as_new` or when it has
     /// none yet.
     Save {
@@ -715,6 +719,14 @@ impl Editor {
         };
     }
 
+    /// Replaces the title block, as one step to undo.
+    pub fn set_info(&mut self, info: ScoreInfo) {
+        let Some(changed) = self.carry_out(Some(vec![Command::SetInfo { info }])) else {
+            return;
+        };
+        self.redraw |= self.settle(&changed);
+    }
+
     /// Gives up the edit. Nothing was applied, so the text stands as it was.
     pub fn abandon_text(&mut self) {
         if self.typing.take().is_some() {
@@ -952,7 +964,9 @@ impl Editor {
             }
             Action::Paper(paper) => return Effect::Paper(paper),
             Action::Quit => return Effect::Close,
+            Action::New => return self.leaving(Leave::New),
             Action::Open => return self.leaving(Leave::Open),
+            Action::FileInfo => return Effect::FileInfo,
             Action::ImportMusicXml => return self.leaving(Leave::Import),
             Action::Save => return Effect::Save { as_new: false },
             Action::SaveAs => return Effect::Save { as_new: true },

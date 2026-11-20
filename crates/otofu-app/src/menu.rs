@@ -105,7 +105,10 @@ impl MenuModel {
             });
         }
 
-        let mut file = vec![Entry::Item(item(Action::Open, Msg::MenuOpen))];
+        let mut file = vec![
+            Entry::Item(item(Action::New, Msg::MenuNew)),
+            Entry::Item(item(Action::Open, Msg::MenuOpen)),
+        ];
         if has("musicxml") {
             file.push(Entry::Submenu(Menu {
                 kind: Kind::Plain(Msg::MenuImport),
@@ -118,6 +121,7 @@ impl MenuModel {
         file.push(Entry::Separator);
         file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
         file.push(Entry::Item(item(Action::SaveAs, Msg::AppMenuSaveAs)));
+        file.push(Entry::Item(item(Action::FileInfo, Msg::MenuFileInfo)));
         if !mac {
             file.push(Entry::Separator);
             file.push(Entry::Item(item(Action::Quit, Msg::AppMenuExit)));
@@ -220,8 +224,8 @@ fn head_name(head: NoteheadShape) -> Msg {
 }
 
 /// What the page's context menu offers for the selection: only what applies
-/// to what is held, in groups with a rule between them. Empty where nothing
-/// does.
+/// to what is held, in groups with a rule between them, and File Info last
+/// wherever the menu is opened.
 pub fn context(editor: &Editor) -> Vec<Entry> {
     let held = editor.held();
     let (notes, chords) = (!held.notes.is_empty(), !held.chords.is_empty());
@@ -270,7 +274,8 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     }
 
     let mut entries = Vec::new();
-    for group in [top, kinds] {
+    let info = vec![plain(Action::FileInfo, Msg::MenuFileInfo)];
+    for group in [top, kinds, info] {
         if group.is_empty() {
             continue;
         }

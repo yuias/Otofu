@@ -4,6 +4,8 @@ pub mod actions;
 pub mod assets;
 pub mod bar;
 pub mod dialogs {
+    pub mod file_info;
+    pub mod new_score;
     pub mod notice;
 }
 pub mod doc;
@@ -23,7 +25,10 @@ pub mod typing;
 
 use actions::Action;
 use assets::Fonts;
-use dialogs::notice::{self, Answer, Notice};
+use dialogs::{
+    file_info, new_score,
+    notice::{self, Answer, Notice},
+};
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
 use eframe::egui;
@@ -55,6 +60,13 @@ enum Ask {
     Failed(String),
 }
 
+/// A dialog of the window's own, over the page. Like a notice it takes the
+/// whole window while it is shown.
+enum Form {
+    NewScore,
+    FileInfo(Box<file_info::Wanted>),
+}
+
 /// Work that waits for the end of the frame's `ui`: file dialogs block until
 /// they are closed, and nothing may be half-drawn while one is open.
 #[derive(Debug)]
@@ -76,6 +88,9 @@ pub struct App {
     pub page: PageView,
     pub palette: palette::ToolPalette,
     ask: Option<Ask>,
+    form: Option<Form>,
+    /// What the New Score dialog was left holding, which it opens with again.
+    new_score: new_score::Wanted,
     job: Option<Job>,
     /// Set when the user has chosen to close with unsaved edits, so that the
     /// close request that follows is let through.
@@ -100,6 +115,8 @@ impl App {
             page: PageView::default(),
             palette: palette::ToolPalette::default(),
             ask: None,
+            form: None,
+            new_score: new_score::Wanted::default(),
             job: None,
             closing: false,
             title: String::new(),
@@ -159,6 +176,11 @@ impl App {
         self.ask.is_some()
     }
 
+    /// Whether the New Score or File Info dialog is over the page.
+    pub fn dialog_open(&self) -> bool {
+        self.form.is_some()
+    }
+
     fn open_or_say(&mut self, path: &std::path::Path) {
         if let Err(message) = self.open_path(path) {
             self.ask = Some(Ask::Failed(format!("{}: {message}", path.display())));
@@ -196,6 +218,7 @@ impl App {
                 self.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Job::Leave(Leave::New) => self.form = Some(Form::NewScore),
             Job::Leave(Leave::Open) => {
                 let formats = otofu_formats::all();
                 let documents = ["otofu", "json"];
@@ -261,6 +284,11 @@ impl App {
             }
             Effect::Paper(paper) => self.prefs.paper = paper,
             Effect::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Effect::FileInfo => {
+                let info = self.editor.doc().session().info();
+                self.form = Some(Form::FileInfo(Box::new(file_info::Wanted::new(info))));
+                ctx.request_repaint();
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -279,7 +307,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
         }
-        let asking = self.asking();
+        let asking = self.asking() || self.dialog_open();
         #[cfg(any(target_os = "macos", windows))]
         if let Some(menu) = &mut self.menu {
             // Drained even while asking, so that clicks made before the prompt
@@ -354,6 +382,37 @@ impl eframe::App for App {
         }
 
         let ctx = ui.ctx().clone();
+        // Drawn before the notices, so that a close request while a dialog is
+        // open puts its prompt on top.
+        let closed = match &mut self.form {
+            None => false,
+            Some(Form::NewScore) => match new_score::show(&ctx, &mut self.new_score) {
+                None => false,
+                Some(new_score::Outcome::Cancel) => true,
+                Some(new_score::Outcome::Create(settings)) => {
+                    // Unsaved edits were asked about before the dialog opened,
+                    // and nothing could be edited behind it since.
+                    self.editor = Editor::new(Doc::new_blank(&settings, &self.fonts));
+                    self.page.invalidate();
+                    true
+                }
+            },
+            Some(Form::FileInfo(wanted)) => match file_info::show(&ctx, wanted) {
+                None => false,
+                Some(file_info::Outcome::Close) => true,
+                Some(file_info::Outcome::Apply(info)) => {
+                    self.editor.set_info(info);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+        };
+        if closed {
+            self.form = None;
+            ctx.request_repaint();
+        }
         let name = self.editor.doc().name();
         let answer = self.ask.as_ref().and_then(|ask| {
             let notice = match ask {

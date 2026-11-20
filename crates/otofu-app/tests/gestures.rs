@@ -326,12 +326,16 @@ fn the_context_menu_offers_only_what_applies() {
         Msg::CtxNotehead,
     ];
 
-    // Nothing applies to nothing, and a menu with no items is not opened.
+    // Nothing applies to nothing: the menu holds File Info alone.
     let nowhere = screen(&harness, 4.0, 4.0);
     right_click(&mut harness, nowhere);
     for msg in all {
         assert!(!has_menu_item(&harness, tr(msg)));
     }
+    menu_item(&harness, tr(Msg::MenuFileInfo));
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!has_menu_item(&harness, tr(Msg::MenuFileInfo)));
 
     // A right-click settles the selection on what is under it, and the menu
     // offers what a note takes.
@@ -340,6 +344,7 @@ fn the_context_menu_offers_only_what_applies() {
     for msg in all {
         menu_item(&harness, tr(msg));
     }
+    menu_item(&harness, tr(Msg::MenuFileInfo));
     // A click elsewhere only closes it.
     let elsewhere = screen(&harness, 4.0, 4.0);
     click(&mut harness, elsewhere);

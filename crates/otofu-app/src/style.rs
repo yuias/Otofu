@@ -6,9 +6,9 @@
 use std::sync::{Arc, LazyLock};
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Galley,
-    Margin, Painter, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, Style, TextStyle,
-    Theme, Tooltip, Ui, Vec2, WidgetInfo,
+    self, Align, Color32, CornerRadius, Event, FontData, FontDefinitions, FontFamily, FontId,
+    Frame, Galley, ImeEvent, Key, Layout, Margin, Modal, Painter, Rect, Response, RichText, Sense,
+    Shadow, Stroke, StrokeKind, Style, TextStyle, Theme, Tooltip, Ui, Vec2, WidgetInfo,
     accesskit::Role,
     containers::menu::{MenuState, SubMenu},
     pos2, vec2,
@@ -610,6 +610,115 @@ pub fn text_button(ui: &mut Ui, text: &str) -> Response {
 /// A dialog's main button, in `--accent`. `keys` are the keycaps it shows.
 pub fn primary_button(ui: &mut Ui, text: &str, keys: &[&str]) -> Response {
     dialog_button(ui, text, keys, true)
+}
+
+/// What a sheet dialog was answered with. The scrim and Escape cancel it;
+/// Enter, outside an open list and outside a composition, submits it.
+pub struct Sheet<T> {
+    pub inner: T,
+    pub cancelled: bool,
+    pub submitted: bool,
+}
+
+/// The words of a sheet dialog's own parts.
+pub struct SheetText<'a> {
+    pub heading: &'a str,
+    pub description: Option<&'a str>,
+    pub cancel: &'a str,
+    pub submit: &'a str,
+}
+
+/// A sheet dialog over the window: the heading with its description, what
+/// `content` draws, and Cancel and the main button on the right. `composing`
+/// is the dialog's own flag for an input method that is part-way through a
+/// word, whose Enter is not an answer.
+pub fn sheet<T>(
+    ctx: &egui::Context,
+    id: &'static str,
+    text: &SheetText<'_>,
+    composing: &mut bool,
+    content: impl FnOnce(&mut Ui) -> T,
+) -> Sheet<T> {
+    let p = palette(ctx.theme() == egui::Theme::Dark);
+    ctx.input_mut(|input| {
+        input.events.retain(|event| match event {
+            Event::Ime(ImeEvent::Preedit { text, .. }) => {
+                *composing = !text.is_empty();
+                true
+            }
+            Event::Ime(ImeEvent::Commit(_)) => {
+                *composing = false;
+                true
+            }
+            Event::Key {
+                key: Key::Enter, ..
+            } => !*composing,
+            _ => true,
+        });
+    });
+    let mut clicked = (false, false);
+    let modal = Modal::new(egui::Id::unique(id))
+        .backdrop_color(p.scrim)
+        .frame(dialog_frame(&ctx.global_style()))
+        .show(ctx, |ui| {
+            // The frame's padding and its 1 px border come off the width.
+            ui.set_width(dialog_width(ctx) - 46.0);
+            ui.spacing_mut().item_spacing.y = 16.0;
+            ui.horizontal(|ui| {
+                // The row is as tall as the heading, not as a control.
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.heading(text.heading);
+                if let Some(description) = text.description {
+                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                        ui.label(RichText::new(description).text_style(sm()).color(p.muted));
+                    });
+                }
+            });
+            let inner = content(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                clicked.1 = primary_button(ui, text.submit, &["\u{21b5}"]).clicked();
+                clicked.0 = text_button(ui, text.cancel).clicked();
+            });
+            inner
+        });
+    // The dialog's choices change after the widgets that show them were drawn,
+    // so input is followed by one more frame.
+    if ctx.input(|input| !input.events.is_empty()) {
+        ctx.request_repaint();
+    }
+    let enter = !modal.any_popup_open && ctx.input(|input| input.key_pressed(Key::Enter));
+    let cancelled = clicked.0 || modal.should_close();
+    Sheet {
+        inner: modal.inner,
+        cancelled,
+        submitted: clicked.1 || (enter && !cancelled),
+    }
+}
+
+/// A well of a dialog: `label` over what `content` draws, in a rounded
+/// panel `width` wide.
+pub fn well<T>(ui: &mut Ui, width: f32, label: &str, content: impl FnOnce(&mut Ui) -> T) -> T {
+    let p = palette_of(ui);
+    Frame::new()
+        .fill(p.well)
+        .corner_radius(RADIUS_XL)
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(width - 28.0);
+            // The row a well stands in lays out sideways.
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(
+                    RichText::new(label)
+                        .text_style(menu_heading_style())
+                        .color(p.muted),
+                );
+                content(ui)
+            })
+            .inner
+        })
+        .inner
 }
 
 /// Sets up the `Ui` of a menu: the web's width and the 1 px between items.

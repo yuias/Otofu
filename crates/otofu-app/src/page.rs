@@ -251,16 +251,12 @@ impl PageView {
             }
             if response.secondary_clicked() || menu_open {
                 let entries = menu::context(editor);
-                if entries.is_empty() {
-                    Popup::close_id(ui.ctx(), menu_id);
-                } else {
-                    Popup::context_menu(&response)
-                        .style(style::menu_style)
-                        .show(|ui| {
-                            menu_body(ui);
-                            asked = menu_rows(ui, &entries);
-                        });
-                }
+                Popup::context_menu(&response)
+                    .style(style::menu_style)
+                    .show(|ui| {
+                        menu_body(ui);
+                        asked = menu_rows(ui, &entries);
+                    });
             }
 
             let (selected, hovered) = (editor.selected(), editor.hovered());
