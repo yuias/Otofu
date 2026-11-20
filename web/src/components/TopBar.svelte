@@ -26,6 +26,7 @@
     onnew,
     onopen,
     onimport,
+    onexport,
     onsave,
     oninfo,
     onundo,
@@ -54,6 +55,8 @@
     onnew: () => void;
     onopen: () => void;
     onimport: () => void;
+    /// Downloads the open document as MusicXML.
+    onexport: () => void;
     onsave: () => void;
     oninfo: () => void;
     onundo: () => void;
@@ -82,7 +85,8 @@
     white: m.paper_white,
   };
 
-  const hasMusicXml = $derived(formats.some((format) => format.id === 'musicxml'));
+  const readsMusicXml = $derived(formats.some((format) => format.reads.includes('musicxml')));
+  const writesMusicXml = $derived(formats.some((format) => format.writes.includes('musicxml')));
   const hasMidi = $derived(formats.some((format) => format.id === 'midi'));
 
   const PERCENTS = [50, 75, 100, 150, 200];
@@ -118,7 +122,7 @@
         <Menubar.Content class="menu" align="start" sideOffset={6} onCloseAutoFocus={focusPage}>
           {@render item(m.menu_new(), false, onnew)}
           {@render item(m.menu_open(), false, onopen)}
-          {#if hasMusicXml}
+          {#if readsMusicXml}
             <Menubar.Sub>
               <Menubar.SubTrigger class="menu-item">
                 <span>{m.menu_import()}</span>
@@ -126,6 +130,17 @@
               </Menubar.SubTrigger>
               <Menubar.SubContent class="menu">
                 {@render item(m.menu_import_musicxml(), false, onimport)}
+              </Menubar.SubContent>
+            </Menubar.Sub>
+          {/if}
+          {#if writesMusicXml}
+            <Menubar.Sub>
+              <Menubar.SubTrigger class="menu-item" disabled={!ready}>
+                <span>{m.menu_export()}</span>
+                <Icon name="right" size={14} />
+              </Menubar.SubTrigger>
+              <Menubar.SubContent class="menu">
+                {@render item(m.menu_export_musicxml(), !ready, onexport)}
               </Menubar.SubContent>
             </Menubar.Sub>
           {/if}

@@ -28,7 +28,7 @@
 //! to register and the cap height the sizes in the drawing list were measured
 //! against.
 
-use otofu_document::{Document, Origin};
+use otofu_document::{Document, Origin, source_layout_of};
 use otofu_drawlist::{Point, Rect};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
@@ -142,6 +142,26 @@ impl Otofu {
     /// The document as it would be saved.
     pub fn save(&self) -> String {
         self.session.document().to_json()
+    }
+
+    /// The score written as a file of `extension`, with the page settings the
+    /// document was laid out with.
+    ///
+    /// The format is the one in this build that writes `extension`; the editor
+    /// only asks for one `formats()` lists.
+    pub fn export(&self, extension: &str) -> Result<Vec<u8>, JsError> {
+        let format = otofu_formats::writer(extension).ok_or_else(|| {
+            JsError::new(&format!(
+                "no format in this build writes .{extension} files"
+            ))
+        })?;
+        format
+            .write(
+                self.session.score(),
+                &source_layout_of(self.session.options()),
+                extension,
+            )
+            .map_err(refused)
     }
 
     #[wasm_bindgen(js_name = pageCount)]

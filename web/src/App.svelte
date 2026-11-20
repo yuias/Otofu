@@ -1009,6 +1009,26 @@
     status = m.status_saved({ name: opened });
   }
 
+  /// Hands the document to the reader as a MusicXML file, named after the one
+  /// that was opened.
+  function exportMusicXml() {
+    if (!engine) return;
+    const dot = opened.lastIndexOf('.');
+    const name = `${dot > 0 ? opened.slice(0, dot) : opened}.musicxml`;
+    // `slice` copies into a plain `ArrayBuffer`, which is what `BlobPart` accepts.
+    const url = URL.createObjectURL(
+      new Blob([engine.export('musicxml').slice()], {
+        type: 'application/vnd.recordare.musicxml+xml',
+      }),
+    );
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    URL.revokeObjectURL(url);
+    status = m.status_exported({ name });
+  }
+
   /// Opens the File Info dialog on the score's current title block.
   function openInfo() {
     if (!engine) return;
@@ -1282,6 +1302,7 @@
       onnew={() => (creating = true)}
       onopen={() => opening?.click()}
       onimport={() => importing?.click()}
+      onexport={exportMusicXml}
       onsave={save}
       oninfo={openInfo}
       onundo={undo}
