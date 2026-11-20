@@ -11,8 +11,9 @@ mod note;
 use std::collections::HashSet;
 
 use otofu_model::{
-    Accidental, Beats, Clef, ClefShape, Event, GroupSymbol, Key, Measure, MeasureAttributes, Part,
-    PartGroup, Score, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+    Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Key, Measure,
+    MeasureAttributes, Part, PartGroup, Score, SourceBreak, Staff, TimeSignature, TimeSymbol,
+    Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -286,6 +287,14 @@ struct Bar<'a> {
     time: Option<&'a TimeSignature>,
     closing_clef: Option<Clef>,
     voices: &'a [Voice],
+    left_barline: Option<Barline>,
+    right_barline: Barline,
+    ending_start: Option<&'a [u8]>,
+    ending_stop: Option<EndingStop>,
+    multiple_rest: Option<u32>,
+    repeat_times: Option<u8>,
+    hidden: bool,
+    source_break: Option<SourceBreak>,
 }
 
 /// The metre in force at each measure index: the one a staff last stated, and
@@ -360,6 +369,10 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
     let divisions = divisions(staves, &metres);
 
     xml.open("part", &[("id", id)]);
+    // What the reader carries from one measure to the next: whether each staff
+    // is hidden, and the numbers of the ending a stop will close.
+    let mut hidden = vec![false; staves.len()];
+    let mut open_ending: Option<String> = None;
     for (index, time) in metres.iter().enumerate() {
         let bars: Vec<Bar> = staves
             .iter()
@@ -371,14 +384,14 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     number,
                     attributes,
                     voices,
-                    left_barline: _,
-                    right_barline: _,
-                    ending_start: _,
-                    ending_stop: _,
-                    multiple_rest: _,
-                    repeat_times: _,
-                    hidden_in_source: _,
-                    source_break: _,
+                    left_barline,
+                    right_barline,
+                    ending_start,
+                    ending_stop,
+                    multiple_rest,
+                    repeat_times,
+                    hidden_in_source,
+                    source_break,
                     closing_clef,
                 } = measures.get(index)?;
                 let MeasureAttributes {
@@ -394,6 +407,14 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     time: stated.as_ref(),
                     closing_clef: *closing_clef,
                     voices,
+                    left_barline: *left_barline,
+                    right_barline: *right_barline,
+                    ending_start: ending_start.as_deref(),
+                    ending_stop: *ending_stop,
+                    multiple_rest: *multiple_rest,
+                    repeat_times: *repeat_times,
+                    hidden: *hidden_in_source,
+                    source_break: *source_break,
                 })
             })
             .collect();
@@ -403,12 +424,38 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
         let lead = &bars[0];
 
         xml.open("measure", &[("number", &lead.number.to_string())]);
+        // A system always starts on the first measure, so it is never broken.
+        if index > 0
+            && let Some(source_break) = lead.source_break
+        {
+            let attribute = match source_break {
+                SourceBreak::System => "new-system",
+                SourceBreak::Page => "new-page",
+            };
+            xml.empty("print", &[(attribute, "yes")]);
+        }
         let first = index == 0;
         let clefs: Vec<(usize, Clef)> = bars
             .iter()
             .filter_map(|bar| Some((bar.staff, bar.clef?)))
             .collect();
-        if first || lead.key.is_some() || lead.time.is_some() || !clefs.is_empty() {
+        // The reader keeps a staff's hidden state until a marker changes it, so
+        // only a change is written.
+        let hidden_changes: Vec<(usize, bool)> = bars
+            .iter()
+            .filter(|bar| bar.hidden != hidden[bar.staff])
+            .map(|bar| (bar.staff, bar.hidden))
+            .collect();
+        for (staff, now) in &hidden_changes {
+            hidden[*staff] = *now;
+        }
+        if first
+            || lead.key.is_some()
+            || lead.time.is_some()
+            || !clefs.is_empty()
+            || !hidden_changes.is_empty()
+            || lead.multiple_rest.is_some()
+        {
             xml.open("attributes", &[]);
             if first {
                 xml.text("divisions", &[], &divisions.to_string());
@@ -425,10 +472,35 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
             for (staff, clef) in &clefs {
                 write_clef(xml, staves.len() > 1, *staff, clef);
             }
+            for (staff, now) in &hidden_changes {
+                xml.empty(
+                    "staff-details",
+                    &[
+                        ("number", &(staff + 1).to_string()),
+                        ("print-object", if *now { "no" } else { "yes" }),
+                    ],
+                );
+            }
             if first && let Some(transpose) = transpose {
                 write_transpose(xml, transpose);
             }
+            // The reader stamps the count on every staff of the part.
+            if let Some(count) = lead.multiple_rest {
+                xml.open("measure-style", &[]);
+                xml.text("multiple-rest", &[], &count.to_string());
+                xml.close("measure-style");
+            }
             xml.close("attributes");
+        }
+        // The reader keeps a left barline and an ending's start from the last
+        // left `<barline>` of the bar, so both go in one element.
+        let started = lead.ending_start.map(|numbers| {
+            let numbers: Vec<String> = numbers.iter().map(u8::to_string).collect();
+            numbers.join(", ")
+        });
+        write_left_barline(xml, lead.left_barline, started.as_deref());
+        if started.is_some() {
+            open_ending = started;
         }
 
         // The cursor is where the reader's own stands: every note moves it, so
@@ -444,7 +516,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     xml.close("backup");
                     cursor = 0;
                 }
-                for event in events {
+                for (position, event) in events.iter().enumerate() {
                     // At the start of a bar a clef is the staff's opening one,
                     // and the reader takes it as that.
                     if cursor > 0
@@ -460,8 +532,18 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                         voice: *number,
                         length,
                     };
+                    // The second chord of a two-chord tremolo closes it with the
+                    // stroke count of the first, which alone holds the mark.
+                    let tremolo_stop = voice
+                        .tremolo_pair_of(position)
+                        .filter(|(opening, _)| *opening != position)
+                        .and_then(|(opening, _)| match &events[opening] {
+                            Event::Chord(chord) => chord.tremolo,
+                            Event::Rest(_) => None,
+                        })
+                        .map(|tremolo| tremolo.strokes);
                     match event {
-                        Event::Chord(chord) => note::chord(xml, &slot, chord),
+                        Event::Chord(chord) => note::chord(xml, &slot, chord, tremolo_stop),
                         Event::Rest(rest) => note::rest(xml, &slot, rest),
                     }
                     cursor += length;
@@ -484,9 +566,77 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                 xml.close("attributes");
             }
         }
+        // An ending's stop must name numbers too; those of the ending it closes.
+        let closes = lead.ending_stop.map(|stop| {
+            let numbers = open_ending.take().unwrap_or_else(|| "1".to_owned());
+            (stop, numbers)
+        });
+        write_right_barline(xml, lead, closes);
         xml.close("measure");
     }
     xml.close("part");
+}
+
+/// The reader keeps only a repeat opening as a left barline.
+fn write_left_barline(xml: &mut Xml, barline: Option<Barline>, ending: Option<&str>) {
+    let repeat = match barline {
+        Some(Barline::RepeatStart) => true,
+        Some(
+            Barline::Regular
+            | Barline::Double
+            | Barline::Final
+            | Barline::None
+            | Barline::RepeatEnd,
+        )
+        | None => false,
+    };
+    if !repeat && ending.is_none() {
+        return;
+    }
+    xml.open("barline", &[("location", "left")]);
+    if let Some(numbers) = ending {
+        xml.empty("ending", &[("number", numbers), ("type", "start")]);
+    }
+    if repeat {
+        xml.empty("repeat", &[("direction", "forward")]);
+    }
+    xml.close("barline");
+}
+
+/// One right `<barline>` per measure, and only where it says something: a
+/// second one would reset the ending and the repeat of the first.
+fn write_right_barline(xml: &mut Xml, bar: &Bar, closes: Option<(EndingStop, String)>) {
+    // A repeat decides the barline by itself, so it has no style beside it.
+    let (style, repeat) = match bar.right_barline {
+        Barline::Regular | Barline::RepeatStart => (None, false),
+        Barline::Double => (Some("light-light"), false),
+        Barline::Final => (Some("light-heavy"), false),
+        Barline::None => (Some("none"), false),
+        Barline::RepeatEnd => (None, true),
+    };
+    if style.is_none() && !repeat && closes.is_none() {
+        return;
+    }
+    xml.open("barline", &[("location", "right")]);
+    if let Some(style) = style {
+        xml.text("bar-style", &[], style);
+    }
+    if let Some((stop, numbers)) = &closes {
+        let kind = match stop {
+            EndingStop::Hooked => "stop",
+            EndingStop::Open => "discontinue",
+        };
+        xml.empty("ending", &[("number", numbers), ("type", kind)]);
+    }
+    if repeat {
+        let times = bar.repeat_times.map(|times| times.to_string());
+        let mut attributes = vec![("direction", "backward")];
+        if let Some(times) = &times {
+            attributes.push(("times", times));
+        }
+        xml.empty("repeat", &attributes);
+    }
+    xml.close("barline");
 }
 
 fn write_key(xml: &mut Xml, key: &Key) {

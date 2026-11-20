@@ -167,6 +167,7 @@ fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
                 filled,
                 accidental: _,
                 visible,
+                // Read by `notations::grace`.
                 fingering: _,
                 accidental_parentheses: _,
             } = note;
@@ -182,6 +183,7 @@ fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
             accidental(xml, note);
             notehead(xml, *head, *filled);
             xml.text("staff", &[], &(staff + 1).to_string());
+            notations::grace(xml, note);
             xml.close("note");
         }
     }
@@ -189,7 +191,7 @@ fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
 
 /// Every head of the chord is a `<note>` of its own, on the chord's staff and
 /// in its voice, so that the reader joins them by `<chord/>` alone.
-pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
+pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Option<u8>) {
     // Every field is named, with no `..`, so that a field added to the model
     // fails to compile here until it is written or skipped on purpose.
     let Chord {
@@ -199,9 +201,10 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
         stem,
         staff_shift,
         beams: chord_beams,
-        tuplet_start,
-        tuplet_stop,
-        tuplet_style,
+        // The marks below are written by `notations::chord`.
+        tuplet_start: _,
+        tuplet_stop: _,
+        tuplet_style: _,
         articulations: _,
         directions: _,
         clef_change: _,
@@ -262,10 +265,7 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
         notehead(xml, *head, *filled);
         xml.text("staff", &[], &(staff + 1).to_string());
         beams(xml, chord_beams);
-        // The reader takes the brackets from the first head.
-        if index == 0 {
-            notations::tuplet(xml, *tuplet_start, *tuplet_stop, tuplet_style);
-        }
+        notations::chord(xml, chord, note, index, tremolo_stop);
         xml.close("note");
     }
 }
@@ -278,9 +278,9 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         id: _,
         duration,
         visible,
-        tuplet_start,
-        tuplet_stop,
-        tuplet_style,
+        tuplet_start: _,
+        tuplet_stop: _,
+        tuplet_style: _,
         directions: _,
         clef_change: _,
         fermata: _,
@@ -320,6 +320,6 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         }
     }
     xml.text("staff", &[], &(at.staff + 1).to_string());
-    notations::tuplet(xml, *tuplet_start, *tuplet_stop, tuplet_style);
+    notations::rest(xml, rest);
     xml.close("note");
 }

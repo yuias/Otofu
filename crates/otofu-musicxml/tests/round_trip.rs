@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    BeamAction, Beats, Chord, Clef, Duration, Event, Grace, Measure, NoteValue, Part, Pitch, Rest,
-    Score, Staff, Step, TimeSignature, Voice,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
+    Chord, Clef, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, Grace, Measure,
+    Note, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, Score, SourceBreak,
+    Staff, Step, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, write_score};
 use serde_json::Value;
@@ -387,4 +389,226 @@ fn rhythm_cue_notes_write_cue_or_size() {
     // drawn small.
     assert_eq!(xml.matches("<cue/>").count(), 2, "{xml}");
     assert_eq!(xml.matches("<type size=\"cue\">").count(), 1, "{xml}");
+}
+
+#[test]
+fn measure_fixtures_round_trip() {
+    for name in ["repeats", "multiple_rest"] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+#[test]
+fn measure_hidden_staves_and_breaks_round_trip() {
+    let measures = |staff_clef: Clef| -> Vec<Measure> {
+        (1..=6)
+            .map(|number| {
+                let clef = (number == 1).then_some(staff_clef);
+                measure_of(
+                    number,
+                    clef,
+                    vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+                )
+            })
+            .collect()
+    };
+    // The second staff is hidden in bars 2 and 3 and again in bar 5, so both
+    // the marker that hides and the one that shows it again are needed.
+    let mut lower = measures(Clef::BASS);
+    for index in [1, 2, 4] {
+        lower[index].hidden_in_source = true;
+    }
+    let mut upper = measures(Clef::TREBLE);
+    // Breaks are set per part, on every one of its staves.
+    upper[2].source_break = Some(SourceBreak::System);
+    lower[2].source_break = Some(SourceBreak::System);
+    let mut second = measures(Clef::TREBLE);
+    second[4].source_break = Some(SourceBreak::Page);
+
+    let mut score = score_of(vec![Staff::new(upper), Staff::new(lower)]);
+    score.parts.push(Part {
+        source_id: "P2".to_owned(),
+        staves: vec![Staff::new(second)],
+        ..Part::default()
+    });
+    score.assign_ids();
+
+    let xml = assert_round_trips("measure_hidden_staves_and_breaks_round_trip", &score);
+    assert_eq!(xml.matches("print-object=\"no\"").count(), 2, "{xml}");
+    assert_eq!(xml.matches("print-object=\"yes\"").count(), 2, "{xml}");
+    assert_eq!(
+        xml.matches("<print new-system=\"yes\"/>").count(),
+        1,
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<print new-page=\"yes\"/>").count(), 1, "{xml}");
+}
+
+#[test]
+fn measure_every_barline_and_ending_round_trips() {
+    let mut measures: Vec<Measure> = (1..=5)
+        .map(|number| {
+            measure_of(
+                number,
+                (number == 1).then_some(Clef::TREBLE),
+                vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+            )
+        })
+        .collect();
+    measures[0].left_barline = Some(Barline::RepeatStart);
+    measures[0].ending_start = Some(vec![1, 2]);
+    measures[0].right_barline = Barline::Double;
+    measures[1].right_barline = Barline::None;
+    measures[2].right_barline = Barline::RepeatEnd;
+    measures[2].repeat_times = Some(3);
+    measures[2].ending_stop = Some(EndingStop::Hooked);
+    // A bracket that opens and closes in one bar, left open at its end.
+    measures[3].ending_start = Some(vec![3]);
+    measures[3].ending_stop = Some(EndingStop::Open);
+    measures[4].right_barline = Barline::Final;
+
+    let xml = assert_round_trips(
+        "measure_every_barline_and_ending_round_trips",
+        &score_of(vec![Staff::new(measures)]),
+    );
+    assert_eq!(
+        xml.matches("<barline location=\"right\">").count(),
+        5,
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<ending number=\"1, 2\" type=\"stop\"/>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn notation_fixtures_round_trip() {
+    for name in [
+        "articulations",
+        "bowing",
+        "fermatas",
+        "arpeggios",
+        "tremolos",
+        "tremolo_pairs",
+        "ornaments",
+        "fingering",
+        "breath_marks",
+    ] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+#[test]
+fn notation_a_tremolo_writes_its_stroke_count_as_text() {
+    for name in ["tremolos", "tremolo_pairs"] {
+        let score = fixture(name);
+        // Each tremolo is one count, and the stop of a pair repeats the count
+        // of its first chord.
+        let mut expected = Vec::new();
+        for part in &score.parts {
+            for staff in &part.staves {
+                for measure in &staff.measures {
+                    for voice in &measure.voices {
+                        for (index, event) in voice.events.iter().enumerate() {
+                            let Event::Chord(Chord {
+                                tremolo: Some(tremolo),
+                                ..
+                            }) = event
+                            else {
+                                continue;
+                            };
+                            expected.push(tremolo.strokes.to_string());
+                            if voice.tremolo_partner(index).is_some() {
+                                expected.push(tremolo.strokes.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!expected.is_empty(), "{name}: the fixture holds no tremolo");
+
+        let xml = assert_round_trips(&format!("notation_{name}_stroke_counts"), &score);
+        let mut written: Vec<String> = xml
+            .split("<tremolo ")
+            .skip(1)
+            .map(|rest| {
+                let (_, after) = rest.split_once('>').expect("a tremolo has a start tag");
+                after
+                    .split("</tremolo>")
+                    .next()
+                    .expect("a tremolo has text")
+                    .to_owned()
+            })
+            .collect();
+        expected.sort();
+        written.sort();
+        assert_eq!(written, expected, "{name}: {xml}");
+    }
+}
+
+#[test]
+fn notation_marks_keep_their_order_and_their_heads() {
+    let mut chord = note(Step::C, 4, NoteValue::Half);
+    chord.notes.push(Note::new(Pitch::new(Step::E, 0, 4)));
+    chord.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    // Bowings are written apart from the other marks, and the order of the
+    // list has to survive that.
+    chord.articulations = vec![
+        Articulation::Staccato,
+        Articulation::UpBow,
+        Articulation::Accent,
+        Articulation::BreathMark(BreathShape::Tick),
+        Articulation::DownBow,
+        Articulation::Caesura(CaesuraShape::Curved),
+    ];
+    chord.arpeggio = Some(Arpeggio::Together);
+    chord.fermata = Some(Fermata {
+        shape: FermataShape::VeryLong,
+        placement: Some(Placement::Below),
+    });
+    // With no placement, the accidentals still come back on their own sides.
+    chord.ornament = Some(Ornament {
+        kind: OrnamentKind::SlashedTurn,
+        placement: None,
+        accidental_above: Some(Accidental::Sharp),
+        accidental_below: Some(Accidental::Flat),
+    });
+    chord.tremolo = Some(Tremolo::single(2));
+    for (index, finger) in ["1", "3", "5"].into_iter().enumerate() {
+        chord.notes[index].fingering = Some(Fingering {
+            text: finger.to_owned(),
+            placement: (index == 1).then_some(Placement::Below),
+        });
+    }
+    let mut grace = Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth);
+    grace.notes[0].fingering = Some(Fingering {
+        text: "2".to_owned(),
+        placement: None,
+    });
+    chord.graces.push(grace);
+    let mut rest = Rest::new(Duration::new(NoteValue::Half));
+    rest.fermata = Some(Fermata {
+        shape: FermataShape::Normal,
+        placement: Some(Placement::Above),
+    });
+
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(chord), Event::Rest(rest)],
+    )])]);
+    let xml = assert_round_trips("notation_marks_keep_their_order_and_their_heads", &score);
+    // One arpeggio mark per head, and the bracket's end tells which.
+    assert_eq!(
+        xml.matches("<non-arpeggiate type=\"bottom\"/>").count(),
+        2,
+        "{xml}"
+    );
+    assert_eq!(
+        xml.matches("<non-arpeggiate type=\"top\"/>").count(),
+        1,
+        "{xml}"
+    );
 }
