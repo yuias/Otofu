@@ -1,0 +1,140 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+      <clefDef index="1">
+        <adjust>-4</adjust>
+        <clefChar>66</clefChar>
+        <clefYDisp>-4</clefYDisp>
+      </clefDef>
+      <clefDef index="3">
+        <adjust>2</adjust>
+        <clefChar>63</clefChar>
+        <clefYDisp>-2</clefYDisp>
+      </clefDef>
+      <clefDef index="5">
+        <adjust>-3</adjust>
+        <clefChar>86</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="2">
+      <inst>3</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="3">
+      <inst>4</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="4">
+      <inst>5</inst>
+    </instUsed>
+    <!-- Staves 1 and 2 are one instrument. -->
+    <multiStaffInstGroup cmper="1">
+      <staffNum1>1</staffNum1>
+      <staffNum2>2</staffNum2>
+    </multiStaffInstGroup>
+    <!-- Three flats in the concert key; a metre of three beats, then a display
+         metre over a one-beat measure, then 3+2 eighths. -->
+    <measSpec cmper="1">
+      <keySig>
+        <key>253</key>
+      </keySig>
+      <beats>3</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <keySig>
+        <key>253</key>
+      </keySig>
+      <beats>1</beats>
+      <divbeat>1024</divbeat>
+      <dispBeats>4</dispBeats>
+      <dispDivbeat>1024</dispDivbeat>
+      <useDisplayTimesig/>
+    </measSpec>
+    <measSpec cmper="3">
+      <keySig>
+        <key>253</key>
+      </keySig>
+      <beats>1</beats>
+      <divbeat>512</divbeat>
+      <altNumTsig/>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <defaultClef>3</defaultClef>
+    </staffSpec>
+    <staffSpec cmper="3">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <defaultClef>5</defaultClef>
+    </staffSpec>
+    <staffSpec cmper="4">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <defaultClef>1</defaultClef>
+    </staffSpec>
+    <!-- A staff written a ninth above the concert pitch, in the treble clef
+         whatever clef its measures state. -->
+    <staffSpec cmper="5">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <transposition>
+        <setToClef/>
+        <keysig>
+          <interval>8</interval>
+          <adjust>2</adjust>
+        </keysig>
+      </transposition>
+    </staffSpec>
+    <timeUpper cmper="1">
+      <tudata>
+        <integer>3</integer>
+        <startGroup/>
+      </tudata>
+      <tudata>
+        <integer>2</integer>
+      </tudata>
+    </timeUpper>
+  </others>
+  <details>
+    <gfhold cmper1="5" cmper2="1">
+      <clefID>3</clefID>
+    </gfhold>
+    <!-- The piano's own group, which the engraver already braces. -->
+    <staffGroup cmper1="0" cmper2="1">
+      <startInst>1</startInst>
+      <endInst>2</endInst>
+      <bracket>
+        <id>3</id>
+      </bracket>
+      <groupBarlineStyle>group</groupBarlineStyle>
+    </staffGroup>
+    <staffGroup cmper1="0" cmper2="2">
+      <startInst>3</startInst>
+      <endInst>4</endInst>
+      <bracket>
+        <id>6</id>
+      </bracket>
+      <groupBarlineStyle>group</groupBarlineStyle>
+    </staffGroup>
+  </details>
+  <texts/>
+</finale>

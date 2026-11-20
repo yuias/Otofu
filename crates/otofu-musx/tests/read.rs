@@ -1,0 +1,324 @@
+//! Reads hand-written EnigmaXML fixtures and checks the score they make.
+
+use std::fs;
+use std::path::Path;
+
+use otofu_format::Imported;
+use otofu_model::{
+    Accidental, Beats, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure, NoteValue, Pitch,
+    Rest, StemDirection, Step, TimeSignature, Transpose,
+};
+use otofu_musx::{MusxError, read_enigma};
+
+fn read(name: &str) -> Imported {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.enigmaxml"));
+    read_enigma(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn skeleton_reads_staves_measures_metres_and_keys() {
+    let score = read("skeleton").score;
+
+    // Staff 2 is listed first; staff 32767 is never listed and holds a gfhold
+    // that must not be read.
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(score.parts[0].source_id, "2");
+    assert_eq!(score.parts[1].source_id, "1");
+    let [bass, treble] = [&score.parts[0], &score.parts[1]].map(|part| &part.staves[0].measures);
+    assert_eq!(bass[0].attributes.clef, Some(Clef::BASS));
+    assert_eq!(treble[0].attributes.clef, Some(Clef::TREBLE));
+
+    assert_eq!(
+        treble
+            .iter()
+            .map(|measure| measure.number)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    // Measure 1 has no key signature, which is C major.
+    assert_eq!(treble[0].attributes.key, Some(Key::C_MAJOR));
+    assert_eq!(treble[1].attributes.key, Some(Key::Fifths(1)));
+    assert_eq!(treble[2].attributes.key, None);
+    assert_eq!(treble[0].attributes.time, Some(TimeSignature::new(4, 4)));
+    assert_eq!(treble[1].attributes.time, None);
+    assert_eq!(treble[2].attributes.time, Some(TimeSignature::new(6, 8)));
+    assert_eq!(treble[1].attributes.clef, None);
+}
+
+#[test]
+fn skeleton_a_display_metre_is_the_printed_one() {
+    let score = read("grand_staff").score;
+    let measures = &score.parts[0].staves[0].measures;
+    // One beat is all the measure holds; the metre it shows is four.
+    assert_eq!(measures[1].attributes.time, Some(TimeSignature::new(4, 4)));
+}
+
+#[test]
+fn skeleton_a_composite_metre_keeps_its_groups() {
+    let score = read("grand_staff").score;
+    let measures = &score.parts[0].staves[0].measures;
+    assert_eq!(
+        measures[2].attributes.time,
+        Some(TimeSignature::grouped(vec![3, 2], 8))
+    );
+}
+
+#[test]
+fn skeleton_a_grand_staff_is_one_part_with_two_staves() {
+    let score = read("grand_staff").score;
+    // The piano, two parts under a bracket, and a transposing part.
+    assert_eq!(score.parts.len(), 4);
+    assert_eq!(score.parts[0].staves.len(), 2);
+    assert_eq!(score.parts[1].staves.len(), 1);
+    assert_eq!(
+        score.parts[0].staves[1].measures[0].attributes.clef,
+        Some(Clef::BASS)
+    );
+
+    // The piano's own brace is no group; the bracket over the next two parts is.
+    assert_eq!(score.groups.len(), 1);
+    let group = &score.groups[0];
+    assert_eq!((group.first, group.end), (1, 3));
+    assert_eq!(group.symbol, GroupSymbol::Bracket);
+    assert!(group.barline);
+
+    // Other clefs come from the clef table: an octave below, and an alto.
+    assert_eq!(
+        score.parts[1].staves[0].measures[0].attributes.clef,
+        Some(Clef {
+            octave_change: -1,
+            ..Clef::TREBLE
+        })
+    );
+    assert_eq!(
+        score.parts[2].staves[0].measures[0].attributes.clef,
+        Some(Clef::ALTO)
+    );
+}
+
+#[test]
+fn skeleton_a_transposing_staff_carries_its_interval_key_and_clef() {
+    let score = read("grand_staff").score;
+    let part = &score.parts[3];
+    assert_eq!(
+        part.transpose,
+        Some(Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: -1
+        })
+    );
+    let first: &Measure = &part.staves[0].measures[0];
+    // Three flats in concert pitch, two sharps further for the written part.
+    assert_eq!(first.attributes.key, Some(Key::Fifths(-1)));
+    // The staff's gfhold says bass; the written part is in treble.
+    assert_eq!(first.attributes.clef, Some(Clef::TREBLE));
+    // The other staves keep the concert key.
+    assert_eq!(
+        score.parts[1].staves[0].measures[0].attributes.key,
+        Some(Key::Fifths(-3))
+    );
+}
+
+#[test]
+fn skeleton_an_empty_document_is_refused() {
+    let xml = r#"<finale xmlns="http://www.makemusic.com/2012/finale"><others/></finale>"#;
+    assert!(matches!(read_enigma(xml), Err(MusxError::Empty)));
+}
+
+#[test]
+fn skeleton_every_measure_starts_as_a_full_measure_rest() {
+    let score = read("grand_staff").score;
+    let measure = &score.parts[1].staves[0].measures[0];
+    assert_eq!(measure.voices.len(), 1);
+    assert!(matches!(
+        measure.voices[0].events.as_slice(),
+        [Event::Rest(rest)] if rest.duration == Duration::Measure
+    ));
+}
+
+/// The events of voice 1 in measure `number` (counted from 1) of a part's
+/// first staff.
+fn events(imported: &Imported, part: usize, number: usize) -> &[Event] {
+    &imported.score.parts[part].staves[0].measures[number - 1].voices[0].events
+}
+
+fn chord(event: &Event) -> &Chord {
+    match event {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+fn rest(event: &Event) -> &Rest {
+    match event {
+        Event::Rest(rest) => rest,
+        Event::Chord(_) => panic!("expected a rest"),
+    }
+}
+
+#[test]
+fn notes_pitches_and_printed_accidentals() {
+    let imported = read("notes");
+
+    // F major: the tonic is F4.
+    let events = events(&imported, 0, 1);
+    let [tonic, natural, sharp, flat] = [0, 1, 2, 3].map(|i| &chord(&events[i]).notes[0]);
+    assert_eq!(tonic.pitch(), Some(Pitch::new(Step::F, 0, 4)));
+    assert_eq!(tonic.accidental, None);
+    // B natural against the key signature's flat, printed because Finale says so.
+    assert_eq!(natural.pitch(), Some(Pitch::new(Step::B, 0, 4)));
+    assert_eq!(natural.accidental, Some(Accidental::Natural));
+    // C sharp, which the conventional rule would print, is not marked.
+    assert_eq!(sharp.pitch(), Some(Pitch::new(Step::C, 1, 5)));
+    assert_eq!(sharp.accidental, None);
+    assert_eq!(flat.pitch(), Some(Pitch::new(Step::G, -1, 4)));
+    assert_eq!(flat.accidental, Some(Accidental::Flat));
+    assert!(flat.accidental_parentheses);
+    assert!(!natural.accidental_parentheses);
+
+    // A minor counts its degrees from A.
+    let events = self::events(&imported, 0, 2);
+    assert_eq!(
+        chord(&events[0]).notes[0].pitch(),
+        Some(Pitch::new(Step::A, 0, 4))
+    );
+    assert_eq!(
+        chord(&events[1]).notes[0].pitch(),
+        Some(Pitch::new(Step::C, 0, 5))
+    );
+}
+
+#[test]
+fn notes_durations_and_dots() {
+    let imported = read("notes");
+    let durations = |number| {
+        events(&imported, 0, number)
+            .iter()
+            .map(Event::duration)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        durations(3),
+        [
+            Duration::dotted(NoteValue::Quarter, 1),
+            Duration::new(NoteValue::Eighth),
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Sixteenth),
+            Duration::new(NoteValue::Sixteenth),
+            Duration::new(NoteValue::Sixteenth),
+            Duration::new(NoteValue::Sixteenth),
+        ]
+    );
+    assert_eq!(
+        durations(4),
+        [
+            Duration::dotted(NoteValue::Half, 2),
+            Duration::new(NoteValue::Eighth),
+        ]
+    );
+}
+
+#[test]
+fn notes_chords_and_rests() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 6);
+    assert_eq!(events.len(), 4);
+
+    let triad = chord(&events[0]);
+    let pitches: Vec<_> = triad.notes.iter().map(|note| note.pitch()).collect();
+    assert_eq!(
+        pitches,
+        [
+            Some(Pitch::new(Step::C, 0, 4)),
+            Some(Pitch::new(Step::E, 0, 4)),
+            Some(Pitch::new(Step::G, 0, 4)),
+        ]
+    );
+    assert!(triad.notes.iter().all(|note| note.visible));
+
+    assert!(rest(&events[1]).visible);
+    assert_eq!(rest(&events[1]).duration, Duration::new(NoteValue::Quarter));
+
+    let hidden_chord = chord(&events[2]);
+    assert!(hidden_chord.is_hidden());
+    assert!(!rest(&events[3]).visible);
+}
+
+#[test]
+fn notes_a_transposing_staff_reads_written_pitch() {
+    let imported = read("notes");
+    let staff = &imported.score.parts[1].staves[0].measures[9];
+    // B flat major in concert pitch: harmLev -3 is F4, written G4 in C major.
+    let note = &chord(&staff.voices[0].events[0]).notes[0];
+    assert_eq!(note.pitch(), Some(Pitch::new(Step::G, 0, 4)));
+    assert_eq!(note.accidental, None);
+    assert_eq!(staff.attributes.key, Some(Key::C_MAJOR));
+}
+
+#[test]
+fn notes_a_lone_whole_rest_fills_the_measure() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 7);
+    assert_eq!(events.len(), 1);
+    assert_eq!(rest(&events[0]).duration, Duration::Measure);
+}
+
+#[test]
+fn notes_a_legacy_pickup_spacer_becomes_a_hidden_rest() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 8);
+    assert_eq!(events.len(), 2);
+    assert!(!rest(&events[0]).visible);
+    assert_eq!(
+        rest(&events[0]).duration,
+        Duration::dotted(NoteValue::Half, 1)
+    );
+    assert_eq!(
+        chord(&events[1]).duration,
+        Duration::new(NoteValue::Quarter)
+    );
+}
+
+#[test]
+fn notes_a_frozen_stem_keeps_its_direction() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 9);
+    assert_eq!(chord(&events[0]).stem, StemDirection::Up);
+    assert_eq!(chord(&events[1]).stem, StemDirection::Down);
+    assert_eq!(chord(&events[2]).stem, StemDirection::Automatic);
+}
+
+#[test]
+fn notes_a_dummy_entry_reads_like_any_other() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 9);
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        chord(&events[3]).duration,
+        Duration::new(NoteValue::Quarter)
+    );
+}
+
+#[test]
+fn notes_an_unspellable_length_is_exact() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 5);
+    // A quarter and a sixteenth: no value with dots spells it.
+    assert_eq!(events[0].duration(), Duration::Exact(Beats::new(5, 16)));
+    assert_eq!(events[1].duration(), Duration::new(NoteValue::Quarter));
+    assert_eq!(
+        events[2].duration(),
+        Duration::dotted(NoteValue::Quarter, 2)
+    );
+}
+
+#[test]
+fn notes_an_empty_measure_is_one_full_measure_rest() {
+    let imported = read("notes");
+    let events = events(&imported, 0, 10);
+    assert_eq!(events.len(), 1);
+    assert_eq!(rest(&events[0]).duration, Duration::Measure);
+}

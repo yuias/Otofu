@@ -1,0 +1,86 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+      <clefDef index="3">
+        <adjust>2</adjust>
+        <clefChar>63</clefChar>
+        <clefYDisp>-2</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <frameSpec cmper="9" inci="0">
+      <startEntry>9</startEntry>
+      <endEntry>9</endEntry>
+    </frameSpec>
+    <!-- The score lists staff 2 above staff 1. -->
+    <instUsed cmper="0" inci="0">
+      <inst>2</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>1</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <keySig>
+        <key>1</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <keySig>
+        <key>1</key>
+      </keySig>
+      <beats>2</beats>
+      <divbeat>1536</divbeat>
+      <barline>final</barline>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <defaultClef>3</defaultClef>
+    </staffSpec>
+    <staffSpec cmper="32767">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+    </gfhold>
+    <!-- Staff 32767 holds music in every Finale file and is never listed. -->
+    <gfhold cmper1="32767" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>9</frame1>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="9" prev="0" next="0">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts/>
+</finale>

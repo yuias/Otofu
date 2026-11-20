@@ -1,0 +1,435 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>6</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>7</startEntry>
+      <endEntry>13</endEntry>
+    </frameSpec>
+    <frameSpec cmper="4" inci="0">
+      <startEntry>14</startEntry>
+      <endEntry>15</endEntry>
+    </frameSpec>
+    <frameSpec cmper="5" inci="0">
+      <startEntry>16</startEntry>
+      <endEntry>18</endEntry>
+    </frameSpec>
+    <frameSpec cmper="6" inci="0">
+      <startEntry>19</startEntry>
+      <endEntry>22</endEntry>
+    </frameSpec>
+    <frameSpec cmper="7" inci="0">
+      <startEntry>23</startEntry>
+      <endEntry>23</endEntry>
+    </frameSpec>
+    <frameSpec cmper="8" inci="0">
+      <startTime>3072</startTime>
+    </frameSpec>
+    <frameSpec cmper="8" inci="1">
+      <startEntry>24</startEntry>
+      <endEntry>24</endEntry>
+    </frameSpec>
+    <frameSpec cmper="9" inci="0">
+      <startEntry>25</startEntry>
+      <endEntry>28</endEntry>
+    </frameSpec>
+    <frameSpec cmper="10" inci="0">
+      <startEntry>29</startEntry>
+      <endEntry>29</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <keySig>
+        <key>255</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <keySig>
+        <key>256</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="6">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="7">
+      <beats>3</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="8">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="9">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="10">
+      <keySig>
+        <key>254</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <!-- A B flat instrument: written a second above the concert pitch. -->
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <transposition>
+        <keysig>
+          <interval>1</interval>
+          <adjust>2</adjust>
+        </keysig>
+      </transposition>
+    </staffSpec>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <clefID>0</clefID>
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefID>0</clefID>
+      <frame1>3</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="4">
+      <clefID>0</clefID>
+      <frame1>4</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="5">
+      <clefID>0</clefID>
+      <frame1>5</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="6">
+      <clefID>0</clefID>
+      <frame1>6</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="7">
+      <clefID>0</clefID>
+      <frame1>7</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="8">
+      <clefID>0</clefID>
+      <frame1>8</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="9">
+      <clefID>0</clefID>
+      <frame1>9</frame1>
+    </gfhold>
+    <gfhold cmper1="2" cmper2="10">
+      <clefID>0</clefID>
+      <frame1>10</frame1>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>3</harmLev>
+        <harmAlt>1</harmAlt>
+        <showAcci/>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>4</harmLev>
+        <harmAlt>1</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="5">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>1</harmLev>
+        <harmAlt>-1</harmAlt>
+        <showAcci/>
+        <parenAcci/>
+      </note>
+    </entry>
+    <entry entnum="5" prev="4" next="6">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>1536</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="8" prev="7" next="9">
+      <dura>512</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="9" prev="8" next="10">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="10" prev="9" next="11">
+      <dura>256</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="11" prev="10" next="12">
+      <dura>256</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="12" prev="11" next="13">
+      <dura>256</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="13" prev="12" next="14">
+      <dura>256</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="14" prev="13" next="15">
+      <dura>3584</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="15" prev="14" next="16">
+      <dura>512</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="16" prev="15" next="17">
+      <dura>1280</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="17" prev="16" next="18">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="18" prev="17" next="19">
+      <dura>1792</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="19" prev="18" next="20">
+      <dura>1024</dura>
+      <numNotes>3</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="2">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+      <note id="3">
+        <harmLev>4</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="20" prev="19" next="21">
+      <dura>1024</dura>
+      <floatRest/>
+    </entry>
+    <entry entnum="21" prev="20" next="22">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <ignore/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="22" prev="21" next="23">
+      <dura>1024</dura>
+      <ignore/>
+    </entry>
+    <entry entnum="23" prev="22" next="24">
+      <dura>4096</dura>
+      <floatRest/>
+    </entry>
+    <entry entnum="24" prev="23" next="25">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="25" prev="24" next="26">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <freezeStem/>
+      <upStem/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="26" prev="25" next="27">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <freezeStem/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="27" prev="26" next="28">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <upStem/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="28" prev="27" next="29">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <dummy/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="29" prev="28" next="0">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>-3</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts/>
+</finale>

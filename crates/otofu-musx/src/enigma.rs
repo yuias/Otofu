@@ -64,6 +64,15 @@ impl Element {
         self.text_of(child)?.parse().ok()
     }
 
+    /// A child's number, when it is small enough for a Finale field (no
+    /// more than 2^16 in magnitude). A wider value counts as absent, so the
+    /// arithmetic readers do on these numbers cannot overflow.
+    pub(crate) fn small(&self, child: &str) -> Option<i32> {
+        i32::try_from(self.int(child)?)
+            .ok()
+            .filter(|value| value.abs() <= 1 << 16)
+    }
+
     /// Whether the child is there: Finale writes a set flag as an empty element.
     pub(crate) fn flag(&self, child: &str) -> bool {
         self.child(child).is_some()
