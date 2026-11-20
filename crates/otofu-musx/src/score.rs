@@ -12,6 +12,7 @@ use otofu_model::{
 
 use crate::MusxError;
 use crate::enigma::{Element, Enigma};
+use crate::text;
 
 /// Where a Finale staff lives in the model.
 #[derive(Debug, Default)]
@@ -225,14 +226,15 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
     }
 
     // A multi-staff instrument is one part; any other staff is a part of its own.
-    let mut instruments: HashMap<i32, Vec<i32>> = HashMap::new();
-    for (_, record) in enigma.others_of("multiStaffInstGroup") {
+    // Each member maps to its instrument's cmper and all its members.
+    let mut instruments: HashMap<i32, (i32, Vec<i32>)> = HashMap::new();
+    for (&(group, _), record) in enigma.others_of("multiStaffInstGroup") {
         let members: Vec<i32> = ["staffNum1", "staffNum2", "staffNum3"]
             .into_iter()
             .filter_map(|name| record.small(name))
             .collect();
         for &member in &members {
-            instruments.insert(member, members.clone());
+            instruments.insert(member, (group, members.clone()));
         }
     }
     let mut placed: HashSet<i32> = HashSet::new();
@@ -242,7 +244,7 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             continue;
         }
         let members: Vec<(i32, &Element)> = match instruments.get(&cmper) {
-            Some(group) => group
+            Some((_, group)) => group
                 .iter()
                 .filter_map(|member| staves.iter().copied().find(|(staff, _)| staff == member))
                 .collect(),
@@ -265,6 +267,33 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             source_id: members[0].0.to_string(),
             ..Part::default()
         };
+        // A multi-staff instrument is named by the staff group it points to,
+        // any other part by its staff.
+        let group = (members.len() > 1)
+            .then(|| instruments.get(&members[0].0))
+            .flatten()
+            .and_then(|(group, _)| enigma.other("multiStaffGroupID", *group, 0))
+            .and_then(|record| record.small("staffGroupID"))
+            .and_then(|id| enigma.detail("staffGroup", (0, id, 0)));
+        let (full, abbreviated, hidden) = if members.len() > 1 {
+            group.map_or((None, None, false), |group| {
+                (
+                    group.small("fullID"),
+                    group.small("abbrvID"),
+                    group.flag("hideName"),
+                )
+            })
+        } else {
+            (
+                members[0].1.small("fullName"),
+                members[0].1.small("abbrvName"),
+                members[0].1.flag("hideStfNameInScore"),
+            )
+        };
+        part.name = full.and_then(|block| text::block_text(enigma, block));
+        part.abbreviation = abbreviated.and_then(|block| text::block_text(enigma, block));
+        part.print_name = !hidden;
+        part.print_abbreviation = !hidden;
         for (staff_index, &(cmper, spec)) in members.iter().enumerate() {
             let transposition = Transposition::of(spec);
             if staff_index == 0 {
@@ -411,10 +440,20 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             Some(1) => GroupSymbol::Line,
             _ => GroupSymbol::None,
         };
+        // A group has no flag for a hidden name, so a hidden name is not kept.
+        let hidden = group.flag("hideName");
+        let name = |id: &str| {
+            group
+                .small(id)
+                .filter(|_| !hidden)
+                .and_then(|block| text::block_text(enigma, block))
+        };
         score.groups.push(PartGroup {
             first: first.part,
             end: last.part + 1,
             symbol,
+            name: name("fullID"),
+            abbreviation: name("abbrvID"),
             barline: group.text_of("groupBarlineStyle") == Some("group"),
             ..PartGroup::default()
         });

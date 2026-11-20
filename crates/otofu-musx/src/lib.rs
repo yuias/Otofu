@@ -54,6 +54,8 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     marks::expressions(&enigma, &staff_map, &mut score);
     shapes::hairpins(&enigma, &staff_map, &mut score);
     text::lyrics(&enigma, &entry_map, &mut score);
+    marks::harmonies(&enigma, &staff_map, &mut score);
+    text::title_block(&enigma, &mut score);
     score.assign_ids();
     spanners::gather(&enigma, &entry_map, &mut score);
     Ok(Imported {

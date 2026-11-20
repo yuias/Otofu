@@ -38,8 +38,13 @@ pub(crate) struct Chunk {
 
 impl Chunk {
     pub(crate) fn is_music(&self) -> bool {
-        MUSIC_FONTS.contains(&self.font.as_str()) || SMUFL_FONTS.contains(&self.font.as_str())
+        is_music_font(&self.font)
     }
+}
+
+/// Whether a font, named with its spaces removed, holds music symbols.
+pub(crate) fn is_music_font(font: &str) -> bool {
+    MUSIC_FONTS.contains(&font) || SMUFL_FONTS.contains(&font)
 }
 
 /// Splits Enigma text into runs. Style commands only move the run boundary;
@@ -176,6 +181,69 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
         italic: nfx & 0x02 != 0,
         bold: nfx & 0x01 != 0,
     })
+}
+
+/// The raw Enigma text of the text block `cmper` names.
+fn block_raw(enigma: &Enigma, cmper: i32) -> Option<&str> {
+    let id = enigma.other("textBlock", cmper, 0)?.small("textID")?;
+    enigma.text("blockText", id)
+}
+
+/// A text with its tags removed and its ends trimmed, or `None` when nothing
+/// is left.
+fn plain(raw: &str, enigma: &Enigma) -> Option<String> {
+    let text: String = chunks(raw, enigma)
+        .iter()
+        .map(|chunk| chunk.text.as_str())
+        .collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The plain text of the text block `cmper` names.
+pub(crate) fn block_text(enigma: &Enigma, cmper: i32) -> Option<String> {
+    plain(block_raw(enigma, cmper)?, enigma)
+}
+
+/// Fills the title block from the file's own information. A field is read
+/// only when some page text inserts it: the information alone lacks the title
+/// of many files and holds template leftovers that Finale never prints.
+pub(crate) fn title_block(enigma: &Enigma, score: &mut Score) {
+    let mut inserted: HashSet<&str> = HashSet::new();
+    for (_, assign) in enigma.others_of("pageTextAssign") {
+        let Some(mut rest) = assign
+            .small("block")
+            .and_then(|block| block_raw(enigma, block))
+        else {
+            continue;
+        };
+        while let Some(caret) = rest.find('^') {
+            rest = &rest[caret + 1..];
+            if let Some(after) = rest.strip_prefix('^') {
+                rest = after;
+                continue;
+            }
+            let name_end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(rest.len());
+            if rest[name_end..].starts_with('(') {
+                inserted.insert(&rest[..name_end]);
+            }
+            rest = &rest[name_end..];
+        }
+    }
+    let field = |name: &str| {
+        inserted
+            .contains(name)
+            .then(|| plain(enigma.file_info.get(name)?, enigma))
+            .flatten()
+    };
+    score.info.title = field("title");
+    score.info.subtitle = field("subtitle");
+    score.info.composer = field("composer");
+    score.info.arranger = field("arranger");
+    score.info.lyricist = field("lyricist");
+    score.info.copyright = field("copyright");
 }
 
 /// A lyric text split into syllables, each with whether a hyphen follows it.

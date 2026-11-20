@@ -5,10 +5,11 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, Direction, DirectionKind,
-    Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin, Id, Key, Lyric,
-    Measure, NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step, Syllabic,
-    TimeSignature, Transpose, TupletBracket, TupletNumber, TupletRatio,
+    Accidental, Articulation, Barline, BeamAction, Beats, Chord, ChordKind, Clef, Direction,
+    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin,
+    Harmony, HarmonyNote, Id, Key, Lyric, Measure, NoteValue, Pitch, Placement, Rest, SpannerKind,
+    StemDirection, Step, Syllabic, TimeSignature, Transpose, TupletBracket, TupletNumber,
+    TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -1248,4 +1249,151 @@ fn lyrics_a_held_syllable_extends() {
     assert_eq!(extends(0, 0, 2), Some(true));
     assert_eq!(extends(0, 0, 1), Some(false));
     assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+/// The chord symbols on one event of the harmony fixture's staff `staff`, as
+/// (harmony, offset in whole notes).
+fn harmonies_on(imported: &Imported, staff: usize, event: usize) -> Vec<(&Harmony, Beats)> {
+    imported.score.parts[staff].staves[0].measures[0].voices[0].events[event]
+        .directions()
+        .iter()
+        .filter_map(|direction| match &direction.kind {
+            DirectionKind::Harmony(harmony) => Some((harmony, direction.offset)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn note(step: Step, alter: i8) -> HarmonyNote {
+    HarmonyNote { step, alter }
+}
+
+#[test]
+fn harmony_root_kind_and_bass_in_the_key() {
+    let imported = read("harmony");
+    let first = harmonies_on(&imported, 0, 0);
+    let second = harmonies_on(&imported, 0, 1);
+
+    // Degree 4 of D major is A, flattened by the alteration; no suffix is a
+    // major chord that prints nothing after the root.
+    assert_eq!(first[0].0.root, note(Step::A, -1));
+    assert_eq!(first[0].0.kind, ChordKind::Major);
+    assert_eq!(first[0].0.text, None);
+    assert_eq!(first[0].0.bass, None);
+    assert_eq!(first[0].1, Beats::new(0, 1));
+
+    // Halfway through a 4/4 measure is the second half note, with no offset;
+    // the bass counts because the symbol shows it.
+    assert_eq!(second[0].0.root, note(Step::D, 0));
+    assert_eq!(second[0].0.kind, ChordKind::MinorSeventh);
+    assert_eq!(second[0].0.text.as_deref(), Some("m7"));
+    assert_eq!(second[0].0.bass, Some(note(Step::A, 0)));
+    assert_eq!(second[0].1, Beats::new(0, 1));
+
+    // A bass the symbol does not show is not read. A position between two
+    // onsets lands on the earlier event with the rest as its offset.
+    assert_eq!(first[1].0.root, note(Step::G, 0));
+    assert_eq!(first[1].0.bass, None);
+    assert_eq!(first[1].1, Beats::new(1, 4));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn harmony_on_a_transposing_staff_reads_written() {
+    let imported = read("harmony");
+    // The same degree and alteration name a root a tone higher on the staff
+    // that is written in E major.
+    let on_staff = harmonies_on(&imported, 1, 0);
+    assert_eq!(on_staff[0].0.root, note(Step::B, -1));
+}
+
+#[test]
+fn harmony_a_text_font_209_reads_as_a_flat() {
+    let imported = read("harmony");
+    // A music-font glyph among the elements is no part of the name.
+    let half_diminished = &harmonies_on(&imported, 0, 1)[1].0;
+    assert_eq!(half_diminished.root, note(Step::E, 0));
+    assert_eq!(half_diminished.kind, ChordKind::HalfDiminished);
+    assert_eq!(half_diminished.text.as_deref(), Some("min7(b5)"));
+}
+
+#[test]
+fn harmony_an_unmapped_suffix_is_other_with_its_text() {
+    let imported = read("harmony");
+    let unmapped = &harmonies_on(&imported, 0, 0)[1].0;
+    assert_eq!(unmapped.kind, ChordKind::Other);
+    assert_eq!(unmapped.text.as_deref(), Some("6/9"));
+}
+
+#[test]
+fn info_every_title_block_field_reads() {
+    let info = read("info").score.info;
+    // The title and subtitle share one block on page 1, the others have blocks
+    // of their own, and the copyright is on page 0. The title's own font
+    // command is not part of the text.
+    assert_eq!(info.title.as_deref(), Some("A Title"));
+    assert_eq!(info.subtitle.as_deref(), Some("A Subtitle"));
+    assert_eq!(info.composer.as_deref(), Some("A Composer"));
+    assert_eq!(info.arranger.as_deref(), Some("An Arranger"));
+    assert_eq!(info.lyricist.as_deref(), Some("A Lyricist"));
+    assert_eq!(info.copyright.as_deref(), Some("Copyright 2000 Somebody"));
+}
+
+#[test]
+fn info_a_field_no_page_text_inserts_is_not_read() {
+    // The same file with the composer's and the title's inserts turned into
+    // plain text: both are still in the file's information, and no page shows
+    // them. A block with an escaped caret before `title()` is no insert.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/info.enigmaxml");
+    let xml = fs::read_to_string(path)
+        .unwrap()
+        .replace("^composer()", "Composer: ")
+        .replace("^title()", "Title: ");
+    let info = read_enigma(&xml).unwrap().score.info;
+    assert_eq!(info.composer, None);
+    assert_eq!(info.title, None);
+    assert_eq!(info.subtitle.as_deref(), Some("A Subtitle"));
+}
+
+#[test]
+fn info_part_names_and_abbreviations() {
+    let score = read("info").score;
+    // A one-staff part is named by its staff; the piano by the staff group
+    // its multi-staff instrument names, which draws no second brace.
+    let names = |part: usize| {
+        (
+            score.parts[part].name.as_deref(),
+            score.parts[part].abbreviation.as_deref(),
+        )
+    };
+    assert_eq!(names(0), (Some("Flute"), Some("Fl.")));
+    assert_eq!(names(1), (Some("Piano"), Some("Pno.")));
+    assert_eq!(names(2), (Some("Oboe"), Some("Ob.")));
+    // A part with no name block has no name, and prints one all the same.
+    assert_eq!(names(3), (None, None));
+
+    // The bracket over the flute and the piano is a group of its own and
+    // carries its name; the piano's own group is none.
+    assert_eq!(score.groups.len(), 2);
+    assert_eq!((score.groups[0].first, score.groups[0].end), (0, 2));
+    assert_eq!(score.groups[0].symbol, GroupSymbol::Bracket);
+    assert_eq!(score.groups[0].name.as_deref(), Some("Winds"));
+    assert_eq!(score.groups[0].abbreviation.as_deref(), Some("Wnd."));
+}
+
+#[test]
+fn info_a_hidden_name_is_kept_and_not_printed() {
+    let score = read("info").score;
+    let shown = &score.parts[0];
+    assert!(shown.print_name && shown.print_abbreviation);
+
+    let hidden = &score.parts[2];
+    assert_eq!(hidden.name.as_deref(), Some("Oboe"));
+    assert_eq!(hidden.abbreviation.as_deref(), Some("Ob."));
+    assert!(!hidden.print_name && !hidden.print_abbreviation);
+
+    // A group has no flag to say its name is hidden, so it keeps no name.
+    assert_eq!((score.groups[1].first, score.groups[1].end), (2, 4));
+    assert_eq!(score.groups[1].name, None);
+    assert_eq!(score.groups[1].abbreviation, None);
 }

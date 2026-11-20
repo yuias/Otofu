@@ -1,0 +1,193 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <fontName cmper="0">
+      <name>Maestro</name>
+    </fontName>
+    <fontName cmper="9">
+      <name>Chord Text</name>
+    </fontName>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>2</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>3</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <keySig>
+        <key>2</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <transposition>
+        <keysig>
+          <interval>1</interval>
+          <adjust>2</adjust>
+        </keysig>
+      </transposition>
+    </staffSpec>
+    <!-- "m7": a text-font letter, then a number. -->
+    <chordSuffix cmper="1" inci="0">
+      <suffix>109</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="1" inci="1">
+      <suffix>7</suffix>
+      <fontID>9</fontID>
+      <isNumber/>
+    </chordSuffix>
+    <!-- "min7(b5)", with a music-font glyph in between that is no part of the name. -->
+    <chordSuffix cmper="2" inci="0">
+      <suffix>109</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="1">
+      <suffix>105</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="2">
+      <suffix>110</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="3">
+      <suffix>177</suffix>
+      <fontID>0</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="4">
+      <suffix>7</suffix>
+      <fontID>9</fontID>
+      <isNumber/>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="5">
+      <suffix>40</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="6">
+      <suffix>209</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="7">
+      <suffix>5</suffix>
+      <fontID>9</fontID>
+      <isNumber/>
+    </chordSuffix>
+    <chordSuffix cmper="2" inci="8">
+      <suffix>41</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <!-- "6/9", which no row of the suffix table names. -->
+    <chordSuffix cmper="3" inci="0">
+      <suffix>6</suffix>
+      <fontID>9</fontID>
+      <isNumber/>
+    </chordSuffix>
+    <chordSuffix cmper="3" inci="1">
+      <suffix>47</suffix>
+      <fontID>9</fontID>
+    </chordSuffix>
+    <chordSuffix cmper="3" inci="2">
+      <suffix>9</suffix>
+      <fontID>9</fontID>
+      <isNumber/>
+    </chordSuffix>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="2" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>2</frame1>
+    </gfhold>
+    <!-- In D major, degree 4 is A and an alteration of -1 flattens it. -->
+    <chordAssign cmper1="1" cmper2="1" inci="0">
+      <rootScaleNum>4</rootScaleNum>
+      <rootAlter>-1</rootAlter>
+    </chordAssign>
+    <chordAssign cmper1="1" cmper2="1" inci="1">
+      <suffix>1</suffix>
+      <bassScaleNum>4</bassScaleNum>
+      <showAltBass/>
+      <horzEdu>2048</horzEdu>
+    </chordAssign>
+    <chordAssign cmper1="1" cmper2="1" inci="2">
+      <rootScaleNum>3</rootScaleNum>
+      <suffix>3</suffix>
+      <bassScaleNum>2</bassScaleNum>
+      <horzEdu>1024</horzEdu>
+    </chordAssign>
+    <chordAssign cmper1="1" cmper2="1" inci="3">
+      <rootScaleNum>1</rootScaleNum>
+      <suffix>2</suffix>
+      <horzEdu>2048</horzEdu>
+    </chordAssign>
+    <chordAssign cmper1="2" cmper2="1" inci="0">
+      <rootScaleNum>4</rootScaleNum>
+      <rootAlter>-1</rootAlter>
+    </chordAssign>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="0">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="0" next="4">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="0">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+</finale>

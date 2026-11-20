@@ -1,0 +1,187 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="2">
+      <inst>3</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="3">
+      <inst>4</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="4">
+      <inst>5</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <fullName>10</fullName>
+      <abbrvName>11</abbrvName>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="3">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="4">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <fullName>16</fullName>
+      <abbrvName>17</abbrvName>
+      <hideStfNameInScore/>
+    </staffSpec>
+    <staffSpec cmper="5">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <multiStaffInstGroup cmper="1">
+      <staffNum1>2</staffNum1>
+      <staffNum2>3</staffNum2>
+    </multiStaffInstGroup>
+    <multiStaffGroupID cmper="1">
+      <staffGroupID>1</staffGroupID>
+    </multiStaffGroupID>
+    <textBlock cmper="1">
+      <textID>101</textID>
+    </textBlock>
+    <textBlock cmper="2">
+      <textID>102</textID>
+    </textBlock>
+    <textBlock cmper="3">
+      <textID>103</textID>
+    </textBlock>
+    <textBlock cmper="4">
+      <textID>104</textID>
+    </textBlock>
+    <textBlock cmper="5">
+      <textID>105</textID>
+    </textBlock>
+    <textBlock cmper="6">
+      <textID>106</textID>
+    </textBlock>
+    <textBlock cmper="10">
+      <textID>110</textID>
+    </textBlock>
+    <textBlock cmper="11">
+      <textID>111</textID>
+    </textBlock>
+    <textBlock cmper="12">
+      <textID>112</textID>
+    </textBlock>
+    <textBlock cmper="13">
+      <textID>113</textID>
+    </textBlock>
+    <textBlock cmper="14">
+      <textID>114</textID>
+    </textBlock>
+    <textBlock cmper="15">
+      <textID>115</textID>
+    </textBlock>
+    <textBlock cmper="16">
+      <textID>116</textID>
+    </textBlock>
+    <textBlock cmper="17">
+      <textID>117</textID>
+    </textBlock>
+    <textBlock cmper="18">
+      <textID>118</textID>
+    </textBlock>
+    <textBlock cmper="19">
+      <textID>119</textID>
+    </textBlock>
+    <pageTextAssign cmper="0" inci="0">
+      <block>5</block>
+    </pageTextAssign>
+    <pageTextAssign cmper="1" inci="0">
+      <block>1</block>
+    </pageTextAssign>
+    <pageTextAssign cmper="1" inci="1">
+      <block>2</block>
+    </pageTextAssign>
+    <pageTextAssign cmper="1" inci="2">
+      <block>3</block>
+    </pageTextAssign>
+    <pageTextAssign cmper="1" inci="3">
+      <block>4</block>
+    </pageTextAssign>
+    <pageTextAssign cmper="1" inci="4">
+      <block>6</block>
+    </pageTextAssign>
+  </others>
+  <details>
+    <!-- The piano's own group: its names are the part's and it is no group of parts. -->
+    <staffGroup cmper1="0" cmper2="1">
+      <startInst>2</startInst>
+      <endInst>3</endInst>
+      <bracket>
+        <id>3</id>
+      </bracket>
+      <fullID>12</fullID>
+      <abbrvID>13</abbrvID>
+    </staffGroup>
+    <staffGroup cmper1="0" cmper2="2">
+      <startInst>1</startInst>
+      <endInst>3</endInst>
+      <bracket>
+        <id>6</id>
+      </bracket>
+      <fullID>14</fullID>
+      <abbrvID>15</abbrvID>
+    </staffGroup>
+    <staffGroup cmper1="0" cmper2="3">
+      <startInst>4</startInst>
+      <endInst>5</endInst>
+      <bracket>
+        <id>6</id>
+      </bracket>
+      <hideName/>
+      <fullID>18</fullID>
+      <abbrvID>19</abbrvID>
+    </staffGroup>
+  </details>
+  <texts>
+    <fileInfo type="title">^fontTxt(Arial,4096)^nfx(0)A Title</fileInfo>
+    <fileInfo type="subtitle">A Subtitle</fileInfo>
+    <fileInfo type="composer">A Composer</fileInfo>
+    <fileInfo type="arranger">An Arranger</fileInfo>
+    <fileInfo type="lyricist">A Lyricist</fileInfo>
+    <fileInfo type="copyright">Copyright 2000 Somebody</fileInfo>
+    <fileInfo type="description">A description no page shows</fileInfo>
+    <blockText number="101">^fontTxt(Arial,4096)^size(24)^nfx(1)^title()^fontTxt(Arial,4096)^size(12)^nfx(0)^subtitle()</blockText>
+    <blockText number="102">^fontTxt(Arial,4096)^size(12)^composer()</blockText>
+    <blockText number="103">^fontTxt(Arial,4096)^size(12)^arranger()</blockText>
+    <blockText number="104">^fontTxt(Arial,4096)^size(12)^lyricist()</blockText>
+    <blockText number="105">^fontTxt(Arial,4096)^size(9)^copyright()</blockText>
+    <blockText number="106">A literal text with ^^title() and no insert</blockText>
+    <blockText number="110">^fontTxt(Arial,4096)^size(12)Flute</blockText>
+    <blockText number="111">^fontTxt(Arial,4096)^size(12)Fl.</blockText>
+    <blockText number="112">^fontTxt(Arial,4096)^size(12)Piano</blockText>
+    <blockText number="113">^fontTxt(Arial,4096)^size(12)Pno.</blockText>
+    <blockText number="114">^fontTxt(Arial,4096)^size(12)Winds</blockText>
+    <blockText number="115">^fontTxt(Arial,4096)^size(12)Wnd.</blockText>
+    <blockText number="116">^fontTxt(Arial,4096)^size(12)Oboe</blockText>
+    <blockText number="117">^fontTxt(Arial,4096)^size(12)Ob.</blockText>
+    <blockText number="118">^fontTxt(Arial,4096)^size(12)Strings</blockText>
+    <blockText number="119">^fontTxt(Arial,4096)^size(12)Str.</blockText>
+  </texts>
+</finale>

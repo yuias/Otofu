@@ -2,7 +2,8 @@
 //! so what a mark is depends on both the font and the code point.
 
 use otofu_model::{
-    Articulation, Beats, Direction, DirectionKind, Event, Fermata, FermataShape, Placement, Score,
+    Articulation, Beats, ChordKind, Direction, DirectionKind, Event, Fermata, FermataShape,
+    Harmony, HarmonyNote, Key, Placement, Score, Step,
 };
 
 use crate::enigma::Enigma;
@@ -490,6 +491,136 @@ pub(crate) fn expressions(enigma: &Enigma, staff_map: &StaffMap, score: &mut Sco
             .push(Direction {
                 kind,
                 placement,
+                source_height: None,
+                offset,
+                shift: 0,
+                align: None,
+            });
+    }
+}
+
+/// Chord quality by the text of its suffix, and whether the quality's own
+/// spelling is kept as `Harmony::text`. Finale's chord suffixes are free text,
+/// so the quality is read from how the suffix is spelled; text that no row
+/// names is `Other` and keeps its spelling.
+const CHORD_SUFFIXES: &[(&[&str], ChordKind, bool)] = &[
+    (&["7"], ChordKind::Dominant, false),
+    (&["6"], ChordKind::MajorSixth, false),
+    (&["9"], ChordKind::DominantNinth, false),
+    (&["13"], ChordKind::Dominant13th, false),
+    (&["m", "min", "mi"], ChordKind::Minor, true),
+    (
+        &["min7", "mi7", "m7", "-7", "\u{2013}7"],
+        ChordKind::MinorSeventh,
+        true,
+    ),
+    (&["maj7", "ma7"], ChordKind::MajorSeventh, true),
+    (&["dim"], ChordKind::Diminished, true),
+    (&["dim7"], ChordKind::DiminishedSeventh, true),
+    (
+        &["min7(b5)", "mi7(b5)", "m7(b5)"],
+        ChordKind::HalfDiminished,
+        true,
+    ),
+    (&["+7"], ChordKind::AugmentedSeventh, true),
+    (&["min6"], ChordKind::MinorSixth, true),
+    (&["min9", "m9"], ChordKind::MinorNinth, true),
+    (&["min11"], ChordKind::Minor11th, true),
+    (&["maj9"], ChordKind::MajorNinth, true),
+    (&["sus4", "sus"], ChordKind::SuspendedFourth, true),
+    (&["5"], ChordKind::Power, true),
+];
+
+/// Puts each chord symbol on the event of its staff and measure that Finale
+/// would attach it to. The root and bass are scale degrees of the staff's
+/// written key, spelled the way a note's pitch is. A symbol is dropped when no
+/// event can take it or when the suffix it names has no record.
+pub(crate) fn harmonies(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) {
+    for (&(staff, measure, _), assign) in enigma.details_of("chordAssign") {
+        let Some((at, offset)) = usize::try_from(measure - 1).ok().and_then(|measure| {
+            let edu = i64::from(assign.small("horzEdu").unwrap_or(0));
+            anchor(score, staff_map, staff, measure, None, edu)
+        }) else {
+            continue;
+        };
+        let spelling = staff_map.staves[&staff].spelling[at.measure];
+        let key = Key::Fifths(spelling.fifths);
+        let note = |degree: &str, alter: &str| {
+            let step =
+                Step::from_diatonic_index(spelling.tonic + assign.small(degree).unwrap_or(0));
+            HarmonyNote {
+                step,
+                alter: (assign.small(alter).unwrap_or(0) + i32::from(key.alteration(step))) as i8,
+            }
+        };
+
+        // One element per symbol: a number, or a character of its font. A music
+        // font's character is a glyph, not part of the name.
+        let mut suffix = String::new();
+        if let Some(id) = assign.small("suffix").filter(|id| *id != 0) {
+            let mut elements = enigma
+                .others_of("chordSuffix")
+                .filter(|((cmper, _), _)| *cmper == id)
+                .peekable();
+            if elements.peek().is_none() {
+                continue;
+            }
+            for (_, element) in elements {
+                let Some(code) = element.small("suffix") else {
+                    continue;
+                };
+                let font = enigma
+                    .other("fontName", element.small("fontID").unwrap_or(0), 0)
+                    .and_then(|record| record.text_of("name"))
+                    .map(|name| name.split_whitespace().collect::<String>())
+                    .unwrap_or_default();
+                if text::is_music_font(&font) {
+                    continue;
+                }
+                suffix.push_str(match element.text_of("prefix") {
+                    Some("minus") => "-",
+                    Some("plus") => "+",
+                    Some("sharp") => "#",
+                    Some("flat") => "b",
+                    _ => "",
+                });
+                if element.flag("isNumber") {
+                    suffix.push_str(&code.to_string());
+                } else if code == 209 {
+                    // The chord text font's flat sign, as `m7(b5)` spells it.
+                    suffix.push('b');
+                } else if let Some(ch) = u32::try_from(code).ok().and_then(char::from_u32) {
+                    suffix.push(ch);
+                }
+            }
+        }
+
+        let (kind, text) = if suffix.is_empty() {
+            (ChordKind::Major, None)
+        } else {
+            match CHORD_SUFFIXES
+                .iter()
+                .find(|(spellings, _, _)| spellings.contains(&suffix.as_str()))
+            {
+                Some(&(_, kind, keep)) => (kind, keep.then_some(suffix)),
+                None => (ChordKind::Other, Some(suffix)),
+            }
+        };
+        let harmony = Harmony {
+            root: note("rootScaleNum", "rootAlter"),
+            kind,
+            text,
+            bass: assign
+                .flag("showAltBass")
+                .then(|| note("bassScaleNum", "bassAlter")),
+            degrees: Vec::new(),
+        };
+        score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
+            [at.event]
+            .directions_mut()
+            .push(Direction {
+                kind: DirectionKind::Harmony(harmony),
+                placement: None,
                 source_height: None,
                 offset,
                 shift: 0,
