@@ -192,6 +192,11 @@ export type Command =
 /// once.
 export type Held = { notes: number[]; chords: number[]; graces: number[]; rests: number[] };
 
+/// What the page menu ticks for a selection, as `Otofu.marked` answers:
+/// whether every held chord has a breath mark, whether every held chord and
+/// rest is a cue, and the first held note's fingering as written ("3", "12").
+export type Marked = { breath: boolean; cue: boolean; fingering: string | null };
+
 /// What Delete takes off when the selection holds marks, as `Otofu.erasure`
 /// answers: the batch for `apply`, and the notes and rests the marks were
 /// written on, to select afterwards. No commands means Delete does nothing.

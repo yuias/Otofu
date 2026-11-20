@@ -57,6 +57,7 @@
     type FileSummary,
     type FormatInfo,
     type Held,
+    type Marked,
     type MidiImportChoice,
     type NewDocument,
     type Origin,
@@ -209,6 +210,11 @@
     const answer = engine?.held(JSON.stringify(picks.map((pick) => pick.id)));
     return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [] };
   });
+  // Read like `holding`, for the same reason.
+  const marked: Marked = $derived.by(() => {
+    const answer = engine?.marked(JSON.stringify(picks.map((pick) => pick.id)));
+    return answer ? JSON.parse(answer) : { breath: false, cue: false, fingering: null };
+  });
   const notes = $derived(holding.notes);
   const chords = $derived(holding.chords);
   const graces = $derived(holding.graces);
@@ -231,6 +237,20 @@
     const first = notes.length > 0 ? readingOf(notes[0]) : null;
     return first && isNote(first) ? first.Note.head : null;
   });
+
+  const fingerChoices = $derived([
+    ['none', m.fingering_none()],
+    ['1', m.fingering_1()],
+    ['2', m.fingering_2()],
+    ['3', m.fingering_3()],
+    ['4', m.fingering_4()],
+    ['5', m.fingering_5()],
+  ]);
+  /// The choice the Fingering submenu ticks: "none" for no fingering, the
+  /// digit when it is one of 1 to 5, and nothing for anything else ("12").
+  const currentFinger = $derived(
+    marked.fingering === null ? 'none' : fingerChoices.some(([value]) => value === marked.fingering) ? marked.fingering : '',
+  );
 
   const hints: Hint[] = $derived.by(() => {
     const values = { keys: ENTERABLE.flatMap((each) => keysFor(`value:${each}`)), label: m.hint_value() };
@@ -1270,6 +1290,20 @@
     carryOut(engine?.reheading(pickedIds, head));
   }
 
+  function breath() {
+    carryOut(engine?.breathToggle(pickedIds));
+  }
+
+  function cue() {
+    carryOut(engine?.cueToggle(pickedIds));
+  }
+
+  /// Sets every selected note's fingering to the one chosen from the context
+  /// menu's Fingering submenu, or takes it off for "none".
+  function setFinger(chosen: string) {
+    carryOut(engine?.refingering(pickedIds, chosen === 'none' ? undefined : Number(chosen)));
+  }
+
   /// Sends what a gesture method of the engine answered, as one batch. It
   /// answers nothing where the gesture would change nothing, and nothing is
   /// sent then.
@@ -1280,13 +1314,14 @@
 
 <svelte:window onkeydown={typed} />
 
-{#snippet menuItem(label: string, run: () => void, keys: string[] = [])}
+{#snippet menuItem(label: string, run: () => void, keys: string[] = [], checked = false)}
   <!-- Run once the menu has closed and handed focus back, the same as
        `TopBar`'s own items, so a dialog one of them opens is not closed
        again by that hand-back. -->
   <ContextMenu.Item class="menu-item" onSelect={() => setTimeout(run)}>
     <span>{label}</span>
     {#if keys.length > 0}<span class="shortcut">{keys.join(' ')}</span>{/if}
+    {#if checked}<Icon name="check" size={14} />{/if}
   </ContextMenu.Item>
 {/snippet}
 
@@ -1360,7 +1395,7 @@
         <div class="sheet">
           {#if page}
             {@const topGroup = canDelete || canRestToggle}
-            {@const midGroup = notes.length > 0 || chords.length > 0}
+            {@const midGroup = notes.length > 0 || chords.length > 0 || holding.rests.length > 0}
             <ContextMenu.Root>
               <ContextMenu.Trigger>
                 <PageView
@@ -1423,6 +1458,38 @@
                             <ContextMenu.RadioItem value={head} class="menu-item">
                               {#snippet children({ checked })}
                                 <span>{headName(head)}</span>
+                                {#if checked}<Icon name="check" size={14} />{/if}
+                              {/snippet}
+                            </ContextMenu.RadioItem>
+                          {/each}
+                        </ContextMenu.RadioGroup>
+                      </ContextMenu.SubContent>
+                    </ContextMenu.Sub>
+                  {/if}
+                  {#if chords.length > 0}
+                    {@render menuItem(m.ctx_breath(), breath, [], marked.breath)}
+                  {/if}
+                  <!-- A rest can be a cue too. -->
+                  {#if chords.length > 0 || holding.rests.length > 0}
+                    {@render menuItem(m.ctx_cue(), cue, [], marked.cue)}
+                  {/if}
+                  {#if notes.length > 0}
+                    <ContextMenu.Sub>
+                      <ContextMenu.SubTrigger class="menu-item">
+                        <span>{m.ctx_fingering()}</span>
+                        <Icon name="right" size={14} />
+                      </ContextMenu.SubTrigger>
+                      <ContextMenu.SubContent class="menu">
+                        <ContextMenu.RadioGroup
+                          value={currentFinger}
+                          onValueChange={(chosen: string) => {
+                            if (chosen) setTimeout(() => setFinger(chosen));
+                          }}
+                        >
+                          {#each fingerChoices as [value, label] (value)}
+                            <ContextMenu.RadioItem {value} class="menu-item">
+                              {#snippet children({ checked })}
+                                <span>{label}</span>
                                 {#if checked}<Icon name="check" size={14} />{/if}
                               {/snippet}
                             </ContextMenu.RadioItem>
