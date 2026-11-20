@@ -1,6 +1,7 @@
 //! Otofu's desktop score editor.
 
 pub mod assets;
+pub mod i18n;
 
 use assets::Fonts;
 use eframe::egui;
