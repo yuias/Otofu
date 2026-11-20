@@ -327,6 +327,19 @@ fn notes_an_empty_measure_is_one_full_measure_rest() {
     assert_eq!(rest(&events[0]).duration, Duration::Measure);
 }
 
+#[test]
+fn entries_blank_measure_staff_has_a_hidden_rest() {
+    // The rest still holds the bar, so the staff keeps its length; it is only
+    // not drawn.
+    let imported = read("blank_measure");
+    for number in 1..=2 {
+        let blank = rest(&events(&imported, 0, number)[0]);
+        assert_eq!(blank.duration, Duration::Measure);
+        assert!(!blank.visible);
+        assert!(rest(&events(&imported, 1, number)[0]).visible);
+    }
+}
+
 /// Whether voice 1 of a measure fills its 4/4 bar exactly.
 fn adds_up(imported: &Imported, number: usize) -> bool {
     let time = TimeSignature::new(4, 4);

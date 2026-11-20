@@ -291,7 +291,8 @@ const LAYER_FRAMES: [&str; 4] = ["frame1", "frame2", "frame3", "frame4"];
 
 /// Reads each staff's layers into the voices of its measures, with their
 /// tuplets, beams and graces. A measure with no layer keeps the full-measure
-/// rest it started with.
+/// rest it started with, hidden on a staff that displays no rests in empty
+/// measures.
 pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> EntryMap {
     let mut map = EntryMap::default();
     let slash_flagged = enigma
@@ -305,8 +306,16 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         tuplet_defs.entry(entry).or_default().push(def);
     }
     for (&staff_number, addr) in &staff_map.staves {
+        let blank = enigma
+            .other("staffSpec", staff_number, 0)
+            .is_some_and(|spec| spec.flag("blankMeasure"));
         let measures = &mut score.parts[addr.part].staves[addr.staff].measures;
         for (measure_index, measure) in measures.iter_mut().enumerate() {
+            // Finale draws no rest in an empty measure of such a staff; the
+            // rest stays so that the measure keeps its length.
+            if blank && let Event::Rest(rest) = &mut measure.voices[0].events[0] {
+                rest.visible = false;
+            }
             let Some(gfhold) = enigma.detail("gfhold", (staff_number, measure.number as i32, 0))
             else {
                 continue;
