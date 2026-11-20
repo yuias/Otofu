@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use otofu_model::{
-    Accidental, Beats, Chord, Duration, Event, Key, Note, NoteValue, Pitch, Rest, Score,
-    StemDirection, Step, Voice,
+    Accidental, BeamAction, Beats, Chord, Duration, Event, Key, Note, NoteValue, Pitch, Placement,
+    Rest, Score, StemDirection, Step, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
-use crate::enigma::Enigma;
+use crate::enigma::{Element, Enigma};
 use crate::score::StaffMap;
 
 /// Where an entry's event lives in the model.
@@ -48,10 +48,223 @@ fn duration_of(dura: i32) -> Duration {
     }
 }
 
-/// Reads each staff's first layer into voice 1 of its measures. A measure
-/// that has no such layer keeps the full-measure rest it started with.
+/// An entry's event with what the rhythm passes need to know about it.
+struct Item {
+    /// The entry it came from; the pickup spacer has none.
+    entry: Option<i32>,
+    event: Event,
+    note_ids: Vec<i32>,
+    /// The entry's written length in EDU, which is not the time it takes
+    /// inside a tuplet.
+    dura: i32,
+    /// Finale starts a new beam group here.
+    beam: bool,
+    hidden: bool,
+}
+
+/// Scales the events of each tuplet by its ratio and marks where it opens and
+/// closes. A tuplet whose written lengths never add up to its span, or whose
+/// numbers do not make a ratio, is left out: its events keep their written
+/// time.
+fn tuplets(items: &mut [Item], defs: &HashMap<i32, Vec<&Element>>) {
+    for first in 0..items.len() {
+        for def in items[first]
+            .entry
+            .and_then(|entry| defs.get(&entry))
+            .into_iter()
+            .flatten()
+        {
+            let [
+                Some(symbolic_num),
+                Some(symbolic_dur),
+                Some(ref_num),
+                Some(ref_dur),
+            ] = ["symbolicNum", "symbolicDur", "refNum", "refDur"]
+                .map(|name| def.small(name).filter(|value| *value > 0).map(i64::from))
+            else {
+                continue;
+            };
+            // The span is the written time of `symbolicNum` notes of
+            // `symbolicDur`. The ratio puts both sides in their common unit,
+            // so that two quarters in the time of three eighths read 4:3 and
+            // the time stays exact.
+            let span = symbolic_num * symbolic_dur;
+            let unit = gcd(symbolic_dur, ref_dur);
+            let (Ok(actual), Ok(normal)) = (
+                u16::try_from(span / unit),
+                u16::try_from(ref_num * ref_dur / unit),
+            ) else {
+                continue;
+            };
+            let mut written = 0;
+            let Some(last) = (first..items.len()).find(|&index| {
+                written += i64::from(items[index].dura);
+                written >= span
+            }) else {
+                continue;
+            };
+            if written != span {
+                continue;
+            }
+
+            let hidden = def.flag("hidden");
+            let style = TupletStyle {
+                // Absent means nothing is shown, as it does in Finale.
+                number: if hidden || def.text_of("numStyle").is_none() {
+                    TupletNumber::Hidden
+                } else {
+                    TupletNumber::Actual
+                },
+                bracket: if hidden || def.text_of("brackStyle").is_none() {
+                    TupletBracket::Hidden
+                } else if matches!(
+                    def.text_of("autoBracketStyle"),
+                    Some("neverBeamSide" | "unbeamedOnly")
+                ) {
+                    TupletBracket::Auto
+                } else {
+                    TupletBracket::Shown
+                },
+                placement: match def.text_of("posStyle") {
+                    Some("above") => Some(Placement::Above),
+                    Some("below") => Some(Placement::Below),
+                    _ => None,
+                },
+            };
+            for (index, item) in items.iter_mut().enumerate().take(last + 1).skip(first) {
+                let (duration, start, stop, tuplet_style) = match &mut item.event {
+                    Event::Chord(chord) => (
+                        &mut chord.duration,
+                        &mut chord.tuplet_start,
+                        &mut chord.tuplet_stop,
+                        &mut chord.tuplet_style,
+                    ),
+                    Event::Rest(rest) => (
+                        &mut rest.duration,
+                        &mut rest.tuplet_start,
+                        &mut rest.tuplet_stop,
+                        &mut rest.tuplet_style,
+                    ),
+                };
+                // Inside another tuplet the ratios multiply.
+                let ratio = match duration.tuplet() {
+                    Some(inner) => TupletRatio::new(
+                        inner.actual.saturating_mul(actual),
+                        inner.normal.saturating_mul(normal),
+                    ),
+                    None => TupletRatio::new(actual, normal),
+                };
+                *duration = duration.with_tuplet(ratio);
+                if index == first {
+                    // Two tuplets opening on one entry: the first one's style stands.
+                    if !*start {
+                        *tuplet_style = style;
+                    }
+                    *start = true;
+                }
+                *stop |= index == last;
+            }
+        }
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// The `secBeamBreak` flag of each beam level from the sixteenth's on.
+const SECONDARY_BREAKS: [&str; 9] = [
+    "do16th", "do32nd", "do64th", "do128th", "do256th", "do512th", "do1024th", "do2048th",
+    "do4096th",
+];
+
+/// Gives the chords of each beam group their beams, level by level. Chords
+/// outside a group of two or more keep none.
+fn beams(items: &mut [Item], enigma: &Enigma) {
+    // A group runs from an entry Finale flags, or from the first short entry
+    // when none is open, to the next flag or the first quarter or longer. It
+    // runs across hidden entries, which are neither in it nor end it.
+    let mut groups = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if item.hidden {
+            continue;
+        }
+        if item.dura >= 1024 || item.beam {
+            groups.push(std::mem::take(&mut open));
+        }
+        if item.dura < 1024 {
+            open.push(index);
+        }
+    }
+    groups.push(open);
+
+    for group in groups {
+        // Rests stay in a group but have no beams to carry.
+        let chords: Vec<usize> = group
+            .into_iter()
+            .filter(|&index| matches!(items[index].event, Event::Chord(_)))
+            .collect();
+        if chords.len() < 2 {
+            continue;
+        }
+        // The eighth is level 1, and each halving of the written value adds
+        // one.
+        let levels: Vec<usize> = chords
+            .iter()
+            .map(|&index| (10 - (31 - items[index].dura.leading_zeros())) as usize)
+            .collect();
+        // Bit n is set where the beam of level n breaks before the chord.
+        let breaks: Vec<u32> = chords
+            .iter()
+            .map(|&index| {
+                let record = items[index]
+                    .entry
+                    .and_then(|entry| enigma.detail("secBeamBreak", (entry, 0, 0)));
+                SECONDARY_BREAKS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| record.is_some_and(|record| record.flag(name)))
+                    .fold(0, |mask, (offset, _)| mask | 1 << (offset + 2))
+            })
+            .collect();
+        // Whether chord `k` is joined to the one before it at `level`.
+        let joined = |k: usize, level: usize| {
+            k > 0 && levels[k - 1] >= level && levels[k] >= level && breaks[k] & (1 << level) == 0
+        };
+        for (k, &index) in chords.iter().enumerate() {
+            let actions = (1..=levels[k])
+                .map(|level| {
+                    match (
+                        joined(k, level),
+                        k + 1 < chords.len() && joined(k + 1, level),
+                    ) {
+                        (true, true) => BeamAction::Continue,
+                        (false, true) => BeamAction::Begin,
+                        (true, false) => BeamAction::End,
+                        (false, false) if k == 0 => BeamAction::ForwardHook,
+                        (false, false) => BeamAction::BackwardHook,
+                    }
+                })
+                .collect();
+            if let Event::Chord(chord) = &mut items[index].event {
+                chord.beams = actions;
+            }
+        }
+    }
+}
+
+/// Reads each staff's first layer into voice 1 of its measures, with its
+/// tuplets and beams. A measure that has no such layer keeps the full-measure
+/// rest it started with.
 pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> EntryMap {
     let mut map = EntryMap::default();
+    // `details_of` runs in key order, so a nested tuplet's definitions stay in
+    // their `inci` order.
+    let mut tuplet_defs: HashMap<i32, Vec<&Element>> = HashMap::new();
+    for (&(entry, _, _), def) in enigma.details_of("tupletDef") {
+        tuplet_defs.entry(entry).or_default().push(def);
+    }
     for (&staff_number, addr) in &staff_map.staves {
         let measures = &mut score.parts[addr.part].staves[addr.staff].measures;
         for (measure_index, measure) in measures.iter_mut().enumerate() {
@@ -76,14 +289,16 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
 
             let spelling = addr.spelling[measure_index];
             let key = Key::Fifths(spelling.fifths);
-            // (entry number, its events, the note ids it carries)
-            let mut events: Vec<(Option<i32>, Event, Vec<i32>)> = Vec::new();
+            let mut items: Vec<Item> = Vec::new();
             if spacer > 0 {
-                events.push((
-                    None,
-                    Event::Rest(Rest::spacer(duration_of(spacer))),
-                    Vec::new(),
-                ));
+                items.push(Item {
+                    entry: None,
+                    event: Event::Rest(Rest::spacer(duration_of(spacer))),
+                    note_ids: Vec::new(),
+                    dura: spacer,
+                    beam: false,
+                    hidden: true,
+                });
             }
 
             let end = record.small("endEntry");
@@ -147,7 +362,14 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                             ..Chord::single(Pitch::new(Step::C, 0, 4), duration)
                         })
                     };
-                    events.push((Some(entry_number), event, note_ids));
+                    items.push(Item {
+                        entry: Some(entry_number),
+                        event,
+                        note_ids,
+                        dura,
+                        beam: entry.flag("beam"),
+                        hidden,
+                    });
                 }
                 if Some(entry_number) == end {
                     break;
@@ -157,18 +379,25 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
 
             // A rest alone in its frame that is a whole rest is Finale's
             // full-measure rest, whatever the metre.
-            if let [(_, Event::Rest(rest), _)] = events.as_mut_slice()
+            if let [
+                Item {
+                    event: Event::Rest(rest),
+                    ..
+                },
+            ] = items.as_mut_slice()
                 && rest.duration == Duration::new(NoteValue::Whole)
             {
                 rest.duration = Duration::Measure;
             }
 
-            if events.is_empty() {
+            if items.is_empty() {
                 continue;
             }
+            tuplets(&mut items, &tuplet_defs);
+            beams(&mut items, enigma);
             let mut voice = Voice::new(1);
-            for (event_index, (entry_number, event, note_ids)) in events.into_iter().enumerate() {
-                if let Some(entry_number) = entry_number {
+            for (event_index, item) in items.into_iter().enumerate() {
+                if let Some(entry_number) = item.entry {
                     map.entries.insert(
                         entry_number,
                         EntryAddr {
@@ -177,11 +406,11 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                             measure: measure_index,
                             voice: 0,
                             event: event_index,
-                            note_ids,
+                            note_ids: item.note_ids,
                         },
                     );
                 }
-                voice.events.push(event);
+                voice.events.push(item.event);
             }
             measure.voices = vec![voice];
         }

@@ -10,3 +10,6 @@ otofu-format.workspace = true
 otofu-model.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+otofu-document.workspace = true

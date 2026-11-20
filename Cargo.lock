@@ -2979,6 +2979,7 @@ dependencies = [
 name = "otofu-musx"
 version = "0.1.0"
 dependencies = [
+ "otofu-document",
  "otofu-format",
  "otofu-model",
  "quick-xml 0.38.4",

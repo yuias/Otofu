@@ -5,8 +5,9 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, Beats, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure, NoteValue, Pitch,
-    Rest, StemDirection, Step, TimeSignature, Transpose,
+    Accidental, BeamAction, Beats, Chord, Clef, Duration, Event, GroupSymbol, Key, Measure,
+    NoteValue, Pitch, Placement, Rest, StemDirection, Step, TimeSignature, Transpose,
+    TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -321,4 +322,160 @@ fn notes_an_empty_measure_is_one_full_measure_rest() {
     let events = events(&imported, 0, 10);
     assert_eq!(events.len(), 1);
     assert_eq!(rest(&events[0]).duration, Duration::Measure);
+}
+
+/// Whether voice 1 of a measure fills its 4/4 bar exactly.
+fn adds_up(imported: &Imported, number: usize) -> bool {
+    let time = TimeSignature::new(4, 4);
+    imported.score.parts[0].staves[0].measures[number - 1].voices[0].length(&time)
+        == time.measure_length()
+}
+
+#[test]
+fn rhythm_a_triplet_carries_its_ratio_start_and_stop() {
+    let imported = read("rhythm");
+    let events = events(&imported, 0, 1);
+    for event in &events[..3] {
+        assert_eq!(
+            chord(event).duration,
+            Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2))
+        );
+    }
+    let flags = |event: &Event| (chord(event).tuplet_start, chord(event).tuplet_stop);
+    assert_eq!(flags(&events[0]), (true, false));
+    assert_eq!(flags(&events[1]), (false, false));
+    assert_eq!(flags(&events[2]), (false, true));
+    assert_eq!(chord(&events[3]).duration.tuplet(), None);
+    assert!(adds_up(&imported, 1));
+}
+
+#[test]
+fn rhythm_a_mixed_value_tuplet_spans_its_written_sum() {
+    let imported = read("rhythm");
+    let events = events(&imported, 0, 2);
+    let ratio = Some(TupletRatio::new(3, 2));
+    assert_eq!(chord(&events[0]).duration.value(), Some(NoteValue::Quarter));
+    assert_eq!(chord(&events[0]).duration.tuplet(), ratio);
+    assert_eq!(chord(&events[1]).duration.value(), Some(NoteValue::Eighth));
+    assert_eq!(chord(&events[1]).duration.tuplet(), ratio);
+    assert!(chord(&events[0]).tuplet_start && !chord(&events[0]).tuplet_stop);
+    assert!(!chord(&events[1]).tuplet_start && chord(&events[1]).tuplet_stop);
+    // The dotted half after it is outside the span.
+    assert_eq!(chord(&events[2]).duration.tuplet(), None);
+    assert!(adds_up(&imported, 2));
+}
+
+#[test]
+fn rhythm_unequal_units_keep_the_time_exact() {
+    let imported = read("rhythm");
+    // Two quarters in the time of three eighths.
+    let events3 = events(&imported, 0, 3);
+    for event in &events3[..2] {
+        assert_eq!(chord(event).duration.tuplet(), Some(TupletRatio::new(4, 3)));
+    }
+    assert!(chord(&events3[0]).tuplet_start && chord(&events3[1]).tuplet_stop);
+    assert!(adds_up(&imported, 3));
+
+    // One sixteenth in the time of a quarter.
+    let events4 = events(&imported, 0, 4);
+    assert_eq!(
+        chord(&events4[0]).duration.tuplet(),
+        Some(TupletRatio::new(1, 4))
+    );
+    assert!(chord(&events4[0]).tuplet_start && chord(&events4[0]).tuplet_stop);
+    assert!(adds_up(&imported, 4));
+}
+
+#[test]
+fn rhythm_tuplet_display_flags_set_the_style() {
+    let imported = read("rhythm");
+    // No `numStyle` and no `brackStyle`: Finale shows nothing.
+    let bare = chord(&events(&imported, 0, 5)[0]).tuplet_style;
+    assert_eq!(bare.number, TupletNumber::Hidden);
+    assert_eq!(bare.bracket, TupletBracket::Hidden);
+    assert_eq!(bare.placement, None);
+
+    let styled = chord(&events(&imported, 0, 5)[3]).tuplet_style;
+    assert_eq!(styled.number, TupletNumber::Actual);
+    assert_eq!(styled.bracket, TupletBracket::Auto);
+    assert_eq!(styled.placement, Some(Placement::Above));
+
+    // `hidden` overrides the styles it comes with.
+    let hidden = chord(&events(&imported, 0, 6)[0]).tuplet_style;
+    assert_eq!(hidden.number, TupletNumber::Hidden);
+    assert_eq!(hidden.bracket, TupletBracket::Hidden);
+}
+
+#[test]
+fn rhythm_beam_groups_follow_the_file() {
+    use BeamAction::{BackwardHook, Begin, End};
+    let imported = read("rhythm");
+    let beams = |measure: usize| -> Vec<Vec<BeamAction>> {
+        events(&imported, 0, measure)
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.beams.clone(),
+                Event::Rest(_) => Vec::new(),
+            })
+            .collect()
+    };
+
+    // Two groups broken by the flag; a rest inside the second, which beams the
+    // chords on both sides of it; a quarter; a lone eighth, which is no group.
+    let m7 = events(&imported, 0, 7);
+    assert!(matches!(m7[3], Event::Rest(_)));
+    assert_eq!(
+        beams(7),
+        [
+            vec![Begin],
+            vec![End],
+            vec![Begin],
+            vec![],
+            vec![End],
+            vec![],
+            vec![]
+        ]
+    );
+
+    // The quarter ends the first group; the eighths after it carry no flag
+    // and still beam together.
+    assert_eq!(
+        beams(8),
+        [
+            vec![Begin],
+            vec![End],
+            vec![],
+            vec![Begin],
+            vec![End],
+            vec![]
+        ]
+    );
+
+    // The group runs across a hidden eighth, which carries nothing. A dotted
+    // eighth and a sixteenth leave the sixteenth's second beam as a stub back.
+    assert_eq!(
+        beams(9),
+        [
+            vec![Begin],
+            vec![],
+            vec![End],
+            vec![Begin],
+            vec![End, BackwardHook],
+            vec![]
+        ]
+    );
+    assert!(chord(&events(&imported, 0, 9)[1]).is_hidden());
+}
+
+#[test]
+fn rhythm_a_secondary_beam_break() {
+    use BeamAction::{Begin, Continue, End};
+    let imported = read("rhythm");
+    let events = events(&imported, 0, 10);
+    // `do16th` on the third sixteenth breaks the second level before it.
+    assert_eq!(chord(&events[0]).beams, [Begin, Begin]);
+    assert_eq!(chord(&events[1]).beams, [Continue, End]);
+    assert_eq!(chord(&events[2]).beams, [Continue, Begin]);
+    assert_eq!(chord(&events[3]).beams, [End, End]);
+    assert!(chord(&events[4]).beams.is_empty());
 }
