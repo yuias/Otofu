@@ -83,4 +83,15 @@ han_sans="https://github.com/adobe-fonts/source-han-sans/releases/download/2.005
 fetch_han "$han_serif" "12_SourceHanSerifJP.zip"   "SubsetOTF/JP/SourceHanSerifJP-Regular.otf" "SourceHanSerif-LICENSE.txt"
 fetch_han "$han_sans" "17_SourceHanSansJP.zip"   "SubsetOTF/JP/SourceHanSansJP-Regular.otf" "SourceHanSans-LICENSE.txt"
 
+# The desktop app's interface font, in the three weights its style uses. These
+# are static instances: they render the same weights as the variable font, and
+# need no variation support from the text stack.
+mplus_rev="1eb0680dfc3e5d42db28392964e7e5dfc9e8aea8"
+mplus="https://raw.githubusercontent.com/coz-m/MPLUS_FONTS/$mplus_rev"
+
+fetch "$mplus/fonts/MPLUS2/ttf/MPLUS2-Regular.ttf"  "$fonts/MPLUS2-Regular.ttf"
+fetch "$mplus/fonts/MPLUS2/ttf/MPLUS2-Medium.ttf"   "$fonts/MPLUS2-Medium.ttf"
+fetch "$mplus/fonts/MPLUS2/ttf/MPLUS2-SemiBold.ttf" "$fonts/MPLUS2-SemiBold.ttf"
+fetch "$mplus/OFL.txt"                              "$fonts/MPLUS2-OFL.txt"
+
 echo "done -> assets/fonts"
