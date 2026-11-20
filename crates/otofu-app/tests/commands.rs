@@ -8,8 +8,13 @@ use otofu_app::{
     editor::{Editor, Effect},
 };
 use otofu_drawlist::{Point, Rect};
-use otofu_engrave::{Target, layout::MarkRole};
-use otofu_model::{Accidental, Duration, Id, NotePlacement, NoteValue, StemDirection};
+use otofu_engrave::{
+    Target,
+    layout::{Attached, MarkRole, Source},
+};
+use otofu_model::{
+    Accidental, Command, Duration, Fingering, Id, NotePlacement, NoteValue, StemDirection,
+};
 use otofu_session::{NewDocument, Reading};
 
 /// A blank score with a quarter note entered into each of its first measures.
@@ -75,6 +80,50 @@ fn notehead(editor: &Editor, id: Id) -> Target {
         .into_iter()
         .find(|target| target.source.id == id && target.role == MarkRole::Notehead)
         .expect("the note is drawn")
+}
+
+/// The fingering drawn on `id`.
+fn fingering_of(editor: &Editor, id: Id) -> Target {
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .find(|target| {
+            target.source.id == id
+                && matches!(target.source.attachment(), Some((Attached::Fingering, _)))
+        })
+        .expect("the fingering is drawn")
+}
+
+fn centre(rect: Rect) -> Point {
+    Point::new(
+        (rect.left + rect.right) / 2.0,
+        (rect.top + rect.bottom) / 2.0,
+    )
+}
+
+/// Gives `note` a fingering and redraws, as an edit from outside the editor.
+fn finger(editor: &mut Editor, note: Id) {
+    let changed = editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetFingering {
+            note,
+            fingering: Some(Fingering {
+                text: "3".to_owned(),
+                placement: None,
+            }),
+        }])
+        .expect("a note takes a fingering");
+    editor.settle(&changed);
 }
 
 fn select(editor: &mut Editor, id: Id, additive: bool) {
@@ -226,6 +275,56 @@ fn delete_then_undo_restores_everything() {
     editor.perform(Action::Undo);
     assert_eq!(editor.doc().session().score(), &score);
     assert!(editor.doc().session().read(notes[0]).is_some());
+}
+
+#[test]
+fn delete_takes_a_mark_off_then_its_note() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    let bare = editor.doc().session().score().clone();
+    finger(&mut editor, note);
+    let fingered = editor.doc().session().score().clone();
+    editor.click(centre(fingering_of(&editor, note).rect), false);
+    let [pick] = editor.picks() else {
+        panic!("the fingering is selected, got {:?}", editor.picks());
+    };
+    assert_eq!(
+        pick.source.attachment().map(|(kind, _)| kind),
+        Some(Attached::Fingering)
+    );
+
+    assert_eq!(editor.perform(Action::Delete), Effect::Redraw);
+    assert_eq!(editor.doc().session().score(), &bare);
+    let [owner] = editor.picks() else {
+        panic!("the note is selected, got {:?}", editor.picks());
+    };
+    assert_eq!(
+        (owner.source, owner.role),
+        (Source::new(note), MarkRole::Notehead)
+    );
+
+    assert_eq!(editor.perform(Action::Delete), Effect::Redraw);
+    assert!(editor.doc().session().read(note).is_none());
+    assert!(editor.picks().is_empty());
+
+    editor.perform(Action::Undo);
+    assert!(editor.doc().session().read(note).is_some());
+    editor.perform(Action::Undo);
+    assert_eq!(editor.doc().session().score(), &fingered);
+}
+
+#[test]
+fn a_fingering_does_not_start_a_drag() {
+    let Some(Setup { mut editor, notes }) = setup(&[2.0]) else {
+        return;
+    };
+    let note = notes[0];
+    finger(&mut editor, note);
+
+    assert!(!editor.grab(centre(fingering_of(&editor, note).rect)));
+    assert!(editor.grab(centre(notehead(&editor, note).rect)));
 }
 
 #[test]

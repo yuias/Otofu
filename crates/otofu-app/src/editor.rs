@@ -468,6 +468,16 @@ impl Editor {
         self.status = Status::Selection;
     }
 
+    /// The pick of a note or rest itself, or nothing for a chord's own id.
+    fn owner_pick(&self, id: Id) -> Option<Pick> {
+        let role = match self.doc.session().read(id) {
+            Some(Reading::Note { .. }) => MarkRole::Notehead,
+            None => MarkRole::Rest,
+            Some(_) => return None,
+        };
+        Some(self.pick(Source::new(id), role))
+    }
+
     fn pick(&self, source: Source, role: MarkRole) -> Pick {
         Pick {
             source,
@@ -546,19 +556,22 @@ impl Editor {
         }
     }
 
-    /// A press at `point` on the page shown. True when it landed on a note,
-    /// which makes the gesture a drag candidate rather than a marquee. It asks
-    /// in both modes, since a note under the pointer means the same to each.
+    /// A press at `point` on the page shown. True when it landed on a note's
+    /// own drawing, which makes the gesture a drag candidate rather than a
+    /// marquee. A mark written on the note (a fingering, an articulation) is
+    /// no candidate: marks must not move notes. It asks in both modes, since a
+    /// note under the pointer means the same to each.
     pub fn grab(&mut self, point: Point) -> bool {
         let target = self
             .doc
             .session()
             .hit(self.index, point, HIT_SLACK / self.zoom)
             .filter(|target| {
-                matches!(
-                    self.doc.session().read(target.source.id),
-                    Some(Reading::Note { .. })
-                )
+                target.source.attachment().is_none()
+                    && matches!(
+                        self.doc.session().read(target.source.id),
+                        Some(Reading::Note { .. })
+                    )
             });
         self.grabbed = target;
         target.is_some()
@@ -971,14 +984,34 @@ impl Editor {
                 self.carry_out(commands)
             }
             Action::Delete => {
-                let commands = self.doc.session().deletion(&self.ids());
-                let changed = self.carry_out(commands);
-                // Cleared rather than moved onto the rests that refill the
-                // gap, so the next key does not act on something nobody chose.
-                if changed.is_some() {
-                    self.picks.clear();
+                let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();
+                match self.doc.session().erasure(&picks) {
+                    // Marks alone: they come off and what they sat on is
+                    // selected, so that a second Delete takes that.
+                    Some(erasure) if erasure.commands.is_empty() => None,
+                    Some(erasure) => {
+                        let changed = self.carry_out(Some(erasure.commands));
+                        if changed.is_some() {
+                            self.picks = erasure
+                                .owners
+                                .into_iter()
+                                .filter_map(|id| self.owner_pick(id))
+                                .collect();
+                        }
+                        changed
+                    }
+                    None => {
+                        let commands = self.doc.session().deletion(&self.ids());
+                        let changed = self.carry_out(commands);
+                        // Cleared rather than moved onto the rests that refill
+                        // the gap, so the next key does not act on something
+                        // nobody chose.
+                        if changed.is_some() {
+                            self.picks.clear();
+                        }
+                        changed
+                    }
                 }
-                changed
             }
             Action::Rest => {
                 let commands = self.doc.session().rest_toggle(&self.ids());
@@ -986,20 +1019,11 @@ impl Editor {
                 if let Some(changed) = &changed {
                     // What replaced the selection is selected, so that a
                     // second press toggles back.
-                    let picks = changed
+                    self.picks = changed
                         .added
                         .iter()
-                        .filter_map(|&id| {
-                            let role = match self.doc.session().read(id) {
-                                Some(Reading::Note { .. }) => MarkRole::Notehead,
-                                None => MarkRole::Rest,
-                                // A chord's own id is no pick.
-                                Some(_) => return None,
-                            };
-                            Some(self.pick(Source::new(id), role))
-                        })
+                        .filter_map(|&id| self.owner_pick(id))
                         .collect();
-                    self.picks = picks;
                 }
                 changed
             }
