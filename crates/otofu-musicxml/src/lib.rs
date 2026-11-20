@@ -11,6 +11,14 @@
 //! `*_with_layout` functions return them beside the score, as
 //! [`otofu_format::SourceLayout`], for a caller to fold into its own layout settings.
 //!
+//! [`write_score`] and [`write_mxl`] write a score back as MusicXML 4.0
+//! `score-partwise`, plain or in a compressed `.mxl` container. Reading the
+//! output gives the same score, and the output validates against the 4.0
+//! schema. It writes the page settings it is given, and the breaks the score
+//! itself holds. It leaves out `<sound>` and playback data, engraved positions,
+//! the breaks an engraver chose and the cue-note size. `docs/formats.md` in the
+//! repository lists these, and the model states that no MusicXML maps back to.
+//!
 //! ```
 //! # fn main() -> Result<(), otofu_musicxml::MusicXmlError> {
 //! let xml = r#"<score-partwise version="4.0">
