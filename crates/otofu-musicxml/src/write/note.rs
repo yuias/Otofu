@@ -1,18 +1,21 @@
 //! One `<note>`: a chord head by head, or a rest.
 
 use otofu_model::{
-    BeamAction, Chord, Duration, Grace, Note, NotePlacement, NoteValue, NoteheadShape, Pitch, Rest,
-    StemDirection, Step, TupletRatio,
+    BeamAction, Chord, Duration, Grace, Lyric, LyricAlign, Note, NotePlacement, NoteValue,
+    NoteheadShape, Pitch, Rest, StemDirection, Step, Syllabic, TupletRatio,
 };
 
+use otofu_format::SourceLayout;
+
 use super::notations::{End, Mark, Spans};
-use super::{Xml, accidental_name, notations};
+use super::{Xml, accidental_name, layout, notations};
 use crate::spanner::Place;
 
 /// Where an event sits: the staff (counted from zero) and voice it is written
 /// in, how many ticks it moves the cursor by, and where it is in the part,
 /// which is what the ends of spanners are looked up by.
 pub(super) struct Slot<'a> {
+    pub layout: &'a SourceLayout,
     pub staff: usize,
     pub voice: u8,
     pub length: i64,
@@ -164,6 +167,45 @@ fn pitch(xml: &mut Xml, pitch: &Pitch) {
     xml.close("pitch");
 }
 
+fn write_lyrics(xml: &mut Xml, layout: &SourceLayout, lyrics: &[Lyric]) {
+    for lyric in lyrics {
+        let Lyric {
+            number,
+            text,
+            syllabic,
+            extend,
+            align,
+        } = lyric;
+        let number = number.to_string();
+        let mut attributes = vec![("number", number.as_str())];
+        let default_y = layout::lyric_default_y(layout, lyric.number);
+        if let Some(y) = &default_y {
+            attributes.push(("default-y", y));
+        }
+        match align {
+            LyricAlign::Center => {}
+            LyricAlign::Left => attributes.push(("justify", "left")),
+            LyricAlign::Right => attributes.push(("justify", "right")),
+        }
+        xml.open("lyric", &attributes);
+        xml.text(
+            "syllabic",
+            &[],
+            match syllabic {
+                Syllabic::Single => "single",
+                Syllabic::Begin => "begin",
+                Syllabic::Middle => "middle",
+                Syllabic::End => "end",
+            },
+        );
+        xml.text("text", &[], text);
+        if *extend {
+            xml.empty("extend", &[]);
+        }
+        xml.close("lyric");
+    }
+}
+
 /// Ornaments crushed in before their chord. Each is written in the chord's
 /// voice with no `<backup>` between, which is how the reader finds the chord
 /// it belongs to; `staff` is the one the chord itself is written on.
@@ -237,7 +279,7 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
         arpeggio: _,
         tremolo: _,
         ornament: _,
-        lyrics: _,
+        lyrics,
         graces: chord_graces,
         spaced_when_hidden,
         cue,
@@ -309,6 +351,10 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord, tremolo_stop: Optio
             note_ends,
             at.spans.at(at.place),
         );
+        // The reader takes the lyrics from the first head only.
+        if index == 0 {
+            write_lyrics(xml, at.layout, lyrics);
+        }
         xml.close("note");
     }
 }

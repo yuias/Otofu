@@ -63,7 +63,7 @@ mod source;
 
 pub use check::{DocumentError, Problem, Trouble, lint, pointer};
 pub use repair::{Done, Repair, repair};
-pub use source::apply_source_layout;
+pub use source::{apply_source_layout, source_layout_of};
 
 /// The format this build writes.
 ///

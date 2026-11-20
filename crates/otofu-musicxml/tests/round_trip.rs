@@ -7,14 +7,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use otofu_format::SourceLayout;
+use otofu_format::{
+    SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
+    SourcePage,
+};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
-    Fingering, Grace, Id, Measure, Note, NoteValue, Ornament, OrnamentKind, Part, Pitch, Placement,
-    Rest, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, TimeSignature, Tremolo, Voice,
+    Fingering, Grace, Id, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament, OrnamentKind,
+    Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step,
+    Syllabic, TimeSignature, Tremolo, Voice,
 };
-use otofu_musicxml::{parse_score, write_score};
+use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
 
 /// The score as JSON with everything that is not music taken out: ids are
@@ -113,21 +117,184 @@ fn export_dir() -> PathBuf {
     dir
 }
 
-/// Writes `score` to the export directory under `name`, reads the file back,
-/// and asserts that what it reads is `expected`.
-fn assert_reads_back_as(name: &str, score: &Score, expected: &Score) -> String {
-    let xml = write_score(score, &SourceLayout::default());
+/// Every number a layout holds, by name, for comparing within a tolerance.
+fn layout_numbers(layout: &SourceLayout) -> Vec<(&'static str, Option<f32>)> {
+    let SourceLayout {
+        page,
+        margins,
+        staff_space_mm,
+        lyric_size_pt,
+        distances,
+        system_breaks: _,
+        first_system_indent,
+        lyric_baseline,
+        lyric_verse_gap,
+        lyric_family: _,
+        lines,
+        grace_size,
+        staff_scale,
+        measure_numbers: _,
+        even_margins,
+    } = layout;
+    let SourceDistances {
+        system,
+        staff,
+        part,
+    } = distances;
+    let SourceLineWidths {
+        staff_line,
+        stem,
+        leger_line,
+        thin_barline,
+        hairpin,
+        smart_line,
+        dashes,
+        octave_line,
+        pedal,
+    } = lines;
+    let margin = |name: [&'static str; 4], margins: &Option<SourceMargins>| {
+        let margins = margins.as_ref();
+        [
+            (name[0], margins.map(|margins| margins.top)),
+            (name[1], margins.map(|margins| margins.right)),
+            (name[2], margins.map(|margins| margins.bottom)),
+            (name[3], margins.map(|margins| margins.left)),
+        ]
+    };
+    let mut numbers = vec![
+        (
+            "page.width_mm",
+            page.map(|SourcePage { width_mm, .. }| width_mm),
+        ),
+        (
+            "page.height_mm",
+            page.map(|SourcePage { height_mm, .. }| height_mm),
+        ),
+        ("staff_space_mm", *staff_space_mm),
+        ("lyric_size_pt", *lyric_size_pt),
+        ("distances.system", *system),
+        ("distances.staff", *staff),
+        ("distances.part", *part),
+        ("first_system_indent", *first_system_indent),
+        ("lyric_baseline", *lyric_baseline),
+        ("lyric_verse_gap", *lyric_verse_gap),
+        ("lines.staff_line", *staff_line),
+        ("lines.stem", *stem),
+        ("lines.leger_line", *leger_line),
+        ("lines.thin_barline", *thin_barline),
+        ("lines.hairpin", *hairpin),
+        ("lines.smart_line", *smart_line),
+        ("lines.dashes", *dashes),
+        ("lines.octave_line", *octave_line),
+        ("lines.pedal", *pedal),
+        ("grace_size", *grace_size),
+        ("staff_scale", *staff_scale),
+    ];
+    numbers.extend(margin(
+        [
+            "margins.top",
+            "margins.right",
+            "margins.bottom",
+            "margins.left",
+        ],
+        margins,
+    ));
+    numbers.extend(margin(
+        [
+            "even_margins.top",
+            "even_margins.right",
+            "even_margins.bottom",
+            "even_margins.left",
+        ],
+        even_margins,
+    ));
+    numbers
+}
+
+/// The first field in which the layout read back is not the one written. The
+/// breaks are score data, so they are as the score has them.
+fn layout_difference(
+    written: &SourceLayout,
+    read: &SourceLayout,
+    has_breaks: bool,
+) -> Option<String> {
+    for ((name, a), (_, b)) in layout_numbers(written)
+        .into_iter()
+        .zip(layout_numbers(read))
+    {
+        let same = match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-3,
+            (a, b) => a.is_none() == b.is_none(),
+        };
+        if !same {
+            return Some(format!("{name}: {a:?} written, {b:?} read"));
+        }
+    }
+    if written.lyric_family != read.lyric_family {
+        return Some(format!(
+            "lyric_family: {:?} written, {:?} read",
+            written.lyric_family, read.lyric_family
+        ));
+    }
+    if written.measure_numbers != read.measure_numbers {
+        return Some(format!(
+            "measure_numbers: {:?} written, {:?} read",
+            written.measure_numbers, read.measure_numbers
+        ));
+    }
+    (read.system_breaks != has_breaks).then(|| {
+        format!(
+            "system_breaks: {has_breaks} in the score, {} read",
+            read.system_breaks
+        )
+    })
+}
+
+/// Writes `score` with `layout` to the export directory under `name`, reads the
+/// file back, and asserts that what it reads is `expected` and `layout`.
+fn assert_reads_back_with_layout(
+    name: &str,
+    score: &Score,
+    layout: &SourceLayout,
+    expected: &Score,
+) -> String {
+    let xml = write_score(score, layout);
     fs::write(export_dir().join(format!("{name}.musicxml")), &xml).expect("write the export");
-    let read = parse_score(&xml)
+    let read = parse_score_with_layout(&xml)
         .unwrap_or_else(|error| panic!("{name}: the export does not read back: {error}"));
-    if let Some(found) = first_difference(&canonical(expected), &canonical(&read), "") {
+    if let Some(found) = first_difference(&canonical(expected), &canonical(&read.score), "") {
         panic!("{name}: the score read back differs at {found}");
+    }
+    let has_breaks = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .any(|measure| measure.source_break.is_some());
+    if let Some(found) = layout_difference(layout, &read.layout, has_breaks) {
+        panic!("{name}: the layout read back differs at {found}");
     }
     xml
 }
 
+/// A score written with no layout. It reads back with none either, which is
+/// what the area tests that build a score by hand want.
+fn assert_reads_back_as(name: &str, score: &Score, expected: &Score) -> String {
+    assert_reads_back_with_layout(name, score, &SourceLayout::default(), expected)
+}
+
 fn assert_round_trips(name: &str, score: &Score) -> String {
     assert_reads_back_as(name, score, score)
+}
+
+/// A fixture is written with the layout it declares, which must read back too.
+fn assert_fixture_round_trips(name: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.musicxml"));
+    let xml = fs::read_to_string(&path).expect("read the fixture");
+    let imported = parse_score_with_layout(&xml).expect("the fixture should be readable");
+    assert_reads_back_with_layout(name, &imported.score, &imported.layout, &imported.score);
 }
 
 fn fixture(name: &str) -> Score {
@@ -167,8 +334,10 @@ fn core_fixtures_round_trip() {
         "cursor_moves",
         "short_duration",
         "unquantised_duration",
+        "accidental_parentheses",
+        "part_name_display",
     ] {
-        assert_round_trips(name, &fixture(name));
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -268,8 +437,9 @@ fn rhythm_fixtures_round_trip() {
         "grace_notes",
         "cue_notes",
         "hidden_notes",
+        "rest_positions",
     ] {
-        assert_round_trips(name, &fixture(name));
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -393,8 +563,8 @@ fn rhythm_cue_notes_write_cue_or_size() {
 
 #[test]
 fn measure_fixtures_round_trip() {
-    for name in ["repeats", "multiple_rest"] {
-        assert_round_trips(name, &fixture(name));
+    for name in ["repeats", "multiple_rest", "dots_rests_accidentals"] {
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -495,7 +665,7 @@ fn notation_fixtures_round_trip() {
         "fingering",
         "breath_marks",
     ] {
-        assert_round_trips(name, &fixture(name));
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -625,7 +795,7 @@ fn spanner_fixtures_round_trip() {
         "orphan_spanners",
         "glissando",
     ] {
-        assert_round_trips(name, &fixture(name));
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -796,7 +966,7 @@ fn direction_fixtures_round_trip() {
         "metronome",
         "rehearsal",
     ] {
-        assert_round_trips(name, &fixture(name));
+        assert_fixture_round_trips(name);
     }
 }
 
@@ -920,4 +1090,205 @@ fn direction_an_offset_after_the_last_note_round_trips() {
         "direction_an_offset_after_the_last_note_round_trips",
         &score,
     );
+}
+
+#[test]
+fn text_fixtures_round_trip() {
+    for name in ["single_voice", "spellings", "untyped_credits", "text_runs"] {
+        assert_fixture_round_trips(name);
+    }
+}
+
+fn lyric(number: u8, text: &str, syllabic: Syllabic, extend: bool, align: LyricAlign) -> Lyric {
+    Lyric {
+        number,
+        text: text.to_owned(),
+        syllabic,
+        extend,
+        align,
+    }
+}
+
+#[test]
+fn text_every_credit_field_round_trips() {
+    let mut first = note(Step::C, 4, NoteValue::Half);
+    first.lyrics = vec![
+        lyric(1, "Mor", Syllabic::Begin, false, LyricAlign::Center),
+        lyric(2, "A", Syllabic::Single, true, LyricAlign::Left),
+    ];
+    // A chord's lyrics are written on its first head only.
+    let mut second = note(Step::E, 4, NoteValue::Half);
+    second.notes.push(Note::new(Pitch::new(Step::G, 0, 4)));
+    second.lyrics = vec![
+        lyric(1, "ning", Syllabic::End, false, LyricAlign::Right),
+        lyric(2, "men", Syllabic::Middle, false, LyricAlign::Center),
+    ];
+    let mut score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(first), Event::Chord(second)],
+    )])]);
+    score.info = ScoreInfo {
+        title: Some("Title".to_owned()),
+        subtitle: Some("Subtitle".to_owned()),
+        composer: Some("Composer".to_owned()),
+        arranger: Some("Arranger".to_owned()),
+        lyricist: Some("Lyricist".to_owned()),
+        copyright: Some("Rights".to_owned()),
+        ..ScoreInfo::default()
+    };
+    score.assign_ids();
+
+    let xml = assert_round_trips("text_every_credit_field_round_trips", &score);
+    for kind in [
+        "title", "subtitle", "composer", "arranger", "lyricist", "rights",
+    ] {
+        assert!(
+            xml.contains(&format!("<credit-type>{kind}</credit-type>")),
+            "{xml}"
+        );
+    }
+    assert_eq!(xml.matches("<lyric ").count(), 4, "{xml}");
+}
+
+#[test]
+fn text_a_title_and_a_subtitle_do_not_borrow_each_other() {
+    for (title, subtitle) in [
+        (None, None),
+        (Some("Title"), None),
+        (None, Some("Subtitle")),
+        (Some("Title"), Some("Subtitle")),
+    ] {
+        let mut score = score_of(vec![Staff::new(vec![measure_of(
+            1,
+            Some(Clef::TREBLE),
+            vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+        )])]);
+        score.info.title = title.map(str::to_owned);
+        score.info.subtitle = subtitle.map(str::to_owned);
+        let name = format!(
+            "text_title_{}_subtitle_{}",
+            title.is_some(),
+            subtitle.is_some()
+        );
+        let xml = assert_round_trips(&name, &score);
+        let read = parse_score(&xml).expect("the export reads back");
+        assert_eq!(read.info.title.as_deref(), title, "{name}");
+        assert_eq!(read.info.subtitle.as_deref(), subtitle, "{name}");
+        // The subtitle is `<movement-title>` only beside a title.
+        assert_eq!(
+            xml.contains("<movement-title>"),
+            title.is_some() && subtitle.is_some(),
+            "{name}: {xml}"
+        );
+    }
+}
+
+/// A layout with every field stated, as a front end gives one.
+fn full_layout() -> SourceLayout {
+    SourceLayout {
+        page: Some(SourcePage {
+            width_mm: 215.9,
+            height_mm: 279.4,
+        }),
+        margins: Some(SourceMargins {
+            top: 10.0,
+            right: 14.0,
+            bottom: 11.0,
+            left: 30.0,
+        }),
+        staff_space_mm: Some(1.7),
+        lyric_size_pt: Some(11.0),
+        distances: SourceDistances {
+            system: Some(9.0),
+            staff: Some(6.5),
+            part: Some(8.0),
+        },
+        system_breaks: false,
+        first_system_indent: Some(4.5),
+        lyric_baseline: Some(8.2),
+        lyric_verse_gap: Some(2.25),
+        lyric_family: Some("Example Serif".to_owned()),
+        lines: SourceLineWidths {
+            staff_line: Some(0.08),
+            stem: Some(0.09),
+            leger_line: Some(0.1),
+            thin_barline: Some(0.11),
+            hairpin: Some(0.12),
+            smart_line: Some(0.13),
+            dashes: Some(0.14),
+            octave_line: Some(0.15),
+            pedal: Some(0.16),
+        },
+        grace_size: Some(0.66),
+        // Not 1: a scale of 100 % reads back as none.
+        staff_scale: Some(1.08),
+        measure_numbers: Some(SourceMeasureNumbers::Measure),
+        // The odd pair with its gutter moved to the other side.
+        even_margins: Some(SourceMargins {
+            top: 10.0,
+            right: 30.0,
+            bottom: 11.0,
+            left: 14.0,
+        }),
+    }
+}
+
+#[test]
+fn layout_every_field_round_trips() {
+    let mut first = note(Step::C, 4, NoteValue::Whole);
+    first.lyrics = vec![
+        lyric(1, "one", Syllabic::Single, false, LyricAlign::Center),
+        lyric(2, "two", Syllabic::Single, false, LyricAlign::Center),
+    ];
+    let staff = |event: Chord| {
+        Staff::new(vec![measure_of(
+            1,
+            Some(Clef::TREBLE),
+            vec![Event::Chord(event)],
+        )])
+    };
+    let mut score = score_of(vec![
+        staff(first),
+        staff(note(Step::E, 4, NoteValue::Whole)),
+    ]);
+    score.info.title = Some("Title".to_owned());
+    score.assign_ids();
+
+    let layout = full_layout();
+    let xml =
+        assert_reads_back_with_layout("layout_every_field_round_trips", &score, &layout, &score);
+    // The size is on every staff, and the verses are one step apart below the
+    // baseline.
+    assert_eq!(
+        xml.matches("<staff-size>108</staff-size>").count(),
+        2,
+        "{xml}"
+    );
+    assert_eq!(
+        xml.matches("<measure-numbering>measure<").count(),
+        1,
+        "{xml}"
+    );
+    assert!(xml.contains("number=\"1\" default-y=\"-82\""), "{xml}");
+    assert!(xml.contains("number=\"2\" default-y=\"-104.5\""), "{xml}");
+    assert!(xml.contains("<page-margins type=\"odd\">"), "{xml}");
+    assert!(xml.contains("<page-margins type=\"even\">"), "{xml}");
+    // The first system's margin goes in the first measure, not in `<defaults>`.
+    assert_eq!(xml.matches("<system-margins>").count(), 1, "{xml}");
+    assert!(xml.contains("justify=\"center\""), "{xml}");
+}
+
+#[test]
+fn layout_an_empty_layout_writes_no_defaults() {
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+    )])]);
+    let xml = assert_round_trips("layout_an_empty_layout_writes_no_defaults", &score);
+    assert!(!xml.contains("<defaults>"), "{xml}");
+    assert!(!xml.contains("<print"), "{xml}");
+    let read = parse_score_with_layout(&xml).expect("the export reads back");
+    assert_eq!(read.layout, SourceLayout::default());
 }

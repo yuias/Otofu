@@ -6,15 +6,17 @@
 //! each area of the format sits in its own module.
 
 mod direction;
+mod layout;
 mod notations;
 mod note;
 
 use std::collections::HashSet;
 
+use otofu_format::SourceLayout;
 use otofu_model::{
     Accidental, Barline, Beats, Clef, ClefShape, EndingStop, Event, GroupSymbol, Key, Measure,
-    MeasureAttributes, Part, PartGroup, Score, SourceBreak, Staff, TimeSignature, TimeSymbol,
-    Transpose, Voice,
+    MeasureAttributes, Part, PartGroup, Score, ScoreInfo, SourceBreak, Staff, TimeSignature,
+    TimeSymbol, Transpose, Voice,
 };
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event as XmlEvent};
@@ -75,12 +77,12 @@ impl Xml {
     }
 }
 
-pub(crate) fn score(score: &Score) -> String {
+pub(crate) fn score(score: &Score, layout: &SourceLayout) -> String {
     // Every field is named, with no `..`, so that a field added to the model
     // fails to compile here until it is written or skipped on purpose.
     let Score {
         next_id: _,
-        info: _,
+        info,
         parts,
         groups,
     } = score;
@@ -89,7 +91,39 @@ pub(crate) fn score(score: &Score) -> String {
     let mut xml = Xml::new();
     xml.declaration();
     xml.open("score-partwise", &[("version", "4.0")]);
+    let ScoreInfo {
+        id: _,
+        title,
+        subtitle,
+        composer,
+        arranger,
+        lyricist,
+        copyright,
+    } = info;
+    if let Some(title) = title {
+        xml.open("work", &[]);
+        xml.text("work-title", &[], title);
+        xml.close("work");
+        // The reader takes a lone `<movement-title>` for the title, and one
+        // beside a `<work-title>` for the subtitle, so a subtitle with no title
+        // is left to its credit.
+        if let Some(subtitle) = subtitle {
+            xml.text("movement-title", &[], subtitle);
+        }
+    }
     xml.open("identification", &[]);
+    for (kind, name) in [
+        ("composer", composer),
+        ("arranger", arranger),
+        ("lyricist", lyricist),
+    ] {
+        if let Some(name) = name {
+            xml.text("creator", &[("type", kind)], name);
+        }
+    }
+    if let Some(rights) = copyright {
+        xml.text("rights", &[], rights);
+    }
     xml.open("encoding", &[]);
     xml.text("software", &[], "Otofu");
     // `Note::accidental` is the printed accidental for every note; beams and
@@ -97,9 +131,36 @@ pub(crate) fn score(score: &Score) -> String {
     xml.empty("supports", &[("element", "accidental"), ("type", "yes")]);
     xml.close("encoding");
     xml.close("identification");
+    layout::defaults(&mut xml, layout);
+    // A typed credit wins over the fields above when read back, and is the only
+    // place a subtitle without a title survives. Untyped credits are not
+    // written: the reader would classify them by position.
+    for (kind, text) in [
+        ("title", title),
+        ("subtitle", subtitle),
+        ("composer", composer),
+        ("arranger", arranger),
+        ("lyricist", lyricist),
+        ("rights", copyright),
+    ] {
+        if let Some(text) = text {
+            xml.open("credit", &[("page", "1")]);
+            xml.text("credit-type", &[], kind);
+            let position = layout::credit_position(layout, kind);
+            let attributes: Vec<(&str, &str)> = position
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            xml.text("credit-words", &attributes, text);
+            xml.close("credit");
+        }
+    }
     part_list(&mut xml, parts, groups, &ids);
-    for (part, id) in parts.iter().zip(&ids) {
-        write_part(&mut xml, part, id);
+    // The reader takes the first system's margin and the measure numbering
+    // from the first part that has measures.
+    let first = parts.iter().position(|part| part.measure_count() > 0);
+    for (index, (part, id)) in parts.iter().zip(&ids).enumerate() {
+        write_part(&mut xml, part, id, layout, first == Some(index));
     }
     xml.close("score-partwise");
     xml.finish()
@@ -348,7 +409,7 @@ fn divisions(staves: &[Staff], metres: &[TimeSignature]) -> i64 {
     divisions
 }
 
-fn write_part(xml: &mut Xml, part: &Part, id: &str) {
+fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first_part: bool) {
     let Part {
         id: _,
         source_id: _,
@@ -430,6 +491,9 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
 
         xml.open("measure", &[("number", &lead.number.to_string())]);
         // A system always starts on the first measure, so it is never broken.
+        if index == 0 && first_part {
+            layout::first_print(xml, layout);
+        }
         if index > 0
             && let Some(source_break) = lead.source_break
         {
@@ -477,14 +541,30 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
             for (staff, clef) in &clefs {
                 write_clef(xml, staves.len() > 1, *staff, clef);
             }
-            for (staff, now) in &hidden_changes {
-                xml.empty(
-                    "staff-details",
-                    &[
-                        ("number", &(staff + 1).to_string()),
-                        ("print-object", if *now { "no" } else { "yes" }),
-                    ],
-                );
+            // One element per staff, holding the hidden change and the size
+            // the layout gives every staff of the score.
+            let size = layout::staff_size(layout).filter(|_| first);
+            for staff in 0..staves.len() {
+                let change = hidden_changes
+                    .iter()
+                    .find(|(changed, _)| *changed == staff)
+                    .map(|(_, now)| *now);
+                if size.is_none() && change.is_none() {
+                    continue;
+                }
+                let number = (staff + 1).to_string();
+                let mut attributes = vec![("number", number.as_str())];
+                if let Some(now) = change {
+                    attributes.push(("print-object", if now { "no" } else { "yes" }));
+                }
+                match &size {
+                    Some(size) => {
+                        xml.open("staff-details", &attributes);
+                        xml.text("staff-size", &[], size);
+                        xml.close("staff-details");
+                    }
+                    None => xml.empty("staff-details", &attributes),
+                }
             }
             if first && let Some(transpose) = transpose {
                 write_transpose(xml, transpose);
@@ -562,6 +642,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                         note: None,
                     };
                     let slot = Slot {
+                        layout,
                         staff: bar.staff,
                         voice: *number,
                         length,

@@ -7,7 +7,10 @@
 
 use otofu_drawlist::PageSize;
 use otofu_engrave::{EngraveOptions, MeasureNumbers, SystemBreaks};
-use otofu_format::{SourceLayout, SourceMeasureNumbers};
+use otofu_format::{
+    SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
+    SourcePage,
+};
 
 /// Named paper sizes to snap an imported page to, each tried in both
 /// portrait and landscape.
@@ -158,10 +161,86 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     }
 }
 
+/// The page settings `options` holds, as a format writes them: the inverse of
+/// [`apply_source_layout`] for every field that function sets, except
+/// `Every(n)` measure numbering with n != 1, which no source form states.
+///
+/// `staff_scale` is `None`: the scale is already in `staff_space_mm`.
+/// `system_breaks` is false; breaks are score data (`Measure::source_break`).
+pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
+    let EngraveOptions {
+        page,
+        staff,
+        system,
+        spacing: _,
+        endings: _,
+        measure_numbers,
+        heading: _,
+        part_names,
+        lyrics,
+        rests: _,
+        lines,
+        graces,
+        // A source has no field for the size of a cue note.
+        cues: _,
+        parts: _,
+    } = options;
+    let margins = SourceMargins {
+        top: page.margins.top,
+        right: page.margins.right,
+        bottom: page.margins.bottom,
+        left: page.margins.left,
+    };
+    SourceLayout {
+        page: Some(SourcePage {
+            width_mm: page.size.width_mm,
+            height_mm: page.size.height_mm,
+        }),
+        margins: Some(margins),
+        staff_space_mm: Some(staff.space_mm),
+        lyric_size_pt: Some(lyrics.size * staff.space_mm / (MM_PER_POINT * CAP_HEIGHT_PER_EM)),
+        distances: SourceDistances {
+            system: Some(system.gap),
+            staff: Some(system.staff_gap),
+            part: Some(system.part_gap),
+        },
+        system_breaks: false,
+        first_system_indent: Some(part_names.first_indent),
+        lyric_baseline: lyrics.first_baseline,
+        // `apply_source_layout` takes the step only along with a baseline.
+        lyric_verse_gap: lyrics.first_baseline.map(|_| lyrics.verse_gap),
+        lyric_family: lyrics.family.clone(),
+        lines: SourceLineWidths {
+            staff_line: lines.staff_line,
+            stem: lines.stem,
+            leger_line: lines.leger_line,
+            thin_barline: lines.thin_barline,
+            hairpin: lines.hairpin,
+            smart_line: lines.smart_line,
+            dashes: lines.dashes,
+            octave_line: lines.octave_line,
+            pedal: lines.pedal,
+        },
+        grace_size: graces.size,
+        staff_scale: None,
+        measure_numbers: match measure_numbers.show {
+            MeasureNumbers::None => Some(SourceMeasureNumbers::None),
+            MeasureNumbers::SystemStart => Some(SourceMeasureNumbers::System),
+            MeasureNumbers::Every(1) => Some(SourceMeasureNumbers::Measure),
+            MeasureNumbers::Every(_) => None,
+        },
+        // The even pages differ only in which side the gutter is on.
+        even_margins: page.even_left.map(|left| SourceMargins {
+            right: margins.left + margins.right - left,
+            left,
+            ..margins
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use otofu_engrave::LineStyle;
-    use otofu_format::{SourceDistances, SourceLineWidths, SourceMargins, SourcePage};
 
     use super::*;
 
@@ -642,5 +721,94 @@ mod tests {
         apply_source_layout(&mut options, &layout);
         assert_eq!(options.system.gap, wide);
         assert_eq!(options.system.max_gap, wide);
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn source_layout_of_inverts_apply_source_layout() {
+        let full = SourceLayout {
+            page: Some(SourcePage {
+                width_mm: 215.9,
+                height_mm: 279.4,
+            }),
+            margins: Some(SourceMargins {
+                top: 10.0,
+                right: 14.0,
+                bottom: 11.0,
+                left: 30.0,
+            }),
+            staff_space_mm: Some(1.6),
+            lyric_size_pt: Some(11.0),
+            distances: SourceDistances {
+                system: Some(9.0),
+                staff: Some(6.5),
+                part: Some(8.0),
+            },
+            system_breaks: true,
+            first_system_indent: Some(4.5),
+            lyric_baseline: Some(8.2),
+            lyric_verse_gap: Some(2.25),
+            lyric_family: Some("Example Serif".into()),
+            lines: SourceLineWidths {
+                staff_line: Some(0.08),
+                stem: Some(0.09),
+                leger_line: Some(0.1),
+                thin_barline: Some(0.11),
+                hairpin: Some(0.12),
+                smart_line: Some(0.13),
+                dashes: Some(0.14),
+                octave_line: Some(0.15),
+                pedal: Some(0.16),
+            },
+            grace_size: Some(0.66),
+            staff_scale: Some(1.08),
+            measure_numbers: Some(SourceMeasureNumbers::Measure),
+            even_margins: Some(SourceMargins {
+                top: 10.0,
+                right: 30.0,
+                bottom: 11.0,
+                left: 14.0,
+            }),
+        };
+        let mut options = EngraveOptions::default();
+        apply_source_layout(&mut options, &full);
+
+        let layout = source_layout_of(&options);
+        assert_eq!(layout.staff_scale, None);
+        assert!(!layout.system_breaks);
+
+        let mut back = EngraveOptions::default();
+        apply_source_layout(&mut back, &layout);
+        assert_eq!(back.page.size, options.page.size);
+        let (a, b) = (back.page.margins, options.page.margins);
+        assert!(close(a.top, b.top) && close(a.right, b.right));
+        assert!(close(a.bottom, b.bottom) && close(a.left, b.left));
+        assert!(close(back.staff.space_mm, options.staff.space_mm));
+        assert!(close(back.lyrics.size, options.lyrics.size));
+        assert_eq!(back.lyrics.family, options.lyrics.family);
+        assert_eq!(back.lyrics.first_baseline, options.lyrics.first_baseline);
+        assert!(close(back.lyrics.verse_gap, options.lyrics.verse_gap));
+        let (a, b) = (back.system, options.system);
+        assert!(close(a.gap, b.gap) && close(a.max_gap, b.max_gap));
+        assert!(close(a.staff_gap, b.staff_gap) && close(a.part_gap, b.part_gap));
+        assert!(close(a.group_gap, b.group_gap));
+        assert!(close(
+            back.part_names.first_indent,
+            options.part_names.first_indent
+        ));
+        assert_eq!(back.lines, options.lines);
+        assert_eq!(back.graces.size, options.graces.size);
+        assert_eq!(back.measure_numbers.show, options.measure_numbers.show);
+        assert!(close(
+            back.page.even_left.expect("mirrored"),
+            options.page.even_left.expect("mirrored")
+        ));
+
+        // No source states "every fifth measure".
+        options.measure_numbers.show = MeasureNumbers::Every(5);
+        assert_eq!(source_layout_of(&options).measure_numbers, None);
     }
 }

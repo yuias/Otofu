@@ -107,10 +107,9 @@ impl Format for MusicXml {
 
 /// The score as a MusicXML 4.0 `score-partwise` document.
 ///
-/// `layout` is meant to give the `<defaults>`; no page settings are written
-/// yet.
-pub fn write_score(score: &Score, _layout: &SourceLayout) -> String {
-    write::score(score)
+/// `layout` gives the `<defaults>`, and a `SourceLayout::default()` writes none.
+pub fn write_score(score: &Score, layout: &SourceLayout) -> String {
+    write::score(score, layout)
 }
 
 /// Reads a MusicXML document held in memory.
