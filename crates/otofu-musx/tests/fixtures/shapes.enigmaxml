@@ -1,0 +1,482 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>8</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>9</startEntry>
+      <endEntry>9</endEntry>
+    </frameSpec>
+    <frameSpec cmper="4" inci="0">
+      <startEntry>10</startEntry>
+      <endEntry>13</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <smartShape cmper="1">
+      <shapeType>slurAuto</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>4</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>5</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="2">
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>1</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>2</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="3">
+      <shapeType>slurUp</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>2</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>3</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="4">
+      <shapeType>dashSlurUp</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>5</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>8</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="5">
+      <shapeType>slurAuto</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>5</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>7</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="6">
+      <shapeType>slurAuto</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>5</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <entryNum>6</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="7">
+      <shapeType>slurAuto</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>3</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>1</meas>
+          <entryNum>10</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="8">
+      <shapeType>slurUp</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>2048</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="9">
+      <shapeType>slurAuto</shapeType>
+      <hidden/>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>1</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>2</entryNum>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="10">
+      <shapeType>octaveDown</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <edu>0</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="11">
+      <shapeType>cresc</shapeType>
+      <hidden/>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>1024</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="12">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <edu>0</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="20">
+      <shapeType>cresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <edu>1024</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="21">
+      <shapeType>cresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>512</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>3072</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="22">
+      <shapeType>cresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>3</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>4</meas>
+          <edu>2048</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="23">
+      <shapeType>decresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>4</meas>
+          <edu>2048</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>4</meas>
+          <edu>3072</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShape cmper="24">
+      <shapeType>cresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>1</meas>
+          <edu>1024</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <clefID>0</clefID>
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefID>0</clefID>
+      <frame1>3</frame1>
+    </gfhold>
+    <gfhold cmper1="2" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>4</frame1>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>1</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="5">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>3</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="5" prev="4" next="6">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>1024</dura>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>512</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <graceNote/>
+      <note id="1">
+        <harmLev>3</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="8" prev="7" next="9">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>4</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="9" prev="8" next="10">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="10" prev="9" next="11">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="11" prev="10" next="12">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>1</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="12" prev="11" next="13">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="13" prev="12" next="14">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>3</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+</finale>

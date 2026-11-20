@@ -1,12 +1,13 @@
-//! Spanners built after the model has ids: they name notes by id, and ids
-//! exist only once the score has been walked.
+//! Spanners built after the model has ids: they name notes and chords by id,
+//! and ids exist only once the score has been walked.
 
 use std::collections::HashMap;
 
-use otofu_model::{Event, Id, Score, Spanner, SpannerKind};
+use otofu_model::{Event, Id, Placement, Score, Spanner, SpannerKind};
 
 use crate::enigma::{Element, Enigma};
-use crate::entries::EntryMap;
+use crate::entries::{EntryAddr, EntryMap};
+use crate::shapes::end_entry;
 
 /// Adds the score's spanners to its parts. Expects ids to be assigned, and
 /// assigns again for the spanners it builds.
@@ -98,10 +99,53 @@ pub(crate) fn gather(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
         }
     }
 
+    // A slur runs from the chord of its start entry to the chord of its end
+    // entry. Both ends must be chords of one staff; a grace has no address and
+    // a slur across staves is not read.
+    let mut slurs: Vec<(usize, Spanner)> = Vec::new();
+    for (_, shape) in enigma.others_of("smartShape") {
+        let placement = match shape.text_of("shapeType") {
+            // An absent type is Finale's default, a slur curving down.
+            None | Some("slurDown" | "dashSlurDown") => Some(Placement::Below),
+            Some("slurUp" | "dashSlurUp") => Some(Placement::Above),
+            Some("slurAuto" | "dashSlurAuto") => None,
+            Some(_) => continue,
+        };
+        if shape.flag("hidden") {
+            continue;
+        }
+        let (Some(from), Some(to)) = (
+            end_entry(shape, "startTermSeg").and_then(|number| entry_map.entries.get(&number)),
+            end_entry(shape, "endTermSeg").and_then(|number| entry_map.entries.get(&number)),
+        ) else {
+            continue;
+        };
+        if (from.part, from.staff) != (to.part, to.staff) {
+            continue;
+        }
+        let chord_id = |addr: &EntryAddr| {
+            let voice = &score.parts[addr.part].staves[addr.staff].measures[addr.measure].voices
+                [addr.voice];
+            match &voice.events[addr.event] {
+                Event::Chord(chord) => Some(chord.id),
+                Event::Rest(_) => None,
+            }
+        };
+        if let (Some(start), Some(end)) = (chord_id(from), chord_id(to)) {
+            slurs.push((
+                from.part,
+                Spanner::new(SpannerKind::Slur, start, end).with_placement(placement),
+            ));
+        }
+    }
+
     for (part, from, to) in ties {
         score.parts[part]
             .spanners
             .push(Spanner::new(SpannerKind::Tie, from, to));
+    }
+    for (part, slur) in slurs {
+        score.parts[part].spanners.push(slur);
     }
     score.assign_ids();
 }

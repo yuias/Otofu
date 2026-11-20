@@ -3,10 +3,14 @@
 //! music font, its code point stands for a glyph rather than a letter, so the
 //! text is read as runs that each keep their font.
 
-use otofu_model::DirectionKind;
+use std::collections::{HashMap, HashSet};
+
+use otofu_model::{DirectionKind, Event, Lyric, LyricAlign, Score, Syllabic};
 
 use crate::enigma::Enigma;
+use crate::entries::EntryMap;
 use crate::marks::SMUFL_FONTS;
+use crate::shapes::end_entry;
 
 /// Fonts whose characters are music symbols. This is its own list: a font can
 /// hold glyphs Otofu knows (Arial's digits are fingerings) and still be a text
@@ -174,6 +178,126 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
     })
 }
 
+/// A lyric text split into syllables, each with whether a hyphen follows it.
+///
+/// A syllable ends at a hyphen, a space, a tab or a line break, and at an
+/// underscore when smart word extensions are on. A run of these ends only one
+/// syllable. A hyphen counts only when it comes straight after the syllable.
+/// A no-break space is no separator: it joins two words under one note.
+fn syllables(raw: &str, enigma: &Enigma, smart_extensions: bool) -> Vec<(String, bool)> {
+    let mut syllables = Vec::new();
+    let mut current = String::new();
+    for ch in chunks(raw, enigma)
+        .iter()
+        .flat_map(|chunk| chunk.text.chars())
+    {
+        if matches!(ch, '-' | ' ' | '\t' | '\r' | '\n') || (smart_extensions && ch == '_') {
+            if !current.is_empty() {
+                syllables.push((std::mem::take(&mut current), ch == '-'));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        syllables.push((current, false));
+    }
+    syllables
+}
+
+/// Puts each sung syllable on the chord its assignment names. A lyric is
+/// dropped when its text or syllable is missing, or when its entry is a rest
+/// or a grace, which cannot carry one.
+pub(crate) fn lyrics(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
+    let smart = enigma
+        .options
+        .child("lyricOptions")
+        .is_some_and(|options| options.flag("useSmartWordExtensions"));
+    let highest = |tag: &str| {
+        enigma
+            .texts
+            .get(tag)
+            .and_then(|texts| texts.keys().next_back().copied())
+            .unwrap_or(0)
+    };
+    let (verses, sections) = (highest("verse"), highest("section"));
+
+    // A syllable is held on when a word-extension shape for its text starts on
+    // its entry and ends on another; most end where they start.
+    let mut extended = HashSet::new();
+    for (_, shape) in enigma.others_of("smartShape") {
+        if shape.text_of("shapeType") != Some("wordExt") || shape.flag("hidden") {
+            continue;
+        }
+        let Some(start) = end_entry(shape, "startTermSeg") else {
+            continue;
+        };
+        let (Some(tag), Some(number)) =
+            (shape.text_of("startLyricTag"), shape.small("startLyricNum"))
+        else {
+            continue;
+        };
+        if end_entry(shape, "endTermSeg").is_some_and(|end| end != start) {
+            extended.insert((start, tag, number));
+        }
+    }
+
+    // Verses, sections and choruses share one numbering, in that order.
+    let kinds = [
+        ("lyrDataVerse", "verse", 0),
+        ("lyrDataSection", "section", verses),
+        ("lyrDataChorus", "chorus", verses + sections),
+    ];
+    let mut split: HashMap<(&str, i32), Vec<(String, bool)>> = HashMap::new();
+    for (assignments, tag, first) in kinds {
+        // Key order is the order the lyrics stack on an entry.
+        for (&(entry, _, _), assign) in enigma.details_of(assignments) {
+            let Some(addr) = entry_map.entries.get(&entry) else {
+                continue;
+            };
+            let (Some(number), Some(syll)) = (assign.small("lyricNumber"), assign.small("syll"))
+            else {
+                continue;
+            };
+            let Some(raw) = enigma.text(tag, number) else {
+                continue;
+            };
+            let syllables = split
+                .entry((tag, number))
+                .or_insert_with(|| syllables(raw, enigma, smart));
+            // `syll` counts from 1.
+            let Some(index) = usize::try_from(syll - 1)
+                .ok()
+                .filter(|&index| index < syllables.len())
+            else {
+                continue;
+            };
+            let (text, hyphen_after) = &syllables[index];
+            let hyphen_before = index > 0 && syllables[index - 1].1;
+            let Ok(number_out) = u8::try_from(first + number) else {
+                continue;
+            };
+            let events = &mut score.parts[addr.part].staves[addr.staff].measures[addr.measure]
+                .voices[addr.voice]
+                .events;
+            if let Event::Chord(chord) = &mut events[addr.event] {
+                chord.lyrics.push(Lyric {
+                    number: number_out,
+                    text: text.clone(),
+                    syllabic: match (hyphen_before, *hyphen_after) {
+                        (false, false) => Syllabic::Single,
+                        (false, true) => Syllabic::Begin,
+                        (true, true) => Syllabic::Middle,
+                        (true, false) => Syllabic::End,
+                    },
+                    extend: extended.contains(&(entry, tag, number)),
+                    align: LyricAlign::Center,
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +388,21 @@ mod tests {
             words(&runs, false),
             Some(DirectionKind::Words { text, .. }) if text == "Commodo ( = 96)"
         ));
+    }
+
+    #[test]
+    fn text_syllables_split_on_hyphens_and_space_and_on_underscores_only_when_smart() {
+        let enigma = Enigma::default();
+        let plain = |smart| syllables("a-b  c_d -e", &enigma, smart);
+        assert_eq!(
+            plain(false),
+            [
+                ("a".to_owned(), true),
+                ("b".to_owned(), false),
+                ("c_d".to_owned(), false),
+                ("e".to_owned(), false),
+            ]
+        );
+        assert_eq!(plain(true).len(), 5);
     }
 }

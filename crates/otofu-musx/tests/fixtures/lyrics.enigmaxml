@@ -1,0 +1,257 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+    <lyricOptions>
+      <useSmartWordExtensions/>
+    </lyricOptions>
+  </options>
+  <others>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>8</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>9</startEntry>
+      <endEntry>9</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <smartShape cmper="1">
+      <shapeType>wordExt</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>4</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>6</entryNum>
+        </endPt>
+      </endTermSeg>
+      <startLyricNum>1</startLyricNum>
+      <startLyricTag>verse</startLyricTag>
+    </smartShape>
+    <smartShape cmper="2">
+      <shapeType>wordExt</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>7</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>7</entryNum>
+        </endPt>
+      </endTermSeg>
+      <startLyricNum>1</startLyricNum>
+      <startLyricTag>verse</startLyricTag>
+    </smartShape>
+    <smartShape cmper="3">
+      <shapeType>wordExt</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>1</entryNum>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>1</meas>
+          <entryNum>3</entryNum>
+        </endPt>
+      </endTermSeg>
+      <startLyricNum>2</startLyricNum>
+      <startLyricTag>verse</startLyricTag>
+    </smartShape>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>0</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <clefID>0</clefID>
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefID>0</clefID>
+      <frame1>3</frame1>
+    </gfhold>
+    <lyrDataVerse entnum="1" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="2" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>2</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="3" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>3</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="4" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>4</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="5" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>5</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="6" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>6</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="7" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>7</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="8" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>8</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="1" inci="1">
+      <lyricNumber>2</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="2" inci="1">
+      <lyricNumber>2</lyricNumber>
+      <syll>2</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="3" inci="1">
+      <lyricNumber>2</lyricNumber>
+      <syll>3</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="8" inci="1">
+      <lyricNumber>1</lyricNumber>
+      <syll>9</syll>
+    </lyrDataVerse>
+    <lyrDataVerse entnum="9" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <lyrDataSection entnum="4" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>1</syll>
+    </lyrDataSection>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>1</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>2</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="5">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>3</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="5" prev="4" next="6">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>4</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>5</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>6</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="8" prev="7" next="9">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>7</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="9" prev="8" next="0">
+      <dura>4096</dura>
+    </entry>
+  </entries>
+  <texts>
+    <verse number="1">^fontTxt(Times New Roman,0)^size(12)^nfx(0)All day, an-gels a-ve-ri sing</verse>
+    <verse number="2">^fontTxt(Times New Roman,0)^size(12)^nfx(0)fa_la&#160;la hey</verse>
+    <section number="1">^fontTxt(Times New Roman,0)^size(12)^nfx(0)Fine</section>
+  </texts>
+</finale>

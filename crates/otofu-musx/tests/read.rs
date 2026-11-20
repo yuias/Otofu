@@ -6,9 +6,9 @@ use std::path::Path;
 use otofu_format::Imported;
 use otofu_model::{
     Accidental, Articulation, Barline, BeamAction, Beats, Chord, Clef, Direction, DirectionKind,
-    Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Id, Key, Measure, NoteValue,
-    Pitch, Placement, Rest, SpannerKind, StemDirection, Step, TimeSignature, Transpose,
-    TupletBracket, TupletNumber, TupletRatio,
+    Duration, EndingStop, Event, Fermata, FermataShape, GroupSymbol, Hairpin, Id, Key, Lyric,
+    Measure, NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step, Syllabic,
+    TimeSignature, Transpose, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -1006,4 +1006,246 @@ fn expressions_hidden_part_only_and_rehearsal_marks_are_dropped() {
         .map(|e| e.directions().len())
         .sum();
     assert_eq!(count, 1);
+}
+
+/// Where a chord of the shapes fixture's first staff sits: measure number,
+/// voice number and event.
+type ChordPlace = (u32, u8, usize);
+
+fn chord_place(imported: &Imported, id: Id) -> ChordPlace {
+    for measure in &imported.score.parts[0].staves[0].measures {
+        for voice in &measure.voices {
+            for (event, found) in voice.events.iter().enumerate() {
+                if matches!(found, Event::Chord(chord) if chord.id == id) {
+                    return (measure.number, voice.number, event);
+                }
+            }
+        }
+    }
+    panic!("no chord has id {id:?}");
+}
+
+/// Every slur of the first part as (from, to, placement), in order.
+fn slurs(imported: &Imported) -> Vec<(ChordPlace, ChordPlace, Option<Placement>)> {
+    imported.score.parts[0]
+        .spanners
+        .iter()
+        .inspect(|spanner| assert_eq!(spanner.kind, SpannerKind::Slur))
+        .map(|spanner| {
+            (
+                chord_place(imported, spanner.from),
+                chord_place(imported, spanner.to),
+                spanner.placement,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn shapes_a_slur_joins_its_chords() {
+    let imported = read("shapes");
+    let slurs = slurs(&imported);
+    // A slurAuto across the barline has no side; a shape with no type is a
+    // slur curving down, and a dashed slur is a plain one.
+    assert!(slurs.contains(&((1, 1, 3), (2, 1, 0), None)));
+    assert!(slurs.contains(&((1, 1, 0), (1, 1, 1), Some(Placement::Below))));
+    assert!(slurs.contains(&((1, 1, 1), (1, 1, 2), Some(Placement::Above))));
+    assert!(slurs.contains(&((2, 1, 0), (2, 1, 2), Some(Placement::Above))));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn shapes_a_slur_on_a_grace_a_rest_or_two_staves_is_dropped() {
+    let imported = read("shapes");
+    // Four slurs are read; the ones ending on a grace, on a rest, on another
+    // staff or on no entry are not.
+    assert_eq!(slurs(&imported).len(), 4);
+    assert!(imported.score.parts[1].spanners.is_empty());
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+/// The hairpin directions of an event of the shapes fixture's first staff.
+fn hairpins(imported: &Imported, measure: usize, event: usize) -> Vec<(&DirectionKind, Beats)> {
+    directions(imported, 0, measure, 0, event)
+        .iter()
+        .filter(|direction| {
+            matches!(
+                direction.kind,
+                DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. }
+            )
+        })
+        .map(|direction| (&direction.kind, direction.offset))
+        .collect()
+}
+
+fn start(number: u8, shape: Hairpin) -> DirectionKind {
+    DirectionKind::HairpinStart { number, shape }
+}
+
+#[test]
+fn shapes_overlapping_hairpins_get_their_own_numbers() {
+    let imported = read("shapes");
+    let none = Beats::from_integer(0);
+    // A crescendo opens at the start of the first bar. A second one opens
+    // inside it and takes number 2; the hidden hairpin took none.
+    assert_eq!(
+        hairpins(&imported, 0, 0),
+        [
+            (&start(1, Hairpin::Crescendo), none),
+            (&start(2, Hairpin::Crescendo), Beats::new(1, 8)),
+        ]
+    );
+    assert_eq!(
+        hairpins(&imported, 0, 3),
+        [(&DirectionKind::HairpinStop { number: 2 }, none)]
+    );
+    assert_eq!(
+        hairpins(&imported, 1, 1),
+        [(&DirectionKind::HairpinStop { number: 1 }, none)]
+    );
+    // Once both have closed the next one is number 1 again.
+    assert_eq!(
+        hairpins(&imported, 2, 0),
+        [(&start(1, Hairpin::Crescendo), none)]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn shapes_a_hairpin_opens_where_the_last_one_closes() {
+    let imported = read("shapes");
+    // A crescendo runs into a diminuendo on the same rest. The diminuendo
+    // reuses the number and the stop comes before the start.
+    assert_eq!(
+        hairpins(&imported, 3, 0),
+        [
+            (&DirectionKind::HairpinStop { number: 1 }, Beats::new(1, 2)),
+            (&start(1, Hairpin::Diminuendo), Beats::new(1, 2)),
+            (&DirectionKind::HairpinStop { number: 1 }, Beats::new(3, 4)),
+        ]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn shapes_a_measure_anchored_hairpin_lands_on_events() {
+    let imported = read("shapes");
+    // Position 512 in a bar of quarters is the eighth after the first one.
+    let first = hairpins(&imported, 0, 0);
+    assert_eq!(first[1].1, Beats::new(1, 8));
+    // The fourth bar has no frame: its full-measure rest takes the end, half
+    // a whole note in.
+    let rest = &imported.score.parts[0].staves[0].measures[3].voices[0].events;
+    assert_eq!(rest.len(), 1);
+    assert!(matches!(&rest[0], Event::Rest(rest) if rest.duration == Duration::Measure));
+    assert_eq!(hairpins(&imported, 3, 0)[0].1, Beats::new(1, 2));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn shapes_hidden_shapes_and_octave_lines_are_skipped() {
+    let imported = read("shapes");
+    // The staff holds the four hairpins that are read and none of the hidden
+    // crescendo, the octave line, the smart line or the two-staff hairpin.
+    let count = imported.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .flat_map(|event| event.directions())
+        .filter(|direction| matches!(direction.kind, DirectionKind::HairpinStart { .. }))
+        .count();
+    assert_eq!(count, 4);
+    // The hidden slur is not one of the four.
+    assert_eq!(slurs(&imported).len(), 4);
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+/// The lyrics of an event of the lyrics fixture's one staff.
+fn lyrics_on(imported: &Imported, measure: usize, event: usize) -> Vec<Lyric> {
+    match &imported.score.parts[0].staves[0].measures[measure].voices[0].events[event] {
+        Event::Chord(chord) => chord.lyrics.clone(),
+        Event::Rest(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn lyrics_syllables_land_on_their_entries_with_syllabic() {
+    let imported = read("lyrics");
+    // (text, syllabic) of verse 1 on each quarter of the first two bars.
+    let verse = |measure, event| {
+        let lyrics = lyrics_on(&imported, measure, event);
+        let first = &lyrics[0];
+        assert_eq!(first.number, 1);
+        (first.text.clone(), first.syllabic)
+    };
+    let sung: Vec<_> = (0..8).map(|n| verse(n / 4, n % 4)).collect();
+    assert_eq!(
+        sung,
+        [
+            ("All".to_owned(), Syllabic::Single),
+            ("day,".to_owned(), Syllabic::Single),
+            ("an".to_owned(), Syllabic::Begin),
+            ("gels".to_owned(), Syllabic::End),
+            ("a".to_owned(), Syllabic::Begin),
+            ("ve".to_owned(), Syllabic::Middle),
+            ("ri".to_owned(), Syllabic::End),
+            ("sing".to_owned(), Syllabic::Single),
+        ]
+    );
+    // The underscore separates in verse 2, and the no-break space joins two
+    // words under one note.
+    let second: Vec<_> = (0..3)
+        .map(|n| lyrics_on(&imported, 0, n)[1].text.clone())
+        .collect();
+    assert_eq!(second, ["fa", "la\u{A0}la", "hey"]);
+    // A syllable past the end of the text and a lyric on a rest are dropped.
+    assert_eq!(lyrics_on(&imported, 1, 3).len(), 1);
+    assert!(matches!(
+        imported.score.parts[0].staves[0].measures[2].voices[0].events[0],
+        Event::Rest(_)
+    ));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn lyrics_two_verses() {
+    let imported = read("lyrics");
+    let on_first = lyrics_on(&imported, 0, 0);
+    assert_eq!(
+        on_first
+            .iter()
+            .map(|lyric| (lyric.number, lyric.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "All"), (2, "fa")]
+    );
+    // The section follows the two verses, so it is the third text.
+    let on_fourth = lyrics_on(&imported, 0, 3);
+    assert_eq!(
+        on_fourth
+            .iter()
+            .map(|lyric| (lyric.number, lyric.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "gels"), (3, "Fine")]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn lyrics_a_held_syllable_extends() {
+    let imported = read("lyrics");
+    let extends = |measure, event, verse: u8| {
+        lyrics_on(&imported, measure, event)
+            .iter()
+            .find(|lyric| lyric.number == verse)
+            .map(|lyric| lyric.extend)
+    };
+    // Verse 1's "gels" is held to a later entry; "ri" has a shape that ends
+    // on its own entry. Verse 2's "fa" is held, and verse 1's "All" on the
+    // same entry is not.
+    assert_eq!(extends(0, 3, 1), Some(true));
+    assert_eq!(extends(1, 2, 1), Some(false));
+    assert_eq!(extends(0, 0, 2), Some(true));
+    assert_eq!(extends(0, 0, 1), Some(false));
+    assert!(otofu_document::lint(&imported.score).is_empty());
 }
