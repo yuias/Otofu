@@ -1,0 +1,514 @@
+//! Every surface of the window in Japanese, as snapshots, and the parts of
+//! the window that hold words stored when something happened.
+#![cfg(all(feature = "midi", feature = "musicxml"))]
+
+mod support;
+
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2};
+use egui_kittest::{
+    Harness, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
+use otofu_app::{
+    App,
+    actions::Action,
+    assets::Fonts,
+    i18n::{Locale, Msg, tr, trf},
+    prefs::Prefs,
+    style,
+};
+use otofu_document::VERSION;
+use otofu_drawlist::Rect;
+use otofu_engrave::{Target, layout::MarkRole};
+use otofu_model::{Command, NotePlacement, Step};
+use otofu_session::{NewDocument, Reading};
+use support::Scratch;
+
+/// The size the web editor's reference screenshots were taken at.
+const PAGE: egui::Vec2 = vec2(1280.0, 800.0);
+const DIALOG: egui::Vec2 = vec2(900.0, 640.0);
+const MIDI_DIALOG: egui::Vec2 = vec2(900.0, 760.0);
+const NOTICE: egui::Vec2 = vec2(900.0, 560.0);
+
+const THEMES: [(Theme, &str); 2] = [(Theme::Light, "light"), (Theme::Dark, "dark")];
+
+/// The language is one setting for the whole process, so these tests take
+/// turns.
+static LANGUAGE: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The fonts, or `None` with a notice where the assets have not been fetched.
+fn fonts() -> Option<Fonts> {
+    match Fonts::load() {
+        Ok(fonts) if fonts.ui.len() == 3 => Some(fonts),
+        _ => {
+            eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+            None
+        }
+    }
+}
+
+/// A window in Japanese, after `open` has been run on its `App`.
+fn window(
+    theme: Theme,
+    size: egui::Vec2,
+    fonts: &Fonts,
+    open: impl FnOnce(&mut App),
+) -> Harness<'static, App> {
+    let ui_fonts = fonts.ui.clone();
+    let app_fonts = Fonts::load().expect("the fonts loaded above");
+    Locale::Ja.set();
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .with_pixels_per_point(2.0)
+        .with_theme(theme)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .wgpu()
+        .build_eframe(move |_| {
+            let mut app = App::new(app_fonts, Prefs::default());
+            open(&mut app);
+            app
+        });
+    harness.run();
+    harness
+}
+
+fn piano(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/piano_two_staves.musicxml");
+    window(theme, PAGE, fonts, |app| app.open_path(&path).unwrap())
+}
+
+fn screen(harness: &Harness<'_, App>, x: f32, y: f32) -> Pos2 {
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    sheet.min + vec2(x, y) * harness.state().editor.zoom()
+}
+
+/// The first C5, which the web's reference screenshots have selected.
+fn c5(harness: &Harness<'_, App>) -> Pos2 {
+    let editor = &harness.state().editor;
+    let page = editor.page().unwrap();
+    let whole = Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let mut heads: Vec<Target> = editor
+        .doc()
+        .session()
+        .within(0, whole)
+        .into_iter()
+        .filter(|target| target.role == MarkRole::Notehead)
+        .collect();
+    heads.sort_by(|a, b| a.rect.left.total_cmp(&b.rect.left));
+    let head = heads
+        .into_iter()
+        .find(|target| {
+            matches!(
+                editor.doc().session().read(target.source.id),
+                Some(Reading::Note { placement: NotePlacement::Pitched(pitch), .. })
+                    if pitch.step == Step::C && pitch.octave == 5
+            )
+        })
+        .expect("the score has a C5");
+    screen(
+        harness,
+        (head.rect.left + head.rect.right) / 2.0,
+        (head.rect.top + head.rect.bottom) / 2.0,
+    )
+}
+
+fn press(harness: &Harness<'_, App>, at: Pos2, button: PointerButton, pressed: bool) {
+    harness.event(Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+fn click(harness: &mut Harness<'_, App>, at: Pos2) {
+    harness.event(Event::PointerMoved(at));
+    press(harness, at, PointerButton::Primary, true);
+    press(harness, at, PointerButton::Primary, false);
+    harness.run();
+}
+
+fn right_click(harness: &mut Harness<'_, App>, at: Pos2) {
+    harness.event(Event::PointerMoved(at));
+    press(harness, at, PointerButton::Secondary, true);
+    press(harness, at, PointerButton::Secondary, false);
+    harness.run();
+}
+
+/// A piano score with its first C5 selected, the pointer put away.
+fn selected(theme: Theme, fonts: &Fonts) -> Harness<'static, App> {
+    let mut harness = piano(theme, fonts);
+    let at = c5(&harness);
+    click(&mut harness, at);
+    harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+    harness.run();
+    harness
+}
+
+fn perform(harness: &mut Harness<'_, App>, action: Action) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, action);
+    harness.run();
+}
+
+/// The mouse and any hover state out of the picture, for a snapshot.
+fn settle(harness: &mut Harness<'_, App>) {
+    harness.event(Event::PointerGone);
+    harness.run();
+}
+
+fn snapshot(harness: &mut Harness<'_, App>, results: &mut SnapshotResults, name: &str) {
+    harness.snapshot(name);
+    results.extend(harness.take_snapshot_results());
+}
+
+fn click_button(harness: &mut Harness<'_, App>, role: Role, name: &str) {
+    harness.get_by_role_and_label(role, name).click();
+    harness.run();
+}
+
+#[test]
+fn japanese_bar() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = selected(theme, &fonts);
+        harness.get_by_role_and_label(Role::Button, tr(Msg::BarZoomIn));
+        harness.get_by_role_and_label(Role::Button, tr(Msg::BarUndo));
+        harness.get_by_label(&trf(Msg::BarPage, &[("index", "1"), ("count", "1")]));
+        // The zoom menu with its percentages and the fit choices.
+        let zoom = harness
+            .get_all_by_role(Role::Button)
+            .find(|node| {
+                node.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l == tr(Msg::BarZoom))
+            })
+            .expect("the bar has a zoom menu")
+            .rect()
+            .center();
+        click(&mut harness, zoom);
+        snapshot(&mut harness, &mut results, &format!("japanese_bar_{name}"));
+    }
+}
+
+#[test]
+fn japanese_palette() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = selected(theme, &fonts);
+        harness.get_by_role_and_label(Role::Button, tr(Msg::ToolSelect));
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_palette_{name}"),
+        );
+
+        // The tooltip, which names the tool and its key.
+        let at = harness
+            .get_by_role_and_label(Role::Button, tr(Msg::ToolEnter))
+            .rect()
+            .center();
+        harness.event(Event::PointerMoved(at));
+        for _ in 0..30 {
+            harness.step();
+        }
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_palette_tooltip_{name}"),
+        );
+
+        harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::Button, tr(Msg::PaletteCollapse))
+            .click();
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_palette_folded_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_status_bar() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = selected(theme, &fonts);
+        // The words of the status line are in Japanese, and the keys it offers
+        // are named in Japanese beside their caps.
+        let status = harness.state().editor.status();
+        assert!(status.starts_with(tr(Msg::RoleNotehead)), "{status}");
+        harness.get_by_label(&status);
+        harness.get_by_label(tr(Msg::HintStem));
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_status_bar_{name}"),
+        );
+
+        // Entering notes says what a click puts in.
+        perform(&mut harness, Action::Enter);
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_status_bar_entering_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_context_menu() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = piano(theme, &fonts);
+        let at = c5(&harness);
+        right_click(&mut harness, at);
+        harness.get_by_role_and_label(Role::MenuItem, tr(Msg::CtxNotehead));
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_context_menu_{name}"),
+        );
+
+        harness
+            .get_by_role_and_label(Role::MenuItem, tr(Msg::CtxNotehead))
+            .hover();
+        harness.run();
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_context_menu_notehead_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_new_score() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = window(theme, DIALOG, &fonts, |_| {});
+        perform(&mut harness, Action::New);
+        harness.get_by_role_and_label(Role::Button, tr(Msg::NewCreate));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_new_score_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_file_info() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = window(theme, DIALOG, &fonts, |_| {});
+        perform(&mut harness, Action::FileInfo);
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_file_info_{name}"),
+        );
+    }
+}
+
+/// A window whose MIDI file waits in the import options dialog.
+fn midi_import(theme: Theme, fonts: &Fonts, path: &Path) -> Harness<'static, App> {
+    window(theme, MIDI_DIALOG, fonts, |app| {
+        app.import_midi_path(path).unwrap();
+    })
+}
+
+#[test]
+fn japanese_midi_import() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("japanese-import");
+    let path = dir.song("song.mid");
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = midi_import(theme, &fonts, &path);
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_midi_import_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_quantisation() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = window(theme, MIDI_DIALOG, &fonts, |_| {});
+        perform(&mut harness, Action::Quantisation);
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_quantisation_{name}"),
+        );
+    }
+}
+
+#[test]
+fn japanese_track_mapping() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("japanese-mapping");
+    let path = dir.song("song.mid");
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        let mut harness = midi_import(theme, &fonts, &path);
+        click_button(&mut harness, Role::RadioButton, tr(Msg::MidiLayoutList));
+        click_button(&mut harness, Role::Button, tr(Msg::MidiLayoutSelect));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_track_mapping_{name}"),
+        );
+    }
+}
+
+/// A document file saved as `version`.
+fn saved_as_version(version: u32) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&NewDocument::default().document().to_json()).unwrap();
+    value["version"] = version.into();
+    value.to_string()
+}
+
+#[test]
+fn japanese_notices() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("japanese-notices");
+    let newer = dir.write("future.otofu", saved_as_version(VERSION + 1).as_bytes());
+    let older = dir.write("past.otofu", saved_as_version(VERSION - 1).as_bytes());
+    let mut results = SnapshotResults::new();
+    for (theme, name) in THEMES {
+        // A file from a newer Otofu.
+        let mut harness = window(theme, NOTICE, &fonts, |app| app.open_path(&newer).unwrap());
+        harness.get_by_label(tr(Msg::VersionNewerTitle));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_notice_newer_{name}"),
+        );
+
+        // Saving over a file of an older version.
+        let mut harness = harness_older(theme, &fonts, &older);
+        harness.get_by_label(tr(Msg::VersionOlderTitle));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_notice_older_{name}"),
+        );
+
+        // Closing with edits that have not been saved.
+        let mut harness = window(theme, NOTICE, &fonts, |_| {});
+        let doc = harness.state_mut().editor.doc_mut();
+        let info = doc.session().score().info.clone();
+        doc.session_mut()
+            .apply(vec![Command::SetInfo { info }])
+            .unwrap();
+        harness.run();
+        harness
+            .input_mut()
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("the harness has a root viewport")
+            .events
+            .push(egui::ViewportEvent::Close);
+        harness.run();
+        let doc_name = harness.state().editor.doc().name().to_owned();
+        harness.get_by_label(&trf(Msg::AppUnsavedTitle, &[("name", &doc_name)]));
+        harness.get_by_label(tr(Msg::AppUnsavedBody));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_prompt_unsaved_{name}"),
+        );
+    }
+}
+
+fn harness_older(theme: Theme, fonts: &Fonts, path: &Path) -> Harness<'static, App> {
+    let mut harness = window(theme, NOTICE, fonts, |app| app.open_path(path).unwrap());
+    perform(&mut harness, Action::Save);
+    harness
+}
+
+/// Things that were said in English before the language changed are said in
+/// Japanese after it, with no gesture in between.
+#[test]
+fn the_status_line_follows_a_change_of_language() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let mut harness = selected(Theme::Light, &fonts);
+    let japanese = harness.state().editor.status();
+    harness.get_by_label(&japanese);
+
+    Locale::En.set();
+    harness.run();
+    let english = harness.state().editor.status();
+    assert_ne!(english, japanese);
+    assert!(english.starts_with(tr(Msg::RoleNotehead)));
+    harness.get_by_label(&english);
+
+    // Entering notes carries the note value and the voice in its words.
+    perform(&mut harness, Action::Enter);
+    let entering = harness.state().editor.status();
+    Locale::Ja.set();
+    harness.run();
+    assert_ne!(harness.state().editor.status(), entering);
+    harness.get_by_label(&harness.state().editor.status());
+
+    // The line a freshly opened file starts with.
+    let mut blank = window(Theme::Light, DIALOG, &fonts, |_| {});
+    let opened = |name: &str| trf(Msg::StatusOpened, &[("name", name), ("count", "1")]);
+    let name = blank.state().editor.doc().name().to_owned();
+    assert_eq!(blank.state().editor.status(), opened(&name));
+    Locale::En.set();
+    blank.run();
+    assert_eq!(blank.state().editor.status(), opened(&name));
+    assert!(!blank.state().editor.status().contains("ページ"));
+}

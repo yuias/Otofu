@@ -117,6 +117,10 @@ pub struct App {
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
+    /// The language the native menu's labels are in. Native items hold their
+    /// text, so a change of language has to be sent to them.
+    #[cfg(any(target_os = "macos", windows))]
+    menu_locale: i18n::Locale,
 }
 
 impl App {
@@ -137,6 +141,8 @@ impl App {
             popup_open: false,
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
+            #[cfg(any(target_os = "macos", windows))]
+            menu_locale: i18n::Locale::current(),
         }
     }
 
@@ -149,6 +155,7 @@ impl App {
     pub fn attach_menu(&mut self, cc: &eframe::CreationContext<'_>) {
         #[cfg(any(target_os = "macos", windows))]
         {
+            self.menu_locale = i18n::Locale::current();
             self.menu = Some(menu_native::NativeMenu::new(
                 &cc.egui_ctx,
                 cc,
@@ -380,6 +387,10 @@ impl eframe::App for App {
         {
             let model = self.menu_model();
             if let Some(menu) = &mut self.menu {
+                if self.menu_locale != i18n::Locale::current() {
+                    menu.relabel(&model);
+                    self.menu_locale = i18n::Locale::current();
+                }
                 menu.sync(&model);
             }
         }
@@ -400,7 +411,7 @@ impl eframe::App for App {
             self.perform(&ctx, action);
         }
         let hints = self.editor.hints(MAC);
-        status::show(ui, self.editor.status(), &hints);
+        status::show(ui, &self.editor.status(), &hints);
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
         let shown = egui::CentralPanel::default()

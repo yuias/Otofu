@@ -35,6 +35,29 @@ pub const HEADS: [NoteheadShape; 8] = [
     NoteheadShape::Square,
 ];
 
+/// What the status line is about. The words are chosen when it is read.
+#[derive(Debug, Clone)]
+enum Status {
+    Opened {
+        name: String,
+        count: usize,
+    },
+    Nothing,
+    /// The picks, as they are now.
+    Selection,
+    /// What the next click enters, as it is now.
+    Entering,
+    Entered {
+        value: NoteValue,
+        onset: otofu_model::Beats,
+    },
+    Typing(MarkRole),
+    Cleared,
+    Retyped(String),
+    /// What the engine refused, in its own words.
+    Failed(String),
+}
+
 /// One thing the selection holds: what was clicked on and what the engine
 /// says it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -166,7 +189,7 @@ pub struct Editor {
     room: Option<(f32, f32)>,
     picks: Vec<Pick>,
     hovered: Option<Source>,
-    status: String,
+    status: Status,
     /// Where the page should scroll to once it is next drawn, in staff
     /// spaces: the entry that navigation moved the selection to.
     reveal: Option<Rect>,
@@ -197,13 +220,10 @@ impl Editor {
     /// Shows the first page, fitted to the width.
     pub fn new(doc: Doc) -> Self {
         let zoom = printed_size(doc.session().draw(0).expect("a score has a first page"));
-        let status = trf(
-            Msg::StatusOpened,
-            &[
-                ("name", doc.name()),
-                ("count", &doc.session().page_count().to_string()),
-            ],
-        );
+        let status = Status::Opened {
+            name: doc.name().to_owned(),
+            count: doc.session().page_count(),
+        };
         Self {
             doc,
             index: 0,
@@ -280,8 +300,41 @@ impl Editor {
     }
 
     /// The status line: what the selection is, or what the last gesture did.
-    pub fn status(&self) -> &str {
-        &self.status
+    /// It is worded here, not when the gesture happened, so a change of
+    /// language reaches it at once.
+    pub fn status(&self) -> String {
+        match &self.status {
+            Status::Opened { name, count } => trf(
+                Msg::StatusOpened,
+                &[("name", name), ("count", &count.to_string())],
+            ),
+            Status::Nothing => tr(Msg::StatusNothing).to_owned(),
+            Status::Selection => status::describe(&self.picks),
+            Status::Entering => {
+                let voice = self.voice.map_or_else(
+                    || tr(Msg::VoiceAuto).to_owned(),
+                    |number| number.to_string(),
+                );
+                trf(
+                    Msg::StatusEntering,
+                    &[
+                        ("value", &status::value_name(self.value)),
+                        ("voice", &voice),
+                    ],
+                )
+            }
+            Status::Entered { value, onset } => trf(
+                Msg::StatusEntered,
+                &[
+                    ("value", &status::value_name(*value)),
+                    ("onset", &status::fraction(*onset)),
+                ],
+            ),
+            Status::Typing(role) => trf(Msg::StatusTyping, &[("role", &status::role_name(*role))]),
+            Status::Cleared => tr(Msg::StatusCleared).to_owned(),
+            Status::Retyped(text) => trf(Msg::StatusRetyped, &[("text", text)]),
+            Status::Failed(message) => message.clone(),
+        }
     }
 
     /// What the keys offer for the selection, or for entering notes.
@@ -340,17 +393,7 @@ impl Editor {
 
     /// What the status line says while entering.
     fn announce(&mut self) {
-        let voice = self.voice.map_or_else(
-            || tr(Msg::VoiceAuto).to_owned(),
-            |number| number.to_string(),
-        );
-        self.status = trf(
-            Msg::StatusEntering,
-            &[
-                ("value", &status::value_name(self.value)),
-                ("voice", &voice),
-            ],
-        );
+        self.status = Status::Entering;
     }
 
     /// Whether the page shown was edited by a click since this was last asked.
@@ -367,7 +410,7 @@ impl Editor {
             .session()
             .placing(self.index, point, self.value, self.voice);
         let Some(entry) = entry else {
-            self.status = tr(Msg::StatusNothing).to_owned();
+            self.status = Status::Nothing;
             return;
         };
         let Some(changed) = self.carry_out(Some(entry.commands)) else {
@@ -383,13 +426,10 @@ impl Editor {
             .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
             .collect();
         self.picks = entered;
-        self.status = trf(
-            Msg::StatusEntered,
-            &[
-                ("value", &status::value_name(self.value)),
-                ("onset", &status::fraction(entry.onset)),
-            ],
-        );
+        self.status = Status::Entered {
+            value: self.value,
+            onset: entry.onset,
+        };
     }
 
     /// The ids of what is picked, each once: a note's notehead and its
@@ -411,7 +451,7 @@ impl Editor {
         match self.doc.session_mut().apply(commands?) {
             Ok(changed) => Some(changed),
             Err(error) => {
-                self.status = error.to_string();
+                self.status = Status::Failed(error.to_string());
                 None
             }
         }
@@ -423,7 +463,7 @@ impl Editor {
     }
 
     fn describe(&mut self) {
-        self.status = status::describe(&self.picks);
+        self.status = Status::Selection;
     }
 
     fn pick(&self, source: Source, role: MarkRole) -> Pick {
@@ -450,7 +490,7 @@ impl Editor {
             if !additive {
                 self.picks.clear();
             }
-            self.status = status::describe(&[]);
+            self.status = Status::Nothing;
             return;
         };
         let found = self.pick(target.source, target.role);
@@ -674,10 +714,7 @@ impl Editor {
             align: run.align,
             font,
         };
-        self.status = trf(
-            Msg::StatusTyping,
-            &[("role", &status::role_name(typing.role))],
-        );
+        self.status = Status::Typing(typing.role);
         self.typing = Some(typing);
         self.picks.clear();
     }
@@ -716,8 +753,8 @@ impl Editor {
         // way: the gesture was about the text, not about the ink.
         self.picks.clear();
         self.status = match at.text.is_empty() {
-            true => tr(Msg::StatusCleared).to_owned(),
-            false => trf(Msg::StatusRetyped, &[("text", &at.text)]),
+            true => Status::Cleared,
+            false => Status::Retyped(at.text),
         };
     }
 

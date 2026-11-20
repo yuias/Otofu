@@ -33,10 +33,18 @@ pub struct NativeMenu {
     /// The action of each item, by the number its id carries.
     actions: Vec<Action>,
     handles: Vec<Handle>,
+    /// The submenus and the system's own items, with the message each is
+    /// titled by, for a change of language.
+    titled: Vec<(Titled, Msg)>,
     /// What each item shows now: whether it is enabled, and whether it is
     /// ticked.
     shown: Vec<(bool, Option<bool>)>,
     clicked: Receiver<usize>,
+}
+
+enum Titled {
+    Submenu(Submenu),
+    Standard(PredefinedMenuItem),
 }
 
 fn accelerator(binding: &Binding) -> Accelerator {
@@ -61,12 +69,16 @@ fn accelerator(binding: &Binding) -> Accelerator {
 }
 
 fn submenu(menu: &menu::Menu, native: &mut NativeMenu) -> Submenu {
+    // The application menu is titled with the app's name in every language.
     let title = match menu.kind {
-        Kind::App => "Otofu",
-        Kind::Window => tr(Msg::AppMenuWindow),
-        Kind::Plain(title) => tr(title),
+        Kind::App => None,
+        Kind::Window => Some(Msg::AppMenuWindow),
+        Kind::Plain(title) => Some(title),
     };
-    let built = Submenu::new(title, true);
+    let built = Submenu::new(title.map_or("Otofu", tr), true);
+    if let Some(title) = title {
+        native.titled.push((Titled::Submenu(built.clone()), title));
+    }
     for entry in &menu.entries {
         let appended = match entry {
             Entry::Item(item) => {
@@ -97,14 +109,18 @@ fn submenu(menu: &menu::Menu, native: &mut NativeMenu) -> Submenu {
                 }
             }
             Entry::Standard(which, text) => {
-                let text = Some(tr(*text));
-                built.append(&match which {
-                    Standard::Hide => PredefinedMenuItem::hide(text),
-                    Standard::HideOthers => PredefinedMenuItem::hide_others(text),
-                    Standard::ShowAll => PredefinedMenuItem::show_all(text),
-                    Standard::Minimize => PredefinedMenuItem::minimize(text),
-                    Standard::Zoom => PredefinedMenuItem::maximize(text),
-                })
+                let label = Some(tr(*text));
+                let predefined = match which {
+                    Standard::Hide => PredefinedMenuItem::hide(label),
+                    Standard::HideOthers => PredefinedMenuItem::hide_others(label),
+                    Standard::ShowAll => PredefinedMenuItem::show_all(label),
+                    Standard::Minimize => PredefinedMenuItem::minimize(label),
+                    Standard::Zoom => PredefinedMenuItem::maximize(label),
+                };
+                native
+                    .titled
+                    .push((Titled::Standard(predefined.clone()), *text));
+                built.append(&predefined)
             }
             Entry::Submenu(inner) => built.append(&submenu(inner, native)),
             Entry::Separator => built.append(&PredefinedMenuItem::separator()),
@@ -143,6 +159,7 @@ impl NativeMenu {
             _menu: menu.clone(),
             actions: Vec::new(),
             handles: Vec::new(),
+            titled: Vec::new(),
             shown: Vec::new(),
             clicked,
         };
@@ -183,6 +200,22 @@ impl NativeMenu {
             self.shown.clear();
         }
         actions
+    }
+
+    /// Words every label again, after the language changed.
+    pub fn relabel(&self, model: &MenuModel) {
+        for (item, handle) in model.items().iter().zip(&self.handles) {
+            match handle {
+                Handle::Plain(native) => native.set_text(tr(item.text)),
+                Handle::Check(native) => native.set_text(tr(item.text)),
+            }
+        }
+        for (native, text) in &self.titled {
+            match native {
+                Titled::Submenu(native) => native.set_text(tr(*text)),
+                Titled::Standard(native) => native.set_text(tr(*text)),
+            }
+        }
     }
 
     /// Brings the items that differ from `model` up to date. A disabled item
