@@ -1,0 +1,58 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="6">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>final</barline>
+    </measSpec>
+    <!-- Measures 2 to 4 are one rest; the measure after the run is 5. -->
+    <mmRest cmper="2">
+      <nextMeas>5</nextMeas>
+    </mmRest>
+    <!-- A linked part's own multi-measure rest is not the score's. -->
+    <mmRest cmper="1" part="1" shared="false">
+      <nextMeas>3</nextMeas>
+    </mmRest>
+  </others>
+  <texts/>
+</finale>

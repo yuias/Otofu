@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use otofu_model::{
     Accidental, BeamAction, Beats, Chord, Duration, Event, Grace, Key, Note, NoteValue, Pitch,
-    Placement, Rest, Score, StemDirection, Step, TupletBracket, TupletNumber, TupletRatio,
-    TupletStyle, Voice,
+    Placement, Rest, Score, StemDirection, Step, TimeSignature, TupletBracket, TupletNumber,
+    TupletRatio, TupletStyle, Voice,
 };
 
 use crate::enigma::{Element, Enigma};
@@ -310,6 +310,9 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             // Only the layers the measure has: one with layer 2 alone has
             // voice 2 alone.
             let mut voices = Vec::new();
+            // Clef changes already given to an event, so that a second layer
+            // does not repeat one the first carries.
+            let mut placed_clefs: Vec<i32> = Vec::new();
             for (layer, frame_field) in LAYER_FRAMES.iter().enumerate() {
                 let Some(frame) = gfhold.small(frame_field) else {
                     continue;
@@ -445,6 +448,22 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                 }
                 tuplets(&mut items, &tuplet_defs);
                 beams(&mut items, enigma);
+                // A clef change goes on the event that starts at its position.
+                // Only a measure-length rest can have the measure's length as
+                // its duration, and nothing precedes it, so any metre will do.
+                let metre = TimeSignature::new(4, 4);
+                let mut onset = Beats::new(0, 1);
+                for item in &mut items {
+                    for &(position, clef) in &addr.clef_changes[measure_index] {
+                        if onset == Beats::new(i64::from(position), 4096)
+                            && !placed_clefs.contains(&position)
+                        {
+                            *item.event.clef_change_mut() = Some(clef);
+                            placed_clefs.push(position);
+                        }
+                    }
+                    onset += item.event.whole_notes(&metre);
+                }
                 let mut voice = Voice::new(layer as u8 + 1);
                 for (event_index, item) in items.into_iter().enumerate() {
                     if let Some(entry_number) = item.entry {

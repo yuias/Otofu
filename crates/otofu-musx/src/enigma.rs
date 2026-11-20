@@ -73,6 +73,12 @@ impl Element {
             .filter(|value| value.abs() <= 1 << 16)
     }
 
+    /// The element's own text as a number, for a child that repeats and carries
+    /// its value directly, such as `<act>`. Unparsable counts as absent.
+    pub(crate) fn value(&self) -> Option<i32> {
+        self.text.trim().parse().ok()
+    }
+
     /// Whether the child is there: Finale writes a set flag as an empty element.
     pub(crate) fn flag(&self, child: &str) -> bool {
         self.child(child).is_some()

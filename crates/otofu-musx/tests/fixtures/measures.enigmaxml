@@ -1,0 +1,223 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+      <clefDef index="3">
+        <adjust>2</adjust>
+        <clefChar>63</clefChar>
+        <clefYDisp>-2</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <!-- Measures 1 to 4: bass, then treble from the barline of measure 2; measure 3
+         opens in bass and goes to treble on the third beat, which measure 4 keeps. -->
+    <clefEnum cmper="1" inci="0">
+      <clef>3</clef>
+    </clefEnum>
+    <clefEnum cmper="1" inci="1">
+      <clef>0</clef>
+      <xEduPos>2048</xEduPos>
+    </clefEnum>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>8</endEntry>
+    </frameSpec>
+    <!-- Measures 5 to 9: a repeated section with a first ending that closes on
+         its backward repeat, a second ending, and a second backward repeat
+         with no trigger. -->
+    <repeatBack cmper="7">
+      <actuate>3</actuate>
+      <trigger>untilPass</trigger>
+    </repeatBack>
+    <repeatBack cmper="9">
+      <actuate>2</actuate>
+    </repeatBack>
+    <repeatEndingStart cmper="6">
+      <endLine>87</endLine>
+    </repeatEndingStart>
+    <repeatEndingStart cmper="8">
+      <action>noJump</action>
+      <endLine>87</endLine>
+    </repeatEndingStart>
+    <repeatPassList cmper="6">
+      <act>1</act>
+    </repeatPassList>
+    <repeatPassList cmper="8">
+      <act>2</act>
+      <act>3</act>
+    </repeatPassList>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+      <forRepBar/>
+    </measSpec>
+    <measSpec cmper="6">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+      <barEnding/>
+    </measSpec>
+    <measSpec cmper="7">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+      <bacRepBar/>
+      <barEnding/>
+    </measSpec>
+    <measSpec cmper="8">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+      <barEnding/>
+    </measSpec>
+    <measSpec cmper="9">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>normal</barline>
+      <bacRepBar/>
+    </measSpec>
+    <measSpec cmper="10">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>final</barline>
+    </measSpec>
+    <measSpec cmper="11">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <barline>double</barline>
+    </measSpec>
+    <measSpec cmper="12">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <clefID>3</clefID>
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <clefID>0</clefID>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="3">
+      <clefListID>1</clefListID>
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="4">
+      <clefID>0</clefID>
+    </gfhold>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="4" prev="3" next="0">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="5" prev="0" next="6">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="7">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="6" next="8">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="8" prev="7" next="0">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+        <harmAlt>0</harmAlt>
+      </note>
+    </entry>
+  </entries>
+  <texts/>
+</finale>

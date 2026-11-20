@@ -6,8 +6,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
-    Clef, ClefShape, Duration, Event, GroupSymbol, Key, Measure, Part, PartGroup, Rest, Score,
-    Staff, TimeSignature, TimeSymbol, Transpose, Voice,
+    Barline, Clef, ClefShape, Duration, EndingStop, Event, GroupSymbol, Key, Measure, Part,
+    PartGroup, Rest, Score, Staff, TimeSignature, TimeSymbol, Transpose, Voice,
 };
 
 use crate::MusxError;
@@ -27,6 +27,9 @@ pub(crate) struct StaffAddr {
     pub(crate) staff: usize,
     /// One per measure: how this staff reads Finale's stored degrees there.
     pub(crate) spelling: Vec<Spelling>,
+    /// One per measure: the clefs the measure changes to part-way through,
+    /// as (EDU from the measure's start, clef).
+    pub(crate) clef_changes: Vec<Vec<(i32, Clef)>>,
 }
 
 /// Finale stores pitch as degrees of the concert key. This is what turns them
@@ -110,6 +113,12 @@ struct MeasureFacts {
     /// The concert key's place on the circle of fifths.
     fifths: i32,
     minor: bool,
+    left_barline: Option<Barline>,
+    right_barline: Barline,
+    repeat_times: Option<u8>,
+    ending_start: Option<Vec<u8>>,
+    ending_stop: Option<EndingStop>,
+    multiple_rest: Option<u32>,
 }
 
 /// Builds the parts, staves, groups and measures. Returns [`MusxError::Empty`]
@@ -137,12 +146,82 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             .or_else(|| facts.last().map(|previous| previous.time.clone()))
             .unwrap_or_else(|| TimeSignature::new(4, 4));
         let (fifths, minor) = concert_key(spec);
+        let backward_repeat = spec.flag("bacRepBar");
         facts.push(MeasureFacts {
             number: cmper as u32,
             time,
             fifths,
             minor,
+            left_barline: spec.flag("forRepBar").then_some(Barline::RepeatStart),
+            // A measure without a barline has none drawn, as Finale's enum defaults.
+            right_barline: if backward_repeat {
+                Barline::RepeatEnd
+            } else {
+                match spec.text_of("barline") {
+                    Some("double") => Barline::Double,
+                    Some("final") => Barline::Final,
+                    None => Barline::None,
+                    Some(_) => Barline::Regular,
+                }
+            },
+            // Without a trigger the repeat always jumps and `actuate` is no count.
+            repeat_times: enigma
+                .other("repeatBack", cmper, 0)
+                .filter(|record| backward_repeat && record.text_of("trigger") == Some("untilPass"))
+                .and_then(|record| u8::try_from(record.small("actuate")?).ok()),
+            ending_start: None,
+            ending_stop: None,
+            // `nextMeas` is the measure after the run.
+            multiple_rest: enigma
+                .other("mmRest", cmper, 0)
+                .and_then(|record| record.small("nextMeas"))
+                .filter(|next| *next > cmper)
+                .map(|next| (next - cmper) as u32),
         });
+    }
+
+    // An ending opens on the measure that holds its record and closes on the
+    // last measure it covers: before the next ending, or one measure when the
+    // record says to take no jump.
+    let ending_starts: Vec<i32> = enigma
+        .others_of("repeatEndingStart")
+        .map(|((cmper, _), _)| *cmper)
+        .collect();
+    for (&(cmper, _), record) in enigma.others_of("repeatEndingStart") {
+        let numbers: Vec<u8> = enigma
+            .other("repeatPassList", cmper, 0)
+            .into_iter()
+            .flat_map(|list| list.children_named("act"))
+            .filter_map(|act| u8::try_from(act.value()?).ok())
+            .collect();
+        let Some(first) = facts.iter().position(|fact| fact.number == cmper as u32) else {
+            continue;
+        };
+        if numbers.is_empty() {
+            continue;
+        }
+        facts[first].ending_start = Some(numbers);
+
+        let action = record.text_of("action");
+        let last = if action.is_none() {
+            ending_starts
+                .iter()
+                .find(|&&next| next > cmper)
+                .map_or(facts[facts.len() - 1].number as i32, |next| next - 1)
+        } else {
+            cmper
+        };
+        // A bracket that ends with a line closes the bar off, and one that
+        // takes no jump is a last ending. Any other is hooked.
+        let stop =
+            if record.small("endLine").is_some_and(|line| line < 0) || action != Some("noJump") {
+                EndingStop::Hooked
+            } else {
+                EndingStop::Open
+            };
+        if let Some(closing) = facts.iter_mut().find(|fact| fact.number == last as u32) {
+            closing.ending_stop = Some(stop);
+        }
     }
 
     // A multi-staff instrument is one part; any other staff is a part of its own.
@@ -192,7 +271,8 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                 part.transpose = transposition.transpose();
             }
 
-            let first_clef = if spec.text_of("notationStyle") == Some("percussion") {
+            let percussion = spec.text_of("notationStyle") == Some("percussion");
+            let first_clef = if percussion {
                 Clef::PERCUSSION
             } else {
                 let clef_id = if transposition.set_to_clef {
@@ -200,22 +280,21 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                 } else {
                     enigma
                         .detail("gfhold", (cmper, first_measure, 0))
-                        .and_then(|gfhold| {
-                            // A clef list's first record is the clef at the barline.
-                            gfhold.small("clefID").or_else(|| {
-                                let list =
-                                    enigma.other("clefEnum", gfhold.small("clefListID")?, 0)?;
-                                list.small("clef")
-                            })
-                        })
+                        .and_then(|gfhold| clef_at_barline(enigma, gfhold))
                         .or_else(|| spec.small("defaultClef"))
                         .unwrap_or(0)
                 };
                 clefs.get(&clef_id).copied().unwrap_or(Clef::TREBLE)
             };
+            // These staves read in one clef throughout: a percussion staff's,
+            // and the written clef of a transposing staff, whatever the
+            // concert staff changes to.
+            let fixed_clef = percussion || transposition.set_to_clef;
+            let mut clef_in_force = first_clef;
 
             let mut measures = Vec::with_capacity(facts.len());
             let mut spelling = Vec::with_capacity(facts.len());
+            let mut clef_changes = Vec::with_capacity(facts.len());
             let mut previous_key: Option<Key> = None;
             for (index, fact) in facts.iter().enumerate() {
                 let (written, letter_shift) = transposition.written_key(fact.fifths);
@@ -227,8 +306,51 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                     fifths: written as i8,
                 });
 
+                let gfhold = enigma.detail("gfhold", (cmper, fact.number as i32, 0));
                 let mut measure = Measure::new(fact.number);
-                measure.attributes.clef = (index == 0).then_some(first_clef);
+                // A measure that states no clef keeps the one in force.
+                if index > 0
+                    && !fixed_clef
+                    && let Some(clef) = gfhold
+                        .and_then(|gfhold| clef_at_barline(enigma, gfhold))
+                        .map(|id| clefs.get(&id).copied().unwrap_or(Clef::TREBLE))
+                    && clef != clef_in_force
+                {
+                    measure.attributes.clef = Some(clef);
+                    clef_in_force = clef;
+                }
+                if index == 0 {
+                    measure.attributes.clef = Some(first_clef);
+                }
+                // Changes part-way through the measure; a clef that is already
+                // in force is no change.
+                let mut changes = Vec::new();
+                if !fixed_clef
+                    && let Some(list) = gfhold.and_then(|gfhold| gfhold.small("clefListID"))
+                {
+                    for (_, record) in enigma
+                        .others_of("clefEnum")
+                        .filter(|((cmper, inci), _)| *cmper == list && *inci >= 1)
+                    {
+                        let (Some(id), Some(position)) =
+                            (record.small("clef"), record.small("xEduPos"))
+                        else {
+                            continue;
+                        };
+                        let clef = clefs.get(&id).copied().unwrap_or(Clef::TREBLE);
+                        if clef != clef_in_force {
+                            changes.push((position, clef));
+                            clef_in_force = clef;
+                        }
+                    }
+                }
+                clef_changes.push(changes);
+                measure.left_barline = fact.left_barline;
+                measure.right_barline = fact.right_barline;
+                measure.repeat_times = fact.repeat_times;
+                measure.ending_start = fact.ending_start.clone();
+                measure.ending_stop = fact.ending_stop;
+                measure.multiple_rest = fact.multiple_rest;
                 measure.attributes.time =
                     (index == 0 || facts[index - 1].time != fact.time).then(|| fact.time.clone());
                 if previous_key.as_ref() != Some(&key) {
@@ -248,6 +370,7 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                     part: part_index,
                     staff: staff_index,
                     spelling,
+                    clef_changes,
                 },
             );
             part.staves.push(Staff::new(measures));
@@ -302,6 +425,16 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
         .sort_by_key(|group| (group.first, Reverse(group.end)));
 
     Ok((score, staff_map))
+}
+
+/// The clef id a measure's `gfhold` states at its barline: its own, or the
+/// first record of its clef list.
+fn clef_at_barline(enigma: &Enigma, gfhold: &Element) -> Option<i32> {
+    gfhold.small("clefID").or_else(|| {
+        enigma
+            .other("clefEnum", gfhold.small("clefListID")?, 0)?
+            .small("clef")
+    })
 }
 
 /// The printed metre of a measure, or `None` where the measure keeps the

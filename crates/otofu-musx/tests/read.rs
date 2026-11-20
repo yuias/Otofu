@@ -5,9 +5,9 @@ use std::path::Path;
 
 use otofu_format::Imported;
 use otofu_model::{
-    Accidental, BeamAction, Beats, Chord, Clef, Duration, Event, GroupSymbol, Id, Key, Measure,
-    NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step, TimeSignature, Transpose,
-    TupletBracket, TupletNumber, TupletRatio,
+    Accidental, Barline, BeamAction, Beats, Chord, Clef, Duration, EndingStop, Event, GroupSymbol,
+    Id, Key, Measure, NoteValue, Pitch, Placement, Rest, SpannerKind, StemDirection, Step,
+    TimeSignature, Transpose, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{MusxError, read_enigma};
 
@@ -646,4 +646,87 @@ fn ties_a_start_with_no_end_is_dropped() {
     // rest, or the last note of the score.
     assert_eq!(ties(&imported).len(), 4);
     assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn measure_a_clef_change_lands_on_its_event() {
+    let imported = read("measures");
+    let measure = &imported.score.parts[0].staves[0].measures[2];
+    // Bass at the barline, treble from the third beat.
+    assert_eq!(measure.attributes.clef, Some(Clef::BASS));
+    let changes: Vec<_> = measure.voices[0]
+        .events
+        .iter()
+        .map(|event| event.clef_change())
+        .collect();
+    assert_eq!(changes, [None, None, Some(Clef::TREBLE), None]);
+}
+
+#[test]
+fn measure_a_clef_change_at_a_barline() {
+    let imported = read("measures");
+    let measures = &imported.score.parts[0].staves[0].measures;
+    assert_eq!(measures[0].attributes.clef, Some(Clef::BASS));
+    assert_eq!(measures[1].attributes.clef, Some(Clef::TREBLE));
+    // Measure 4 states the treble clef measure 3 ended in.
+    assert_eq!(measures[3].attributes.clef, None);
+    assert_eq!(measures[4].attributes.clef, None);
+}
+
+#[test]
+fn measure_repeats_and_endings() {
+    let imported = read("measures");
+    let measures = &imported.score.parts[0].staves[0].measures;
+
+    assert_eq!(measures[4].left_barline, Some(Barline::RepeatStart));
+    assert_eq!(measures[3].left_barline, None);
+
+    // A first ending that runs to the measure before the second one, and
+    // closes with a hook.
+    assert_eq!(measures[5].ending_start, Some(vec![1]));
+    assert_eq!(measures[5].ending_stop, None);
+    assert_eq!(measures[6].ending_stop, Some(EndingStop::Hooked));
+    assert_eq!(measures[6].right_barline, Barline::RepeatEnd);
+    assert_eq!(measures[6].repeat_times, Some(3));
+
+    // A second ending that takes no jump is one measure and stays open.
+    assert_eq!(measures[7].ending_start, Some(vec![2, 3]));
+    assert_eq!(measures[7].ending_stop, Some(EndingStop::Open));
+
+    // No trigger: the repeat always jumps, so there is no count.
+    assert_eq!(measures[8].right_barline, Barline::RepeatEnd);
+    assert_eq!(measures[8].repeat_times, None);
+}
+
+#[test]
+fn measure_final_double_and_absent_barlines() {
+    let imported = read("measures");
+    let measures = &imported.score.parts[0].staves[0].measures;
+    assert_eq!(measures[0].right_barline, Barline::Regular);
+    assert_eq!(measures[9].right_barline, Barline::Final);
+    assert_eq!(measures[10].right_barline, Barline::Double);
+    assert_eq!(measures[11].right_barline, Barline::None);
+}
+
+#[test]
+fn mmrest_a_finale_multimeasure_rest_declares_its_length() {
+    let imported = read("mmrest");
+    assert_eq!(imported.score.parts.len(), 2);
+    for part in &imported.score.parts {
+        let runs: Vec<_> = part.staves[0]
+            .measures
+            .iter()
+            .map(|measure| measure.multiple_rest)
+            .collect();
+        assert_eq!(runs, [None, Some(3), None, None, None, None]);
+    }
+}
+
+#[test]
+fn mmrest_a_linked_part_rest_is_not_read() {
+    let imported = read("mmrest");
+    assert_eq!(
+        imported.score.parts[0].staves[0].measures[0].multiple_rest,
+        None
+    );
 }
