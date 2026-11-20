@@ -1,4 +1,4 @@
-use otofu_app::{App, assets::Fonts};
+use otofu_app::{App, assets::Fonts, prefs::Prefs};
 
 fn main() -> eframe::Result {
     let fonts = match Fonts::load() {
@@ -18,6 +18,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Otofu",
         options,
-        Box::new(|_| Ok(Box::new(App::new(fonts)))),
+        Box::new(|cc| Ok(Box::new(App::new(fonts, Prefs::load(cc.storage))))),
     )
 }

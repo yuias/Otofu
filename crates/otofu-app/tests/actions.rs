@@ -1,0 +1,253 @@
+//! Keys reach the editor through one dispatch.
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{Event, Key, Modifiers};
+use otofu_app::{
+    App,
+    actions::{self, Action, pressed},
+    assets::Fonts,
+    doc::Doc,
+    editor::{Editor, Effect},
+    prefs::{Paper, Prefs},
+};
+use otofu_model::{Command, NoteValue};
+use otofu_session::NewDocument;
+
+fn fonts() -> Option<Fonts> {
+    let fonts = Fonts::load().ok();
+    if fonts.is_none() {
+        eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+    }
+    fonts
+}
+
+fn press(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: physical,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..Modifiers::NONE
+};
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
+const CMD: Modifiers = Modifiers {
+    mac_cmd: true,
+    command: true,
+    ..Modifiers::NONE
+};
+
+#[test]
+fn every_binding_in_the_shared_table_is_an_action() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/shortcuts.json");
+    let shared: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(!shared.is_empty());
+    for name in shared.keys() {
+        assert!(
+            Action::from_name(name).is_some(),
+            "{name} is in web/shortcuts.json but is not an Action"
+        );
+    }
+    assert_eq!(
+        actions::table().count(),
+        shared.len(),
+        "the app read every entry"
+    );
+    assert_eq!(
+        Action::from_name("value:Eighth"),
+        Some(Action::Value(NoteValue::Eighth))
+    );
+    assert_eq!(Action::from_name("value:Breve"), None);
+    assert_eq!(Action::from_name("zoomIn"), None);
+}
+
+#[test]
+fn keys_match_by_physical_key() {
+    // The logical key is whatever the layout or the input method made of the
+    // press; the physical one is where the finger was.
+    assert_eq!(
+        pressed(&[press(Key::Y, Some(Key::Z), CTRL)], false, false),
+        [Action::Undo]
+    );
+    // Without a physical key the logical one stands in.
+    assert_eq!(
+        pressed(&[press(Key::Z, None, CTRL)], false, false),
+        [Action::Undo]
+    );
+    assert_eq!(
+        pressed(&[press(Key::Z, Some(Key::Y), CTRL)], false, false),
+        [Action::Redo]
+    );
+
+    // Every binding of the table, pressed as written, is its own action alone.
+    let mut dropped = 0;
+    for (action, bindings) in actions::table() {
+        for binding in bindings {
+            if binding.code.starts_with("Numpad") {
+                dropped += 1;
+                continue;
+            }
+            let key = Key::from_name(&binding.code).expect("the code names a key");
+            let modifiers = Modifiers {
+                shift: binding.shift,
+                ..if binding.primary {
+                    CTRL
+                } else {
+                    Modifiers::NONE
+                }
+            };
+            assert_eq!(
+                pressed(&[press(key, Some(key), modifiers)], false, false),
+                [action],
+                "{} on {action:?}",
+                binding.code
+            );
+        }
+    }
+    // egui reports a numpad digit as the digit above the letters, so those
+    // bindings are dropped and the digit's own entry answers.
+    assert!(dropped > 0);
+    assert_eq!(
+        pressed(
+            &[press(Key::Num4, Some(Key::Num4), Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::Value(NoteValue::Quarter)]
+    );
+
+    // Shift tells Backspace's two bindings apart, and Alt turns a key into
+    // none of them.
+    assert_eq!(
+        pressed(
+            &[press(Key::Backspace, None, Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::Deselect]
+    );
+    assert_eq!(
+        pressed(&[press(Key::Backspace, None, SHIFT)], false, false),
+        [Action::Delete]
+    );
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    assert!(pressed(&[press(Key::L, None, alt)], false, false).is_empty());
+
+    // A release, and a key with no binding, do nothing.
+    let release = Event::Key {
+        key: Key::L,
+        physical_key: Some(Key::L),
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(pressed(&[release], false, false).is_empty());
+    assert!(pressed(&[press(Key::Q, None, Modifiers::NONE)], false, false).is_empty());
+}
+
+#[test]
+fn primary_is_command_on_macos_and_ctrl_elsewhere() {
+    let z = |modifiers| [press(Key::Z, Some(Key::Z), modifiers)];
+    assert_eq!(pressed(&z(CMD), true, false), [Action::Undo]);
+    assert!(pressed(&z(CTRL), true, false).is_empty());
+    assert_eq!(pressed(&z(CTRL), false, false), [Action::Undo]);
+    assert!(pressed(&z(CMD), false, false).is_empty());
+
+    assert_eq!(Action::Undo.keys(true), ["⌘", "Z"]);
+    assert_eq!(Action::Undo.keys(false), ["Ctrl", "Z"]);
+    assert_eq!(Action::Redo.keys(true), ["⌘", "Shift", "Z"]);
+    assert_eq!(Action::Up.keys(true), ["↑"]);
+    assert_eq!(Action::Delete.keys(true), ["⌦"]);
+    assert_eq!(Action::Select.keys(true), ["Esc"]);
+    assert_eq!(Action::Value(NoteValue::Whole).keys(true), ["1"]);
+    assert_eq!(Action::Preferences.keys(true), ["⌘", "Comma"]);
+    assert!(Action::About.keys(true).is_empty());
+}
+
+#[test]
+fn a_native_menu_keeps_the_keys_it_takes_as_accelerators() {
+    let on_menu = |key, modifiers, native| pressed(&[press(key, None, modifiers)], true, native);
+    // The first binding of an action with a menu item is its accelerator.
+    assert_eq!(on_menu(Key::Z, CMD, false), [Action::Undo]);
+    assert!(on_menu(Key::Z, CMD, true).is_empty());
+    let redo = Modifiers { shift: true, ..CMD };
+    assert!(on_menu(Key::Z, redo, true).is_empty());
+    // A second binding has no accelerator, and a key without a menu item
+    // never has one.
+    assert_eq!(on_menu(Key::Y, CMD, true), [Action::Redo]);
+    assert_eq!(on_menu(Key::L, Modifiers::NONE, true), [Action::Stem]);
+}
+
+#[test]
+fn undo_and_redo_go_through_perform() {
+    let Some(fonts) = fonts() else { return };
+    let mut editor = Editor::new(Doc::new_blank(&NewDocument::default(), &fonts));
+
+    // Nothing to undo is not an edit.
+    assert_eq!(editor.perform(Action::Undo), Effect::None);
+    assert_eq!(editor.perform(Action::Redo), Effect::None);
+    assert!(!editor.doc().unsaved());
+
+    let info = editor.doc().session().score().info.clone();
+    editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetInfo { info }])
+        .unwrap();
+    assert!(editor.doc().session().can_undo());
+
+    editor.perform(Action::Undo);
+    assert!(!editor.doc().session().can_undo());
+    assert!(editor.doc().session().can_redo());
+    editor.perform(Action::Redo);
+    assert!(editor.doc().session().can_undo());
+    assert!(!editor.doc().session().can_redo());
+
+    assert_eq!(
+        editor.perform(Action::Paper(Paper::Warm)),
+        Effect::Paper(Paper::Warm)
+    );
+    assert_eq!(editor.perform(Action::Quit), Effect::Close);
+}
+
+#[test]
+fn the_app_feeds_key_events_through_perform() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_eframe(|_| App::new(fonts, Prefs::default()));
+
+    let info = harness.state().editor.doc().session().score().info.clone();
+    harness
+        .state_mut()
+        .editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetInfo { info }])
+        .unwrap();
+    harness.state_mut().editor.perform(Action::Undo);
+    assert!(harness.state().editor.doc().session().can_redo());
+
+    // Redo's second binding is no menu accelerator, so a native menu bar
+    // leaves it to egui on every platform.
+    let primary = if cfg!(target_os = "macos") { CMD } else { CTRL };
+    harness.event(press(Key::Y, Some(Key::Y), primary));
+    harness.run();
+    assert!(!harness.state().editor.doc().session().can_redo());
+    assert!(harness.state().editor.doc().session().can_undo());
+}

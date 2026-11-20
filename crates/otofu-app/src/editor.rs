@@ -3,7 +3,7 @@
 use otofu_drawlist::Page;
 use otofu_session::Changed;
 
-use crate::doc::Doc;
+use crate::{actions::Action, doc::Doc, prefs::Paper};
 
 /// What the zoom follows as the window changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,17 @@ fn stepped(zoom: f32, page: &Page, factor: f32) -> f32 {
     (zoom * factor)
         .max(printed / ZOOM_RANGE)
         .min(printed * ZOOM_RANGE)
+}
+
+/// What the app has to do once the editor has acted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// The page shown has to be drawn again.
+    Redraw,
+    /// The paper colour is a preference of the app, not of the document.
+    Paper(Paper),
+    Close,
 }
 
 /// The open document and how it is being looked at.
@@ -154,6 +165,22 @@ impl Editor {
     pub fn fit_to(&mut self, fit: Fit) {
         self.fit = Some(fit);
         self.refit();
+    }
+
+    /// Acts on one action. The ones whose feature has not been built yet do
+    /// nothing.
+    pub fn perform(&mut self, action: Action) -> Effect {
+        let changed = match action {
+            Action::Undo if self.doc.session().can_undo() => self.doc.session_mut().undo(),
+            Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
+            Action::Paper(paper) => return Effect::Paper(paper),
+            Action::Quit => return Effect::Close,
+            _ => None,
+        };
+        match changed {
+            Some(changed) if self.settle(&changed) => Effect::Redraw,
+            _ => Effect::None,
+        }
     }
 
     /// Stepping stops the zoom following the window.
