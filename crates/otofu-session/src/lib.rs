@@ -31,10 +31,11 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Beats, Blank, Chord, Clef, ClefShape, Command, Direction, DirectionKind, Duration,
-    EditError, Event, EventAt, Grace, Id, Instrument, Key, Located, Lyric, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind,
-    StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
+    Accidental, Articulation, Beats, Blank, BreathShape, Chord, Clef, ClefShape, Command,
+    Direction, DirectionKind, Duration, EditError, Event, EventAt, Fingering, Grace, Id,
+    Instrument, Key, Located, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part,
+    Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,6 +215,17 @@ pub struct Held {
     /// The rests held. A rest has no reading of its own, so these are found in
     /// the score rather than from what a click named it.
     pub rests: Vec<Id>,
+}
+
+/// What the page menu ticks for a selection.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Marked {
+    /// Some chord is held and every held chord has a breath mark.
+    pub breath: bool,
+    /// Some chord or rest is held and every one is a cue.
+    pub cue: bool,
+    /// The first held chord note's fingering as written ("3", "12").
+    pub fingering: Option<String>,
 }
 
 /// What Delete takes when the selection holds marks and nothing that names a
@@ -2115,6 +2127,150 @@ impl Session {
             .map(|note| Command::SetNotehead { note, head })
             .collect();
         (!commands.is_empty()).then_some(commands)
+    }
+
+    /// The held chords, then the held rests, as the events they are.
+    fn held_events(&self, ids: &[Id]) -> Vec<&Event> {
+        let held = self.held(ids);
+        held.chords
+            .into_iter()
+            .chain(held.rests)
+            .filter_map(|id| self.event_of(id))
+            .collect()
+    }
+
+    /// Puts a comma after every held chord that has no breath mark or
+    /// caesura, or takes the breath marks off where every held chord has one.
+    /// A caesura is left alone either way: the engraver draws only the first
+    /// mark that follows a note, so adding a comma beside one would draw
+    /// nothing new.
+    ///
+    /// `None` where nothing would change.
+    pub fn breath_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let chords: Vec<&Chord> = self
+            .held_events(ids)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        let is_breath = |mark: &Articulation| matches!(mark, Articulation::BreathMark(_));
+        let take_off = !chords.is_empty()
+            && chords
+                .iter()
+                .all(|chord| chord.articulations.iter().any(is_breath));
+        let commands: Vec<Command> = chords
+            .into_iter()
+            .filter_map(|chord| {
+                let mut articulations = chord.articulations.clone();
+                if take_off {
+                    articulations.retain(|mark| !is_breath(mark));
+                } else if articulations.iter().any(|mark| mark.follows_the_note()) {
+                    return None;
+                } else {
+                    articulations.push(Articulation::BreathMark(BreathShape::Comma));
+                }
+                Some(Command::SetArticulations {
+                    chord: chord.id,
+                    articulations,
+                })
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Makes every held chord and rest a cue, or makes them full size where
+    /// every one already is. An event whose `cue` already equals the target is
+    /// left alone, an imported sounding cue included. Anything sent says
+    /// `sounds: false`: the editor has no way to show the difference, which
+    /// only reaches MusicXML's `<cue/>`.
+    ///
+    /// `None` where nothing would change.
+    pub fn cue_toggle(&self, ids: &[Id]) -> Option<Vec<Command>> {
+        let cues: Vec<(Id, bool)> = self
+            .held_events(ids)
+            .into_iter()
+            .map(|event| match event {
+                Event::Chord(chord) => (chord.id, chord.cue),
+                Event::Rest(rest) => (rest.id, rest.cue),
+            })
+            .collect();
+        let all_cues = !cues.is_empty() && cues.iter().all(|&(_, cue)| cue);
+        let wanted = !all_cues;
+        let commands: Vec<Command> = cues
+            .into_iter()
+            .filter(|&(_, cue)| cue != wanted)
+            .map(|(event, _)| Command::SetCue {
+                event,
+                cue: wanted,
+                sounds: false,
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// Gives every held note of a chord the finger `finger` (1 to 5), or takes
+    /// its fingering off for `None`; a pick, like [`Session::reheading`]. A
+    /// fingering that changes keeps the side its source asked for. Grace notes
+    /// are skipped: the engraver does not draw their fingering.
+    ///
+    /// `None` where no held note would change.
+    pub fn refingering(&self, ids: &[Id], finger: Option<u8>) -> Option<Vec<Command>> {
+        let text = finger.map(|finger| finger.to_string());
+        let commands: Vec<Command> = self
+            .held(ids)
+            .notes
+            .into_iter()
+            .filter(|&note| matches!(self.read(note), Some(Reading::Note { chord: Some(_), .. })))
+            .filter_map(|note| {
+                let had = self.score.note(note)?.fingering.as_ref();
+                if had.map(|had| &had.text) == text.as_ref() {
+                    return None;
+                }
+                Some(Command::SetFingering {
+                    note,
+                    fingering: text.clone().map(|text| Fingering {
+                        text,
+                        placement: had.and_then(|had| had.placement),
+                    }),
+                })
+            })
+            .collect();
+        (!commands.is_empty()).then_some(commands)
+    }
+
+    /// What the page menu ticks for `ids`.
+    pub fn marked(&self, ids: &[Id]) -> Marked {
+        let events = self.held_events(ids);
+        let chords: Vec<&Chord> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Chord(chord) => Some(chord),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        Marked {
+            breath: !chords.is_empty()
+                && chords.iter().all(|chord| {
+                    chord
+                        .articulations
+                        .iter()
+                        .any(|mark| matches!(mark, Articulation::BreathMark(_)))
+                }),
+            cue: !events.is_empty()
+                && events.iter().all(|event| match event {
+                    Event::Chord(chord) => chord.cue,
+                    Event::Rest(rest) => rest.cue,
+                }),
+            fingering: self
+                .held(ids)
+                .notes
+                .into_iter()
+                .find(|&note| matches!(self.read(note), Some(Reading::Note { chord: Some(_), .. })))
+                .and_then(|note| self.score.note(note)?.fingering.as_ref())
+                .map(|fingering| fingering.text.clone()),
+        }
     }
 
     /// What setting a selection's value takes, as one batch: a

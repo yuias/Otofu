@@ -15,7 +15,7 @@ use otofu_model::{
     Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
-use otofu_session::{Entry, Erasure, Reading, Session, Toward};
+use otofu_session::{Entry, Erasure, Marked, Reading, Session, Toward};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -4963,4 +4963,311 @@ fn erasure_has_nothing_to_do_for_pairs_and_lyrics() {
     assert_eq!(session.erasure(&lyric), nothing);
     let both: Vec<_> = hairpin.into_iter().chain(lyric).collect();
     assert_eq!(session.erasure(&both), nothing);
+}
+
+fn chord_at(session: &Session, index: usize) -> &Chord {
+    match &voice_events(session, 0, 0)[index] {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => panic!("expected a chord"),
+    }
+}
+
+fn bar_ids(score: &Score, count: usize) -> Vec<Id> {
+    (0..count)
+        .map(|index| event_id(score, 0, 0, index))
+        .collect()
+}
+
+#[test]
+fn breath_toggle_adds_a_comma_then_takes_it_off() {
+    let font = font_or_skip!();
+    let mut bowed = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    bowed.articulations = vec![Articulation::DownBow];
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        Event::Chord(bowed),
+        quarter_at(Step::G),
+    ]]);
+    let before = score.clone();
+    let ids = bar_ids(&score, 2);
+    let mut session = opened(score, font);
+
+    let commands = session.breath_toggle(&ids).expect("two chords to mark");
+    assert_eq!(commands.len(), 2);
+    session.apply(commands).expect("the batch applies");
+    let comma = Articulation::BreathMark(BreathShape::Comma);
+    assert_eq!(chord_at(&session, 0).articulations, vec![comma]);
+    assert_eq!(
+        chord_at(&session, 1).articulations,
+        vec![Articulation::DownBow, comma],
+        "appended to what was there"
+    );
+
+    // A chord without one makes the whole selection add again.
+    let three = bar_ids(session.score(), 3);
+    let commands = session.breath_toggle(&three).expect("the third needs one");
+    assert_eq!(commands.len(), 1, "only the chord without a breath mark");
+    session.apply(commands).expect("the batch applies");
+
+    let commands = session.breath_toggle(&three).expect("all three have one");
+    assert_eq!(commands.len(), 3);
+    session.apply(commands).expect("the batch applies");
+    assert!(chord_at(&session, 0).articulations.is_empty());
+    assert_eq!(
+        chord_at(&session, 1).articulations,
+        vec![Articulation::DownBow],
+        "the bowing stays"
+    );
+    assert!(chord_at(&session, 2).articulations.is_empty());
+
+    // One undo per batch: three batches, and back to the start.
+    for _ in 0..3 {
+        session.undo().expect("undoable");
+    }
+    assert_eq!(session.score(), &before);
+    assert_eq!(session.breath_toggle(&[]), None);
+}
+
+#[test]
+fn breath_toggle_leaves_a_caesura_alone() {
+    let font = font_or_skip!();
+    let mut stopped = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    stopped.articulations = vec![Articulation::Caesura(CaesuraShape::Normal)];
+    let score = scored(vec![vec![quarter_at(Step::C), Event::Chord(stopped)]]);
+    let ids = bar_ids(&score, 2);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .breath_toggle(&ids)
+        .expect("the first takes a comma");
+    assert_eq!(commands.len(), 1, "the caesura's chord is skipped");
+    session.apply(commands).expect("the batch applies");
+    assert_eq!(
+        chord_at(&session, 1).articulations,
+        vec![Articulation::Caesura(CaesuraShape::Normal)]
+    );
+
+    // The caesura alone is neither added to nor taken off.
+    assert_eq!(session.breath_toggle(&ids[1..]), None);
+    // Taking off removes the comma and keeps the caesura.
+    let commands = session
+        .breath_toggle(&ids[..1])
+        .expect("the comma comes off");
+    session.apply(commands).expect("the batch applies");
+    assert!(chord_at(&session, 0).articulations.is_empty());
+}
+
+#[test]
+fn cue_toggle_sets_and_clears_chords_and_rests() {
+    let font = font_or_skip!();
+    let mut sounding = Chord::single(Pitch::new(Step::E, 0, 4), Duration::new(NoteValue::Quarter));
+    sounding.cue = true;
+    sounding.cue_sounds = true;
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        Event::Chord(sounding),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let before = score.clone();
+    let ids = bar_ids(&score, 3);
+    let mut session = opened(score, font);
+
+    let commands = session.cue_toggle(&ids).expect("two events to make cue");
+    assert_eq!(
+        commands.len(),
+        2,
+        "the imported cue already is one and is left alone"
+    );
+    assert!(commands.iter().all(|command| matches!(
+        command,
+        Command::SetCue {
+            cue: true,
+            sounds: false,
+            ..
+        }
+    )));
+    session.apply(commands).expect("the batch applies");
+    assert!(chord_at(&session, 0).cue);
+    assert!(chord_at(&session, 1).cue_sounds, "left as imported");
+    let Event::Rest(rest) = &voice_events(&session, 0, 0)[2] else {
+        panic!("a rest")
+    };
+    assert!(rest.cue);
+
+    let commands = session.cue_toggle(&ids).expect("all three are cues");
+    assert_eq!(commands.len(), 3);
+    session.apply(commands).expect("the batch applies");
+    assert!(!chord_at(&session, 0).cue);
+    assert!(!chord_at(&session, 1).cue);
+    assert!(!chord_at(&session, 1).cue_sounds);
+
+    session.undo().expect("undoable");
+    assert!(
+        chord_at(&session, 1).cue_sounds,
+        "undo restores the sounding cue"
+    );
+    assert!(chord_at(&session, 1).cue);
+    session.undo().expect("undoable");
+    assert_eq!(session.score(), &before);
+    assert_eq!(session.cue_toggle(&[]), None);
+}
+
+#[test]
+fn refingering_sets_one_finger_and_keeps_its_side() {
+    let font = font_or_skip!();
+    let score = marked_bar(|chord| {
+        chord.notes[0].fingering = Some(Fingering {
+            text: "3".into(),
+            placement: Some(Placement::Below),
+        });
+        chord.notes[1].fingering = Some(Fingering {
+            text: "2".into(),
+            placement: None,
+        });
+    });
+    let before = score.clone();
+    let low = note_id_at(&score, 0, 0, 0, 0);
+    let high = note_id_at(&score, 0, 0, 0, 1);
+    let other = note_id_at(&score, 0, 0, 1, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .refingering(&[low, high, other], Some(2))
+        .expect("the first and the third change");
+    assert_eq!(commands.len(), 2, "the second already has a 2");
+    session.apply(commands).expect("the batch applies");
+    let chord = first_chord(&session);
+    assert_eq!(
+        chord.notes[0].fingering,
+        Some(Fingering {
+            text: "2".into(),
+            placement: Some(Placement::Below),
+        }),
+        "the side the source asked for stays"
+    );
+    assert_eq!(chord.notes[1].fingering.as_ref().unwrap().text, "2");
+    assert_eq!(
+        chord_at(&session, 1).notes[0].fingering,
+        Some(Fingering {
+            text: "2".into(),
+            placement: None,
+        })
+    );
+    assert_eq!(session.refingering(&[low, high, other], Some(2)), None);
+
+    let commands = session
+        .refingering(&[low, high, other], None)
+        .expect("all three come off");
+    session.apply(commands).expect("the batch applies");
+    assert_eq!(first_chord(&session).notes[0].fingering, None);
+    assert_eq!(first_chord(&session).notes[1].fingering, None);
+    assert_eq!(chord_at(&session, 1).notes[0].fingering, None);
+    assert_eq!(session.refingering(&[low], None), None);
+
+    session.undo().expect("undoable");
+    session.undo().expect("undoable");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn refingering_skips_grace_notes() {
+    let font = font_or_skip!();
+    let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::B, 0, 3), NoteValue::Eighth));
+    let score = scored(vec![vec![Event::Chord(chord)]]);
+    let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("a chord")
+    };
+    let grace = chord.graces[0].notes[0].id;
+    let principal = chord.notes[0].id;
+    let session = opened(score, font);
+
+    assert_eq!(session.refingering(&[grace], Some(1)), None);
+    let commands = session
+        .refingering(&[grace, principal], Some(1))
+        .expect("the principal takes it");
+    assert_eq!(
+        commands,
+        vec![Command::SetFingering {
+            note: principal,
+            fingering: Some(Fingering {
+                text: "1".into(),
+                placement: None,
+            }),
+        }]
+    );
+}
+
+#[test]
+fn marked_reports_what_the_menu_ticks() {
+    let font = font_or_skip!();
+    let mut second = Chord::single(Pitch::new(Step::D, 0, 4), Duration::new(NoteValue::Quarter));
+    second.articulations = vec![Articulation::BreathMark(BreathShape::Tick)];
+    second.cue = true;
+    second.notes[0].fingering = Some(Fingering {
+        text: "12".into(),
+        placement: None,
+    });
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
+    first.articulations = vec![Articulation::BreathMark(BreathShape::Comma)];
+    first.cue = true;
+    let mut rest = Rest::new(Duration::new(NoteValue::Quarter));
+    rest.cue = true;
+    let score = scored(vec![vec![
+        Event::Chord(first),
+        Event::Chord(second),
+        Event::Rest(rest),
+        quarter_at(Step::E),
+    ]]);
+    let ids = bar_ids(&score, 4);
+    let notes: Vec<Id> = (0..4)
+        .filter(|&index| index != 2)
+        .map(|index| note_id_at(&score, 0, 0, index, 0))
+        .collect();
+    let session = opened(score, font);
+
+    assert_eq!(session.marked(&[]), Marked::default());
+    assert_eq!(
+        session.marked(&ids[..2]),
+        Marked {
+            breath: true,
+            cue: true,
+            fingering: None,
+        },
+        "a chord held by its own id has no first note's fingering"
+    );
+    assert_eq!(
+        session.marked(&[notes[1], notes[0]]),
+        Marked {
+            breath: true,
+            cue: true,
+            fingering: Some("12".into()),
+        },
+        "the first held note's fingering, as written"
+    );
+    assert_eq!(
+        session.marked(&ids[..3]),
+        Marked {
+            breath: true,
+            cue: true,
+            fingering: None,
+        },
+        "a rest counts for the cue and not for the breath mark"
+    );
+    assert_eq!(
+        session.marked(&ids),
+        Marked::default(),
+        "one plain chord unticks both"
+    );
+    assert_eq!(
+        session.marked(&ids[2..3]),
+        Marked {
+            breath: false,
+            cue: true,
+            fingering: None,
+        },
+        "a rest alone has no breath mark to tick"
+    );
 }

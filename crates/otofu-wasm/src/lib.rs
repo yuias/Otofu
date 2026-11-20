@@ -565,6 +565,57 @@ impl Otofu {
             .transpose()
     }
 
+    /// What putting a breath mark after every held chord takes, as one batch
+    /// for `apply`, or taking the breath marks off where every held chord has
+    /// one. A caesura is left alone.
+    ///
+    /// Answers nothing where nothing would change.
+    #[wasm_bindgen(js_name = breathToggle)]
+    pub fn breath_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .breath_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What making every held chord and rest a cue takes, as one batch for
+    /// `apply`, or making them full size where every one already is a cue.
+    ///
+    /// Answers nothing where nothing would change.
+    #[wasm_bindgen(js_name = cueToggle)]
+    pub fn cue_toggle(&self, ids: &str) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .cue_toggle(&ids)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What giving every held note of a chord the finger `finger` (1 to 5)
+    /// takes, as one batch for `apply`, or taking its fingering off for
+    /// `undefined`.
+    ///
+    /// Answers nothing where no held note would change.
+    pub fn refingering(&self, ids: &str, finger: Option<u8>) -> Result<Option<String>, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        self.session
+            .refingering(&ids, finger)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// What the page menu ticks for a selection: `{"breath", "cue",
+    /// "fingering"}`, the last the first held note's finger as written or
+    /// `null`.
+    pub fn marked(&self, ids: &str) -> Result<String, JsError> {
+        let ids: Vec<Id> = serde_json::from_str(ids).map_err(refused)?;
+        written(self.session.marked(&ids))
+    }
+
     /// What giving every held note the notehead `head`, as a bare name such
     /// as `"X"`, takes, as one batch for `apply`.
     ///
