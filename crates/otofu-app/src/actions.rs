@@ -52,6 +52,7 @@ pub enum Action {
     // Only menus and buttons reach these.
     ImportMusicXml,
     ImportMidi,
+    ExportPdf,
     Quantisation,
     Paper(Paper),
     /// A choice from the page menu's Notehead submenu, where the key only cycles.

@@ -120,6 +120,10 @@ impl MenuModel {
                 ))],
             }));
         }
+        file.push(Entry::Submenu(Menu {
+            kind: Kind::Plain(Msg::MenuExport),
+            entries: vec![Entry::Item(item(Action::ExportPdf, Msg::MenuExportPdf))],
+        }));
         file.push(Entry::Separator);
         file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
         file.push(Entry::Item(item(Action::SaveAs, Msg::AppMenuSaveAs)));

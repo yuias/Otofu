@@ -170,6 +170,8 @@ pub enum Effect {
     Unsaved(Leave),
     /// Show the File Info dialog.
     FileInfo,
+    /// Pick a file and write the PDF.
+    ExportPdf,
     /// Write the document, to a file picked first when `as_new` or when it has
     /// none yet.
     Save {
@@ -1008,6 +1010,7 @@ impl Editor {
             Action::FileInfo => return Effect::FileInfo,
             Action::ImportMusicXml => return self.leaving(Leave::Import),
             Action::ImportMidi => return self.leaving(Leave::ImportMidi),
+            Action::ExportPdf => return Effect::ExportPdf,
             Action::Save => return Effect::Save { as_new: false },
             Action::SaveAs => return Effect::Save { as_new: true },
             // The page drawn follows the view, so none of these needs a redraw.

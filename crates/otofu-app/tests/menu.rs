@@ -97,6 +97,20 @@ fn the_menu_hides_formats_the_build_lacks() {
 }
 
 #[test]
+fn file_menu_exports_pdf_whatever_the_formats() {
+    let Some(editor) = editor() else { return };
+    for mac in [true, false] {
+        let model = MenuModel::new(&editor, Paper::Neutral, &[], mac);
+        let export = titled(&model, Msg::MenuExport).expect("the Export submenu is always there");
+        assert!(
+            export.entries.iter().any(
+                |entry| matches!(entry, Entry::Item(item) if item.action == Action::ExportPdf)
+            )
+        );
+    }
+}
+
+#[test]
 fn undo_is_disabled_with_nothing_to_undo() {
     let Some(mut editor) = editor() else { return };
     let state = |editor: &Editor| {

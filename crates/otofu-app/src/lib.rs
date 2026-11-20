@@ -95,6 +95,7 @@ enum Job {
         as_new: bool,
         then: Option<Leave>,
     },
+    ExportPdf,
 }
 
 /// The editor window.
@@ -309,6 +310,21 @@ impl App {
                     self.write(ctx, as_new, then);
                 }
             }
+            Job::ExportPdf => {
+                let doc = self.editor.doc();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("PDF", &["pdf"])
+                    .set_file_name(
+                        std::path::Path::new(&doc.suggested_name())
+                            .with_extension("pdf")
+                            .to_string_lossy(),
+                    )
+                    .save_file();
+                let Some(path) = picked else { return };
+                if let Err(error) = doc.write_pdf(&path) {
+                    self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
+                }
+            }
         }
     }
 
@@ -355,6 +371,7 @@ impl App {
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
+            Effect::ExportPdf => self.job = Some(Job::ExportPdf),
         }
     }
 }

@@ -106,9 +106,9 @@ fn switching_language_relabels_the_menu_model() {
                 .chain(&japanese)
                 .all(|label| !label.is_empty())
         );
-        // A name such as MusicXML is the same in both languages.
+        // Names such as MusicXML and PDF are the same in both languages.
         let changed = english.iter().zip(&japanese).filter(|(en, ja)| en != ja);
-        assert!(changed.count() > english.len() - 3);
+        assert!(changed.count() > english.len() - 4);
         assert!(english.contains(&"File") && japanese.contains(&"ファイル"));
 
         Language::English.apply(&ctx);
