@@ -3803,6 +3803,9 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
 
     let mut current: BTreeMap<u8, usize> = BTreeMap::new();
     let mut last_base: BTreeMap<u8, usize> = BTreeMap::new();
+    // The group an `end` just closed, kept until the next non-`<chord/>` note
+    // so the closing chord's own heads still reach it.
+    let mut closed: BTreeMap<u8, usize> = BTreeMap::new();
     let mut groups: Vec<Group> = Vec::new();
     let mut ordinal = 0usize;
     for child in &element.children {
@@ -3817,12 +3820,16 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
         let voice = voice_number(child.child_text("voice"));
         let staff = staff_index(child.child_text("staff"));
         if child.child("chord").is_some() {
-            if let (Some(&index), Some(&base)) = (current.get(&voice), last_base.get(&voice)) {
+            if let (Some(&index), Some(&base)) = (
+                current.get(&voice).or(closed.get(&voice)),
+                last_base.get(&voice),
+            ) {
                 groups[index].1.push((this_ordinal, base));
             }
             continue;
         }
         last_base.insert(voice, this_ordinal);
+        closed.remove(&voice);
         match read_beams(child).first() {
             Some(BeamAction::Begin) => {
                 groups.push((vec![(this_ordinal, staff)], Vec::new()));
@@ -3835,6 +3842,7 @@ fn crossed_notes(element: &Element) -> BTreeMap<usize, (usize, i8)> {
                 });
                 groups[index].0.push((this_ordinal, staff));
                 current.remove(&voice);
+                closed.insert(voice, index);
             }
             Some(_) => {
                 let index = *current.entry(voice).or_insert_with(|| {

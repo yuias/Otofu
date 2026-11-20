@@ -3271,6 +3271,36 @@ fn a_chord_head_under_an_unshifted_beamed_base_is_not_swept_into_crossing() {
 }
 
 #[test]
+fn every_head_of_the_chord_closing_a_crossed_group_follows_its_base() {
+    // The group is homed on staff 2 and closes on a three-note chord written
+    // on staff 1. The heads after the closing base name staff 1 as well, not
+    // the home staff, so only following the base keeps them in its chord.
+    let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions><staves>2</staves></attributes>\
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>2</staff><beam number=\"1\">begin</beam></note>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff><beam number=\"1\">end</beam></note>\
+        <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff></note>\
+        <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><staff>1</staff></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+    let part = &score.parts[0];
+
+    let lower = &part.staves[1].measures[0].voices[0];
+    assert_eq!(lower.events.len(), 2);
+    let closing = chord(&lower.events[1]);
+    assert_eq!(closing.staff_shift, -1);
+    let steps: Vec<Step> = closing
+        .notes
+        .iter()
+        .map(|note| pitched(note).step)
+        .collect();
+    assert_eq!(steps, vec![Step::C, Step::E, Step::G]);
+
+    // Nothing is left behind on the upper staff.
+    assert!(part.staves[0].measures[0].voices.is_empty());
+}
+
+#[test]
 fn a_grace_before_a_crossed_note_waits_under_the_homes_staff() {
     // The grace is written on the staff its note is drawn on (staff 1), but
     // the beamed group that note belongs to is homed on staff 2; the grace

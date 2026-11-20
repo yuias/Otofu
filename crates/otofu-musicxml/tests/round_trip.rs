@@ -253,9 +253,6 @@ fn core_an_exact_spacer_round_trips() {
     );
 }
 
-// `cross_staff_beam` is not listed: a head after the first of a chord that
-// closes a beam group across staves is read back on a staff of its own, so that
-// chord does not round trip.
 #[test]
 fn rhythm_fixtures_round_trip() {
     for name in [
@@ -264,6 +261,7 @@ fn rhythm_fixtures_round_trip() {
         "chord_beam",
         "percussion",
         "cross_staff_chord",
+        "cross_staff_beam",
         "mid_measure_clef",
         "grace_notes",
         "cue_notes",
