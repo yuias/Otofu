@@ -5,6 +5,8 @@ pub mod assets;
 pub mod bar;
 pub mod dialogs {
     pub mod file_info;
+    #[cfg(feature = "midi")]
+    pub mod midi_import;
     pub mod new_score;
     pub mod notice;
 }
@@ -15,6 +17,8 @@ pub mod icons;
 pub mod menu;
 #[cfg(any(target_os = "macos", windows))]
 pub mod menu_native;
+#[cfg(feature = "midi")]
+pub mod midi;
 pub mod page;
 pub mod palette;
 pub mod prefs;
@@ -65,6 +69,9 @@ enum Ask {
 enum Form {
     NewScore,
     FileInfo(Box<file_info::Wanted>),
+    /// A MIDI file waits for the choices of its import options.
+    #[cfg(feature = "midi")]
+    MidiImport(Box<dialogs::midi_import::Wanted>),
 }
 
 /// Work that waits for the end of the frame's `ui`: file dialogs block until
@@ -146,29 +153,52 @@ impl App {
     }
 
     /// Opens the file at `path` in place of the document held, and says so if
-    /// it came from a newer Otofu.
+    /// it came from a newer Otofu. A MIDI file is imported at once if the
+    /// options dialog was turned off, as File › Open does.
     pub fn open_path(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.open(path, false)
+    }
+
+    /// MIDI › Import MIDI File…: the options dialog is shown whatever it was
+    /// set to for File › Open, so that it can be turned back on.
+    pub fn import_midi_path(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.open(path, true)
+    }
+
+    #[cfg_attr(not(feature = "midi"), allow(unused_variables))]
+    fn open(&mut self, path: &std::path::Path, ask: bool) -> Result<(), String> {
         let doc = match Doc::open_path(path, &self.fonts).map_err(|error| error.to_string())? {
             Opening::Ready(doc) => doc,
-            // The import options have no dialog yet, so the importer's own
-            // defaults apply.
             #[cfg(feature = "midi")]
-            Opening::Midi { bytes, name } => Doc::import_midi(
-                &bytes,
-                &name,
-                &otofu_midi::ImportOptions::default(),
-                &self.fonts,
-            )
-            .map_err(|error| error.to_string())?,
+            Opening::Midi { bytes, name } => {
+                if ask || !self.prefs.midi_import.skip_dialog {
+                    self.form = Some(Form::MidiImport(Box::new(
+                        dialogs::midi_import::Wanted::new(&self.prefs.midi_import, bytes, name),
+                    )));
+                    return Ok(());
+                }
+                let options = midi::to_options(
+                    &self.prefs.midi_import,
+                    &[],
+                    self.prefs.quantisation.as_ref(),
+                );
+                Doc::import_midi(&bytes, &name, &options, &self.fonts)
+                    .map_err(|error| error.to_string())?
+            }
             #[cfg(not(feature = "midi"))]
             Opening::Midi { .. } => unreachable!("no format reads MIDI without the feature"),
         };
+        self.install(doc);
+        Ok(())
+    }
+
+    /// Replaces the document held, saying so if it came from a newer Otofu.
+    fn install(&mut self, doc: Doc) {
         if matches!(doc.origin(), otofu_document::Origin::Newer { .. }) {
             self.ask = Some(Ask::Newer);
         }
         self.editor = Editor::new(doc);
         self.page.invalidate();
-        Ok(())
     }
 
     /// Whether a notice or prompt is over the page.
@@ -176,13 +206,13 @@ impl App {
         self.ask.is_some()
     }
 
-    /// Whether the New Score or File Info dialog is over the page.
+    /// Whether a dialog of the window's own is over the page.
     pub fn dialog_open(&self) -> bool {
         self.form.is_some()
     }
 
-    fn open_or_say(&mut self, path: &std::path::Path) {
-        if let Err(message) = self.open_path(path) {
+    fn open_or_say(&mut self, path: &std::path::Path, ask: bool) {
+        if let Err(message) = self.open(path, ask) {
             self.ask = Some(Ask::Failed(format!("{}: {message}", path.display())));
         }
     }
@@ -237,19 +267,21 @@ impl App {
                     dialog = dialog.add_filter(format.name(), format.reads());
                 }
                 if let Some(path) = dialog.pick_file() {
-                    self.open_or_say(&path);
+                    self.open_or_say(&path, false);
                 }
             }
-            Job::Leave(Leave::Import) => {
+            Job::Leave(leave @ (Leave::Import | Leave::ImportMidi)) => {
+                let midi = leave == Leave::ImportMidi;
+                let id = if midi { "midi" } else { "musicxml" };
                 let mut dialog = rfd::FileDialog::new();
                 for format in otofu_formats::all()
                     .iter()
-                    .filter(|format| format.id() == "musicxml")
+                    .filter(|format| format.id() == id)
                 {
                     dialog = dialog.add_filter(format.name(), format.reads());
                 }
                 if let Some(path) = dialog.pick_file() {
-                    self.open_or_say(&path);
+                    self.open_or_say(&path, midi);
                 }
             }
             Job::Save { as_new, then } => {
@@ -404,6 +436,22 @@ impl eframe::App for App {
                     self.editor.set_info(info);
                     if self.editor.take_redraw() {
                         self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            #[cfg(feature = "midi")]
+            Some(Form::MidiImport(wanted)) => match dialogs::midi_import::show(&ctx, wanted) {
+                None => false,
+                Some(dialogs::midi_import::Outcome::Cancel) => true,
+                Some(dialogs::midi_import::Outcome::Import(stored)) => {
+                    let bytes = std::mem::take(&mut wanted.bytes);
+                    let name = std::mem::take(&mut wanted.name);
+                    let options = midi::to_options(&stored, &[], self.prefs.quantisation.as_ref());
+                    self.prefs.midi_import = stored;
+                    match Doc::import_midi(&bytes, &name, &options, &self.fonts) {
+                        Ok(doc) => self.install(doc),
+                        Err(error) => self.ask = Some(Ask::Failed(format!("{name}: {error}"))),
                     }
                     true
                 }

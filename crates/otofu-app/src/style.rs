@@ -561,7 +561,7 @@ fn dialog_button(ui: &mut Ui, text: &str, keys: &[&str], primary: bool) -> Respo
     let (font, text_ink) = if primary {
         (semibold(13.0), p.on_accent)
     } else {
-        (regular(13.0), p.muted)
+        (regular(13.0), ink(ui, p.muted))
     };
     let galley = ui.painter().layout_no_wrap(text.into(), font, text_ink);
     let caps: Vec<_> = keys
@@ -618,6 +618,8 @@ pub struct Sheet<T> {
     pub inner: T,
     pub cancelled: bool,
     pub submitted: bool,
+    /// Whether the leading control of [`sheet_with`] was clicked.
+    pub leading: bool,
 }
 
 /// The words of a sheet dialog's own parts.
@@ -639,6 +641,19 @@ pub fn sheet<T>(
     composing: &mut bool,
     content: impl FnOnce(&mut Ui) -> T,
 ) -> Sheet<T> {
+    sheet_with(ctx, id, text, composing, |_| false, content)
+}
+
+/// [`sheet`] with a control of its own at the left of the button row, which
+/// `leading` draws and says whether it was clicked.
+pub fn sheet_with<T>(
+    ctx: &egui::Context,
+    id: &'static str,
+    text: &SheetText<'_>,
+    composing: &mut bool,
+    leading: impl FnOnce(&mut Ui) -> bool,
+    content: impl FnOnce(&mut Ui) -> T,
+) -> Sheet<T> {
     let p = palette(ctx.theme() == egui::Theme::Dark);
     ctx.input_mut(|input| {
         input.events.retain(|event| match event {
@@ -656,7 +671,7 @@ pub fn sheet<T>(
             _ => true,
         });
     });
-    let mut clicked = (false, false);
+    let mut clicked = (false, false, false);
     let modal = Modal::new(egui::Id::unique(id))
         .backdrop_color(p.scrim)
         .frame(dialog_frame(&ctx.global_style()))
@@ -679,6 +694,10 @@ pub fn sheet<T>(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 clicked.1 = primary_button(ui, text.submit, &["\u{21b5}"]).clicked();
                 clicked.0 = text_button(ui, text.cancel).clicked();
+                // What is left of the row, from its left edge.
+                clicked.2 = ui
+                    .with_layout(Layout::left_to_right(Align::Center), leading)
+                    .inner;
             });
             inner
         });
@@ -693,11 +712,12 @@ pub fn sheet<T>(
         inner: modal.inner,
         cancelled,
         submitted: clicked.1 || (enter && !cancelled),
+        leading: clicked.2,
     }
 }
 
 /// A well of a dialog: `label` over what `content` draws, in a rounded
-/// panel `width` wide.
+/// panel `width` wide. An empty `label` draws none.
 pub fn well<T>(ui: &mut Ui, width: f32, label: &str, content: impl FnOnce(&mut Ui) -> T) -> T {
     let p = palette_of(ui);
     Frame::new()
@@ -709,11 +729,13 @@ pub fn well<T>(ui: &mut Ui, width: f32, label: &str, content: impl FnOnce(&mut U
             // The row a well stands in lays out sideways.
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ui.label(
-                    RichText::new(label)
-                        .text_style(menu_heading_style())
-                        .color(p.muted),
-                );
+                if !label.is_empty() {
+                    ui.label(
+                        RichText::new(label)
+                            .text_style(menu_heading_style())
+                            .color(p.muted),
+                    );
+                }
                 content(ui)
             })
             .inner

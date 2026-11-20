@@ -34,7 +34,7 @@ const INSTRUMENTS: [(Instrument, Msg, usize); 3] = [
 ];
 
 /// The key signatures by how many sharps they carry, flats counting negative.
-const KEYS: [(i8, Msg); 15] = [
+pub const KEYS: [(i8, Msg); 15] = [
     (-7, Msg::KeyFlats7),
     (-6, Msg::KeyFlats6),
     (-5, Msg::KeyFlats5),
@@ -84,7 +84,7 @@ impl Default for Wanted {
 
 /// A typed number kept within `least..=most`: rounded, and the least where it
 /// is not a number.
-fn clamp(text: &str, least: f64, most: f64) -> f64 {
+pub(crate) fn clamp(text: &str, least: f64, most: f64) -> f64 {
     text.trim()
         .parse::<f64>()
         .ok()
@@ -121,7 +121,7 @@ pub enum Outcome {
     Cancel,
 }
 
-fn key_name(fifths: i8) -> &'static str {
+pub fn key_name(fifths: i8) -> &'static str {
     KEYS.iter()
         .find(|(candidate, _)| *candidate == fifths)
         .map_or("", |(_, name)| tr(*name))

@@ -108,6 +108,8 @@ pub enum Leave {
     Open,
     /// Import a MusicXML file.
     Import,
+    /// Import a MIDI file, always through its options dialog.
+    ImportMidi,
 }
 
 /// A piece of text being typed over. Until it is committed it is not part of
@@ -968,6 +970,7 @@ impl Editor {
             Action::Open => return self.leaving(Leave::Open),
             Action::FileInfo => return Effect::FileInfo,
             Action::ImportMusicXml => return self.leaving(Leave::Import),
+            Action::ImportMidi => return self.leaving(Leave::ImportMidi),
             Action::Save => return Effect::Save { as_new: false },
             Action::SaveAs => return Effect::Save { as_new: true },
             // The page drawn follows the view, so none of these needs a redraw.

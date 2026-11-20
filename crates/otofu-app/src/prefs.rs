@@ -46,6 +46,72 @@ impl Default for Placement {
     }
 }
 
+/// How the tracks or channels of a MIDI file become staves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Layout {
+    #[default]
+    Tracks,
+    Channels,
+    /// One part per row of the Track/Channel Mapping dialog.
+    List,
+}
+
+/// Where an imported MIDI file's key signature comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum KeyFrom {
+    #[default]
+    File,
+    Infer,
+    Set,
+}
+
+/// Where an imported MIDI file's time signature comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TimeFrom {
+    #[default]
+    File,
+    Set,
+}
+
+/// What the Import MIDI File Options dialog was last answered with. The key
+/// and time stay while their radio is off, so that switching back to the
+/// file's own and then to "set" again keeps what was typed. The mapping rows
+/// depend on the file and are not stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MidiImport {
+    pub layout: Layout,
+    pub key: KeyFrom,
+    /// Sharps, flats counting negative.
+    pub fifths: i8,
+    pub time: TimeFrom,
+    pub beats: u8,
+    pub unit: u8,
+    /// Create Percussion Staves.
+    pub percussion: bool,
+    /// 1-based and comma-separated as typed, which `midi::to_options` parses.
+    pub percussion_channels: String,
+    /// Don't show the dialog during File Open. The MIDI menu asks regardless,
+    /// so that the dialog can be turned back on.
+    pub skip_dialog: bool,
+}
+
+impl Default for MidiImport {
+    fn default() -> Self {
+        Self {
+            layout: Layout::default(),
+            key: KeyFrom::default(),
+            fifths: 0,
+            time: TimeFrom::default(),
+            beats: 4,
+            unit: 4,
+            percussion: false,
+            percussion_channels: "10".to_owned(),
+            skip_dialog: false,
+        }
+    }
+}
+
 /// A field missing from what was stored takes its default, so that a field
 /// added in a later version does not discard the choices already made.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -53,6 +119,10 @@ impl Default for Placement {
 pub struct Prefs {
     pub paper: Paper,
     pub palette: Placement,
+    pub midi_import: MidiImport,
+    /// The Quantization Settings last kept; none until then, so that the
+    /// engine's own defaults apply.
+    pub quantisation: Option<otofu_quantise::Settings>,
 }
 
 impl Prefs {
@@ -106,6 +176,14 @@ mod tests {
                 collapsed: true,
                 ..Placement::default()
             },
+            midi_import: MidiImport {
+                layout: Layout::Channels,
+                key: KeyFrom::Set,
+                fifths: -3,
+                skip_dialog: true,
+                ..MidiImport::default()
+            },
+            quantisation: Some(otofu_quantise::Settings::default()),
         };
         chosen.save(&mut storage);
         assert_eq!(Prefs::load(Some(&storage)), chosen);
