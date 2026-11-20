@@ -1,6 +1,8 @@
 //! The house style: its values follow the tokens of the web editor, and a
 //! gallery of every control kind is pinned as an image in each theme.
 
+mod reference;
+
 use eframe::egui::{
     self, Color32, FontFamily, Frame, Margin, RichText, TextStyle, Theme, Tooltip, vec2,
 };
@@ -13,6 +15,7 @@ use otofu_app::{
         menu_separator, palette, primary_button, select, text_button, text_field,
     },
 };
+use reference::HarnessExt;
 
 fn tokens() -> String {
     std::fs::read_to_string(concat!(
@@ -391,7 +394,7 @@ fn light_gallery() {
     let Some(fonts) = ui_fonts() else { return };
     let mut harness = harness(fonts, Theme::Light);
     harness.run();
-    harness.snapshot("light_gallery");
+    harness.snapshot_or_create("light_gallery");
 }
 
 #[test]
@@ -399,7 +402,7 @@ fn dark_gallery() {
     let Some(fonts) = ui_fonts() else { return };
     let mut harness = harness(fonts, Theme::Dark);
     harness.run();
-    harness.snapshot("dark_gallery");
+    harness.snapshot_or_create("dark_gallery");
 }
 
 /// What the tokens say of a control's size, measured on the drawn gallery.

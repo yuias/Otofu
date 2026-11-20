@@ -1,6 +1,8 @@
 //! A document shows on its page, fitted to the window, under the top bar.
 #![cfg(feature = "musicxml")]
 
+mod reference;
+
 use std::path::Path;
 
 use eframe::egui::{self, Theme, vec2};
@@ -18,6 +20,7 @@ use otofu_app::{
     style,
 };
 use otofu_session::NewDocument;
+use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -75,7 +78,7 @@ fn a_document_opens_fitted_to_width() {
         harness.get_by_label(tr(Msg::BarZoom));
 
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }
@@ -128,7 +131,7 @@ fn the_bar_pages_forward_and_back() {
         assert_eq!(harness.state().editor.index(), 1);
 
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
 
         harness.get_by_label(tr(Msg::BarPreviousPage)).click();

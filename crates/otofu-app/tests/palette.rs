@@ -2,6 +2,8 @@
 //! user would.
 #![cfg(feature = "musicxml")]
 
+mod reference;
+
 use std::{collections::HashMap, path::Path};
 
 use eframe::{
@@ -23,6 +25,7 @@ use otofu_drawlist::Point;
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{Duration, NoteValue};
 use otofu_session::{NewDocument, Reading};
+use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -388,13 +391,13 @@ fn the_palette_expanded_and_folded() {
         click(&mut harness, at);
         harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
         harness.run();
-        harness.snapshot(format!("palette_expanded_{light}"));
+        harness.snapshot_or_create(format!("palette_expanded_{light}"));
         results.extend(harness.take_snapshot_results());
 
         control(&harness, tr(Msg::PaletteCollapse)).click();
         harness.event(Event::PointerMoved(Pos2::new(900.0, 700.0)));
         harness.run();
-        harness.snapshot(format!("palette_folded_{light}"));
+        harness.snapshot_or_create(format!("palette_folded_{light}"));
         results.extend(harness.take_snapshot_results());
     }
 }

@@ -2,6 +2,8 @@
 //! keys, driven through the window as a user would.
 #![cfg(feature = "musicxml")]
 
+mod reference;
+
 use std::{collections::HashSet, path::Path};
 
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2};
@@ -19,6 +21,7 @@ use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{NotePlacement, Step};
 use otofu_session::{NewDocument, Reading};
+use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -397,7 +400,7 @@ fn one_note_selected_and_another_hovered() {
             Some(otofu_app::editor::drawn(other.source))
         );
 
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }

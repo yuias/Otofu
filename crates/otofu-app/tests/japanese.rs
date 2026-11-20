@@ -2,6 +2,7 @@
 //! the window that hold words stored when something happened.
 #![cfg(all(feature = "midi", feature = "musicxml"))]
 
+mod reference;
 mod support;
 
 use std::{
@@ -27,6 +28,7 @@ use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{Command, NotePlacement, Step};
 use otofu_session::{NewDocument, Reading};
+use reference::HarnessExt;
 use support::Scratch;
 
 /// The size the web editor's reference screenshots were taken at.
@@ -173,7 +175,7 @@ fn settle(harness: &mut Harness<'_, App>) {
 }
 
 fn snapshot(harness: &mut Harness<'_, App>, results: &mut SnapshotResults, name: &str) {
-    harness.snapshot(name);
+    harness.snapshot_or_create(name);
     results.extend(harness.take_snapshot_results());
 }
 

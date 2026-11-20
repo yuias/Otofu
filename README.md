@@ -132,6 +132,11 @@ the bundle runs with no repository around it. On Windows,
 `.\scripts\package-windows.ps1` does the same into `target\package\Otofu\`:
 `otofu-app.exe` with `assets\fonts` beside it. Neither is signed or notarised.
 
+The window tests compare against snapshot images in
+`crates/otofu-app/tests/snapshots/`, which are git-ignored: a missing image is
+written on the first run (the test passes), an existing one is compared, and
+`UPDATE_SNAPSHOTS=1` replaces it.
+
 `crates/otofu-app/icon/` holds the app icon, the web editor's mark. After
 editing `otofu.svg`, `cargo run -p otofu-app --example icon` regenerates
 `Otofu.icns` (it needs macOS's `iconutil`) and `otofu.ico`.

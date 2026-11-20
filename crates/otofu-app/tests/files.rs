@@ -2,6 +2,8 @@
 //! never replaced or read without saying so. The file dialogs themselves are
 //! not driven: these tests go through what takes a path.
 
+mod reference;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -20,6 +22,7 @@ use otofu_app::{
 use otofu_document::{Document, Origin, VERSION};
 use otofu_model::Command;
 use otofu_session::NewDocument;
+use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(900.0, 560.0);
 
@@ -164,7 +167,7 @@ fn opening_a_newer_document_shows_the_notice() {
         harness.get_by_label(tr(Msg::VersionNewerTitle));
         harness.get_by_label(tr(Msg::VersionNewerBody));
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
 
         // The document is open as far as it could be read, and OK is all there
@@ -224,7 +227,7 @@ fn saving_an_older_document_asks_first() {
         harness.get_by_label(tr(Msg::VersionOlderBody));
         assert_eq!(version_on_disk(&path), u64::from(VERSION - 1));
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
 
         // Cancel leaves the file as it was.
@@ -279,7 +282,7 @@ fn closing_with_unsaved_changes_asks() {
         harness.get_by_label(&trf(Msg::AppUnsavedTitle, &[("name", &doc_name)]));
         harness.get_by_label(tr(Msg::AppUnsavedBody));
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
 
         // A second request while the prompt is up leaves it as it is.

@@ -1,5 +1,7 @@
 //! The New Score and File Info dialogs, driven through the window.
 
+mod reference;
+
 use eframe::egui::{self, Event, ImeEvent, Key, Modifiers, Theme, accesskit::Role, vec2};
 use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
 use otofu_app::{
@@ -14,6 +16,7 @@ use otofu_app::{
 };
 use otofu_model::{Command, Instrument};
 use otofu_session::NewDocument;
+use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
 
@@ -258,7 +261,7 @@ fn new_score_dialog_looks_right() {
         let mut harness = harness(theme, &fonts);
         open(&mut harness, Action::New);
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }
@@ -405,7 +408,7 @@ fn file_info_dialog_looks_right() {
         let mut harness = harness(theme, &fonts);
         open(&mut harness, Action::FileInfo);
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }

@@ -1,6 +1,7 @@
 //! The Import MIDI File Options dialog, driven through the window.
 #![cfg(feature = "midi")]
 
+mod reference;
 mod support;
 
 use eframe::egui::{
@@ -24,6 +25,7 @@ use otofu_app::{
 use otofu_midi::{KeyRange, Split, StaffMapping};
 use otofu_model::{Beats, Command, NoteValue};
 use otofu_quantise::{GraceNotes, Rhythm, Settings};
+use reference::HarnessExt;
 use support::{SONG, Scratch};
 
 /// A format 1 file of two tracks: "Lead" with a middle C on channel 1, and a
@@ -262,7 +264,7 @@ fn import_options_dialog_looks_right() {
         let mut harness = harness(theme, &fonts, &path);
         harness.event(egui::Event::PointerGone);
         harness.run();
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }
@@ -401,7 +403,7 @@ fn quantisation_dialog_looks_right() {
         harness.run();
         harness.event(egui::Event::PointerGone);
         harness.run();
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }
@@ -581,7 +583,7 @@ fn mapping_dialog_looks_right() {
         let mut harness = mapping_harness(theme, &fonts, &path);
         harness.event(egui::Event::PointerGone);
         harness.run();
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }

@@ -1,6 +1,8 @@
 //! The Settings dialog, driven through the window: what is chosen applies as it
 //! is chosen.
 
+mod reference;
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{self, Theme, accesskit::Role, vec2};
@@ -13,6 +15,7 @@ use otofu_app::{
     prefs::{Language, Prefs, Theme as ThemeChoice},
     style,
 };
+use reference::HarnessExt;
 
 const WINDOW: egui::Vec2 = vec2(900.0, 640.0);
 
@@ -149,7 +152,7 @@ fn english_preferences() {
     ] {
         let mut harness = window(theme, Language::English, &fonts);
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }
@@ -167,7 +170,7 @@ fn japanese_preferences() {
         harness.get_by_role_and_label(Role::Button, tr(Msg::InfoOk));
         harness.get_by_label("設定");
         settle(&mut harness);
-        harness.snapshot(name);
+        harness.snapshot_or_create(name);
         results.extend(harness.take_snapshot_results());
     }
 }

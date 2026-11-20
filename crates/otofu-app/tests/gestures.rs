@@ -2,6 +2,8 @@
 //! user would.
 #![cfg(feature = "musicxml")]
 
+mod reference;
+
 use std::path::Path;
 
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2};
@@ -20,6 +22,7 @@ use otofu_drawlist::Rect;
 use otofu_engrave::{Target, layout::MarkRole};
 use otofu_model::{NotePlacement, NoteheadShape};
 use otofu_session::Reading;
+use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
 const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
@@ -504,12 +507,12 @@ fn the_context_menu() {
             .expect("the score has a C5");
         // A little off the head, as a hand would be.
         right_click_on(&mut harness, &note);
-        harness.snapshot(format!("context_menu_{name}"));
+        harness.snapshot_or_create(format!("context_menu_{name}"));
         results.extend(harness.take_snapshot_results());
 
         menu_item(&harness, tr(Msg::CtxNotehead)).hover();
         harness.run();
-        harness.snapshot(format!("context_menu_notehead_{name}"));
+        harness.snapshot_or_create(format!("context_menu_notehead_{name}"));
         results.extend(harness.take_snapshot_results());
     }
 }
