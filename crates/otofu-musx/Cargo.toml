@@ -10,6 +10,13 @@ otofu-format.workspace = true
 otofu-model.workspace = true
 quick-xml.workspace = true
 thiserror.workspace = true
+# Default features pull in native backends that do not build for wasm32;
+# `deflate-flate2` reads through flate2, whose `rust_backend` is pure Rust.
+zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 otofu-document.workspace = true
+# The container tests write a `.musx` in memory; the same features cover
+# writing as well as reading.
+zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2"] }

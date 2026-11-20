@@ -1,6 +1,6 @@
-//! Reads every decoded EnigmaXML file in the directories `OTOFU_MUSX_SAMPLES`
-//! lists, separated by `:`, so that scores outside the repository can be
-//! checked. Nothing from those files is kept in the repository.
+//! Reads every decoded EnigmaXML file (`*.xml`) and every `.musx` container in
+//! the directories `OTOFU_MUSX_SAMPLES` lists, separated by `:`, so that scores
+//! outside the repository can be checked. Nothing from those files is kept in the repository.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use otofu_format::Imported;
 use otofu_model::{DirectionKind, Event, Score, SpannerKind};
-use otofu_musx::{MusxError, read_enigma};
+use otofu_musx::{MusxError, read_enigma, read_musx};
 
-/// Every `*.xml` under a directory, in path order.
-fn xml_files(directory: &Path, found: &mut Vec<PathBuf>) {
+/// Every `*.xml` and `*.musx` under a directory, in path order.
+fn sample_files(directory: &Path, found: &mut Vec<PathBuf>) {
     let mut paths: Vec<_> = fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
         .map(|entry| entry.expect("read a directory entry").path())
@@ -19,11 +19,10 @@ fn xml_files(directory: &Path, found: &mut Vec<PathBuf>) {
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            xml_files(&path, found);
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("xml"))
-        {
+            sample_files(&path, found);
+        } else if path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("xml") || extension.eq_ignore_ascii_case("musx")
+        }) {
             found.push(path);
         }
     }
@@ -130,22 +129,33 @@ fn samples_read() {
     for directory in std::env::split_paths(&directories) {
         let directory = root.join(directory);
         let mut paths = Vec::new();
-        xml_files(&directory, &mut paths);
+        sample_files(&directory, &mut paths);
         for path in paths {
             let name = path
                 .strip_prefix(&directory)
                 .expect("a file under its directory")
                 .display()
                 .to_string();
-            let text = match fs::read_to_string(&path) {
-                Ok(text) => text,
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
                 Err(error) => {
                     read += 1;
                     failures.push(format!("{name}: {error}"));
                     continue;
                 }
             };
-            match read_enigma(&text) {
+            let imported = if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("musx"))
+            {
+                read_musx(&bytes)
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(text) => read_enigma(&text),
+                    Err(_) => Err(MusxError::Encoding),
+                }
+            };
+            match imported {
                 // An XML file that is not Finale's is not a sample.
                 Err(MusxError::NotEnigma(_)) => {}
                 Err(error) => {
@@ -180,5 +190,8 @@ fn samples_read() {
         println!("{failure}");
     }
     assert!(failures.is_empty(), "{} samples failed", failures.len());
-    assert!(read > 0, "OTOFU_MUSX_SAMPLES holds no EnigmaXML files");
+    assert!(
+        read > 0,
+        "OTOFU_MUSX_SAMPLES holds no EnigmaXML or .musx files"
+    );
 }
