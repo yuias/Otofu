@@ -2182,6 +2182,39 @@ fn custom_key_score() -> Score {
     }
 }
 
+/// A 19/4 bar whose metre and key are in force but not drawn, then a 4/4 bar
+/// that shows its metre, then a key change that is hidden too.
+fn hidden_signatures_score() -> Score {
+    let bar = |number| {
+        let mut measure = Measure::new(number);
+        measure.voices.push(Voice {
+            number: 1,
+            events: vec![Event::Rest(Rest::new(Duration::Measure))],
+        });
+        measure
+    };
+    let mut first = bar(1);
+    first.attributes.clef = Some(Clef::TREBLE);
+    first.attributes.key = Some(Key::Fifths(2));
+    first.attributes.time = Some(TimeSignature::new(19, 4));
+    first.attributes.key_hidden = true;
+    first.attributes.time_hidden = true;
+
+    let mut second = bar(2);
+    second.attributes.time = Some(TimeSignature::new(4, 4));
+
+    let mut third = bar(3);
+    third.attributes.key = Some(Key::Fifths(-1));
+    third.attributes.key_hidden = true;
+    third.right_barline = Barline::Final;
+
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![first, second, third])],
+        ..Score::default()
+    }
+}
+
 /// Drums on a percussion staff: a stated line, and one left to the default.
 ///
 /// The staff carries a percussion clef, but the display step and octave are
@@ -5086,6 +5119,33 @@ fn key_changes_engrave_as_expected() {
 fn a_key_naming_its_own_accidentals_engraves_as_expected() {
     let font = font_or_skip!();
     check("custom_key", &custom_key_score(), &font);
+}
+
+#[test]
+fn hidden_signatures_engrave_as_expected() {
+    let font = font_or_skip!();
+    let mut score = hidden_signatures_score();
+    check("hidden_signatures", &score, &font);
+
+    // Which bar each signature mark is drawn for, since the golden dump alone
+    // does not say that the missing ones are the hidden ones.
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let drawn = |role: MarkRole, number: usize| {
+        let id = score.parts[0].staves[0].measures[number].id;
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .filter(|mark| mark.role() == role && mark.source == Some(Source::new(id)))
+            .count()
+    };
+    for bar in [0, 2] {
+        assert_eq!(drawn(MarkRole::KeySignature, bar), 0, "bar {bar}");
+        assert_eq!(drawn(MarkRole::TimeSignature, bar), 0, "bar {bar}");
+    }
+    assert_eq!(drawn(MarkRole::KeySignature, 1), 0);
+    assert!(drawn(MarkRole::TimeSignature, 1) > 0);
 }
 
 #[test]

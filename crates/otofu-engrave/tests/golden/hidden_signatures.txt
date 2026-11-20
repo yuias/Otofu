@@ -1,0 +1,21 @@
+page 0 210.0x297.0mm staff_space=1.750mm
+  system 0 left=14.271 right=111.429
+    staff part=0 index=0 top=11.429
+      line StaffLine x1=14.271 y1=11.429 x2=111.429 y2=11.429 w=0.125
+      line StaffLine x1=14.271 y1=12.429 x2=111.429 y2=12.429 w=0.125
+      line StaffLine x1=14.271 y1=13.429 x2=111.429 y2=13.429 w=0.125
+      line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
+      line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
+      measure 1 left=14.271 right=70.350
+        glyph Clef gClef x=15.271 y=14.429 scale=1.000
+        glyph Rest restWhole x=44.337 y=12.429 scale=1.000
+        line Barline x1=70.257 y1=11.429 x2=70.257 y2=15.429 w=0.188
+      measure 2 left=70.350 right=92.186
+        glyph TimeSignature timeSig4 x=71.350 y=12.429 scale=1.000
+        glyph TimeSignature timeSig4 x=71.350 y=14.429 scale=1.000
+        glyph Rest restWhole x=82.892 y=12.429 scale=1.000
+        line Barline x1=92.092 y1=11.429 x2=92.092 y2=15.429 w=0.188
+      measure 3 left=92.186 right=111.429
+        glyph Rest restWhole x=101.741 y=12.429 scale=1.000
+        line Barline x1=110.435 y1=11.429 x2=110.435 y2=15.429 w=0.188
+        line Barline x1=111.179 y1=11.429 x2=111.179 y2=15.429 w=0.500

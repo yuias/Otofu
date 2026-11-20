@@ -929,6 +929,10 @@ struct StaffAttributes {
     clef_changed: bool,
     key_changed: bool,
     time_changed: bool,
+    /// This measure draws no key signature: `key_changed` is already cleared,
+    /// and a system opening on it does not restate the key either. Not
+    /// inherited.
+    key_hidden: bool,
     /// Clef changes inside the measure, by onset, ascending; the measure's own
     /// `clef` is what stands before the first of them.
     changes: Vec<(Beats, Clef)>,
@@ -947,6 +951,11 @@ impl StaffAttributes {
     /// The clef in force at the measure's end.
     fn clef_at_end(&self) -> Clef {
         self.changes.last().map_or(self.clef, |(_, clef)| *clef)
+    }
+
+    /// Whether the measure opens a system with the key signature drawn again.
+    fn restates_key(&self, at_system_start: bool) -> bool {
+        at_system_start && !self.key_hidden && !self.key.is_open()
     }
 }
 
@@ -3119,6 +3128,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                 clef_changed: true,
                 key_changed: false,
                 time_changed: true,
+                key_hidden: false,
                 changes: Vec::new(),
             };
             (0..measure_count)
@@ -3129,6 +3139,7 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                     next.clef_changed = false;
                     next.key_changed = false;
                     next.time_changed = false;
+                    next.key_hidden = false;
                     next.changes = Vec::new();
                     if index == 0 {
                         next.clef_changed = true;
@@ -3154,6 +3165,11 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             next.time = time.clone();
                             next.time_changed = true;
                         }
+                        // After the changes are settled: the key and metre
+                        // stay in force, only their drawing is dropped.
+                        next.key_hidden = attributes.key_hidden;
+                        next.key_changed &= !attributes.key_hidden;
+                        next.time_changed &= !attributes.time_hidden;
                     }
                     if let Some(measure) = measure {
                         next.changes = measure.clef_changes(&next.time);
@@ -3700,7 +3716,7 @@ fn key_block_drawn(metrics: &Metrics, attributes: &StaffAttributes) -> bool {
 /// The gap after a prefix's clef: [`PREFIX_GAP`] when a key or time signature
 /// follows it, [`PREFIX_END_GAP`] when the music does.
 fn clef_gap(metrics: &Metrics, attributes: &StaffAttributes, at_system_start: bool) -> f32 {
-    let key_drawn = ((at_system_start && !attributes.key.is_open()) || attributes.key_changed)
+    let key_drawn = (attributes.restates_key(at_system_start) || attributes.key_changed)
         && key_block_drawn(metrics, attributes);
     let time_drawn = attributes.time_changed && attributes.time.is_printed();
     if key_drawn || time_drawn {
@@ -3786,7 +3802,7 @@ fn own_prefix_reach(metrics: &Metrics, attributes: &StaffAttributes, at_system_s
     if attributes.key_changed {
         reach += cancellation_width(metrics, attributes);
     }
-    if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
+    if attributes.restates_key(at_system_start) || attributes.key_changed {
         reach += key_width(metrics, &attributes.clef, &attributes.key);
         if key_block_drawn(metrics, attributes) {
             reach += PREFIX_END_GAP;
@@ -3908,7 +3924,18 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
         let joins = span == 0
             || staves.iter().all(|key| {
                 measure_of(score, *key, at).is_some_and(|measure| {
-                    measure.attributes == MeasureAttributes::default()
+                    // The hidden-signature flags do not stop a rest from
+                    // gathering: they only say what the prefix would draw.
+                    let MeasureAttributes {
+                        clef,
+                        key,
+                        time,
+                        key_hidden: _,
+                        time_hidden: _,
+                    } = &measure.attributes;
+                    clef.is_none()
+                        && key.is_none()
+                        && time.is_none()
                         && measure.left_barline.is_none()
                 })
             }) && staves.iter().all(|key| {
@@ -8648,7 +8675,7 @@ fn emit_measure(
             x += KEY_CANCEL_GAP;
         }
     }
-    if (at_system_start && !attributes.key.is_open()) || attributes.key_changed {
+    if attributes.restates_key(at_system_start) || attributes.key_changed {
         for (position, accidental) in key::signature(&attributes.clef, &attributes.key) {
             let glyph = accidental.glyph_name();
             Marks::of(&mut layout.marks, furniture).push(GlyphMark {
