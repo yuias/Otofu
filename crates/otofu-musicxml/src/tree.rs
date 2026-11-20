@@ -41,6 +41,53 @@ impl Element {
         })
     }
 
+    /// Regroups a `score-timewise` root as `score-partwise`; any other element
+    /// is returned unchanged.
+    ///
+    /// The two layouts hold the same measures nested the other way round, so
+    /// every `<measure>` is split by `<part>` and each piece is appended to the
+    /// part with that `id`, which keeps the measure's own attributes. Parts
+    /// come out in the order they first appear, and a `<part>` with no `id` is
+    /// one part of its own, as the partwise reader treats it.
+    pub(crate) fn into_partwise(mut self) -> Element {
+        if self.name != "score-timewise" {
+            return self;
+        }
+        self.name = "score-partwise".to_owned();
+        let mut rest = Vec::new();
+        let mut parts: Vec<Element> = Vec::new();
+        for child in std::mem::take(&mut self.children) {
+            if child.name != "measure" {
+                rest.push(child);
+                continue;
+            }
+            for part in child.children.into_iter().filter(|c| c.name == "part") {
+                let measure = Element {
+                    name: child.name.clone(),
+                    attributes: child.attributes.clone(),
+                    text: String::new(),
+                    children: part.children,
+                };
+                let id = part.attributes.iter().find(|(key, _)| key == "id");
+                match parts
+                    .iter_mut()
+                    .find(|seen| seen.attributes.iter().find(|(key, _)| key == "id") == id)
+                {
+                    Some(seen) => seen.children.push(measure),
+                    None => parts.push(Element {
+                        name: part.name,
+                        attributes: part.attributes,
+                        text: String::new(),
+                        children: vec![measure],
+                    }),
+                }
+            }
+        }
+        rest.extend(parts);
+        self.children = rest;
+        self
+    }
+
     /// The value of an attribute, if present.
     pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes

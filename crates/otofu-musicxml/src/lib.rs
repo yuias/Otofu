@@ -1,6 +1,6 @@
 //! MusicXML import and export for Otofu.
 //!
-//! Reads MusicXML 4.x `score-partwise` documents into [`otofu_model::Score`].
+//! Reads MusicXML 4.x `score-partwise` and `score-timewise` documents into [`otofu_model::Score`].
 //! The reader keeps what a user could edit — pitches, written durations,
 //! voices, clefs, keys, metres, barlines and the beaming as written — and drops
 //! the layout a MusicXML file carries, such as positions, stem lengths and
@@ -36,9 +36,6 @@
 //!
 //! # What the reader does not do yet
 //!
-//! * `score-timewise` documents are rejected with
-//!   [`MusicXmlError::TimewiseNotSupported`]; converting between the two
-//!   layouts is planned separately.
 //! * Onsets are not reconstructed. `<backup>` and `<forward>` move a cursor,
 //!   and whatever they skip is held open with rests that are not printed, so a
 //!   voice entering mid-measure keeps its offset. What the model does not have
@@ -146,8 +143,8 @@ pub fn write_mxl(score: &Score, layout: &SourceLayout) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns an error if the XML is malformed, if the document is not a
-/// `score-partwise` score, if it contains a duration that cannot be
+/// Returns an error if the XML is malformed, if the document is neither a
+/// `score-partwise` nor a `score-timewise` score, if it contains a duration that cannot be
 /// interpreted, or if a note gives no length at all.
 pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
     Ok(parse_score_with_layout(xml)?.score)
@@ -159,14 +156,14 @@ pub fn parse_score(xml: &str) -> Result<Score, MusicXmlError> {
 ///
 /// # Errors
 ///
-/// Returns an error if the XML is malformed, if the document is not a
-/// `score-partwise` score, if it contains a duration that cannot be
+/// Returns an error if the XML is malformed, if the document is neither a
+/// `score-partwise` nor a `score-timewise` score, if it contains a duration that cannot be
 /// interpreted, or if a note gives no length at all.
 pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     // A byte order mark survives a UTF-8 decode and would otherwise be read as
     // character data in front of the root element.
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-    let root = tree::parse_document(xml)?;
+    let root = tree::parse_document(xml)?.into_partwise();
     let (mut score, ends) = convert::score_from_root(&root)?;
     let mut source_layout = layout::read_source_layout(&root);
     source_layout.system_breaks = layout::has_system_breaks(&score);

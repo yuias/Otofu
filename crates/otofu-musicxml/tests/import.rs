@@ -1831,11 +1831,88 @@ fn leaves_beams_empty_when_the_source_spells_none() {
 }
 
 #[test]
-fn rejects_a_timewise_score() {
-    let error = parse_score(include_str!("fixtures/timewise.musicxml"))
-        .expect_err("score-timewise is not supported");
-    assert!(matches!(error, MusicXmlError::TimewiseNotSupported));
-    assert!(error.to_string().contains("score-partwise"));
+fn reads_a_timewise_score_as_its_partwise_equivalent() {
+    let partwise = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Violin</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions></attributes>
+      <note>
+        <pitch><step>G</step><octave>3</octave></pitch>
+        <duration>4</duration>
+        <type>whole</type>
+      </note>
+    </measure>
+  </part>
+</score-partwise>"#;
+    let timewise = parse(include_str!("fixtures/timewise.musicxml"));
+    assert_eq!(
+        serde_json::to_value(&timewise).unwrap(),
+        serde_json::to_value(parse(partwise)).unwrap()
+    );
+}
+
+#[test]
+fn regroups_timewise_measures_by_part_in_document_order() {
+    let timewise = r#"<score-timewise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Flute</part-name></score-part>
+    <score-part id="P2"><part-name>Cello</part-name></score-part>
+  </part-list>
+  <measure number="1">
+    <part id="P1">
+      <attributes><divisions>1</divisions></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </part>
+    <part id="P2">
+      <attributes><divisions>1</divisions><clef><sign>F</sign><line>4</line></clef></attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note>
+    </part>
+  </measure>
+  <measure number="2" implicit="yes" width="120">
+    <part id="P1">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </part>
+    <part id="P2">
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note>
+    </part>
+  </measure>
+</score-timewise>"#;
+    let partwise = r#"<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Flute</part-name></score-part>
+    <score-part id="P2"><part-name>Cello</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+    <measure number="2" implicit="yes" width="120">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><clef><sign>F</sign><line>4</line></clef></attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+    <measure number="2" implicit="yes" width="120">
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>"#;
+    let score = parse(timewise);
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(score.parts[1].name.as_deref(), Some("Cello"));
+    assert_eq!(score.parts[1].staves[0].measures.len(), 2);
+    assert_eq!(
+        serde_json::to_value(&score).unwrap(),
+        serde_json::to_value(parse(partwise)).unwrap()
+    );
 }
 
 #[test]

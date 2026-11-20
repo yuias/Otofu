@@ -18,7 +18,7 @@ use otofu_model::{
     Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step,
     Syllabic, TimeSignature, Tremolo, Voice,
 };
-use otofu_musicxml::{MusicXmlError, parse_score, parse_score_with_layout, write_score};
+use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
 
 /// The score as JSON with everything that is not music taken out: ids are
@@ -340,31 +340,16 @@ fn every_fixture_round_trips() {
         })
         .collect();
     paths.sort();
-    let mut skipped = Vec::new();
     for path in &paths {
         let name = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .expect("a UTF-8 file name");
         let xml = fs::read_to_string(path).expect("read the fixture");
-        match parse_score_with_layout(&xml) {
-            Ok(imported) => {
-                assert_reads_back_with_layout(
-                    name,
-                    &imported.score,
-                    &imported.layout,
-                    &imported.score,
-                );
-            }
-            Err(MusicXmlError::TimewiseNotSupported) => skipped.push(name.to_owned()),
-            Err(error) => panic!("{name}: the fixture does not read: {error}"),
-        }
+        let imported = parse_score_with_layout(&xml)
+            .unwrap_or_else(|error| panic!("{name}: the fixture does not read: {error}"));
+        assert_reads_back_with_layout(name, &imported.score, &imported.layout, &imported.score);
     }
-    assert_eq!(
-        skipped,
-        ["timewise"],
-        "only the timewise fixture is not read"
-    );
 }
 
 /// Round-trips every MusicXML file in the directories `OTOFU_ROUND_TRIP_SAMPLES`

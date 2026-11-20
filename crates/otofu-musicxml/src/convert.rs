@@ -26,10 +26,9 @@ use crate::tree::Element;
 pub(crate) fn score_from_root(
     root: &Element,
 ) -> Result<(Score, Vec<Vec<SpannerEnd>>), MusicXmlError> {
-    match root.name.as_str() {
-        "score-partwise" => {}
-        "score-timewise" => return Err(MusicXmlError::TimewiseNotSupported),
-        other => return Err(MusicXmlError::UnexpectedRoot(other.to_owned())),
+    // A `score-timewise` root has been regrouped as partwise by now.
+    if root.name != "score-partwise" {
+        return Err(MusicXmlError::UnexpectedRoot(root.name.clone()));
     }
 
     let mut parts = declared_parts(root);

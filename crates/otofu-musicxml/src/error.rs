@@ -23,18 +23,8 @@ pub enum MusicXmlError {
     },
 
     /// The root element is neither `score-partwise` nor `score-timewise`.
-    #[error("unexpected root element <{0}>, expected <score-partwise>")]
+    #[error("unexpected root element <{0}>, expected <score-partwise> or <score-timewise>")]
     UnexpectedRoot(String),
-
-    /// The document is a `score-timewise` score, which this crate cannot read.
-    ///
-    /// The two layouts hold the same music in a different nesting order, so a
-    /// converter is planned; until then such documents must be converted with
-    /// an external tool.
-    #[error(
-        "score-timewise documents are not supported yet; convert the document to score-partwise first"
-    )]
-    TimewiseNotSupported,
 
     /// An element that must hold a number holds something else.
     #[error("<{element}> has an invalid value {value:?}")]
