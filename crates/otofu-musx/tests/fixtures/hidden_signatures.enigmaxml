@@ -1,0 +1,47 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <!-- A 19/4 bar whose metre Finale keeps but does not draw. -->
+    <measSpec cmper="1">
+      <beats>19</beats>
+      <divbeat>1024</divbeat>
+      <showTime>ignoreTime</showTime>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <showTime>deltaTime</showTime>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <keySig>
+        <key>1</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <showKey>ignoreKey</showKey>
+      <barline>final</barline>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <!-- Staff 2 draws no key or metre anywhere. -->
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <hideKeySigs/>
+      <hideTimeSigs/>
+    </staffSpec>
+  </others>
+  <details/>
+  <entries/>
+  <texts/>
+</finale>

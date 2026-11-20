@@ -114,6 +114,9 @@ struct MeasureFacts {
     /// The concert key's place on the circle of fifths.
     fifths: i32,
     minor: bool,
+    /// `showKey` and `showTime` say `ignoreKey` / `ignoreTime`.
+    key_hidden: bool,
+    time_hidden: bool,
     left_barline: Option<Barline>,
     right_barline: Barline,
     repeat_times: Option<u8>,
@@ -153,6 +156,8 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             time,
             fifths,
             minor,
+            key_hidden: spec.text_of("showKey") == Some("ignoreKey"),
+            time_hidden: spec.text_of("showTime") == Some("ignoreTime"),
             left_barline: spec.flag("forRepBar").then_some(Barline::RepeatStart),
             // A measure without a barline has none drawn, as Finale's enum defaults.
             right_barline: if backward_repeat {
@@ -382,6 +387,8 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                 measure.multiple_rest = fact.multiple_rest;
                 measure.attributes.time =
                     (index == 0 || facts[index - 1].time != fact.time).then(|| fact.time.clone());
+                measure.attributes.key_hidden = fact.key_hidden || spec.flag("hideKeySigs");
+                measure.attributes.time_hidden = fact.time_hidden || spec.flag("hideTimeSigs");
                 if previous_key.as_ref() != Some(&key) {
                     measure.attributes.key = Some(key.clone());
                     previous_key = Some(key);

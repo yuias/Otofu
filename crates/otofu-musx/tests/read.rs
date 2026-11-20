@@ -60,6 +60,33 @@ fn skeleton_a_display_metre_is_the_printed_one() {
 }
 
 #[test]
+fn score_ignore_time_hides_the_signature() {
+    let score = read("hidden_signatures").score;
+    let [shown, hidden] = [&score.parts[0], &score.parts[1]].map(|part| &part.staves[0].measures);
+
+    // The metre is in force in the first bar, 19/4 and not 4/4, but is not
+    // drawn; the second bar states 4/4 and shows it.
+    assert_eq!(shown[0].attributes.time, Some(TimeSignature::new(19, 4)));
+    assert!(shown[0].attributes.time_hidden);
+    assert_eq!(shown[1].attributes.time, Some(TimeSignature::new(4, 4)));
+    assert!(!shown[1].attributes.time_hidden);
+
+    // `ignoreKey` hides the key of its own bar only.
+    assert_eq!(
+        shown
+            .iter()
+            .map(|m| m.attributes.key_hidden)
+            .collect::<Vec<_>>(),
+        [false, false, true]
+    );
+
+    // A staff that hides its signatures does so in every bar, whatever the
+    // bar itself says.
+    assert!(hidden.iter().all(|m| m.attributes.key_hidden));
+    assert!(hidden.iter().all(|m| m.attributes.time_hidden));
+}
+
+#[test]
 fn skeleton_a_composite_metre_keeps_its_groups() {
     let score = read("grand_staff").score;
     let measures = &score.parts[0].staves[0].measures;
