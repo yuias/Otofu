@@ -1629,6 +1629,13 @@ pub struct MeasureAttributes {
     pub key: Option<Key>,
     #[serde(default)]
     pub time: Option<TimeSignature>,
+    /// The key signature is not drawn in this measure, whether it states one
+    /// or inherits one. The key still applies: pitches are unchanged.
+    #[serde(default)]
+    pub key_hidden: bool,
+    /// The metre is not drawn in this measure; it still sets the bar's length.
+    #[serde(default)]
+    pub time_hidden: bool,
 }
 
 /// Where the source file started a new system or page before a measure.
@@ -2574,6 +2581,7 @@ impl Score {
                             clef: Some(*clef),
                             key: Some(blank.key.clone()),
                             time: Some(blank.time.clone()),
+                            ..MeasureAttributes::default()
                         };
                     }
                     if number == bars {
@@ -2730,6 +2738,26 @@ impl Score {
 mod tests {
     use super::*;
     use crate::pitch::Step;
+
+    #[test]
+    fn a_measure_that_hides_a_signature_is_another_measure() {
+        let shown = Measure::new(1);
+        let mut key_hidden = Measure::new(1);
+        key_hidden.attributes.key_hidden = true;
+        let mut time_hidden = Measure::new(1);
+        time_hidden.attributes.time_hidden = true;
+        assert_ne!(shown, key_hidden);
+        assert_ne!(shown, time_hidden);
+        assert_ne!(key_hidden, time_hidden);
+
+        // A save from before the flags existed shows its signatures.
+        let mut json = serde_json::to_value(&key_hidden).expect("a measure serialises");
+        let attributes = json["attributes"].as_object_mut().expect("an object");
+        attributes.remove("key_hidden");
+        attributes.remove("time_hidden");
+        let read: Measure = serde_json::from_value(json).expect("an older measure reads");
+        assert_eq!(read, shown);
+    }
 
     #[test]
     fn treble_clef_puts_e4_on_the_bottom_line() {

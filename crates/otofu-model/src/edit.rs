@@ -1211,6 +1211,7 @@ mod tests {
             clef: Some(Clef::TREBLE),
             key: Some(Key::Fifths(-1)),
             time: Some(TimeSignature::new(4, 4)),
+            ..MeasureAttributes::default()
         };
         first.left_barline = Some(Barline::Double);
         first.right_barline = Barline::RepeatEnd;
@@ -1507,6 +1508,7 @@ mod tests {
                         clef: Some(Clef::BASS),
                         key: Some(Key::Fifths(3)),
                         time: Some(TimeSignature::new(6, 8)),
+                        ..MeasureAttributes::default()
                     },
                 },
             ),

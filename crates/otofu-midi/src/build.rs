@@ -241,6 +241,7 @@ fn build_staff(
             clef: (index == 0).then_some(clef),
             time: time_changed.then(|| time.clone()),
             key: key_changed.then(|| key.clone()),
+            ..MeasureAttributes::default()
         };
         previous_time = Some(time);
         previous_key = Some(key.clone());

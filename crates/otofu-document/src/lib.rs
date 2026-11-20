@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -78,6 +78,7 @@ pub const VERSION: u32 = 6;
 /// current types no longer describe.
 const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     move_chord_name_offsets,
+    unchanged,
     unchanged,
     unchanged,
     unchanged,

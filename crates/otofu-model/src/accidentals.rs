@@ -107,6 +107,7 @@ mod tests {
             clef: None,
             key,
             time: None,
+            ..MeasureAttributes::default()
         };
         let mut voice = Voice::new(1);
         for &pitch in pitches {
@@ -216,6 +217,7 @@ mod tests {
             clef: None,
             key: Some(c_major),
             time: None,
+            ..MeasureAttributes::default()
         };
         let mut voice = Voice::new(1);
         voice.events.push(Event::Chord(with_grace));
