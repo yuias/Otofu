@@ -1,4 +1,4 @@
-//! `lint` and `fix` read a document of any format version and say so when the
+//! `lint`, `fix` and `export` read a document of any format version and say so when the
 //! version is not this build's.
 
 use std::path::{Path, PathBuf};
@@ -45,6 +45,39 @@ fn lint_warns_about_a_newer_document() {
     );
     let _ = std::fs::remove_file(&saved);
     let _ = std::fs::remove_file(&newer);
+}
+
+#[test]
+fn export_warns_about_a_newer_document() {
+    let saved = scratch("export-saved");
+    let newer = scratch("export-newer");
+    let exported = std::env::temp_dir().join("otofu-versions-export.musicxml");
+    let out = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "save",
+            "../otofu-musicxml/tests/fixtures/single_voice.musicxml",
+        ])
+        .arg("-o")
+        .arg(&saved)
+        .output()
+        .expect("the binary must run");
+    assert!(out.status.success(), "save refused the fixture");
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    value["version"] = (VERSION + 1).into();
+    std::fs::write(&newer, value.to_string()).unwrap();
+
+    let out = otofu(&[Path::new("export"), &newer, Path::new("-o"), &exported]);
+    assert!(out.status.success(), "export refused a newer document");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("newer than this build's"),
+        "no warning in stderr: {stderr}"
+    );
+    let _ = std::fs::remove_file(&saved);
+    let _ = std::fs::remove_file(&newer);
+    let _ = std::fs::remove_file(&exported);
 }
 
 #[test]

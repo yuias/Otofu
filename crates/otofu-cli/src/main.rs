@@ -443,13 +443,19 @@ fn read_document(path: &Path) -> Result<Opened> {
     let json = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let opened = Document::read(&json)?;
-    if let Origin::Newer { version } = opened.origin {
+    warn_if_newer(path, opened.origin);
+    Ok(opened)
+}
+
+/// Says on stderr that a document came from a newer format version, which
+/// was read only as far as this build could.
+fn warn_if_newer(path: &Path, origin: Origin) {
+    if let Origin::Newer { version } = origin {
         eprintln!(
             "warning: {} is format version {version}, newer than this build's {VERSION}; what this build could not read was left out, so it may not be read correctly",
             path.display()
         );
     }
-    Ok(opened)
 }
 
 fn lint(args: LintArgs) -> Result<()> {
@@ -754,8 +760,10 @@ fn export(args: ExportArgs) -> Result<()> {
     let document = if is_document {
         let json = std::fs::read_to_string(&args.input)
             .with_context(|| format!("failed to read {}", args.input.display()))?;
-        Document::from_json(&json)
-            .with_context(|| format!("failed to open {}", args.input.display()))?
+        let opened = Document::open(&json)
+            .with_context(|| format!("failed to open {}", args.input.display()))?;
+        warn_if_newer(&args.input, opened.origin);
+        opened.document
     } else {
         let (score, source) = read_score(&args.input)
             .with_context(|| format!("failed to read {}", args.input.display()))?;
