@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod bar;
 pub mod doc;
 pub mod editor;
 pub mod i18n;
@@ -9,17 +10,19 @@ pub mod icons;
 pub mod menu;
 #[cfg(any(target_os = "macos", windows))]
 pub mod menu_native;
+pub mod page;
 pub mod prefs;
 pub mod scene;
 pub mod style;
 
 use actions::Action;
 use assets::Fonts;
-use doc::Doc;
+use doc::{Doc, Opening};
 use editor::{Editor, Effect};
 use eframe::egui;
 use menu::MenuModel;
 use otofu_session::NewDocument;
+use page::PageView;
 use prefs::Prefs;
 
 /// Whether Command, not Ctrl, is the primary modifier.
@@ -34,6 +37,7 @@ pub struct App {
     pub fonts: Fonts,
     pub prefs: Prefs,
     pub editor: Editor,
+    pub page: PageView,
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
@@ -46,6 +50,7 @@ impl App {
             fonts,
             prefs,
             editor,
+            page: PageView::default(),
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
         }
@@ -70,12 +75,28 @@ impl App {
         let _ = cc;
     }
 
+    /// Opens the file at `path` in place of the document held.
+    pub fn open_path(&mut self, path: &std::path::Path) -> Result<(), String> {
+        match Doc::open_path(path, &self.fonts).map_err(|error| error.to_string())? {
+            Opening::Ready(doc) => {
+                self.editor = Editor::new(doc);
+                self.page.invalidate();
+                Ok(())
+            }
+            // The import options that a MIDI file waits for have no dialog yet.
+            Opening::Midi { .. } => Err("MIDI files cannot be opened yet".to_owned()),
+        }
+    }
+
     /// The one path every action takes into the editor, whether it came from a
     /// key, a menu or a button.
     pub fn perform(&mut self, ctx: &egui::Context, action: Action) {
         match self.editor.perform(action) {
             Effect::None => {}
-            Effect::Redraw => ctx.request_repaint(),
+            Effect::Redraw => {
+                self.page.invalidate();
+                ctx.request_repaint();
+            }
             Effect::Paper(paper) => self.prefs.paper = paper,
             Effect::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -113,9 +134,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(action) = bar::show(ui, &self.editor) {
+            let ctx = ui.ctx().clone();
+            self.perform(&ctx, action);
+        }
         let work = style::palette_of(ui).work;
+        let paper = self.prefs.paper;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
-            .show(ui, |_| {});
+            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper));
     }
 }

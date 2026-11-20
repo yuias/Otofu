@@ -25,6 +25,12 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             otofu_app::style::install(&cc.egui_ctx, &fonts.ui);
             let mut app = App::new(fonts, Prefs::load(cc.storage));
+            if let Some(path) = std::env::args_os().nth(1)
+                && let Err(error) = app.open_path(path.as_ref())
+            {
+                eprintln!("otofu-app: {}: {error}", path.to_string_lossy());
+                std::process::exit(1);
+            }
             app.attach_menu(cc);
             Ok(Box::new(app))
         }),

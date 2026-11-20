@@ -175,6 +175,33 @@ impl Editor {
             Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
             Action::Paper(paper) => return Effect::Paper(paper),
             Action::Quit => return Effect::Close,
+            // The page drawn follows the view, so none of these needs a redraw.
+            Action::PreviousPage => {
+                if let Some(before) = self.index.checked_sub(1) {
+                    self.show(before);
+                }
+                None
+            }
+            Action::NextPage => {
+                self.show(self.index + 1);
+                None
+            }
+            Action::ZoomIn => {
+                self.zoom_in();
+                None
+            }
+            Action::ZoomOut => {
+                self.zoom_out();
+                None
+            }
+            Action::ZoomTo(percent) => {
+                self.zoom_to_percent(percent);
+                None
+            }
+            Action::FitTo(fit) => {
+                self.fit_to(fit);
+                None
+            }
             _ => None,
         };
         match changed {

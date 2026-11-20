@@ -229,6 +229,8 @@ fn the_app_feeds_key_events_through_perform() {
     let Some(fonts) = fonts() else { return };
     let mut harness = egui_kittest::Harness::builder()
         .with_accessibility_check(false)
+        // The window draws in the UI font families, which the style registers.
+        .with_context_setup(|ctx| otofu_app::style::install(ctx, &[]))
         .wgpu()
         .build_eframe(|_| App::new(fonts, Prefs::default()));
 
