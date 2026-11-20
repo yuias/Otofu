@@ -1,0 +1,245 @@
+//! The document a window holds, and the rules about the files it comes from
+//! and goes to.
+
+use std::{
+    ffi::OsStr,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use otofu_document::{Document, DocumentError, Origin};
+use otofu_font::FontLibrary;
+use otofu_session::{NewDocument, Session};
+
+use crate::assets::Fonts;
+
+/// What opening a file produced.
+// A document is moved once per open, so a box would only add a hop for callers.
+#[allow(clippy::large_enum_variant)]
+pub enum Opening {
+    Ready(Doc),
+    /// A MIDI file waits for the choices of the import dialog.
+    Midi {
+        bytes: Vec<u8>,
+        name: String,
+    },
+}
+
+/// Why a file could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    Read {
+        path: PathBuf,
+        source: io::Error,
+    },
+    Document(DocumentError),
+    /// The format's own error.
+    Format {
+        format: &'static str,
+        source: otofu_formats::FormatError,
+    },
+    /// No format in this build reads the extension.
+    Unsupported {
+        extension: String,
+    },
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(f, "could not read {}: {source}", path.display()),
+            Self::Document(error) => error.fmt(f),
+            Self::Format { format, source } => {
+                write!(f, "could not read the {format} file: {source}")
+            }
+            Self::Unsupported { extension } => {
+                write!(f, "no format in this build reads .{extension} files")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<DocumentError> for OpenError {
+    fn from(error: DocumentError) -> Self {
+        Self::Document(error)
+    }
+}
+
+/// An open document: the session that edits it, the text faces it is set in,
+/// and where it came from.
+pub struct Doc {
+    session: Session,
+    text: Arc<FontLibrary>,
+    origin: Origin,
+    path: Option<PathBuf>,
+    name: String,
+    unsaved: bool,
+}
+
+impl Doc {
+    fn start(
+        document: Document,
+        origin: Origin,
+        path: Option<PathBuf>,
+        name: String,
+        fonts: &Fonts,
+    ) -> Doc {
+        let text = fonts.text_for(document.options.lyrics.family.as_deref());
+        Doc {
+            session: Session::open(document, fonts.music(), Box::new(text.clone())),
+            text,
+            origin,
+            path,
+            name,
+            unsaved: false,
+        }
+    }
+
+    /// `.otofu` or `.json` through `Document::open`; any other extension through
+    /// `otofu_formats::reader` and `Document::imported`; MIDI waits for options.
+    pub fn open_path(path: &Path, fonts: &Fonts) -> Result<Opening, OpenError> {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let extension = path
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let read = |source| OpenError::Read {
+            path: path.to_owned(),
+            source,
+        };
+
+        if matches!(extension.as_str(), "otofu" | "json") {
+            let opened = Document::open(&fs::read_to_string(path).map_err(read)?)?;
+            let doc = Doc::start(
+                opened.document,
+                opened.origin,
+                Some(path.to_owned()),
+                name,
+                fonts,
+            );
+            return Ok(Opening::Ready(doc));
+        }
+
+        let format =
+            otofu_formats::reader(&extension).ok_or(OpenError::Unsupported { extension })?;
+        let bytes = fs::read(path).map_err(read)?;
+        if format.id() == "midi" {
+            return Ok(Opening::Midi { bytes, name });
+        }
+        let imported = format.read(&bytes).map_err(|source| OpenError::Format {
+            format: format.name(),
+            source,
+        })?;
+        let doc = Doc::start(
+            Document::imported(imported),
+            Origin::Current,
+            None,
+            name,
+            fonts,
+        );
+        Ok(Opening::Ready(doc))
+    }
+
+    /// Imports MIDI bytes that `open_path` held back, with the dialog's
+    /// choices.
+    #[cfg(feature = "midi")]
+    pub fn import_midi(
+        bytes: &[u8],
+        name: &str,
+        options: &otofu_midi::ImportOptions,
+        fonts: &Fonts,
+    ) -> Result<Doc, OpenError> {
+        let score = otofu_midi::import(bytes, options).map_err(|error| OpenError::Format {
+            format: "MIDI",
+            source: error.into(),
+        })?;
+        let document = Document::new(score, Default::default());
+        Ok(Doc::start(
+            document,
+            Origin::Current,
+            None,
+            name.to_owned(),
+            fonts,
+        ))
+    }
+
+    pub fn new_blank(settings: &NewDocument, fonts: &Fonts) -> Doc {
+        Doc::start(
+            settings.document(),
+            Origin::Current,
+            None,
+            "untitled.otofu".to_owned(),
+            fonts,
+        )
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Every apply, undo and redo goes through here, so the unsaved flag is set.
+    pub fn session_mut(&mut self) -> &mut Session {
+        self.unsaved = true;
+        &mut self.session
+    }
+
+    /// The text faces the session was opened with, for painting its pages.
+    pub fn text_fonts(&self) -> &Arc<FontLibrary> {
+        &self.text
+    }
+
+    /// Which version of the format the file was, until the first save writes
+    /// this build's.
+    pub fn origin(&self) -> Origin {
+        self.origin
+    }
+
+    /// The file's name for the title and the status bar.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the document differs from what was last opened or saved.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// Whether the first save would overwrite a file of an older version.
+    pub fn needs_older_confirmation(&self) -> bool {
+        matches!(self.origin, Origin::Older { .. })
+    }
+
+    /// None for a new or imported document: Save then acts as Save As.
+    pub fn save_target(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Writes the file, sets the path, and clears the unsaved flag.
+    pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        fs::write(path, self.session.document().to_json())?;
+        self.path = Some(path.to_owned());
+        self.name = path.file_name().map_or_else(
+            || self.name.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        // The file on disk now is this build's version.
+        self.origin = Origin::Current;
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// "<base>.otofu"
+    pub fn suggested_name(&self) -> String {
+        let base = Path::new(&self.name).file_stem().map_or_else(
+            || self.name.clone(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        format!("{base}.otofu")
+    }
+}

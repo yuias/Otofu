@@ -1,6 +1,7 @@
 //! Otofu's desktop score editor.
 
 pub mod assets;
+pub mod doc;
 pub mod i18n;
 pub mod scene;
 
