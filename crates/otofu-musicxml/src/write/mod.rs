@@ -5,6 +5,7 @@
 //! past the start of a bar). So the order below is the one both accept, and
 //! each area of the format sits in its own module.
 
+mod notations;
 mod note;
 
 use std::collections::HashSet;
@@ -283,6 +284,7 @@ struct Bar<'a> {
     clef: Option<Clef>,
     key: Option<&'a Key>,
     time: Option<&'a TimeSignature>,
+    closing_clef: Option<Clef>,
     voices: &'a [Voice],
 }
 
@@ -377,7 +379,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     repeat_times: _,
                     hidden_in_source: _,
                     source_break: _,
-                    closing_clef: _,
+                    closing_clef,
                 } = measures.get(index)?;
                 let MeasureAttributes {
                     clef,
@@ -390,6 +392,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     clef: *clef,
                     key: key.as_ref(),
                     time: stated.as_ref(),
+                    closing_clef: *closing_clef,
                     voices,
                 })
             })
@@ -442,6 +445,15 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     cursor = 0;
                 }
                 for event in events {
+                    // At the start of a bar a clef is the staff's opening one,
+                    // and the reader takes it as that.
+                    if cursor > 0
+                        && let Some(clef) = event.clef_change()
+                    {
+                        xml.open("attributes", &[]);
+                        write_clef(xml, staves.len() > 1, bar.staff, &clef);
+                        xml.close("attributes");
+                    }
                     let length = ticks(event.whole_notes(time), divisions);
                     let slot = Slot {
                         staff: bar.staff,
@@ -454,6 +466,22 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str) {
                     }
                     cursor += length;
                 }
+            }
+            // A clef after the staff's last note is the one that closes the
+            // part. At the start of a bar it would be read as an opening
+            // clef, so a staff with no notes is moved on by a tick first.
+            if index + 1 == count
+                && let Some(clef) = &bar.closing_clef
+            {
+                if cursor == 0 {
+                    xml.open("forward", &[]);
+                    xml.text("duration", &[], "1");
+                    xml.close("forward");
+                    cursor = 1;
+                }
+                xml.open("attributes", &[]);
+                write_clef(xml, staves.len() > 1, bar.staff, clef);
+                xml.close("attributes");
             }
         }
         xml.close("measure");

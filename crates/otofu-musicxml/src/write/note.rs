@@ -1,10 +1,11 @@
 //! One `<note>`: a chord head by head, or a rest.
 
 use otofu_model::{
-    Chord, Duration, Note, NotePlacement, NoteValue, Pitch, Rest, StemDirection, Step, TupletRatio,
+    BeamAction, Chord, Duration, Grace, Note, NotePlacement, NoteValue, NoteheadShape, Pitch, Rest,
+    StemDirection, Step, TupletRatio,
 };
 
-use super::{Xml, accidental_name};
+use super::{Xml, accidental_name, notations};
 
 /// Where an event sits: the staff (counted from zero) and voice it is written
 /// in, and how many ticks it moves the cursor by.
@@ -37,10 +38,66 @@ fn print_object(visible: bool) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-fn type_and_dots(xml: &mut Xml, value: NoteValue, dots: u8) {
-    xml.text("type", &[], value.as_str());
+/// `cue_sized` marks a note that is drawn small but still sounds, which has
+/// no `<cue/>` to say so.
+fn type_and_dots(xml: &mut Xml, value: NoteValue, dots: u8, cue_sized: bool) {
+    let attributes: &[(&str, &str)] = if cue_sized { &[("size", "cue")] } else { &[] };
+    xml.text("type", attributes, value.as_str());
     for _ in 0..dots {
         xml.empty("dot", &[]);
+    }
+}
+
+/// The staff a head is written on, counted from zero, for a staff `shift`
+/// below the one its voice belongs to.
+fn shifted(staff: usize, shift: i8) -> usize {
+    staff.saturating_add_signed(isize::from(shift))
+}
+
+fn placement(xml: &mut Xml, placement: &NotePlacement) {
+    match placement {
+        NotePlacement::Pitched(note_pitch) => pitch(xml, note_pitch),
+        NotePlacement::Unpitched { display } => {
+            position_element(xml, "unpitched", &[], *display);
+        }
+    }
+}
+
+fn accidental(xml: &mut Xml, note: &Note) {
+    if let Some(accidental) = note.accidental {
+        let attributes: &[(&str, &str)] = if note.accidental_parentheses {
+            &[("parentheses", "yes")]
+        } else {
+            &[]
+        };
+        xml.text("accidental", attributes, accidental_name(accidental));
+    }
+}
+
+/// A shape or a fill that the note value alone would not give.
+fn notehead(xml: &mut Xml, head: NoteheadShape, filled: Option<bool>) {
+    let attributes: &[(&str, &str)] = match filled {
+        Some(true) => &[("filled", "yes")],
+        Some(false) => &[("filled", "no")],
+        None if head == NoteheadShape::Normal => return,
+        None => &[],
+    };
+    xml.text("notehead", attributes, head.as_str());
+}
+
+fn beams(xml: &mut Xml, beams: &[BeamAction]) {
+    for (index, action) in beams.iter().enumerate() {
+        xml.text(
+            "beam",
+            &[("number", &(index + 1).to_string())],
+            match action {
+                BeamAction::Begin => "begin",
+                BeamAction::Continue => "continue",
+                BeamAction::End => "end",
+                BeamAction::ForwardHook => "forward hook",
+                BeamAction::BackwardHook => "backward hook",
+            },
+        );
     }
 }
 
@@ -89,6 +146,47 @@ fn pitch(xml: &mut Xml, pitch: &Pitch) {
     xml.close("pitch");
 }
 
+/// Ornaments crushed in before their chord. Each is written in the chord's
+/// voice with no `<backup>` between, which is how the reader finds the chord
+/// it belongs to; `staff` is the one the chord itself is written on.
+fn graces(xml: &mut Xml, at: &Slot, staff: usize, graces: &[Grace]) {
+    for grace in graces {
+        let Grace {
+            id: _,
+            notes,
+            value,
+            slash,
+            staff_shift,
+        } = grace;
+        let staff = shifted(staff, *staff_shift);
+        for (index, note) in notes.iter().enumerate() {
+            let Note {
+                id: _,
+                placement: note_placement,
+                head,
+                filled,
+                accidental: _,
+                visible,
+                fingering: _,
+                accidental_parentheses: _,
+            } = note;
+            xml.open("note", print_object(*visible));
+            xml.empty("grace", if *slash { &[("slash", "yes")] } else { &[] });
+            if index > 0 {
+                xml.empty("chord", &[]);
+            }
+            placement(xml, note_placement);
+            xml.text("voice", &[], &at.voice.to_string());
+            // Without a `<type>` the reader takes an eighth.
+            type_and_dots(xml, *value, 0, false);
+            accidental(xml, note);
+            notehead(xml, *head, *filled);
+            xml.text("staff", &[], &(staff + 1).to_string());
+            xml.close("note");
+        }
+    }
+}
+
 /// Every head of the chord is a `<note>` of its own, on the chord's staff and
 /// in its voice, so that the reader joins them by `<chord/>` alone.
 pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
@@ -99,11 +197,11 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
         duration,
         notes,
         stem,
-        staff_shift: _,
-        beams: _,
-        tuplet_start: _,
-        tuplet_stop: _,
-        tuplet_style: _,
+        staff_shift,
+        beams: chord_beams,
+        tuplet_start,
+        tuplet_stop,
+        tuplet_style,
         articulations: _,
         directions: _,
         clef_change: _,
@@ -112,46 +210,46 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
         tremolo: _,
         ornament: _,
         lyrics: _,
-        graces: _,
-        spaced_when_hidden: _,
-        cue: _,
-        cue_sounds: _,
+        graces: chord_graces,
+        spaced_when_hidden,
+        cue,
+        cue_sounds,
     } = chord;
+    // The shift moves where the heads are drawn, and the reader recovers it
+    // from the `<staff>` of the heads of a beam group.
+    let staff = shifted(at.staff, *staff_shift);
+    graces(xml, at, staff, chord_graces);
     let written = written(duration);
     for (index, note) in notes.iter().enumerate() {
         let Note {
             id: _,
-            placement,
-            head: _,
-            filled: _,
-            accidental,
+            placement: note_placement,
+            head,
+            filled,
+            accidental: _,
             visible,
             fingering: _,
-            accidental_parentheses,
+            accidental_parentheses: _,
         } = note;
-        xml.open("note", print_object(*visible));
+        let mut attributes = print_object(*visible).to_vec();
+        if !spaced_when_hidden {
+            attributes.push(("print-spacing", "no"));
+        }
+        xml.open("note", &attributes);
+        // A sounding cue-sized note has no `<cue/>`: that element silences it.
+        if *cue && !cue_sounds {
+            xml.empty("cue", &[]);
+        }
         if index > 0 {
             xml.empty("chord", &[]);
         }
-        match placement {
-            NotePlacement::Pitched(note_pitch) => pitch(xml, note_pitch),
-            NotePlacement::Unpitched { display } => {
-                position_element(xml, "unpitched", &[], *display);
-            }
-        }
+        placement(xml, note_placement);
         xml.text("duration", &[], &at.length.to_string());
         xml.text("voice", &[], &at.voice.to_string());
         if let Some((value, dots, _)) = written {
-            type_and_dots(xml, value, dots);
+            type_and_dots(xml, value, dots, *cue && *cue_sounds);
         }
-        if let Some(accidental) = accidental {
-            let attributes: &[(&str, &str)] = if *accidental_parentheses {
-                &[("parentheses", "yes")]
-            } else {
-                &[]
-            };
-            xml.text("accidental", attributes, accidental_name(*accidental));
-        }
+        accidental(xml, note);
         if let Some((_, _, Some(ratio))) = written {
             time_modification(xml, ratio);
         }
@@ -161,7 +259,13 @@ pub(super) fn chord(xml: &mut Xml, at: &Slot, chord: &Chord) {
             StemDirection::Down => xml.text("stem", &[], "down"),
             StemDirection::None => xml.text("stem", &[], "none"),
         }
-        xml.text("staff", &[], &(at.staff + 1).to_string());
+        notehead(xml, *head, *filled);
+        xml.text("staff", &[], &(staff + 1).to_string());
+        beams(xml, chord_beams);
+        // The reader takes the brackets from the first head.
+        if index == 0 {
+            notations::tuplet(xml, *tuplet_start, *tuplet_stop, tuplet_style);
+        }
         xml.close("note");
     }
 }
@@ -174,13 +278,13 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         id: _,
         duration,
         visible,
-        tuplet_start: _,
-        tuplet_stop: _,
-        tuplet_style: _,
+        tuplet_start,
+        tuplet_stop,
+        tuplet_style,
         directions: _,
         clef_change: _,
         fermata: _,
-        cue: _,
+        cue,
         position,
     } = rest;
     let whole_bar = match duration {
@@ -198,6 +302,9 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
         }
     };
     xml.open("note", print_object(*visible));
+    if *cue {
+        xml.empty("cue", &[]);
+    }
     let attributes: &[(&str, &str)] = if whole_bar {
         &[("measure", "yes")]
     } else {
@@ -207,11 +314,12 @@ pub(super) fn rest(xml: &mut Xml, at: &Slot, rest: &Rest) {
     xml.text("duration", &[], &at.length.to_string());
     xml.text("voice", &[], &at.voice.to_string());
     if let Some((value, dots, tuplet)) = written(duration) {
-        type_and_dots(xml, value, dots);
+        type_and_dots(xml, value, dots, false);
         if let Some(ratio) = tuplet {
             time_modification(xml, ratio);
         }
     }
     xml.text("staff", &[], &(at.staff + 1).to_string());
+    notations::tuplet(xml, *tuplet_start, *tuplet_stop, tuplet_style);
     xml.close("note");
 }

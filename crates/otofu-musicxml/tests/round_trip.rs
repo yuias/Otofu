@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use otofu_format::SourceLayout;
 use otofu_model::{
-    Beats, Chord, Clef, Duration, Event, Measure, NoteValue, Part, Pitch, Rest, Score, Staff, Step,
-    TimeSignature, Voice,
+    BeamAction, Beats, Chord, Clef, Duration, Event, Grace, Measure, NoteValue, Part, Pitch, Rest,
+    Score, Staff, Step, TimeSignature, Voice,
 };
 use otofu_musicxml::{parse_score, write_score};
 use serde_json::Value;
@@ -251,4 +251,142 @@ fn core_an_exact_spacer_round_trips() {
             .is_some_and(|inside| inside.contains("<duration>1</duration>")),
         "{xml}"
     );
+}
+
+// `cross_staff_beam` is not listed: a head after the first of a chord that
+// closes a beam group across staves is read back on a staff of its own, so that
+// chord does not round trip.
+#[test]
+fn rhythm_fixtures_round_trip() {
+    for name in [
+        "triplet",
+        "beams",
+        "chord_beam",
+        "percussion",
+        "cross_staff_chord",
+        "mid_measure_clef",
+        "grace_notes",
+        "cue_notes",
+        "hidden_notes",
+    ] {
+        assert_round_trips(name, &fixture(name));
+    }
+}
+
+/// A measure whose first voice holds `events`; a measure with none has no voice.
+fn measure_of(number: u32, clef: Option<Clef>, events: Vec<Event>) -> Measure {
+    let mut measure = Measure::new(number);
+    measure.attributes.clef = clef;
+    if !events.is_empty() {
+        let mut voice = Voice::new(1);
+        voice.events = events;
+        measure.voices.push(voice);
+    }
+    measure
+}
+
+fn note(step: Step, octave: i8, value: NoteValue) -> Chord {
+    Chord::single(Pitch::new(step, 0, octave), Duration::new(value))
+}
+
+fn score_of(staves: Vec<Staff>) -> Score {
+    let mut score = Score {
+        parts: vec![Part {
+            source_id: "P1".to_owned(),
+            staves,
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn rhythm_closing_clef_round_trips() {
+    let whole = || vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))];
+    let staff = |events: Vec<Event>| {
+        let mut last = measure_of(2, None, events);
+        last.closing_clef = Some(Clef::BASS);
+        Staff::new(vec![measure_of(1, Some(Clef::TREBLE), whole()), last])
+    };
+
+    // The first staff closes after its notes, the second has none in the last
+    // bar.
+    let xml = assert_round_trips(
+        "rhythm_closing_clef_round_trips",
+        &score_of(vec![staff(whole()), staff(Vec::new())]),
+    );
+    assert_eq!(xml.matches("<forward>").count(), 0, "{xml}");
+
+    // A staff with no notes before the cursor has moved has nothing to
+    // follow, so its clef is written after a forward.
+    let xml = assert_round_trips(
+        "rhythm_closing_clef_after_a_forward_round_trips",
+        &score_of(vec![staff(Vec::new()), staff(whole())]),
+    );
+    assert_eq!(xml.matches("<forward>").count(), 1, "{xml}");
+}
+
+#[test]
+fn rhythm_grace_staff_shift_round_trips() {
+    let grace = |shift: i8| Grace {
+        staff_shift: shift,
+        slash: true,
+        ..Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth)
+    };
+    // On the upper staff, a grace drawn on the lower one before a chord on its
+    // own.
+    let mut upper = note(Step::E, 4, NoteValue::Quarter);
+    upper.graces.push(grace(1));
+    // On the lower staff, a cross-staff beam pair. The shift of the second
+    // member is what the reader recovers from the beam, and its grace is
+    // written relative to where that member is drawn.
+    let mut first = note(Step::C, 3, NoteValue::Eighth);
+    first.beams = vec![BeamAction::Begin];
+    let mut second = note(Step::G, 4, NoteValue::Eighth);
+    second.beams = vec![BeamAction::End];
+    second.staff_shift = -1;
+    second.graces.push(grace(1));
+
+    let score = score_of(vec![
+        Staff::new(vec![measure_of(
+            1,
+            Some(Clef::TREBLE),
+            vec![Event::Chord(upper)],
+        )]),
+        Staff::new(vec![measure_of(
+            1,
+            Some(Clef::BASS),
+            vec![Event::Chord(first), Event::Chord(second)],
+        )]),
+    ]);
+    let xml = assert_round_trips("rhythm_grace_staff_shift_round_trips", &score);
+    assert_eq!(xml.matches("<grace slash=\"yes\"/>").count(), 2, "{xml}");
+}
+
+#[test]
+fn rhythm_cue_notes_write_cue_or_size() {
+    let mut silent = note(Step::C, 5, NoteValue::Quarter);
+    silent.cue = true;
+    let mut sounding = note(Step::D, 5, NoteValue::Quarter);
+    sounding.cue = true;
+    sounding.cue_sounds = true;
+    let mut rest = Rest::new(Duration::new(NoteValue::Half));
+    rest.cue = true;
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![
+            Event::Chord(silent),
+            Event::Chord(sounding),
+            Event::Rest(rest),
+        ],
+    )])]);
+
+    let xml = assert_round_trips("rhythm_cue_notes_write_cue_or_size", &score);
+    // The silent chord and the rest are cue notes; the sounding chord is only
+    // drawn small.
+    assert_eq!(xml.matches("<cue/>").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<type size=\"cue\">").count(), 1, "{xml}");
 }
