@@ -27,6 +27,7 @@ otofu-formats.workspace = true
 otofu-midi = { workspace = true, optional = true }
 otofu-model.workspace = true
 otofu-quantise.workspace = true
+otofu-render-pdf.workspace = true
 otofu-session.workspace = true
 serde.workspace = true
 serde_json.workspace = true

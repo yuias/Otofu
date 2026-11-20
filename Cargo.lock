@@ -3073,6 +3073,7 @@ dependencies = [
  "otofu-midi",
  "otofu-model",
  "otofu-quantise",
+ "otofu-render-pdf",
  "otofu-session",
  "serde",
  "serde_json",

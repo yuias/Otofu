@@ -27,6 +27,8 @@
 //! what they turned out to be. That is [`Otofu::text_fonts`]: the family names
 //! to register and the cap height the sizes in the drawing list were measured
 //! against.
+//!
+//! The library also holds the music font, so that a PDF can embed it.
 
 use otofu_document::{Document, Origin, source_layout_of};
 use otofu_drawlist::{Point, Rect};
@@ -37,12 +39,16 @@ use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
 };
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 /// A document being edited, held by the engine.
 #[wasm_bindgen]
 pub struct Otofu {
     session: Session,
+    /// The text faces and the music font, shared with the session, which
+    /// measures text against them and has no other use for the music font.
+    fonts: Arc<FontLibrary>,
     text: Vec<TextFace>,
     /// Which format version the document was read from. It describes the
     /// file, not the edit history, so the session does not hold it.
@@ -103,14 +109,19 @@ impl Otofu {
         text_fonts: Vec<js_sys::Uint8Array>,
     ) -> Result<Otofu, JsError> {
         let opened = Document::open(document).map_err(refused)?;
-        let font = SmuflFont::from_parts(
-            font,
-            metadata,
-            glyphnames,
-            "bravura_metadata.json",
-            "glyphnames.json",
-        )
-        .map_err(refused)?;
+        // The session consumes one parsed music font and the library holds the
+        // other, because a `SmuflFont` is not `Clone`.
+        let parse = |bytes| {
+            SmuflFont::from_parts(
+                bytes,
+                metadata,
+                glyphnames,
+                "bravura_metadata.json",
+                "glyphnames.json",
+            )
+        };
+        let music = parse(font.clone()).map_err(refused)?;
+        let in_library = parse(font).map_err(refused)?;
 
         let mut library = FontLibrary::new();
         for bytes in text_fonts {
@@ -119,8 +130,11 @@ impl Otofu {
             }
         }
         let text = library.text().iter().map(TextFace::of).collect();
+        library.insert(in_library);
+        let fonts = Arc::new(library);
         Ok(Self {
-            session: Session::open(opened.document, font, Box::new(library)),
+            session: Session::open(opened.document, music, Box::new(fonts.clone())),
+            fonts,
             text,
             origin: opened.origin,
         })
@@ -162,6 +176,12 @@ impl Otofu {
                 extension,
             )
             .map_err(refused)
+    }
+
+    /// The score as a PDF for print, as it now stands: the file `otofu render`
+    /// writes for the same score and settings with no print flags.
+    pub fn pdf(&self) -> Result<Vec<u8>, JsError> {
+        otofu_render_pdf::render(self.session.drawing(), &self.fonts).map_err(refused)
     }
 
     #[wasm_bindgen(js_name = pageCount)]
