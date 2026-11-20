@@ -179,10 +179,26 @@ impl Otofu {
             .map_err(refused)
     }
 
-    /// The score as a PDF for print, as it now stands: the file `otofu render`
-    /// writes for the same score and settings with no print flags.
-    pub fn pdf(&self) -> Result<Vec<u8>, JsError> {
-        otofu_render_pdf::render(self.session.drawing(), &self.fonts).map_err(refused)
+    /// The score as a PDF, as it now stands: the file `otofu render` writes
+    /// for the same score and settings with the same print flags. With
+    /// `false`, `0.0` and `false` it is the plain print file.
+    pub fn pdf(
+        &self,
+        for_screen: bool,
+        bleed_mm: f32,
+        crop_marks: bool,
+    ) -> Result<Vec<u8>, JsError> {
+        let options = otofu_render_pdf::PdfOptions {
+            colours: if for_screen {
+                otofu_render_pdf::Colours::ForScreen
+            } else {
+                otofu_render_pdf::Colours::ForPrint
+            },
+            bleed_mm,
+            crop_marks,
+        };
+        otofu_render_pdf::render_with(self.session.drawing(), &self.fonts, options)
+            .map_err(refused)
     }
 
     #[wasm_bindgen(js_name = pageCount)]

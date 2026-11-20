@@ -5,6 +5,7 @@
   import FileInfoDialog from './components/FileInfoDialog.svelte';
   import MidiImportDialog from './components/MidiImportDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
+  import PdfExportDialog from './components/PdfExportDialog.svelte';
   import PageView from './components/PageView.svelte';
   import QuantisationDialog from './components/QuantisationDialog.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
@@ -15,6 +16,7 @@
   import Icon from './components/Icon.svelte';
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
+  import type { PdfChoice } from './lib/pdf';
   import { focusPage } from './lib/focus';
   import {
     blank,
@@ -173,6 +175,7 @@
   /// `importMidiFile` without the dialog ever opening.
   let pendingMidi: File | null = $state(null);
   let midiOpen = $state(false);
+  let pdfOpen = $state(false);
   /// What `midiSummary` answered for the pending file, for the Track/Channel
   /// Mapping dialog's own summary list and its Reset. Null while the fetch
   /// failed or has not answered yet; the list layout still works then, since
@@ -1075,13 +1078,20 @@
     status = m.status_exported({ name });
   }
 
+  /// Asks what the PDF is for before writing it.
+  function exportPdf() {
+    if (!engine) return;
+    pdfOpen = true;
+  }
+
   /// Hands the score as it now stands to the reader as a PDF, named like the
   /// MusicXML export.
-  function exportPdf() {
+  function writePdf(choice: PdfChoice) {
     if (!engine) return;
     const dot = opened.lastIndexOf('.');
     const name = `${dot > 0 ? opened.slice(0, dot) : opened}.pdf`;
-    download(new Blob([engine.pdf().slice()], { type: 'application/pdf' }), name);
+    const bytes = engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks);
+    download(new Blob([bytes.slice()], { type: 'application/pdf' }), name);
     status = m.status_exported({ name });
   }
 
@@ -1102,7 +1112,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || versionOpen || midiOpen || quantOpen || mappingOpen || typing) return;
+    if (creating || infoOpen || versionOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1572,6 +1582,7 @@
       save();
     }}
   />
+  <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
   <MidiImportDialog
     bind:open={midiOpen}
     mapping={mappingRows}

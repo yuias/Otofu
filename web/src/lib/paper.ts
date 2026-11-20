@@ -1,5 +1,6 @@
 /// The colours the page can be shown on. Only the screen changes: a PDF is
-/// written on CMYK paper white whatever is chosen here.
+/// written on white paper whatever is chosen here, in the colours its export
+/// dialog asks for.
 export const PAPERS = ['neutral', 'warm', 'white'] as const;
 export type Paper = (typeof PAPERS)[number];
 
