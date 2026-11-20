@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2,
+};
+use otofu_drawlist::{Point, Rect as PageRect};
 
 use crate::{
     editor::Editor,
@@ -18,6 +21,9 @@ const PAD_BOTTOM: f32 = 48.0;
 /// The background's dots: one in the middle of every tile.
 const DOT_PITCH: f32 = 20.0;
 const DOT_RADIUS: f32 = 1.0;
+/// How far the pointer must travel before a click becomes a sweep, in logical
+/// points. A hand holding a mouse still is never quite still.
+const SLIP: f32 = 4.0;
 
 /// The colour of the paper on screen, the same in either theme.
 pub fn paper_colour(paper: Paper) -> Color32 {
@@ -42,6 +48,9 @@ struct Built {
 #[derive(Default)]
 pub struct PageView {
     built: Option<Built>,
+    /// Where the button went down on the paper, while it is down.
+    press: Option<Pos2>,
+    sheet: Option<Rect>,
 }
 
 impl PageView {
@@ -49,6 +58,12 @@ impl PageView {
     /// replaced.
     pub fn invalidate(&mut self) {
         self.built = None;
+    }
+
+    /// Where the sheet was drawn, in screen points, for the tests that aim the
+    /// pointer at the music.
+    pub fn sheet(&self) -> Option<Rect> {
+        self.sheet
     }
 
     /// Fills the `Ui` with the workspace, and tells the editor how large it
@@ -130,19 +145,86 @@ impl PageView {
             for shadow in page_shadows(dark) {
                 painter.add(shadow.as_shape(Rect::from_min_size(top_left, size), 0.0));
             }
-            let (selected, lifted) = (HashSet::new(), HashSet::new());
+
+            // Only the sheet answers to the pointer, so that a press in the
+            // gutter scrolls instead.
+            let sheet = Rect::from_min_size(top_left, size);
+            self.sheet = Some(sheet);
+            let response = ui.interact(
+                sheet,
+                ui.make_persistent_id("paper"),
+                Sense::click_and_drag(),
+            );
+            let to_page = |at: Pos2| {
+                let at = (at - top_left) / zoom;
+                Point::new(at.x, at.y)
+            };
+            let (here, primary, shift) = ui.input(|input| {
+                (
+                    input.pointer.latest_pos(),
+                    input.pointer.primary_down(),
+                    input.modifiers.shift,
+                )
+            });
+            if self.press.is_none() && primary && response.is_pointer_button_down_on() {
+                self.press = here;
+            }
+            // egui tells a click from a drag at its own distance, so the
+            // choice is made here, at the web's.
+            let released =
+                response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
+            if let (true, Some(here)) = (released, here) {
+                let from = self.press.take().unwrap_or(here);
+                if from.distance(here) >= SLIP {
+                    let (a, b) = (to_page(from), to_page(here));
+                    editor.sweep(
+                        PageRect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)),
+                        shift,
+                    );
+                } else {
+                    editor.click(to_page(here), shift);
+                }
+            } else if !primary {
+                self.press = None;
+            }
+            if self.press.is_none() {
+                editor.hover(response.hovered().then(|| here.map(to_page)).flatten());
+            }
+            let marquee = self
+                .press
+                .zip(here)
+                .filter(|(from, here)| from.distance(*here) >= SLIP)
+                .map(|(from, here)| Rect::from_two_pos(from, here));
+            if let Some(rect) = editor.take_reveal() {
+                let min = top_left + vec2(rect.left, rect.top) * zoom;
+                let max = top_left + vec2(rect.right, rect.bottom) * zoom;
+                ui.scroll_to_rect(Rect::from_min_max(min, max), None);
+            }
+
+            let (selected, hovered) = (editor.selected(), editor.hovered());
+            let lifted = HashSet::new();
+            let painter = ui.painter();
             built.scene.paint(
                 painter,
                 top_left,
                 &Highlight {
                     selected: &selected,
-                    hovered: None,
+                    hovered,
                     muted: None,
                     lifted: &lifted,
                     lift: 0.0,
                 },
                 &colours,
             );
+            if let Some(rect) = marquee {
+                painter.rect(
+                    rect,
+                    CornerRadius::ZERO,
+                    p.selected.gamma_multiply(0.08),
+                    Stroke::new(1.0, p.selected),
+                    StrokeKind::Inside,
+                );
+            }
         });
     }
 }

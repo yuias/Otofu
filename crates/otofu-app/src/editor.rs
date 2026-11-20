@@ -1,9 +1,39 @@
 //! What a window shows of its document: which page, and at what zoom.
 
-use otofu_drawlist::Page;
-use otofu_session::Changed;
+use std::collections::HashSet;
 
-use crate::{actions::Action, doc::Doc, prefs::Paper};
+use otofu_drawlist::{Page, Point, Rect};
+use otofu_engrave::layout::{MarkRole, Source};
+use otofu_model::Id;
+use otofu_session::{Changed, Reading, Toward};
+
+use crate::{
+    actions::Action,
+    doc::Doc,
+    i18n::{Msg, trf},
+    prefs::Paper,
+    status::{self, Hint},
+};
+
+/// How far off a click may land and still pick a mark, in logical points.
+const HIT_SLACK: f32 = 3.0;
+
+/// One thing the selection holds: what was clicked on and what the engine
+/// says it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pick {
+    pub source: Source,
+    pub role: MarkRole,
+    pub reading: Option<Reading>,
+}
+
+/// A source as the page's drawing list names it.
+pub fn drawn(source: Source) -> otofu_drawlist::Source {
+    otofu_drawlist::Source {
+        id: source.id.number(),
+        nth: source.nth,
+    }
+}
 
 /// What the zoom follows as the window changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,18 +123,35 @@ pub struct Editor {
     fit: Option<Fit>,
     /// The workspace's size in logical points, once it has been measured.
     room: Option<(f32, f32)>,
+    picks: Vec<Pick>,
+    hovered: Option<Source>,
+    status: String,
+    /// Where the page should scroll to once it is next drawn, in staff
+    /// spaces: the entry that navigation moved the selection to.
+    reveal: Option<Rect>,
 }
 
 impl Editor {
     /// Shows the first page, fitted to the width.
     pub fn new(doc: Doc) -> Self {
         let zoom = printed_size(doc.session().draw(0).expect("a score has a first page"));
+        let status = trf(
+            Msg::StatusOpened,
+            &[
+                ("name", doc.name()),
+                ("count", &doc.session().page_count().to_string()),
+            ],
+        );
         Self {
             doc,
             index: 0,
             zoom,
             fit: Some(Fit::Width),
             room: None,
+            picks: Vec::new(),
+            hovered: None,
+            status,
+            reveal: None,
         }
     }
 
@@ -148,6 +195,126 @@ impl Editor {
         }
     }
 
+    pub fn picks(&self) -> &[Pick] {
+        &self.picks
+    }
+
+    /// The selection as the page's drawing list names its sources.
+    pub fn selected(&self) -> HashSet<otofu_drawlist::Source> {
+        self.picks.iter().map(|pick| drawn(pick.source)).collect()
+    }
+
+    pub fn hovered(&self) -> Option<otofu_drawlist::Source> {
+        self.hovered.map(drawn)
+    }
+
+    /// The status line: what the selection is, or what the last gesture did.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// What the keys offer for the selection.
+    pub fn hints(&self, mac: bool) -> Vec<Hint> {
+        let ids: Vec<Id> = self.picks.iter().map(|pick| pick.source.id).collect();
+        status::hints(&self.doc.session().held(&ids), mac)
+    }
+
+    /// The place navigation moved to, once: the page scrolls it into view.
+    pub fn take_reveal(&mut self) -> Option<Rect> {
+        self.reveal.take()
+    }
+
+    fn describe(&mut self) {
+        self.status = status::describe(&self.picks);
+    }
+
+    fn pick(&self, source: Source, role: MarkRole) -> Pick {
+        Pick {
+            source,
+            role,
+            reading: self.doc.session().read(source.id),
+        }
+    }
+
+    /// A click at `point` on the page shown, in staff spaces. Shift adds to
+    /// the selection what is hit, or takes it away where it is held already.
+    pub fn click(&mut self, point: Point, additive: bool) {
+        let target = self
+            .doc
+            .session()
+            .hit(self.index, point, HIT_SLACK / self.zoom);
+        let Some(target) = target else {
+            // A miss with shift down is a miss, not a reason to drop what is held.
+            if !additive {
+                self.picks.clear();
+            }
+            self.status = status::describe(&[]);
+            return;
+        };
+        let found = self.pick(target.source, target.role);
+        if !additive {
+            self.picks = vec![found];
+        } else if let Some(at) = self.picks.iter().position(|p| p.source == found.source) {
+            self.picks.remove(at);
+        } else {
+            self.picks.push(found);
+        }
+        self.describe();
+    }
+
+    /// A marquee over `area` on the page shown, in staff spaces. Everything
+    /// drawn wholly inside it is selected, so a box over two chords takes
+    /// their notes, stems and accidentals alike.
+    pub fn sweep(&mut self, area: Rect, additive: bool) {
+        let mut gathered = if additive {
+            std::mem::take(&mut self.picks)
+        } else {
+            Vec::new()
+        };
+        for target in self.doc.session().within(self.index, area) {
+            if !gathered.iter().any(|p| p.source == target.source) {
+                gathered.push(self.pick(target.source, target.role));
+            }
+        }
+        self.picks = gathered;
+        self.describe();
+    }
+
+    /// The pointer is at `point` on the page shown, or off it.
+    pub fn hover(&mut self, point: Option<Point>) {
+        self.hovered = point.and_then(|point| {
+            self.doc
+                .session()
+                .hit(self.index, point, HIT_SLACK / self.zoom)
+                .map(|target| target.source)
+        });
+    }
+
+    /// Moves the selection to the entry next to its last pick, showing the
+    /// page it is on. Nothing changes where there is nowhere to go.
+    fn navigate(&mut self, toward: Toward) {
+        let Some(anchor) = self.picks.last().map(|pick| pick.source.id) else {
+            return;
+        };
+        let session = self.doc.session();
+        let Some(id) = session.adjacent(anchor, toward) else {
+            return;
+        };
+        let source = Source::new(id);
+        let role = match session.read(id) {
+            Some(Reading::Note { .. }) => MarkRole::Notehead,
+            _ => MarkRole::Rest,
+        };
+        let found = self.pick(source, role);
+        let drawn_at = session.drawn_at(id);
+        self.picks = vec![found];
+        self.describe();
+        if let Some((page, rect)) = drawn_at {
+            self.show(page);
+            self.reveal = Some(rect);
+        }
+    }
+
     /// Brings the view up to date with an edit. Returns whether the page shown
     /// has to be drawn again.
     pub fn settle(&mut self, changed: &Changed) -> bool {
@@ -157,6 +324,13 @@ impl Editor {
             self.index = last;
         }
         self.refit();
+        // The ids survive an edit and an undo alike, so the selection stands;
+        // what they now read as does not.
+        let session = self.doc.session();
+        for pick in &mut self.picks {
+            pick.reading = session.read(pick.source.id);
+        }
+        self.describe();
         moved || changed.redraw.contains(&self.index)
     }
 
@@ -194,6 +368,35 @@ impl Editor {
         let changed = match action {
             Action::Undo if self.doc.session().can_undo() => self.doc.session_mut().undo(),
             Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
+            Action::Deselect => {
+                self.picks.clear();
+                self.describe();
+                None
+            }
+            Action::Next => {
+                self.navigate(Toward::Next);
+                None
+            }
+            Action::Previous => {
+                self.navigate(Toward::Previous);
+                None
+            }
+            Action::NextMeasure => {
+                self.navigate(Toward::NextMeasure);
+                None
+            }
+            Action::PreviousMeasure => {
+                self.navigate(Toward::PreviousMeasure);
+                None
+            }
+            Action::NavUp => {
+                self.navigate(Toward::Up);
+                None
+            }
+            Action::NavDown => {
+                self.navigate(Toward::Down);
+                None
+            }
             Action::Paper(paper) => return Effect::Paper(paper),
             Action::Quit => return Effect::Close,
             Action::Open => return self.leaving(Leave::Open),

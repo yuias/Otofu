@@ -1,0 +1,221 @@
+//! The status bar: what the selection is, and the keys that act on it.
+//!
+//! The wording follows `web/src/App.svelte`, which reads the same catalogue.
+
+use std::fmt::Debug;
+
+use eframe::egui::{
+    Align, Frame, Label, Layout, Margin, Panel, RichText, Ui, WidgetInfo, accesskit::Role,
+};
+use otofu_model::{Duration, NotePlacement, NoteValue};
+use otofu_session::{Held, Reading};
+
+use crate::{
+    actions::Action,
+    editor::Pick,
+    i18n::{Msg, tr, trf},
+    style::{self, KeycapOn, STATUS_HEIGHT, keycap, palette_of},
+};
+
+/// The keys of one thing the selection can be asked to do. A hint without
+/// keys is a plain sentence.
+pub struct Hint {
+    pub keys: Vec<String>,
+    pub label: &'static str,
+}
+
+/// A name from the catalogue, built from the variant as the engine spells it:
+/// `role_Notehead`, `value_Quarter`, `stem_Up`. A variant the catalogue lacks
+/// is said as it is spelled, rather than as nothing.
+fn named(prefix: &str, variant: &impl Debug) -> String {
+    let key = format!("{prefix}_{variant:?}");
+    Msg::ALL
+        .into_iter()
+        .find(|msg| msg.key() == key)
+        .map_or_else(|| format!("{variant:?}"), |msg| tr(msg).to_owned())
+}
+
+fn fraction(beats: otofu_model::Beats) -> String {
+    match *beats.denom() {
+        1 => beats.numer().to_string(),
+        denom => format!("{}/{denom}", beats.numer()),
+    }
+}
+
+/// A duration as a reader would say it.
+fn duration_name(duration: Duration) -> String {
+    match duration {
+        Duration::Measure => tr(Msg::DurationMeasure).to_owned(),
+        Duration::Exact(beats) => trf(Msg::DurationExact, &[("fraction", &fraction(beats))]),
+        Duration::Written { value, dots, .. } => {
+            let value = named("value", &value);
+            match dots {
+                0 => value,
+                1 => trf(Msg::ValueDotted, &[("value", &value)]),
+                dots => format!("{value}{}", ".".repeat(dots.into())),
+            }
+        }
+    }
+}
+
+/// A placement as a reader would say it: C♯5, or where a drum sits.
+fn spelled(placement: NotePlacement) -> String {
+    match placement {
+        NotePlacement::Pitched(pitch) => {
+            let alteration = match pitch.alter_quarters {
+                -4 => "𝄫".to_owned(),
+                -2 => "♭".to_owned(),
+                0 => String::new(),
+                2 => "♯".to_owned(),
+                4 => "𝄪".to_owned(),
+                // A microtone has no sign in this list, so it is said as a
+                // number of semitones rather than drawn wrongly.
+                quarters => format!("{:+}", f32::from(quarters) / 2.0),
+            };
+            format!("{:?}{alteration}{}", pitch.step, pitch.octave)
+        }
+        NotePlacement::Unpitched {
+            display: Some((step, octave)),
+        } => {
+            format!("unpitched, on {step:?}{octave}")
+        }
+        NotePlacement::Unpitched { display: None } => "unpitched".to_owned(),
+    }
+}
+
+/// What the status line says about a selection.
+pub fn describe(picks: &[Pick]) -> String {
+    let [only] = picks else {
+        return match picks.len() {
+            0 => tr(Msg::StatusNothing).to_owned(),
+            count => trf(Msg::StatusSelected, &[("count", &count.to_string())]),
+        };
+    };
+    let role = named("role", &only.role);
+    let what = match only.reading {
+        None => return role,
+        Some(Reading::Note { placement, .. }) => spelled(placement),
+        Some(Reading::Grace { value, slash }) => {
+            let msg = if slash {
+                Msg::DescribeGraceSlashed
+            } else {
+                Msg::DescribeGrace
+            };
+            trf(msg, &[("value", &named("value", &value))])
+        }
+        Some(Reading::Chord { duration, stem }) => trf(
+            Msg::DescribeChord,
+            &[
+                ("duration", &duration_name(duration)),
+                ("stem", &named("stem", &stem)),
+            ],
+        ),
+    };
+    trf(Msg::DescribePick, &[("role", &role), ("what", &what)])
+}
+
+/// What the keys offer for what is held. A note, a chord and a rest each
+/// stand for a different set; anything else (a barline, a slur) offers none.
+pub fn hints(held: &Held, mac: bool) -> Vec<Hint> {
+    let keys = |actions: &[Action]| -> Vec<String> {
+        actions.iter().flat_map(|action| action.keys(mac)).collect()
+    };
+    let hint = |actions: &[Action], label: Msg| Hint {
+        keys: keys(actions),
+        label: tr(label),
+    };
+    let values: Vec<Action> = [
+        NoteValue::Whole,
+        NoteValue::Half,
+        NoteValue::Quarter,
+        NoteValue::Eighth,
+        NoteValue::Sixteenth,
+        NoteValue::ThirtySecond,
+    ]
+    .map(Action::Value)
+    .into();
+    let values = hint(&values, Msg::HintValue);
+    let delete = hint(&[Action::Delete], Msg::HintDelete);
+    let rest = hint(&[Action::Rest], Msg::HintRest);
+    let stem = hint(&[Action::Stem], Msg::HintStem);
+    let dot = hint(&[Action::Dot], Msg::HintDot);
+    let navigate = hint(&[Action::Next, Action::Previous], Msg::HintNavigate);
+    if !held.notes.is_empty() {
+        vec![
+            hint(&[Action::Up, Action::Down], Msg::HintMove),
+            hint(
+                &[Action::Sharp, Action::Flat, Action::Natural],
+                Msg::HintAccidental,
+            ),
+            stem,
+            values,
+            dot,
+            navigate,
+            delete,
+            rest,
+        ]
+    } else if !held.chords.is_empty() {
+        vec![stem, values, dot, navigate, delete, rest]
+    } else if !held.graces.is_empty() {
+        vec![
+            values,
+            Hint {
+                keys: Vec::new(),
+                label: tr(Msg::HintGrace),
+            },
+            delete,
+        ]
+    } else if !held.rests.is_empty() {
+        vec![navigate, delete, rest]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Draws the bar along the bottom of the window.
+pub fn show(ui: &mut Ui, status: &str, hints: &[Hint]) {
+    let p = palette_of(ui);
+    let frame = Frame::NONE.fill(p.surface).inner_margin(Margin {
+        left: 14,
+        right: 14,
+        top: 0,
+        bottom: 0,
+    });
+    Panel::bottom("status")
+        .exact_size(STATUS_HEIGHT)
+        .frame(frame)
+        .show(ui, |ui| {
+            // The hints are placed from the right edge, which leaves the status
+            // the width that is left; the layout fills from the end, so they go
+            // in reversed.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (at, hint) in hints.iter().enumerate().rev() {
+                    if at + 1 < hints.len() {
+                        ui.add_space(10.0);
+                    }
+                    ui.add(Label::new(
+                        RichText::new(hint.label)
+                            .font(style::regular(12.0))
+                            .color(p.muted),
+                    ));
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for key in hint.keys.iter().rev() {
+                        keycap(ui, key, KeycapOn::Surface);
+                    }
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let response = ui.add(
+                        Label::new(
+                            RichText::new(status)
+                                .font(style::medium(12.0))
+                                .color(p.text),
+                        )
+                        .truncate(),
+                    );
+                    response.widget_info(|| WidgetInfo::labeled(Role::Status, true, status));
+                });
+            });
+        });
+}

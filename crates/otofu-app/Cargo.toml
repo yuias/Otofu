@@ -23,6 +23,7 @@ midi = ["otofu-formats/midi", "dep:otofu-midi"]
 [dependencies]
 otofu-document.workspace = true
 otofu-drawlist.workspace = true
+otofu-engrave.workspace = true
 otofu-font.workspace = true
 otofu-format.workspace = true
 otofu-formats.workspace = true

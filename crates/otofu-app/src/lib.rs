@@ -16,6 +16,7 @@ pub mod menu_native;
 pub mod page;
 pub mod prefs;
 pub mod scene;
+pub mod status;
 pub mod style;
 
 use actions::Action;
@@ -302,6 +303,8 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
         }
+        let hints = self.editor.hints(MAC);
+        status::show(ui, self.editor.status(), &hints);
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
         egui::CentralPanel::default()

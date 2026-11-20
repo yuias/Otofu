@@ -2840,6 +2840,7 @@ dependencies = [
  "muda",
  "otofu-document",
  "otofu-drawlist",
+ "otofu-engrave",
  "otofu-font",
  "otofu-format",
  "otofu-formats",
