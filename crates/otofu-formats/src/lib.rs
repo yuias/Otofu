@@ -8,6 +8,8 @@ static FORMATS: &[&dyn Format] = &[
     &otofu_musicxml::FORMAT,
     #[cfg(feature = "midi")]
     &otofu_midi::FORMAT,
+    #[cfg(feature = "musx")]
+    &otofu_musx::FORMAT,
 ];
 
 /// Every format in this build, in a fixed order.
@@ -48,6 +50,14 @@ mod tests {
         assert!(writer("mid").is_none());
         assert_eq!(writer("mxl").map(|f| f.id()), Some("musicxml"));
         assert_eq!(writer("MusicXML").map(|f| f.id()), Some("musicxml"));
+    }
+
+    #[cfg(feature = "musx")]
+    #[test]
+    fn the_musx_format_is_found_when_built() {
+        assert_eq!(reader("MUSX").map(|f| f.id()), Some("musx"));
+        assert!(reader("mus").is_none());
+        assert!(writer("musx").is_none());
     }
 
     #[cfg(not(feature = "musicxml"))]

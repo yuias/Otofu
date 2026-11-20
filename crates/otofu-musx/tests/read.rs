@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use otofu_format::{Imported, SourceMeasureNumbers};
+use otofu_format::{Format, Imported, SourceMeasureNumbers};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
@@ -12,7 +12,7 @@ use otofu_model::{
     StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber,
     TupletRatio,
 };
-use otofu_musx::{MusxError, read_enigma};
+use otofu_musx::{FORMAT, MusxError, read_enigma};
 
 fn read(name: &str) -> Imported {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1651,4 +1651,13 @@ fn layout_system_and_page_starts_become_source_breaks() {
             );
         }
     }
+}
+
+#[test]
+fn format_reads_musx_and_writes_nothing() {
+    assert_eq!(FORMAT.id(), "musx");
+    assert_eq!(FORMAT.reads(), ["musx"]);
+    assert!(FORMAT.writes().is_empty());
+    let error = FORMAT.read(b"not a zip").unwrap_err();
+    assert!(error.to_string().contains(".musx"), "{error}");
 }

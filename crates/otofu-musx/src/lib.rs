@@ -4,6 +4,7 @@
 //! XML by the keys its records carry ([`enigma`]) and keeps only the score's
 //! own data, never a linked part's, and builds the score from it.
 
+mod container;
 mod enigma;
 mod entries;
 mod layout;
@@ -13,7 +14,7 @@ mod shapes;
 mod spanners;
 mod text;
 
-use otofu_format::Imported;
+use otofu_format::{Format, FormatError, Imported};
 
 use crate::enigma::Enigma;
 
@@ -58,4 +59,39 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     spanners::gather(&enigma, &entry_map, &mut score);
     let layout = layout::read(&enigma, &staff_map, &mut score);
     Ok(Imported { score, layout })
+}
+
+/// Reads the bytes of a `.musx` file.
+///
+/// # Errors
+///
+/// [`MusxError::NotMusx`] when the bytes are not a zip archive with a
+/// `score.dat` that gunzips, [`MusxError::Encoding`] when the score data is not
+/// UTF-8, and the errors of [`read_enigma`] for the text inside.
+pub fn read_musx(bytes: &[u8]) -> Result<Imported, MusxError> {
+    read_enigma(&container::score_text(bytes)?)
+}
+
+/// Finale `.musx` files: read-only.
+pub struct Musx;
+
+/// The one [`Musx`] a registry holds.
+pub static FORMAT: Musx = Musx;
+
+impl Format for Musx {
+    fn id(&self) -> &'static str {
+        "musx"
+    }
+
+    fn name(&self) -> &'static str {
+        "Finale"
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["musx"]
+    }
+
+    fn read(&self, bytes: &[u8]) -> Result<Imported, FormatError> {
+        Ok(read_musx(bytes)?)
+    }
 }

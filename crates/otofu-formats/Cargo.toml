@@ -9,8 +9,10 @@ rust-version.workspace = true
 default = ["musicxml", "midi"]
 musicxml = ["dep:otofu-musicxml"]
 midi = ["dep:otofu-midi"]
+musx = ["dep:otofu-musx"]
 
 [dependencies]
 otofu-format.workspace = true
 otofu-midi = { workspace = true, optional = true }
 otofu-musicxml = { workspace = true, optional = true }
+otofu-musx = { workspace = true, optional = true }
