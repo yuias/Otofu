@@ -120,3 +120,26 @@ fn export_refuses_otofu_and_unwritable_extensions() {
     assert!(stderr.contains(".musicxml"), "stderr: {stderr}");
     assert!(stderr.contains(".mxl"), "stderr: {stderr}");
 }
+
+#[test]
+fn export_applies_a_layout_flag_to_a_document() {
+    let document = saved_fixture("paper");
+    let exported = scratch("paper.musicxml");
+    let output = otofu(&[
+        Path::new("export"),
+        &document,
+        Path::new("-o"),
+        &exported,
+        Path::new("--paper"),
+        Path::new("a5"),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    let inspected = otofu(&[Path::new("inspect"), &exported]);
+    assert!(
+        String::from_utf8_lossy(&inspected.stdout).contains("page     148.0 x 210.0 mm"),
+        "{inspected:?}"
+    );
+    let _ = std::fs::remove_file(&document);
+    let _ = std::fs::remove_file(&exported);
+}

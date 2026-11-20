@@ -1,0 +1,139 @@
+//! `otofu render` engraves a saved document as it would the file the document
+//! was saved from.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use otofu_document::VERSION;
+
+/// A Letter-size score with its own staff size, margins and system distance,
+/// so that the document's settings differ from Otofu's defaults.
+const LETTER_SCORE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <defaults>
+    <scaling><millimeters>6.35</millimeters><tenths>40</tenths></scaling>
+    <page-layout>
+      <page-height>1760</page-height>
+      <page-width>1360</page-width>
+      <page-margins type="both">
+        <left-margin>80</left-margin>
+        <right-margin>80</right-margin>
+        <top-margin>80</top-margin>
+        <bottom-margin>80</bottom-margin>
+      </page-margins>
+    </page-layout>
+    <system-layout><system-distance>110</system-distance></system-layout>
+  </defaults>
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>
+  </measure></part>
+</score-partwise>"#;
+
+fn otofu(args: &[&Path]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args(args)
+        .output()
+        .expect("the binary must run")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("otofu-render-{name}"))
+}
+
+/// Writes the Letter score and a document saved from it; returns both paths.
+fn score_and_document(name: &str) -> (PathBuf, PathBuf) {
+    let score = scratch(&format!("{name}.musicxml"));
+    let document = scratch(&format!("{name}.otofu"));
+    std::fs::write(&score, LETTER_SCORE).unwrap();
+    let out = otofu(&[Path::new("save"), &score, Path::new("-o"), &document]);
+    assert!(out.status.success(), "save refused the score");
+    (score, document)
+}
+
+fn render(input: &Path, output: &Path, flags: &[&str]) -> Output {
+    let flags: Vec<&Path> = flags.iter().map(Path::new).collect();
+    let mut args = vec![Path::new("render"), input, Path::new("-o"), output];
+    args.extend(flags);
+    let out = otofu(&args);
+    assert!(
+        out.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn have_assets() -> bool {
+    let found = otofu_font::assets_dir().is_some();
+    if !found {
+        eprintln!("skipping: no font assets; run scripts/fetch-assets.sh");
+    }
+    found
+}
+
+#[test]
+fn a_document_renders_as_the_file_it_was_saved_from() {
+    if !have_assets() {
+        return;
+    }
+    let (score, document) = score_and_document("parity");
+    let from_score = scratch("parity-score.pdf");
+    let from_document = scratch("parity-document.pdf");
+    render(&score, &from_score, &[]);
+    render(&document, &from_document, &[]);
+    assert_eq!(
+        std::fs::read(&from_score).unwrap(),
+        std::fs::read(&from_document).unwrap()
+    );
+    for path in [score, document, from_score, from_document] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A flag changes the document's setting it names and nothing else, which is
+/// what the same flag does to the settings read from a file.
+#[test]
+fn layout_flags_apply_on_top_of_a_document_as_on_a_file() {
+    if !have_assets() {
+        return;
+    }
+    let (score, document) = score_and_document("flags");
+    let from_score = scratch("flags-score.pdf");
+    let from_document = scratch("flags-document.pdf");
+    let flags = ["--paper", "a5", "--staff-size", "1.5", "--justify-last"];
+    render(&score, &from_score, &flags);
+    render(&document, &from_document, &flags);
+    assert_eq!(
+        std::fs::read(&from_score).unwrap(),
+        std::fs::read(&from_document).unwrap()
+    );
+    for path in [score, document, from_score, from_document] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn render_warns_about_a_newer_document() {
+    if !have_assets() {
+        return;
+    }
+    let (score, document) = score_and_document("newer");
+    let newer = scratch("newer-doc.otofu");
+    let pdf = scratch("newer.pdf");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&document).unwrap()).unwrap();
+    value["version"] = (VERSION + 1).into();
+    std::fs::write(&newer, value.to_string()).unwrap();
+
+    let out = render(&newer, &pdf, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("newer than this build's"),
+        "no warning in stderr: {stderr}"
+    );
+    for path in [score, document, newer, pdf] {
+        let _ = std::fs::remove_file(path);
+    }
+}

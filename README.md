@@ -22,8 +22,15 @@ print run and a page being edited.
 ./scripts/fetch-assets.sh
 cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 cargo run -p otofu-cli -- render performance.mid -o performance.pdf
+cargo run -p otofu-cli -- render score.otofu -o score.pdf
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 ```
+
+`render`, `inspect`, `save` and `export` take a saved `.otofu` document as well
+as a MusicXML or MIDI file. A document is engraved with the settings it holds;
+a layout flag such as `--paper` changes only the setting it names, on a document
+as on a file. `--no-source-layout` has no effect on a document, which has no
+source file to ignore.
 
 A MIDI file is a performance rather than a score, so it is quantised on the way
 in. What that decides, and every default it decides it with, is in

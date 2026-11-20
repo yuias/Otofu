@@ -8,7 +8,7 @@ use otofu_document::{Document, Opened, Origin, VERSION, apply_source_layout, sou
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
-    SystemStyle, SystemsPerPage, engrave, to_drawlist,
+    SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_format::SourceLayout;
@@ -23,17 +23,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Engrave a MusicXML or MIDI file to PDF or SVG.
+    /// Engrave a saved document or a MusicXML or MIDI file to PDF or SVG.
     Render(RenderArgs),
-    /// Report what Otofu reads from a MusicXML or MIDI file, without
-    /// engraving it.
+    /// Report what Otofu reads from a saved document or a MusicXML or MIDI
+    /// file, without engraving it.
     Inspect(InspectArgs),
     /// Write an empty Otofu document to start writing music in.
     ///
     /// Every bar of it rests. A note entered into one takes the rest's time,
     /// and what is left of the silence is written again around it.
     New(NewArgs),
-    /// Read a MusicXML file and write it as an Otofu document.
+    /// Read a MusicXML or MIDI file, or a saved document, and write it as an
+    /// Otofu document.
     ///
     /// The document is what the engine opens: the score and the settings it is
     /// engraved with, in one file. `render` engraves a MusicXML file and
@@ -62,7 +63,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RenderArgs {
-    /// A file in any format this build reads, to engrave.
+    /// A saved document, or a file in any format this build reads, to engrave.
     input: PathBuf,
     /// Output file. The format is taken from its extension unless
     /// `--format` says otherwise.
@@ -89,7 +90,7 @@ struct RenderArgs {
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-    /// A file in any format this build reads.
+    /// A saved document, or a file in any format this build reads.
     input: PathBuf,
     /// Print how the engraver spent each system's and measure's width,
     /// for comparing a layout against another program's.
@@ -150,7 +151,7 @@ impl From<Staves> for Instrument {
 
 #[derive(Debug, Args)]
 struct SaveArgs {
-    /// A file in any format this build reads.
+    /// A saved document, or a file in any format this build reads.
     input: PathBuf,
     /// Where to write the document.
     #[arg(short, long)]
@@ -166,7 +167,6 @@ struct ExportArgs {
     /// Where to write the file; its extension names the format.
     #[arg(short, long)]
     output: PathBuf,
-    /// Page settings for an input that is not a saved document.
     #[command(flatten)]
     layout: LayoutArgs,
 }
@@ -189,10 +189,12 @@ struct FixArgs {
     in_place: bool,
 }
 
+/// For a saved document, a flag changes only the setting it names and
+/// `--no-source-layout` does nothing: the document holds its own settings.
 #[derive(Debug, Default, Args)]
 struct LayoutArgs {
     /// Paper to engrave on. The default is the input file's own page size, if
-    /// it states one, else A4.
+    /// it states one, else A4; for a saved document, the page it holds.
     #[arg(long, value_enum)]
     paper: Option<Paper>,
     /// Distance between two staff lines, in millimetres.
@@ -243,7 +245,9 @@ struct LayoutArgs {
     /// Ignore the page size, margins, staff size, lyric size, lyric font,
     /// staff and system distances, line widths, grace-note size and system
     /// breaks the input file declares, and use Otofu's own defaults for
-    /// whatever no flag sets.
+    /// whatever no flag sets. On a saved document, which holds its own
+    /// settings, this does nothing and every flag changes only the setting it
+    /// names.
     #[arg(long)]
     no_source_layout: bool,
     /// What ink one column has to clear: `per-staff` (the default) clears
@@ -522,12 +526,9 @@ fn render(args: RenderArgs) -> Result<()> {
         None => format_from_extension(&args.output)?,
     };
 
-    let (score, source) = read_score(&args.input)
-        .with_context(|| format!("failed to read {}", args.input.display()))?;
+    let (Document { score, options, .. }, _) = read_input(&args.input, &args.layout)?;
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
-
-    let options = layout_options(&args.layout, &source);
 
     // The fonts are gathered before the score is engraved: how wide a part
     // name sets decides how far the first system is indented, so the engraver
@@ -581,23 +582,26 @@ fn render(args: RenderArgs) -> Result<()> {
 /// Precedence, field by field: an explicit flag first, then `source`, then
 /// Otofu's own default.
 fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
-    let defaults = EngraveOptions::default();
     let mut options = EngraveOptions::default();
     if !args.no_source_layout {
         apply_source_layout(&mut options, source);
     }
+    apply_layout_flags(&mut options, args);
+    options
+}
 
+/// Sets the fields a flag names and leaves every other field as `options`
+/// holds it, so that a saved document keeps the settings it was saved with.
+fn apply_layout_flags(options: &mut EngraveOptions, args: &LayoutArgs) {
     if let Some(paper) = args.paper {
         options.page.size = paper.size();
     }
     if args.landscape {
         options.page.size = landscape(options.page.size);
     }
-    options.page.overflow = if args.no_shrink {
-        otofu_engrave::Overflow::Allow
-    } else {
-        defaults.page.overflow
-    };
+    if args.no_shrink {
+        options.page.overflow = otofu_engrave::Overflow::Allow;
+    }
     if let Some(margin) = args.margin {
         options.page.margins = otofu_engrave::Margins {
             top: margin,
@@ -611,35 +615,30 @@ fn layout_options(args: &LayoutArgs, source: &SourceLayout) -> EngraveOptions {
     if let Some(staff_size) = args.staff_size {
         options.staff.space_mm = staff_size;
     }
-    // Fields no flag sets keep what the source fold above put there.
-    options.system = SystemStyle {
-        per_page: match args.systems_per_page {
-            Some(limit) => SystemsPerPage::AtMost(limit),
-            None => defaults.system.per_page,
-        },
-        justify_last: args.justify_last,
-        measure_widths: if args.equal_measures {
-            MeasureWidthMode::Equal
-        } else {
-            MeasureWidthMode::Proportional
-        },
-        least_gaps: args.least_gaps.unwrap_or(defaults.system.least_gaps),
-        least_stretch: args.least_stretch.unwrap_or(defaults.system.least_stretch),
-        hide_empty: args
-            .hide_empty_staves
-            .map(HideEmptyStaves::from)
-            .unwrap_or(defaults.system.hide_empty),
-        breaks: args
-            .system_breaks
-            .map(SystemBreaks::from)
-            .unwrap_or(options.system.breaks),
-        ..options.system
-    };
-    options.spacing.clearance = args
-        .clearance
-        .map(Clearance::from)
-        .unwrap_or(defaults.spacing.clearance);
-    options
+    if let Some(limit) = args.systems_per_page {
+        options.system.per_page = SystemsPerPage::AtMost(limit);
+    }
+    if args.justify_last {
+        options.system.justify_last = true;
+    }
+    if args.equal_measures {
+        options.system.measure_widths = MeasureWidthMode::Equal;
+    }
+    if let Some(least_gaps) = args.least_gaps {
+        options.system.least_gaps = least_gaps;
+    }
+    if let Some(least_stretch) = args.least_stretch {
+        options.system.least_stretch = least_stretch;
+    }
+    if let Some(hide_empty) = args.hide_empty_staves {
+        options.system.hide_empty = hide_empty.into();
+    }
+    if let Some(breaks) = args.system_breaks {
+        options.system.breaks = breaks.into();
+    }
+    if let Some(clearance) = args.clearance {
+        options.spacing.clearance = clearance.into();
+    }
 }
 
 /// Turns a page on its side, unless it already is one.
@@ -720,10 +719,40 @@ fn read_score(path: &Path) -> Result<(Score, SourceLayout)> {
     Ok((imported.score, imported.layout))
 }
 
+/// Reads what a command works on: a saved document with its own settings, or
+/// a file in any other format with the settings the layout flags make of what
+/// the file declares. The layout flags change a document only where they name
+/// a field; `--no-source-layout` has nothing to ignore in one.
+///
+/// The [`SourceLayout`] is what the file declared, or what the document's
+/// settings would write as one.
+fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayout)> {
+    let is_document = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"));
+    if is_document {
+        let json = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let opened =
+            Document::open(&json).with_context(|| format!("failed to open {}", path.display()))?;
+        warn_if_newer(path, opened.origin);
+        let mut document = opened.document;
+        // Taken before the flags, as a file's declared layout is, so that
+        // `inspect` reports what the input holds rather than what it would be
+        // engraved with.
+        let source = source_layout_of(&document.options);
+        apply_layout_flags(&mut document.options, layout);
+        Ok((document, source))
+    } else {
+        let (score, source) =
+            read_score(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let options = layout_options(layout, &source);
+        Ok((Document::new(score, options), source))
+    }
+}
+
 fn save(args: SaveArgs) -> Result<()> {
-    let (score, source) = read_score(&args.input)
-        .with_context(|| format!("failed to read {}", args.input.display()))?;
-    let document = Document::new(score, layout_options(&args.layout, &source));
+    let (document, _) = read_input(&args.input, &args.layout)?;
     std::fs::write(&args.output, document.to_json())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
@@ -753,22 +782,7 @@ fn export(args: ExportArgs) -> Result<()> {
         bail!("no format in this build writes .{extension} files; it writes: {writable}");
     };
 
-    let is_document = args
-        .input
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"));
-    let document = if is_document {
-        let json = std::fs::read_to_string(&args.input)
-            .with_context(|| format!("failed to read {}", args.input.display()))?;
-        let opened = Document::open(&json)
-            .with_context(|| format!("failed to open {}", args.input.display()))?;
-        warn_if_newer(&args.input, opened.origin);
-        opened.document
-    } else {
-        let (score, source) = read_score(&args.input)
-            .with_context(|| format!("failed to read {}", args.input.display()))?;
-        Document::new(score, layout_options(&args.layout, &source))
-    };
+    let (document, _) = read_input(&args.input, &args.layout)?;
     let bytes = format
         .write(
             &document.score,
@@ -787,8 +801,7 @@ fn export(args: ExportArgs) -> Result<()> {
 }
 
 fn inspect(args: InspectArgs) -> Result<()> {
-    let (score, source) = read_score(&args.input)
-        .with_context(|| format!("failed to read {}", args.input.display()))?;
+    let (Document { score, options, .. }, source) = read_input(&args.input, &args.layout)?;
     if let Some(title) = &score.info.title {
         println!("title    {title}");
     }
@@ -817,22 +830,21 @@ fn inspect(args: InspectArgs) -> Result<()> {
         println!("staff    {space_mm:.4} mm space");
     }
     if args.widths {
-        print_widths(&score, &source, &args)?;
+        print_widths(&score, &options, &args)?;
     }
     Ok(())
 }
 
 /// One line per system and one per measure of `otofu_engrave::spacing_report`,
 /// plus the per-duration totals its measures add up to across the score.
-fn print_widths(score: &Score, source: &SourceLayout, args: &InspectArgs) -> Result<()> {
+fn print_widths(score: &Score, options: &EngraveOptions, args: &InspectArgs) -> Result<()> {
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
-    let options = layout_options(&args.layout, source);
     let mut fonts = FontLibrary::new();
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
-    let report = otofu_engrave::spacing_report(score, &font, &fonts, &options);
+    let report = otofu_engrave::spacing_report(score, &font, &fonts, options);
 
     let mut totals: std::collections::BTreeMap<(i64, i64), (f32, f32)> =
         std::collections::BTreeMap::new();

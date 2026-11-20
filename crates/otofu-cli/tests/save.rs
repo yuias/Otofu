@@ -79,3 +79,47 @@ fn a_saved_import_keeps_the_source_layout() {
     let _ = std::fs::remove_file(&input);
     let _ = std::fs::remove_file(&out);
 }
+
+/// A flag on a document changes the setting it names and no other, so saving
+/// a document with `--paper` keeps the settings it was saved with.
+#[test]
+fn a_flag_on_a_document_changes_only_its_field() {
+    const FIXTURE: &str = "../otofu-musicxml/tests/fixtures/single_voice.musicxml";
+    let dir = std::env::temp_dir();
+    let save = |input: &str, output: &std::path::Path, flags: &[&str]| {
+        let status = Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .args(["save", input, "-o"])
+            .arg(output)
+            .args(flags)
+            .status()
+            .expect("the binary must run");
+        assert!(status.success(), "save refused {input}");
+    };
+    let (d1, d2) = (
+        dir.join("otofu-save-d1.otofu"),
+        dir.join("otofu-save-d2.otofu"),
+    );
+    let (a5, a5_only) = (
+        dir.join("otofu-save-a5.otofu"),
+        dir.join("otofu-save-a5-only.otofu"),
+    );
+    let flags = [
+        "--equal-measures",
+        "--justify-last",
+        "--clearance",
+        "all-staves",
+        "--no-shrink",
+    ];
+    let with_paper = [&flags[..], &["--paper", "a5"]].concat();
+    save(FIXTURE, &d1, &flags);
+    save(d1.to_str().unwrap(), &d2, &["--paper", "a5"]);
+    save(FIXTURE, &a5, &with_paper);
+    save(FIXTURE, &a5_only, &["--paper", "a5"]);
+
+    let read = |path| std::fs::read(path).expect("save wrote nothing");
+    assert_eq!(read(&d2), read(&a5));
+    assert_ne!(read(&d2), read(&a5_only));
+    for path in [d1, d2, a5, a5_only] {
+        let _ = std::fs::remove_file(path);
+    }
+}
