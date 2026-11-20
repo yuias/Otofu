@@ -10,6 +10,7 @@ use otofu_document::{Document, Origin, VERSION};
 use otofu_engrave::{engrave, to_drawlist};
 use otofu_font::{DEFAULT_TEXT_FAMILIES, FontLibrary, SmuflFont, choose_text_faces, text_fonts_in};
 use otofu_model::Command;
+use otofu_render_pdf::{Colours, PdfOptions};
 use otofu_session::NewDocument;
 
 /// A directory of its own, removed when the test ends.
@@ -241,7 +242,7 @@ fn pdf_export_matches_the_command_line_pipeline() {
     let dir = Scratch::new("pdf");
     let doc = ready(Doc::open_path(&text_runs(), &fonts).unwrap());
     let written = dir.path("out.pdf");
-    doc.write_pdf(&written).unwrap();
+    doc.write_pdf(&written, PdfOptions::default()).unwrap();
 
     let assets = otofu_font::assets_dir().unwrap();
     let bravura = SmuflFont::load_bravura(&assets).unwrap();
@@ -263,4 +264,32 @@ fn pdf_export_matches_the_command_line_pipeline() {
     let bytes = fs::read(&written).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
     assert!(bytes == expected, "the export differs from the CLI's PDF");
+}
+
+/// Print options reach the file: it is what `render_with` makes of the same
+/// drawing, and not the default export.
+#[cfg(feature = "musicxml")]
+#[test]
+fn pdf_export_with_print_options() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("pdf-print");
+    let doc = ready(Doc::open_path(&text_runs(), &fonts).unwrap());
+    let options = PdfOptions {
+        colours: Colours::ForScreen,
+        bleed_mm: 3.0,
+        crop_marks: true,
+    };
+    let printed = dir.path("printed.pdf");
+    let plain = dir.path("plain.pdf");
+    doc.write_pdf(&printed, options).unwrap();
+    doc.write_pdf(&plain, PdfOptions::default()).unwrap();
+
+    let expected =
+        otofu_render_pdf::render_with(doc.session().drawing(), doc.text_fonts(), options).unwrap();
+    let printed = fs::read(&printed).unwrap();
+    assert!(printed == expected, "the export differs from render_with");
+    assert!(
+        printed != fs::read(&plain).unwrap(),
+        "the print options changed nothing"
+    );
 }

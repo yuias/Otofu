@@ -236,11 +236,16 @@ impl Doc {
     }
 
     /// Writes the score as it now stands, unsaved edits included, as the PDF
-    /// `otofu render` writes for the same score and settings with no print flags.
-    pub fn write_pdf(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    /// `otofu render` writes for the same score and settings and the same print
+    /// flags.
+    pub fn write_pdf(
+        &self,
+        path: &Path,
+        options: otofu_render_pdf::PdfOptions,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         fs::write(
             path,
-            otofu_render_pdf::render(self.session.drawing(), &self.text)?,
+            otofu_render_pdf::render_with(self.session.drawing(), &self.text, options)?,
         )?;
         Ok(())
     }

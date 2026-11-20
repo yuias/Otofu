@@ -189,6 +189,30 @@ impl Default for MidiImport {
     }
 }
 
+/// What the PDF export dialog was last answered with. A mirror of
+/// `otofu_render_pdf::PdfOptions`, which has no serde of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdfExport {
+    pub for_screen: bool,
+    pub bleed_mm: f32,
+    pub crop_marks: bool,
+}
+
+impl PdfExport {
+    pub fn options(self) -> otofu_render_pdf::PdfOptions {
+        otofu_render_pdf::PdfOptions {
+            colours: if self.for_screen {
+                otofu_render_pdf::Colours::ForScreen
+            } else {
+                otofu_render_pdf::Colours::ForPrint
+            },
+            bleed_mm: self.bleed_mm,
+            crop_marks: self.crop_marks,
+        }
+    }
+}
+
 /// A field missing from what was stored takes its default, so that a field
 /// added in a later version does not discard the choices already made.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -200,6 +224,7 @@ pub struct Prefs {
     pub paper: Paper,
     pub palette: Placement,
     pub midi_import: MidiImport,
+    pub pdf: PdfExport,
     /// The Quantization Settings last kept; none until then, so that the
     /// engine's own defaults apply.
     pub quantisation: Option<otofu_quantise::Settings>,
@@ -265,6 +290,11 @@ mod tests {
                 fifths: -3,
                 skip_dialog: true,
                 ..MidiImport::default()
+            },
+            pdf: PdfExport {
+                for_screen: true,
+                bleed_mm: 3.0,
+                crop_marks: true,
             },
             quantisation: Some(otofu_quantise::Settings::default()),
         };

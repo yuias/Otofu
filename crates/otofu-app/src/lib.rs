@@ -321,7 +321,7 @@ impl App {
                     )
                     .save_file();
                 let Some(path) = picked else { return };
-                if let Err(error) = doc.write_pdf(&path) {
+                if let Err(error) = doc.write_pdf(&path, self.prefs.pdf.options()) {
                     self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
                 }
             }
