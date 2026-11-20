@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use otofu_document::{Document, Opened, Origin, VERSION, apply_source_layout};
+use otofu_document::{Document, Opened, Origin, VERSION, apply_source_layout, source_layout_of};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
@@ -39,6 +39,12 @@ enum Command {
     /// engraved with, in one file. `render` engraves a MusicXML file and
     /// forgets it; this is how one becomes something that can be edited.
     Save(SaveArgs),
+    /// Write a score as a file another program can open.
+    ///
+    /// The input is a saved document or a file in any format this build reads.
+    /// The output's extension chooses the format, and the page settings the
+    /// document holds are written with the music.
+    Export(ExportArgs),
     /// Report everything structurally wrong with a saved document.
     ///
     /// Exits with a failure when anything is wrong, so a script can lean on
@@ -149,6 +155,18 @@ struct SaveArgs {
     /// Where to write the document.
     #[arg(short, long)]
     output: PathBuf,
+    #[command(flatten)]
+    layout: LayoutArgs,
+}
+
+#[derive(Debug, Args)]
+struct ExportArgs {
+    /// A saved document, or a file in any format this build reads.
+    input: PathBuf,
+    /// Where to write the file; its extension names the format.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Page settings for an input that is not a saved document.
     #[command(flatten)]
     layout: LayoutArgs,
 }
@@ -408,6 +426,7 @@ fn main() -> Result<()> {
         Command::Inspect(args) => inspect(args),
         Command::New(args) => new(args),
         Command::Save(args) => save(args),
+        Command::Export(args) => export(args),
         Command::Lint(args) => lint(args),
         Command::Fix(args) => fix(args),
     }
@@ -700,6 +719,56 @@ fn save(args: SaveArgs) -> Result<()> {
         .with_context(|| format!("failed to read {}", args.input.display()))?;
     let document = Document::new(score, layout_options(&args.layout, &source));
     std::fs::write(&args.output, document.to_json())
+        .with_context(|| format!("failed to write {}", args.output.display()))?;
+    println!(
+        "{} ({} measures)",
+        args.output.display(),
+        document.score.measure_count()
+    );
+    Ok(())
+}
+
+fn export(args: ExportArgs) -> Result<()> {
+    let extension = args
+        .output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("otofu") {
+        bail!("write .otofu with `otofu save`");
+    }
+    let Some(format) = otofu_formats::writer(extension) else {
+        let writable = otofu_formats::all()
+            .iter()
+            .flat_map(|format| format.writes())
+            .map(|extension| format!(".{extension}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("no format in this build writes .{extension} files; it writes: {writable}");
+    };
+
+    let is_document = args
+        .input
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"));
+    let document = if is_document {
+        let json = std::fs::read_to_string(&args.input)
+            .with_context(|| format!("failed to read {}", args.input.display()))?;
+        Document::from_json(&json)
+            .with_context(|| format!("failed to open {}", args.input.display()))?
+    } else {
+        let (score, source) = read_score(&args.input)
+            .with_context(|| format!("failed to read {}", args.input.display()))?;
+        Document::new(score, layout_options(&args.layout, &source))
+    };
+    let bytes = format
+        .write(
+            &document.score,
+            &source_layout_of(&document.options),
+            extension,
+        )
+        .map_err(anyhow::Error::from_boxed)?;
+    std::fs::write(&args.output, bytes)
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
         "{} ({} measures)",
