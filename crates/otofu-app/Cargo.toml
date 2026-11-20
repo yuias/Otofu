@@ -19,6 +19,7 @@ path = "src/main.rs"
 default = ["musicxml", "midi"]
 musicxml = ["otofu-formats/musicxml"]
 midi = ["otofu-formats/midi", "dep:otofu-midi"]
+musx = ["otofu-formats/musx"]
 
 [dependencies]
 otofu-document.workspace = true

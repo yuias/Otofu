@@ -65,6 +65,13 @@ mod tests {
     fn a_format_left_out_of_the_build_is_not_found() {
         assert!(reader("musicxml").is_none());
         let ids: Vec<_> = all().iter().map(|f| f.id()).collect();
-        assert_eq!(ids, ["midi"]);
+        let mut expected = Vec::new();
+        if cfg!(feature = "midi") {
+            expected.push("midi");
+        }
+        if cfg!(feature = "musx") {
+            expected.push("musx");
+        }
+        assert_eq!(ids, expected);
     }
 }

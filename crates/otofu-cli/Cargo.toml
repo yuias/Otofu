@@ -13,6 +13,7 @@ path = "src/main.rs"
 default = ["musicxml", "midi"]
 musicxml = ["otofu-formats/musicxml"]
 midi = ["otofu-formats/midi"]
+musx = ["otofu-formats/musx"]
 
 [dependencies]
 anyhow.workspace = true
