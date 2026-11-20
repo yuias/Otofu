@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use otofu_drawlist::{Page, Point, Rect};
 use otofu_engrave::layout::{MarkRole, Source};
-use otofu_model::Id;
+use otofu_model::{Accidental, Command, Id};
 use otofu_session::{Changed, Reading, Toward};
 
 use crate::{
@@ -215,8 +215,32 @@ impl Editor {
 
     /// What the keys offer for the selection.
     pub fn hints(&self, mac: bool) -> Vec<Hint> {
-        let ids: Vec<Id> = self.picks.iter().map(|pick| pick.source.id).collect();
-        status::hints(&self.doc.session().held(&ids), mac)
+        status::hints(&self.doc.session().held(&self.ids()), mac)
+    }
+
+    /// The ids of what is picked, each once: a note's notehead and its
+    /// accidental are separate picks of one id.
+    fn ids(&self) -> Vec<Id> {
+        let mut ids = Vec::new();
+        for pick in &self.picks {
+            if !ids.contains(&pick.source.id) {
+                ids.push(pick.source.id);
+            }
+        }
+        ids
+    }
+
+    /// Sends what a gesture method of the session answered, as one batch so
+    /// that one undo puts all of it back. The session answers nothing where
+    /// the gesture would change nothing, and nothing is sent then.
+    fn carry_out(&mut self, commands: Option<Vec<Command>>) -> Option<Changed> {
+        match self.doc.session_mut().apply(commands?) {
+            Ok(changed) => Some(changed),
+            Err(error) => {
+                self.status = error.to_string();
+                None
+            }
+        }
     }
 
     /// The place navigation moved to, once: the page scrolls it into view.
@@ -396,6 +420,79 @@ impl Editor {
             Action::NavDown => {
                 self.navigate(Toward::Down);
                 None
+            }
+            Action::Up | Action::Down | Action::OctaveUp | Action::OctaveDown => {
+                let steps = match action {
+                    Action::Up => 1,
+                    Action::Down => -1,
+                    Action::OctaveUp => 7,
+                    _ => -7,
+                };
+                let session = self.doc.session();
+                let notes = session.held(&self.ids()).notes;
+                let commands = session.moving(&notes, steps);
+                self.carry_out(commands)
+            }
+            Action::Sharp | Action::Flat | Action::Natural => {
+                let accidental = match action {
+                    Action::Sharp => Accidental::Sharp,
+                    Action::Flat => Accidental::Flat,
+                    _ => Accidental::Natural,
+                };
+                let commands = self
+                    .doc
+                    .session()
+                    .accidental_toggle(&self.ids(), accidental);
+                self.carry_out(commands)
+            }
+            Action::Dot => {
+                let commands = self.doc.session().dot_toggle(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Stem => {
+                let commands = self.doc.session().stem_flip(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::StemAuto => {
+                let commands = self.doc.session().stem_auto(&self.ids());
+                self.carry_out(commands)
+            }
+            Action::Value(value) => {
+                let commands = self.doc.session().revaluing(&self.ids(), value);
+                self.carry_out(commands)
+            }
+            Action::Delete => {
+                let commands = self.doc.session().deletion(&self.ids());
+                let changed = self.carry_out(commands);
+                // Cleared rather than moved onto the rests that refill the
+                // gap, so the next key does not act on something nobody chose.
+                if changed.is_some() {
+                    self.picks.clear();
+                }
+                changed
+            }
+            Action::Rest => {
+                let commands = self.doc.session().rest_toggle(&self.ids());
+                let changed = self.carry_out(commands);
+                if let Some(changed) = &changed {
+                    // What replaced the selection is selected, so that a
+                    // second press toggles back.
+                    let picks = changed
+                        .added
+                        .iter()
+                        .filter_map(|&id| {
+                            let role = match self.doc.session().read(id) {
+                                Some(Reading::Note { .. }) => MarkRole::Notehead,
+                                None => MarkRole::Rest,
+                                // A chord's own id is no pick.
+                                Some(_) => return None,
+                            };
+                            Some(self.pick(Source::new(id), role))
+                        })
+                        .collect();
+                    self.picks = picks;
+                }
+                changed
             }
             Action::Paper(paper) => return Effect::Paper(paper),
             Action::Quit => return Effect::Close,
