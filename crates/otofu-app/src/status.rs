@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use eframe::egui::{
     Align, Frame, Label, Layout, Margin, Panel, RichText, Ui, WidgetInfo, accesskit::Role,
 };
+use otofu_engrave::layout::MarkRole;
 use otofu_model::{Duration, NotePlacement, NoteValue};
 use otofu_session::{Held, Reading};
 
@@ -38,6 +39,11 @@ fn named(prefix: &str, variant: &impl Debug) -> String {
 /// A note value as the catalogue names it.
 pub fn value_name(value: NoteValue) -> String {
     named("value", &value)
+}
+
+/// A kind of mark as the catalogue names it.
+pub fn role_name(role: MarkRole) -> String {
+    named("role", &role)
 }
 
 pub(crate) fn fraction(beats: otofu_model::Beats) -> String {

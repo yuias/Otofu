@@ -56,6 +56,8 @@ pub enum Action {
     Paper(Paper),
     /// A choice from the page menu's Notehead submenu, where the key only cycles.
     Notehead(NoteheadShape),
+    /// The page menu's Edit Text, which acts on the point the menu was opened at.
+    EditText,
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),

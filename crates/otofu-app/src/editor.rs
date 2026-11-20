@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 
-use otofu_drawlist::{Page, Point, Rect};
+use otofu_drawlist::{DrawItem, FontSpec, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
     Target,
     layout::{MarkRole, Source},
 };
+use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
 use otofu_session::{Changed, Reading, Toward};
 
@@ -107,6 +108,24 @@ pub enum Leave {
     Import,
 }
 
+/// A piece of text being typed over. Until it is committed it is not part of
+/// the score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typing {
+    /// What in the score the text is, which names it to `wording` and
+    /// `rewording` and the ink to the page.
+    pub source: Source,
+    pub role: MarkRole,
+    /// What the field holds now.
+    pub text: String,
+    /// The ink it stands over, in staff spaces on the page shown.
+    pub rect: Rect,
+    /// Cap height, in staff spaces.
+    pub size: f32,
+    pub align: TextAlign,
+    pub font: FontSpec,
+}
+
 /// What the app has to do once the editor has acted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -161,6 +180,11 @@ pub struct Editor {
     dragged: Vec<Id>,
     /// How far the pointer has taken them, in lines and spaces (up is positive).
     drag_steps: i32,
+    /// The text being typed into, if any.
+    typing: Option<Typing>,
+    /// Where the last right-click landed, kept while it is over text so that
+    /// Edit Text opens what a double-click there would.
+    context_text: Option<Point>,
 }
 
 impl Editor {
@@ -191,6 +215,8 @@ impl Editor {
             grabbed: None,
             dragged: Vec::new(),
             drag_steps: 0,
+            typing: None,
+            context_text: None,
         }
     }
 
@@ -553,12 +579,147 @@ impl Editor {
             .doc
             .session()
             .hit(self.index, point, HIT_SLACK / self.zoom);
+        // Whether the point is over text is a property of the point, not of
+        // the selection, so it is settled before the selection's early exits.
+        self.context_text = target
+            .filter(|target| {
+                !self.entering
+                    && self
+                        .doc
+                        .session()
+                        .wording(target.source.id, target.source.nth, target.role)
+                        .is_some()
+            })
+            .map(|_| point);
         let Some(target) = target else { return };
         if self.picks.iter().any(|pick| pick.source == target.source) {
             return;
         }
         self.picks = vec![self.pick(target.source, target.role)];
         self.refresh_status();
+    }
+
+    /// Whether the page menu's Edit Text applies to where it was opened.
+    pub fn can_edit_text(&self) -> bool {
+        self.context_text.is_some()
+    }
+
+    /// A double-click at `point` on the page shown: opens the text there for
+    /// typing, if the point is over text a person wrote. A measure number and
+    /// a dynamic are drawn from something other than a string, and a source
+    /// alone cannot tell a chord's lyric from its words, so the session is
+    /// asked what the mark says.
+    pub fn open_text(&mut self, point: Point) {
+        if self.entering {
+            return;
+        }
+        let session = self.doc.session();
+        let Some(target) = session.hit(self.index, point, HIT_SLACK / self.zoom) else {
+            return;
+        };
+        let Some(text) = session.wording(target.source.id, target.source.nth, target.role) else {
+            return;
+        };
+        let Some(page) = self.page() else { return };
+        // A lyric draws its hyphen under the same source, so the run to stand
+        // over is the one that says what the session says.
+        let source = Some(drawn(target.source));
+        let runs: Vec<&Text> = page
+            .items
+            .iter()
+            .filter(|item| item.source == source)
+            .filter_map(|item| match &item.draw {
+                DrawItem::Text(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        let Some(run) = runs
+            .iter()
+            .copied()
+            .find(|run| run.content == text)
+            .or(runs.first().copied())
+        else {
+            return;
+        };
+
+        let font = session.fonts()[run.font.0].clone();
+        let family = Some(font.family.as_str());
+        let library = self.doc.text_fonts();
+        // The box the engraver clears for the run, which the hit test uses too.
+        let width =
+            library.width_in(family, &run.content, font.style.italic, font.style.bold) * run.size;
+        let left = match run.align {
+            TextAlign::Start => run.origin.x,
+            TextAlign::Center => run.origin.x - width / 2.0,
+            TextAlign::End => run.origin.x - width,
+        };
+        let rect = Rect::new(
+            left,
+            run.origin.y - run.size,
+            left + width,
+            run.origin.y + run.size * library.descent_in(family),
+        );
+        let typing = Typing {
+            source: target.source,
+            role: target.role,
+            text: text.to_owned(),
+            rect,
+            size: run.size,
+            align: run.align,
+            font,
+        };
+        self.status = trf(
+            Msg::StatusTyping,
+            &[("role", &status::role_name(typing.role))],
+        );
+        self.typing = Some(typing);
+        self.picks.clear();
+    }
+
+    /// The text being typed into.
+    pub fn typing(&self) -> Option<&Typing> {
+        self.typing.as_ref()
+    }
+
+    /// For the field to edit the text in place.
+    pub fn typing_mut(&mut self) -> Option<&mut Typing> {
+        self.typing.as_mut()
+    }
+
+    /// The ink being typed over, which is not drawn while the field stands
+    /// there.
+    pub fn muted(&self) -> Option<otofu_drawlist::Source> {
+        self.typing.as_ref().map(|typing| drawn(typing.source))
+    }
+
+    /// Puts what was typed into the score, or nothing where it is unchanged.
+    pub fn commit_text(&mut self) {
+        let Some(at) = self.typing.take() else { return };
+        let session = self.doc.session();
+        if session.wording(at.source.id, at.source.nth, at.role) == Some(at.text.as_str()) {
+            self.refresh_status();
+            return;
+        }
+        let commands = session.rewording(at.source.id, at.source.nth, at.role, &at.text);
+        let Some(changed) = self.carry_out(commands) else {
+            return;
+        };
+        self.redraw |= self.settle(&changed);
+        // Emptying a credit or a name takes it off the page, so what was
+        // selected may no longer be drawn. Nothing is held afterwards either
+        // way: the gesture was about the text, not about the ink.
+        self.picks.clear();
+        self.status = match at.text.is_empty() {
+            true => tr(Msg::StatusCleared).to_owned(),
+            false => trf(Msg::StatusRetyped, &[("text", &at.text)]),
+        };
+    }
+
+    /// Gives up the edit. Nothing was applied, so the text stands as it was.
+    pub fn abandon_text(&mut self) {
+        if self.typing.take().is_some() {
+            self.refresh_status();
+        }
     }
 
     /// The head the Notehead submenu marks: the first held note's, since a
@@ -735,6 +896,12 @@ impl Editor {
                 let commands =
                     next.and_then(|next| self.doc.session().reheading(&self.ids(), next));
                 self.carry_out(commands)
+            }
+            Action::EditText => {
+                if let Some(point) = self.context_text {
+                    self.open_text(point);
+                }
+                None
             }
             Action::Notehead(head) => {
                 let commands = self.doc.session().reheading(&self.ids(), head);

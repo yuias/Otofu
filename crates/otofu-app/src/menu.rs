@@ -264,6 +264,11 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
         }));
     }
 
+    // Beside the signs, as in the web: it too edits what the click found.
+    if editor.can_edit_text() {
+        kinds.push(plain(Action::EditText, Msg::CtxEditText));
+    }
+
     let mut entries = Vec::new();
     for group in [top, kinds] {
         if group.is_empty() {
