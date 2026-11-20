@@ -11,9 +11,12 @@ const DEFAULT_PDF: PdfChoice = { forScreen: false, bleedMm: 0, cropMarks: false 
 
 /// A bleed in millimetres from what was typed: a finite number kept within
 /// 0 to 10, so a typo cannot add a metre of paper, and 0 where it is not a
-/// number. The native dialog reads its field by the same rule.
+/// number. The native dialog reads its field by the same rule; the pattern
+/// keeps to the decimal forms Rust's `f32` parsing takes, since `Number` alone
+/// would also read "0x5" or "0b11".
 export function bleedFrom(text: string): number {
-  const number = text.trim() === '' ? NaN : Number(text);
+  const trimmed = text.trim();
+  const number = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(trimmed) ? Number(trimmed) : NaN;
   return Number.isFinite(number) ? Math.min(10, Math.max(0, number)) : 0;
 }
 
