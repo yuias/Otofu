@@ -19,6 +19,7 @@ pub mod prefs;
 pub mod scene;
 pub mod status;
 pub mod style;
+pub mod typing;
 
 use actions::Action;
 use assets::Fonts;
@@ -241,6 +242,17 @@ impl App {
     /// The one path every action takes into the editor, whether it came from a
     /// key, a menu or a button.
     pub fn perform(&mut self, ctx: &egui::Context, action: Action) {
+        // A menu item or accelerator can arrive while a title is being typed
+        // over. The text is the document's by then, so Save writes it and Undo
+        // takes it back as one step. Escape is the field's own: egui drops the
+        // focus on it before this runs, and the field abandons the edit.
+        if action != Action::Select {
+            self.editor.commit_text();
+            if self.editor.take_redraw() {
+                self.page.invalidate();
+                ctx.request_repaint();
+            }
+        }
         match self.editor.perform(action) {
             Effect::None => {}
             Effect::Redraw => {

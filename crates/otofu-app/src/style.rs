@@ -256,6 +256,71 @@ fn font_definitions(ui_fonts: &[(u16, Vec<u8>)]) -> FontDefinitions {
     fonts
 }
 
+/// The egui family that sets text the way the page sets `spec`: the face of
+/// that cut, then the other families of the document's text faces for the
+/// scripts it lacks, as `FontLibrary::place_text` falls back.
+///
+/// The faces are added the first time a family is asked for, which egui
+/// applies at the start of the next pass; until then this is `None`. A
+/// document with no text faces gets the UI font.
+pub fn score_family(
+    ctx: &egui::Context,
+    library: &otofu_font::FontLibrary,
+    spec: &otofu_drawlist::FontSpec,
+) -> Option<FontFamily> {
+    let (italic, bold) = (spec.style.italic, spec.style.bold);
+    let family = family(&format!("score-{}-{italic}-{bold}", spec.family));
+    if ctx.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
+        return Some(family);
+    }
+
+    // The named family leads, then the rest in the library's order, one face
+    // of each family: the requested cut where it has one, else upright.
+    let named = |face: &&otofu_font::TextFont| face.answers_to(&spec.family);
+    let order: Vec<&otofu_font::TextFont> = library
+        .text()
+        .iter()
+        .filter(named)
+        .chain(library.text().iter().filter(|face| !named(face)))
+        .collect();
+    let mut chain: Vec<&otofu_font::TextFont> = Vec::new();
+    for face in &order {
+        if chain.iter().any(|chosen| chosen.family() == face.family()) {
+            continue;
+        }
+        let mut cuts = order.iter().filter(|cut| cut.family() == face.family());
+        chain.push(
+            cuts.clone()
+                .find(|cut| cut.is_italic() == italic && cut.is_bold() == bold)
+                .or_else(|| cuts.find(|cut| !cut.is_italic() && !cut.is_bold()))
+                .unwrap_or(face),
+        );
+    }
+    if chain.is_empty() {
+        return Some(FontFamily::Proportional);
+    }
+
+    let mut definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+    let mut keys = Vec::new();
+    for face in chain {
+        let key = format!(
+            "score-{}-{}-{}",
+            face.family(),
+            face.weight(),
+            face.is_italic()
+        );
+        definitions
+            .font_data
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(FontData::from_owned(face.data().to_vec())));
+        keys.push(key);
+    }
+    definitions.families.insert(family, keys);
+    ctx.set_fonts(definitions);
+    ctx.request_repaint();
+    None
+}
+
 /// The operating system's symbol font, if it has a known place.
 fn system_symbols() -> Option<std::path::PathBuf> {
     if cfg!(target_os = "macos") {

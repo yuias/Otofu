@@ -15,6 +15,7 @@ use crate::{
     prefs::Paper,
     scene::{Highlight, PageColours, PageFonts, Scene},
     style::{self, MenuItem, menu_body, menu_item, menu_separator, page_shadows, palette_of},
+    typing::Field,
 };
 
 /// The room kept around the sheet, on the web's `main`.
@@ -63,6 +64,8 @@ pub struct PageView {
     /// Whether that press only dismissed the page menu, so that the click it
     /// ends in is not one.
     dismissing: bool,
+    /// The text field over the ink being typed over.
+    field: Field,
     sheet: Option<Rect>,
 }
 
@@ -219,6 +222,9 @@ impl PageView {
                     );
                 } else {
                     editor.click(to_page(here), shift);
+                    if response.double_clicked() {
+                        editor.open_text(to_page(here));
+                    }
                 }
             } else if !primary {
                 self.press = None;
@@ -266,7 +272,7 @@ impl PageView {
                 &Highlight {
                     selected: &selected,
                     hovered,
-                    muted: None,
+                    muted: editor.muted().filter(|_| self.field.started()),
                     lifted: &lifted,
                     // Up is negative on the screen.
                     lift: -(editor.drag_steps() as f32) * STEP * zoom,
@@ -282,6 +288,7 @@ impl PageView {
                     StrokeKind::Inside,
                 );
             }
+            self.field.show(ui, editor, top_left, zoom, colours.paper);
         });
         asked
     }
