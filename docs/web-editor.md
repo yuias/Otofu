@@ -92,7 +92,10 @@ that position:
 - In rests, an empty bar, or after the last note of a short bar, the position
   is rounded to the grid of the entered value, and rests are rewritten on either
   side of the new note.
-- Among notes, the position is rounded to the nearest boundary between them.
+- On a note, the position is rounded to the nearest start of a note or rest.
+- The new note replaces what it covers, so the bar keeps its length; the rest
+  of a note it cuts short becomes rests. A note that would run past the end of
+  the bar, or cut into a tuplet, is not entered.
 - On a percussion staff, an unpitched note is entered at the clicked position.
 
 The **voice** buttons choose the voice; the default is the bar's own voice. The

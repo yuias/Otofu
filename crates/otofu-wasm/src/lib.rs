@@ -305,13 +305,15 @@ impl Otofu {
     /// What putting an event in at a spot takes: where it lands, and the batch
     /// that puts it there.
     ///
-    /// Into silence the moment is rounded to the grid the entered value sets
-    /// and the rests around it are written again; between notes it is rounded
-    /// to the nearest boundary between them, since a voice keeps no onsets.
-    /// The commands go straight back to `apply`, unread and as one batch.
+    /// Into silence the moment is rounded to the grid the entered value sets;
+    /// on a note it is rounded to the nearest start of an event, since a voice
+    /// keeps no onsets. The event writes over what it covers, so the bar keeps
+    /// its length. The commands go straight back to `apply`, unread and as one
+    /// batch.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
-    /// the measure's first.
+    /// the measure's first. Answers nothing where the event would overfill the
+    /// bar or cut into a tuplet.
     pub fn entry(
         &self,
         spot: &str,
@@ -664,7 +666,8 @@ impl Otofu {
     /// bare name, entered where the point falls. The answer is the same
     /// `{"onset", "commands"}` as [`Otofu::entry`]'s.
     ///
-    /// Answers nothing where the point is off every staff.
+    /// Answers nothing where the point is off every staff or `entry` would
+    /// answer nothing there.
     pub fn placing(
         &self,
         page: usize,

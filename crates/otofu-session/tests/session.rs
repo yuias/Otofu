@@ -1151,12 +1151,24 @@ fn quarter() -> Event {
     ))
 }
 
-/// The one command an entry between notes answers with.
-fn only_insert(entry: &Entry) -> Option<Id> {
-    match entry.commands.as_slice() {
-        [Command::InsertEvent { after, .. }] => *after,
-        other => panic!("expected one insertion, got {other:?}"),
-    }
+/// The events an entry writes over, in order.
+fn replaced(entry: &Entry) -> Vec<Id> {
+    entry
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::RemoveEvent { id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How long a voice of the first staff runs, read in 4/4.
+fn voice_length(session: &Session, measure: usize, voice: usize) -> Beats {
+    voice_events(session, measure, voice)
+        .iter()
+        .map(|event| event.whole_notes(&TimeSignature::new(4, 4)))
+        .sum()
 }
 
 /// The voice every insertion of a batch names, which is one voice by
@@ -1182,41 +1194,45 @@ fn written(session: &Session, measure: usize, voice: usize) -> Vec<Duration> {
 }
 
 #[test]
-fn a_point_lands_on_the_boundary_nearest_it() {
+fn a_point_on_a_note_writes_over_the_nearest_event() {
     let font = font_or_skip!();
     let score = imported();
-    let first = first_note(&score);
-    let session = opened(score, font);
+    let (first, second) = (event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 1));
+    let mut session = opened(score.clone(), font);
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let columns = &staff.measures[0].columns;
-    let (start, second) = (columns[0].x, columns[1].x);
+    let (start, next) = (columns[0].x, columns[1].x);
 
-    // Just past the first note is still the first note's own moment, which is
-    // the front of the voice.
-    let early = spot_of(&session, start + 0.1 * (second - start), staff.top + 2.0);
-    assert_eq!(
-        session
-            .entry(early, None, quarter())
-            .map(|entry| (only_insert(&entry), entry.onset)),
-        Some((None, Beats::default()))
-    );
+    // Just past the first note is still the first note's own moment.
+    let early = spot_of(&session, start + 0.1 * (next - start), staff.top + 2.0);
+    let entry = session.entry(early, None, quarter()).expect("on the staff");
+    assert_eq!(entry.onset, Beats::default());
+    assert_eq!(replaced(&entry), vec![first]);
 
     // A little to the left of the second note means the second note, which is
     // the whole reason a spot answers a gap rather than a beat.
-    let late = spot_of(&session, start + 0.9 * (second - start), staff.top + 2.0);
-    assert_eq!(
-        session
-            .entry(late, None, quarter())
-            .map(|entry| (only_insert(&entry), entry.onset)),
-        Some((Some(chord_of(&session, first)), beats(1, 4)))
-    );
+    let late = spot_of(&session, start + 0.9 * (next - start), staff.top + 2.0);
+    let entry = session.entry(late, None, quarter()).expect("on the staff");
+    assert_eq!(entry.onset, beats(1, 4));
+    assert_eq!(replaced(&entry), vec![second]);
+
+    // The slur starting on the first note goes with it, or the model would
+    // refuse to take the note out.
+    let entry = session.entry(early, None, quarter()).expect("on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(voice_events(&session, 0, 0).len(), 4);
+    assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
+    assert_eq!(session.score().parts[0].spanners.len(), 1);
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &score);
 }
 
 #[test]
-fn a_point_past_the_last_note_lands_at_the_end_of_the_voice() {
+fn a_point_past_the_last_note_of_a_full_bar_writes_over_it() {
     let font = font_or_skip!();
     let score = imported();
-    let session = opened(score, font);
+    let last_event = event_id(&score, 0, 0, 3);
+    let mut session = opened(score, font);
     let staff = &session.layout().pages[0].systems[0].staves[0];
     let bar = &staff.measures[0];
     let last = bar.columns.last().expect("the bar has notes in it").x;
@@ -1225,13 +1241,173 @@ fn a_point_past_the_last_note_lands_at_the_end_of_the_voice() {
     let entry = session
         .entry(spot, None, quarter())
         .expect("the point is on the staff");
-    // Four quarters fill the bar, so there is no silence past them and the
-    // point lands on the boundary at the end of the voice.
-    assert_eq!(entry.onset, beats(1, 1));
-    assert_eq!(
-        only_insert(&entry),
-        last_note_on(&session, 0).map(|note| chord_of(&session, note))
+    // Four quarters fill the bar, so nothing starts at its end and the last
+    // quarter is what the click means.
+    assert_eq!(entry.onset, beats(3, 4));
+    assert_eq!(replaced(&entry), vec![last_event]);
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
+}
+
+#[test]
+fn a_run_of_quarters_never_overfills_the_bar() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let mut session = opened(score, font);
+    let spot = |across| Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: beats(3, 4),
+        after: beats(1, 1),
+        across,
+    };
+
+    // Past the last event of the bar, the click falls on no rest and rounds
+    // to the bar's end. It still takes the rest rather than adding a fifth
+    // beat, and so does every click after it.
+    for _ in 0..3 {
+        let entry = session
+            .entry(spot(1.5), None, quarter())
+            .expect("the point is on the staff");
+        assert_eq!(entry.onset, beats(3, 4));
+        session.apply(entry.commands).expect("the batch applies");
+        assert_eq!(voice_events(&session, 0, 0).len(), 4);
+        assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
+    }
+}
+
+#[test]
+fn a_value_too_long_for_what_is_left_of_the_bar_takes_nothing() {
+    let font = font_or_skip!();
+    let session = opened(
+        scored(vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            rest_of(NoteValue::Quarter),
+        ]]),
+        font,
     );
+    let half = Event::Chord(Chord::single(
+        Pitch::new(Step::B, 0, 4),
+        Duration::new(NoteValue::Half),
+    ));
+    // On the rest a half note runs past the bar.
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: beats(3, 4),
+        after: beats(1, 1),
+        across: 0.0,
+    };
+    assert_eq!(session.entry(spot, None, half), None);
+}
+
+#[test]
+fn a_long_note_entered_on_a_rest_writes_over_the_note_after_it() {
+    let font = font_or_skip!();
+    let mut session = opened(
+        scored(vec![vec![
+            quarter_at(Step::C),
+            rest_of(NoteValue::Quarter),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ]]),
+        font,
+    );
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: beats(1, 4),
+        after: beats(1, 2),
+        across: 0.0,
+    };
+    let half = Event::Chord(Chord::single(
+        Pitch::new(Step::B, 0, 4),
+        Duration::new(NoteValue::Half),
+    ));
+    let entry = session.entry(spot, None, half).expect("on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(
+        written(&session, 0, 0),
+        vec![
+            Duration::new(NoteValue::Quarter),
+            Duration::new(NoteValue::Half),
+            Duration::new(NoteValue::Quarter),
+        ]
+    );
+}
+
+#[test]
+fn a_short_note_on_a_long_one_leaves_rests_for_the_rest_of_it() {
+    let font = font_or_skip!();
+    let half = |step| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, 4),
+            Duration::new(NoteValue::Half),
+        ))
+    };
+    let mut session = opened(scored(vec![vec![half(Step::C), half(Step::E)]]), font);
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: Beats::default(),
+        after: beats(1, 2),
+        across: 0.0,
+    };
+    let entry = session.entry(spot, None, quarter()).expect("on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+    let events = voice_events(&session, 0, 0);
+    assert!(matches!(events[0], Event::Chord(_)));
+    assert!(matches!(events[1], Event::Rest(_)));
+    assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
+}
+
+#[test]
+fn a_rest_carrying_a_clef_change_after_the_entered_note_stays() {
+    let font = font_or_skip!();
+    let mut change = rest_of(NoteValue::Quarter);
+    *change.clef_change_mut() = Some(Clef::BASS);
+    let mut session = opened(
+        scored(vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            change,
+            quarter_at(Step::F),
+        ]]),
+        font,
+    );
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: beats(1, 4),
+        after: beats(1, 2),
+        across: 0.0,
+    };
+    let entry = session.entry(spot, None, quarter()).expect("on the staff");
+    session.apply(entry.commands).expect("the batch applies");
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(
+        events[1].clef_change(),
+        None,
+        "the change did not move earlier"
+    );
+    assert_eq!(events[2].clef_change(), Some(Clef::BASS));
 }
 
 #[test]
@@ -3323,7 +3499,7 @@ fn deleting_a_clef_change_with_nothing_after_it_moves_to_the_refill_rest() {
 }
 
 #[test]
-fn entering_in_front_of_a_clef_change_moves_it_onto_the_entered_note() {
+fn entering_on_a_clef_change_hands_it_to_the_entered_note() {
     let font = font_or_skip!();
     let mut change = quarter_at(Step::E);
     *change.clef_change_mut() = Some(Clef::TREBLE);
@@ -3343,9 +3519,8 @@ fn entering_in_front_of_a_clef_change_moves_it_onto_the_entered_note() {
     let change_id = event_id(&score, 0, 0, 1);
     let mut session = opened(score, font);
 
-    // A click right where the change stands: no silence there, so `entry`
-    // snaps to the boundary in front of the change and would otherwise insert
-    // ahead of it, under the clef being left rather than the one it brings in.
+    // A click right where the change stands writes over the note carrying
+    // it, and the change has to stay at that moment on the entered note.
     let spot = Spot {
         part: 0,
         staff: 0,
@@ -3371,45 +3546,13 @@ fn entering_in_front_of_a_clef_change_moves_it_onto_the_entered_note() {
         .expect("the point is on the staff");
     assert_eq!(entry.onset, Beats::new(1, 4));
 
-    let mut inserted_after = None;
-    let mut inserted_clef = None;
-    let mut cleared = None;
-    for command in &entry.commands {
-        match command {
-            Command::InsertEvent { after, event, .. } => {
-                inserted_after = Some(*after);
-                inserted_clef = Some(event.clef_change());
-            }
-            Command::SetClefChange { event, clef } => cleared = Some((*event, *clef)),
-            other => panic!("unexpected command in the batch: {other:?}"),
-        }
-    }
-    assert_eq!(
-        inserted_after,
-        Some(Some(preceding)),
-        "still lands right after the boundary"
-    );
-    assert_eq!(
-        inserted_clef,
-        Some(Some(Clef::TREBLE)),
-        "the change moved onto the entered note"
-    );
-    assert_eq!(
-        cleared,
-        Some((change_id, None)),
-        "and off the note it used to precede"
-    );
-
+    assert_eq!(replaced(&entry), vec![change_id]);
     session.apply(entry.commands).expect("the batch applies");
 
     let events = voice_events(&session, 0, 0);
-    assert_eq!(events.len(), 5);
+    assert_eq!(events.len(), 4);
+    assert_eq!(event_id(session.score(), 0, 0, 0), preceding);
     assert_eq!(events[1].clef_change(), Some(Clef::TREBLE));
-    assert_eq!(
-        events[2].clef_change(),
-        None,
-        "the note it stood before lost it"
-    );
     assert_eq!(
         events
             .iter()
@@ -4019,57 +4162,27 @@ fn changing_a_pitch_keeps_the_pair() {
 }
 
 #[test]
-fn entering_between_the_two_chords_of_a_tremolo_pair_breaks_it() {
+fn entering_on_a_tremolo_pair_takes_nothing() {
     let font = font_or_skip!();
-    let score = tremolo_pair_score(5);
-    let before = score.clone();
-    let mut session = opened(score, font);
+    let session = opened(tremolo_pair_score(5), font);
 
-    // Read closest to the first chord's own end, which is exactly where the
-    // second chord starts — the nearest-boundary fallback lands the new note
-    // right between the pair.
-    let spot = Spot {
-        part: 0,
-        staff: 0,
-        measure: 0,
-        position: MIDDLE_POSITION,
-        before: Beats::default(),
-        after: Beats::new(1, 4),
-        across: 0.99,
-    };
-    let entry = session
-        .entry(
-            spot,
-            None,
-            Event::Chord(Chord::single(
-                Pitch::new(Step::B, 0, 4),
-                Duration::new(NoteValue::Eighth),
-            )),
-        )
-        .expect("the point is on the staff");
-    session.apply(entry.commands).expect("the batch applies");
-
-    let events = voice_events(&session, 0, 0);
-    assert_eq!(events.len(), 4, "an event landed between the pair");
-    let quarter = Duration::new(NoteValue::Quarter);
-    let Event::Chord(first) = &events[0] else {
-        panic!("the first slot is still a chord")
-    };
-    assert_eq!(
-        first.duration, quarter,
-        "the first slot drops to its sounding value"
-    );
-    assert_eq!(first.tremolo, None, "the tremolo goes with the broken pair");
-    let Event::Chord(second) = &events[2] else {
-        panic!("the second slot is still a chord")
-    };
-    assert_eq!(
-        second.duration, quarter,
-        "the second slot drops to its sounding value too"
-    );
-
-    session.undo().expect("undoable");
-    assert_restored(session.score(), &before);
+    // Writing over either chord would leave the other without its half.
+    for across in [0.0, 0.99] {
+        let spot = Spot {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            position: MIDDLE_POSITION,
+            before: Beats::default(),
+            after: Beats::new(1, 4),
+            across,
+        };
+        let eighth = Event::Chord(Chord::single(
+            Pitch::new(Step::B, 0, 4),
+            Duration::new(NoteValue::Eighth),
+        ));
+        assert_eq!(session.entry(spot, None, eighth), None);
+    }
 }
 
 /// Two single-staff parts, `COUNT` bars of whole notes; part 2 rests after

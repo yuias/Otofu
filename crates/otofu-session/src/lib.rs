@@ -2313,7 +2313,8 @@ impl Session {
     /// what a click means and the reason [`Session::spot`] and
     /// [`Session::hit`] answer separately.
     ///
-    /// `None` where the point is off every staff.
+    /// `None` where the point is off every staff, or where [`Session::entry`]
+    /// answers nothing there.
     pub fn placing(
         &self,
         page: usize,
@@ -2366,20 +2367,25 @@ impl Session {
 
     /// What putting `event` in at a spot takes, as one batch.
     ///
-    /// Where it lands depends on what is already there, and the two rules
-    /// differ because rests can be rewritten and notes cannot.
+    /// The new event writes over what it covers, so the bar keeps its length:
     ///
     /// **Into silence** — a run of rests, an empty bar, or the space past the
     /// last event of a short one — the point is rounded to the grid the
-    /// entered value sets, counted from the start of the measure. The silence
-    /// is then written again around the new event: the rests before it, the
-    /// event, the rests after it. That is what makes the fourth beat of an
-    /// empty bar reachable at all.
+    /// entered value sets, counted from the start of the measure. That is what
+    /// makes the fourth beat of an empty bar reachable at all.
     ///
-    /// **Between notes** the only moments a new event can start at are the
-    /// boundaries between the ones already there, since a voice is a bare
-    /// sequence and the model keeps no onsets. The point is rounded to the
-    /// nearest boundary, and nothing else changes.
+    /// **On a note** the point is rounded to the nearest start of an event,
+    /// since a voice is a bare sequence and the model keeps no onsets; past
+    /// the last event of a full voice it rounds to that last event.
+    ///
+    /// Either way everything starting before the new event ends is replaced,
+    /// together with the rests right after it, and the stretch is written
+    /// again as rests before the event, the event, and rests up to where the
+    /// replaced stretch ended. A curve ending on a replaced chord goes with
+    /// it.
+    ///
+    /// Answers `None` where the event would run past both the written voice
+    /// and the bar, or would cut into a tuplet or a two-chord tremolo pair.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
@@ -2422,76 +2428,89 @@ impl Session {
             filled += event.whole_notes(&time);
         }
 
-        match silence_around(events, &onsets, filled, &time, wanted) {
-            Some(run) => Some(self.write_over(at, events, run, event, &time, wanted)),
+        let length = event.whole_notes(&time);
+        let bar = time.measure_length();
+        // Where the new event starts, and the first event it writes over.
+        let (first, from, onset) = match silence_around(events, &onsets, filled, &time, wanted) {
+            Some(run) => (
+                run.first,
+                run.from,
+                snapped(run.from, run.to, grid(&event, &time), wanted),
+            ),
             None => {
-                // A tie goes to the earlier boundary, since the comparison is
-                // strict.
-                let mut nearest = (wanted.abs(), None, Beats::default(), None);
-                for (index, candidate) in events.iter().enumerate() {
-                    let boundary = onsets[index] + candidate.whole_notes(&time);
-                    let gap = (as_length(boundary) - wanted).abs();
+                // A tie goes to the earlier start, since the comparison is
+                // strict. The end of a full voice counts as a candidate so a
+                // point past the last event rounds there, and then writes
+                // over the last event: nothing starts at the end itself.
+                let mut nearest = (f64::INFINITY, 0);
+                for index in 0..=events.len() {
+                    let start = onsets.get(index).copied().unwrap_or(filled);
+                    let gap = (as_length(start) - wanted).abs();
                     if gap < nearest.0 {
-                        nearest = (gap, Some(candidate.id()), boundary, Some(index));
+                        nearest = (gap, index);
                     }
                 }
-                let (_, after, onset, index) = nearest;
-                let mut event = event;
-                // The event right after the boundary may carry a change that
-                // starts exactly there. Landing the new event ahead of it
-                // without moving the change would read the new note under the
-                // clef being left rather than the one it introduces.
-                let following_change = index
-                    .and_then(|index| events.get(index + 1))
-                    .and_then(|follower| follower.clef_change().map(|clef| (follower.id(), clef)));
-                let mut commands = Vec::new();
-                if let Some((_, clef)) = following_change {
-                    *event.clef_change_mut() = Some(clef);
-                }
-                commands.push(Command::InsertEvent {
-                    voice: at,
-                    after,
-                    event,
-                });
-                if let Some((follower, _)) = following_change {
-                    commands.push(Command::SetClefChange {
-                        event: follower,
-                        clef: None,
-                    });
-                }
-
-                // Landing here because the point read closest to a two-chord
-                // tremolo's first chord ending puts the new event between the
-                // pair's two chords: as sure a break as removing one of them,
-                // so both drop to their sounding value and the first loses
-                // the flag naming the second its other half.
-                if let Some(index) = index
-                    && let Some(voice) = found
-                    && let Some((first, second)) = voice.tremolo_pair_of(index)
-                    && first == index
-                    && let (Event::Chord(first_chord), Event::Chord(second_chord)) =
-                        (&voice.events[first], &voice.events[second])
-                {
-                    commands.push(Command::SetTremolo {
-                        chord: first_chord.id,
-                        tremolo: None,
-                    });
-                    commands.push(Command::SetDuration {
-                        event: first_chord.id,
-                        duration: broken_pair_duration(first_chord.duration),
-                    });
-                    commands.push(Command::SetDuration {
-                        event: second_chord.id,
-                        duration: broken_pair_duration(second_chord.duration),
-                    });
-                }
-
-                Some(Entry { onset, commands })
+                let index = nearest.1.min(events.len().checked_sub(1)?);
+                (index, onsets[index], onsets[index])
             }
+        };
+
+        // Everything that starts before the new event ends is written over,
+        // and so are the bare rests right after it, so the leftover reads as
+        // one stretch of silence rather than as rests spelled piece by piece.
+        // A rest carrying a clef change, a fermata or a direction stays: the
+        // rewrite would move what it carries to an earlier moment.
+        let bare = |event: &Event| {
+            is_plain_rest(event)
+                && event.clef_change().is_none()
+                && event.fermata().is_none()
+                && event.directions().is_empty()
+        };
+        let after = onset + length;
+        let mut last = first;
+        while last < events.len() && onsets[last] < after {
+            last += 1;
         }
+        while last < events.len() && bare(&events[last]) {
+            last += 1;
+        }
+        let to = match last.checked_sub(1) {
+            Some(end) if end >= first => onsets[end] + events[end].whole_notes(&time),
+            // Past the last event: the silence nobody wrote down runs to the
+            // end of the bar.
+            _ => bar,
+        };
+
+        // Running past both what is written and the bar would overfill it.
+        // A tuplet or a two-chord tremolo pair cut through is no longer one,
+        // so neither is written over.
+        if (after > to && after > bar) || events[first..last].iter().any(is_tuplet_member) {
+            return None;
+        }
+
+        // A curve with an end on a chord written over goes with it, since the
+        // model refuses to remove an event a curve still ends on.
+        let replaced: BTreeSet<Id> = events[first..last].iter().flat_map(Event::ids).collect();
+        let mut commands: Vec<Command> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| replaced.contains(&spanner.from) || replaced.contains(&spanner.to))
+            .map(|spanner| Command::RemoveSpanner { id: spanner.id })
+            .collect();
+        let run = Silence {
+            first,
+            last,
+            from,
+            to,
+        };
+        commands.extend(self.write_over(at, events, run, event, &time, onset));
+        Some(Entry { onset, commands })
     }
 
-    /// Writes a stretch of silence again with an event standing in it.
+    /// Writes a stretch of a voice again with an event standing in it at
+    /// `onset`: rests before it, the event, rests after it up to `run.to`.
     fn write_over(
         &self,
         at: VoiceRef,
@@ -2499,9 +2518,8 @@ impl Session {
         run: Silence,
         mut event: Event,
         time: &TimeSignature,
-        wanted: f64,
-    ) -> Entry {
-        let onset = snapped(run.from, run.to, grid(&event, time), wanted);
+        onset: Beats,
+    ) -> Vec<Command> {
         let length = event.whole_notes(time);
 
         let mut standing: Vec<Event> = time
@@ -2510,9 +2528,9 @@ impl Session {
             .map(|duration| Event::Rest(Rest::new(duration)))
             .collect();
 
-        // A fermata belongs to the onset it sits on: only the rest that
+        // A fermata belongs to the onset it sits on: only the event that
         // began exactly where the entered event begins hands its fermata on;
-        // a rest split off before or after it (now shorter) carries none.
+        // one cut short before or after it carries none.
         let mut acc = run.from;
         for replaced in &events[run.first..run.last] {
             if acc == onset {
@@ -2557,7 +2575,7 @@ impl Session {
         // A change is a single fact rather than a list, so it only lands on
         // what now stands first where that event has none of its own; the
         // last one among what is replaced is the one that was governing this
-        // stretch of silence right up to where the new event begins.
+        // stretch right up to where the new event begins.
         let onto_written = events[run.first..run.last]
             .iter()
             .rev()
@@ -2569,7 +2587,7 @@ impl Session {
             *first.clef_change_mut() = Some(clef);
         }
 
-        // The replacements go in before the rests they replace come out, so
+        // The replacements go in before the events they replace come out, so
         // the voice never empties and is never rebuilt around them. They share
         // one `after` and so go in backwards, each landing in front of the one
         // before it.
@@ -2588,7 +2606,7 @@ impl Session {
                 .iter()
                 .map(|event| Command::RemoveEvent { id: event.id() }),
         );
-        Entry { onset, commands }
+        commands
     }
 
     /// What a measure is read under, which is whatever was last written at or
@@ -3050,16 +3068,23 @@ fn label_mut<'a>(
     }
 }
 
-/// A stretch of a voice holding nothing but rests, as indices into its events
-/// and the moments it runs between.
+/// A stretch of a voice to write again, as indices into its events and the
+/// moments it runs between. [`silence_around`] finds one holding only rests;
+/// an entry widens it over whatever the entered event covers.
 struct Silence {
-    /// The first rest of the run, and one past the last. Equal where the
+    /// The first event of the run, and one past the last. Equal where the
     /// silence is the space past the voice's last event, which removes
     /// nothing.
     first: usize,
     last: usize,
     from: Beats,
     to: Beats,
+}
+
+/// A rest that can be rewritten on its own, which a rest inside a tuplet
+/// cannot.
+fn is_plain_rest(event: &Event) -> bool {
+    matches!(event, Event::Rest(_)) && !is_tuplet_member(event)
 }
 
 /// The run of rests a moment falls in, or nothing where it falls on a note.
@@ -3076,12 +3101,7 @@ fn silence_around(
     wanted: f64,
 ) -> Option<Silence> {
     let bar = time.measure_length();
-    let restful = |index: usize| match &events[index] {
-        Event::Rest(rest) => {
-            !rest.tuplet_start && !rest.tuplet_stop && rest.duration.tuplet().is_none()
-        }
-        Event::Chord(_) => false,
-    };
+    let restful = |index: usize| is_plain_rest(&events[index]);
 
     let landed = (0..events.len()).find(|index| {
         let end = onsets[*index] + events[*index].whole_notes(time);
