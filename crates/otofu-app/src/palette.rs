@@ -1,5 +1,6 @@
-//! The tool palette: the mode, the note value, the signs and the voice, in a
-//! small panel that floats over the workspace and can be held against a side.
+//! The tool palette: the mode, how a click enters, the note value, the signs
+//! and the voice, in a small panel that floats over the workspace and can be
+//! held against a side.
 //!
 //! Every control is non-focusable, so that a press on one leaves the keyboard
 //! with the score, as in the web editor.
@@ -9,6 +10,7 @@ use eframe::egui::{
     Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use otofu_model::NoteValue;
+use otofu_session::EntryMode;
 
 use crate::{
     actions::Action,
@@ -83,7 +85,7 @@ impl ToolPalette {
         self.size
     }
 
-    /// Draws the palette over `workspace`. The mode and the signs are returned
+    /// Draws the palette over `workspace`. The modes and the signs are returned
     /// as actions, so that they take the keys' path; the value and the voice
     /// are set on `editor` directly, since the keys that name them mean
     /// something else.
@@ -237,6 +239,64 @@ impl ToolPalette {
         }
 
         if !placement.collapsed {
+            // What a click enters: the same cells as the signs, but chosen
+            // from like the tools. Only entering has a click to enter with.
+            // Held off the tool above, whose fill would otherwise run into it.
+            ui.add_space(2.0);
+            let (area, _) = ui.allocate_exact_size(vec2(INNER, SIGN_SIZE.y), Sense::hover());
+            for (at, (icon, msg, mode)) in [
+                (Icon::Insert, Msg::EntryInsert, EntryMode::Insert),
+                (Icon::Overwrite, Msg::EntryOverwrite, EntryMode::Overwrite),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rect = Rect::from_min_size(
+                    area.min + vec2(at as f32 * (SIGN_SIZE.x + GAP), 0.0),
+                    SIGN_SIZE,
+                );
+                let on = editor.mode() == mode;
+                let response = ui.interact(
+                    rect,
+                    ui.make_persistent_id(("entry mode", at)),
+                    Sense::CLICK,
+                );
+                response.widget_info(|| WidgetInfo::selected(Role::Button, entering, on, tr(msg)));
+                let painter = opaque(ui);
+                let dim = |color: Color32| {
+                    if entering {
+                        color
+                    } else {
+                        color.gamma_multiply(DIM)
+                    }
+                };
+                let ink = if on {
+                    painter.rect(
+                        rect,
+                        RADIUS_MD,
+                        dim(p.accent_soft),
+                        Stroke::new(1.5, dim(p.accent)),
+                        StrokeKind::Inside,
+                    );
+                    dim(p.accent_strong)
+                } else {
+                    if response.hovered() && entering {
+                        painter.rect_filled(rect, RADIUS_MD, p.item_hover);
+                    }
+                    dim(p.text)
+                };
+                icons::paint(ui, icon, rect.center(), 16.0, ink);
+                if entering {
+                    let keys = keys(Action::EntryMode);
+                    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+                    on_hover_tip(response.clone(), tr(msg), &keys);
+                    // There are only two modes, so choosing the one that is
+                    // off is the toggle; the one that is on does nothing.
+                    if response.clicked() && !on {
+                        asked = Some(Action::EntryMode);
+                    }
+                }
+            }
             separator(ui);
         }
 

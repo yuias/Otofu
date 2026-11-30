@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use otofu_engrave::layout::MarkRole;
 use otofu_model::{Duration, NotePlacement, NoteValue};
-use otofu_session::{Held, Reading};
+use otofu_session::{EntryMode, Held, Reading};
 
 use crate::{
     actions::Action,
@@ -128,8 +128,9 @@ pub fn describe(picks: &[Pick]) -> String {
 /// What the keys offer for what is held. A note, a chord and a rest each
 /// stand for a different set; anything else (a barline, a slur) offers none.
 /// While entering, `entering` says whether anything is picked, and the keys
-/// are those of entry.
-pub fn hints(held: &Held, entering: Option<bool>, mac: bool) -> Vec<Hint> {
+/// are those of entry, and `mode` is the one a click enters in, so that the
+/// Alt hint can name the other.
+pub fn hints(held: &Held, entering: Option<bool>, mode: EntryMode, mac: bool) -> Vec<Hint> {
     let keys = |actions: &[Action]| -> Vec<String> {
         actions.iter().flat_map(|action| action.keys(mac)).collect()
     };
@@ -167,6 +168,13 @@ pub fn hints(held: &Held, entering: Option<bool>, mac: bool) -> Vec<Hint> {
             hints.extend([delete, rest]);
         }
         hints.push(hint(&[Action::Select], Msg::HintLeave));
+        hints.push(Hint {
+            keys: vec![if mac { "⌥" } else { "Alt" }.to_owned()],
+            label: tr(match mode {
+                EntryMode::Insert => Msg::HintClickOverwrite,
+                EntryMode::Overwrite => Msg::HintClickInsert,
+            }),
+        });
         return hints;
     }
     if !held.notes.is_empty() {

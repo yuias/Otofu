@@ -358,6 +358,7 @@ impl Editor {
         status::hints(
             &self.doc.session().held(&self.ids()),
             self.entering.then_some(!self.picks.is_empty()),
+            self.mode,
             mac,
         )
     }

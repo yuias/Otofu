@@ -274,6 +274,38 @@ fn entry_inserts_by_default_and_i_switches_to_overwrite() {
 }
 
 #[test]
+fn the_palette_switches_between_insert_and_overwrite() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+
+    // Selecting has no click to enter with, so the pair does nothing yet.
+    control(&harness, tr(Msg::EntryOverwrite)).click();
+    harness.run();
+    assert_eq!(harness.state().editor.mode(), EntryMode::Insert);
+
+    key(&mut harness, Key::E);
+    control(&harness, tr(Msg::EntryOverwrite)).click();
+    harness.run();
+    assert_eq!(harness.state().editor.mode(), EntryMode::Overwrite);
+    assert!(
+        harness
+            .state()
+            .editor
+            .status()
+            .ends_with("\u{b7} Overwrite")
+    );
+
+    // The one that is on stays on when pressed again.
+    control(&harness, tr(Msg::EntryOverwrite)).click();
+    harness.run();
+    assert_eq!(harness.state().editor.mode(), EntryMode::Overwrite);
+
+    control(&harness, tr(Msg::EntryInsert)).click();
+    harness.run();
+    assert_eq!(harness.state().editor.mode(), EntryMode::Insert);
+}
+
+#[test]
 fn an_option_click_uses_the_other_mode_once() {
     let Some(fonts) = fonts() else { return };
     let mut harness = four_quarters(&fonts);

@@ -36,6 +36,8 @@ pub enum Icon {
     Flat,
     Natural,
     Dot,
+    Insert,
+    Overwrite,
     Whole,
     Half,
     Quarter,
@@ -58,7 +60,7 @@ enum Part {
 use Part::{Disc, Head, Stroke as Line};
 
 impl Icon {
-    pub const ALL: [Icon; 23] = [
+    pub const ALL: [Icon; 25] = [
         Icon::Undo,
         Icon::Redo,
         Icon::Left,
@@ -76,6 +78,8 @@ impl Icon {
         Icon::Flat,
         Icon::Natural,
         Icon::Dot,
+        Icon::Insert,
+        Icon::Overwrite,
         Icon::Whole,
         Icon::Half,
         Icon::Quarter,
@@ -104,6 +108,8 @@ impl Icon {
             Icon::Flat => "flat",
             Icon::Natural => "natural",
             Icon::Dot => "dot",
+            Icon::Insert => "insert",
+            Icon::Overwrite => "overwrite",
             Icon::Whole => "Whole",
             Icon::Half => "Half",
             Icon::Quarter => "Quarter",
@@ -157,6 +163,8 @@ impl Icon {
                 Line("M7 8.5l6-1.8M7 13.3l6-1.8", 2.1),
             ],
             Icon::Dot => &[Disc(10.0, 10.0, 2.3)],
+            Icon::Insert => &[Line("M5 4v12M8.5 10H16M13 7l3 3-3 3", STROKE)],
+            Icon::Overwrite => &[Line("M4 6.5h12v7H4z M7 15l6-10", STROKE)],
             Icon::Whole => &[Head(10.0, 10.0, 4.6, 3.1, 1.7, false)],
             Icon::Half => &[
                 Head(7.6, 14.2, 3.4, 2.4, STROKE, false),
