@@ -1646,6 +1646,69 @@ fn inserting_with_no_rest_left_appends_a_measure() {
 }
 
 #[test]
+fn every_staff_of_every_part_takes_the_appended_measure() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS, Clef::ALTO],
+        time: TimeSignature::new(4, 4),
+        measures: 1,
+        ..Blank::default()
+    });
+    score.parts[0].staves[0].measures[0].voices[0].events = vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ];
+    // A second part of two staves, so that a part index taken for a staff
+    // index, or the other way round, leaves a staff without its bar.
+    let lower = score.parts[0].staves.split_off(1);
+    score.parts.push(otofu_model::Part {
+        staves: lower,
+        ..otofu_model::Part::default()
+    });
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let score = session.score().clone();
+    for part in &score.parts {
+        for staff in &part.staves {
+            assert_eq!(staff.measures.len(), 2, "every staff gets the bar");
+            assert_eq!(
+                staff
+                    .measures
+                    .iter()
+                    .map(|m| m.right_barline)
+                    .collect::<Vec<_>>(),
+                vec![Barline::Regular, Barline::Final]
+            );
+            assert_eq!(staff.measures[1].number, 2);
+        }
+    }
+    for staff in &score.parts[1].staves {
+        assert_eq!(
+            shape(&staff.measures[1].voices[0].events),
+            vec![rest(Duration::Measure)]
+        );
+    }
+    assert_ids_unique(&score);
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+    session.redo().expect("redo");
+    assert_eq!(session.score(), &score);
+}
+
+#[test]
 fn a_long_push_appends_as_many_measures_as_it_needs() {
     let font = font_or_skip!();
     let score = piano(
