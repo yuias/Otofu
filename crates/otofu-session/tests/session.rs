@@ -10,7 +10,7 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Blank, BreathShape, CaesuraShape, Chord,
     ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event, Fermata, Fingering, Grace,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric, LyricAlign, Measure, Note,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Located, Lyric, LyricAlign, Measure, Note,
     NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
     Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
@@ -707,6 +707,86 @@ fn an_empty_bar_takes_a_note_anywhere_in_it() {
         session.score().parts[0].staves[0].measures[0]
             .voices
             .is_empty()
+    );
+}
+
+#[test]
+fn an_overwrite_entry_names_the_notes_it_enters() {
+    let font = font_or_skip!();
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].voices.clear();
+    let mut session = opened(score, font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let spot = spot_of(
+        &session,
+        0.5 * (bar.columns[0].x + bar.columns[1].x),
+        staff.top + 2.0,
+    );
+
+    // A chord with a grace, so that every kind of id the entry has to name
+    // beforehand is present.
+    let mut chord = Chord::single(Pitch::new(Step::B, 0, 4), Duration::new(NoteValue::Quarter));
+    chord.notes.push(Note::new(Pitch::new(Step::D, 0, 5)));
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::A, 0, 4), NoteValue::Eighth));
+    let entry = session
+        .entry(spot, None, Event::Chord(chord))
+        .expect("the point is on the staff");
+
+    let inserted: Vec<&Event> = entry
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::InsertEvent { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    // The rests either side of the chord are new too, and one unassigned
+    // thing in the batch would be minted the number a named one carries.
+    assert_eq!(inserted.len(), 3);
+    assert!(
+        inserted
+            .iter()
+            .flat_map(|event| event.ids())
+            .all(Id::is_assigned),
+        "something the batch inserts was left to be minted"
+    );
+    let chord_notes: Vec<Id> = inserted
+        .iter()
+        .find_map(|event| match event {
+            Event::Chord(chord) => Some(chord.notes.iter().map(|note| note.id).collect()),
+            Event::Rest(_) => None,
+        })
+        .expect("the batch inserts the chord");
+    assert_eq!(entry.entered, chord_notes);
+    assert_eq!(entry.entered.len(), 2);
+
+    let unique = |score: &Score| {
+        let ids: Vec<Id> = score.ids().collect();
+        let distinct: BTreeSet<Id> = ids.iter().copied().collect();
+        ids.len() == distinct.len()
+    };
+    session.apply(entry.commands).expect("the bar takes it");
+    assert!(unique(session.score()));
+    for id in &entry.entered {
+        assert!(
+            matches!(session.score().locate(*id), Some(Located::Note { .. })),
+            "{id:?} should name a note of the entered chord"
+        );
+    }
+
+    session.undo().expect("undoable");
+    assert!(unique(session.score()));
+    session.redo().expect("redoable");
+    assert!(unique(session.score()));
+    assert!(
+        entry
+            .entered
+            .iter()
+            .all(|id| session.score().locate(*id).is_some()),
+        "redo should bring back the same notes"
     );
 }
 

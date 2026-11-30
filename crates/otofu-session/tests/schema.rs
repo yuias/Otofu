@@ -211,6 +211,7 @@ fn where_a_new_event_goes_crosses_whole() {
     let entry = Entry {
         onset: Beats::new(3, 4),
         commands: vec![Command::RemoveEvent { id: Id::UNASSIGNED }],
+        entered: vec![Id::UNASSIGNED],
     };
     let json = serde_json::to_string(&entry).expect("writable");
     // A length crosses as its two halves, exact both ways: a third of a bar is
@@ -218,7 +219,7 @@ fn where_a_new_event_goes_crosses_whole() {
     // commands do, since they go straight back unread.
     assert_eq!(
         json,
-        r#"{"onset":[3,4],"commands":[{"RemoveEvent":{"id":0}}]}"#
+        r#"{"onset":[3,4],"commands":[{"RemoveEvent":{"id":0}}],"entered":[0]}"#
     );
     assert_eq!(
         serde_json::from_str::<Entry>(&json).expect("readable"),

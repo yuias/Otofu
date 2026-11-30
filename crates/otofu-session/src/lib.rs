@@ -194,6 +194,13 @@ pub struct Entry {
     pub onset: Beats,
     /// What to send to [`Session::apply`], unread.
     pub commands: Vec<Command>,
+    /// What to select once the batch is applied: every note of the entered
+    /// event (a rest's own id for an entered rest).
+    ///
+    /// Named before the batch runs, since the batch carries these ids already.
+    /// `Changed::added` is no substitute: it also names every event the batch
+    /// re-inserted.
+    pub entered: Vec<Id>,
 }
 
 /// What a selection resolves to, as the gestures below read it.
@@ -2390,7 +2397,96 @@ impl Session {
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
     /// one, since inserting creates it.
-    pub fn entry(&self, spot: Spot, voice: Option<u8>, event: Event) -> Option<Entry> {
+    pub fn entry(&self, spot: Spot, voice: Option<u8>, mut event: Event) -> Option<Entry> {
+        let landing = self.landing(spot, voice, &event)?;
+        let Landing {
+            events,
+            ref onsets,
+            ref time,
+            onset,
+            first,
+            from,
+            ..
+        } = landing;
+
+        // Everything the batch inserts is named here rather than at apply
+        // time, so that the entered notes are known before the batch runs.
+        // Naming only some of them would let the rest be minted the same
+        // numbers at apply time.
+        let mut mint = Mint(self.score.unminted());
+        mint.adopt(&mut event);
+        let entered = match &event {
+            Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+            Event::Rest(rest) => vec![rest.id],
+        };
+
+        let length = event.whole_notes(time);
+        let bar = time.measure_length();
+
+        // Everything that starts before the new event ends is written over,
+        // and so are the bare rests right after it, so the leftover reads as
+        // one stretch of silence rather than as rests spelled piece by piece.
+        // A rest carrying a clef change, a fermata or a direction stays: the
+        // rewrite would move what it carries to an earlier moment.
+        let bare = |event: &Event| {
+            is_plain_rest(event)
+                && event.clef_change().is_none()
+                && event.fermata().is_none()
+                && event.directions().is_empty()
+        };
+        let after = onset + length;
+        let mut last = first;
+        while last < events.len() && onsets[last] < after {
+            last += 1;
+        }
+        while last < events.len() && bare(&events[last]) {
+            last += 1;
+        }
+        let to = match last.checked_sub(1) {
+            Some(end) if end >= first => onsets[end] + events[end].whole_notes(time),
+            // Past the last event: the silence nobody wrote down runs to the
+            // end of the bar.
+            _ => bar,
+        };
+
+        // Running past both what is written and the bar would overfill it.
+        // A tuplet or a two-chord tremolo pair cut through is no longer one,
+        // so neither is written over.
+        if (after > to && after > bar) || events[first..last].iter().any(is_tuplet_member) {
+            return None;
+        }
+
+        // A curve with an end on a chord written over goes with it, since the
+        // model refuses to remove an event a curve still ends on.
+        let replaced: BTreeSet<Id> = events[first..last].iter().flat_map(Event::ids).collect();
+        let mut commands: Vec<Command> = self
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|spanner| replaced.contains(&spanner.from) || replaced.contains(&spanner.to))
+            .map(|spanner| Command::RemoveSpanner { id: spanner.id })
+            .collect();
+        let run = Silence {
+            first,
+            last,
+            from,
+            to,
+        };
+        commands.extend(self.write_over(&landing, run, event, &mut mint));
+        Some(Entry {
+            onset,
+            commands,
+            entered,
+        })
+    }
+
+    /// Where an entered `event` falls: the voice of the measure it goes in,
+    /// what that voice holds, and the start of the first event it writes over.
+    ///
+    /// `None` where the spot names no measure, or the metre in force there is
+    /// unknown, or a full voice has no event to round to.
+    fn landing(&self, spot: Spot, voice: Option<u8>, event: &Event) -> Option<Landing<'_>> {
         let measure = self
             .score
             .parts
@@ -2428,14 +2524,12 @@ impl Session {
             filled += event.whole_notes(&time);
         }
 
-        let length = event.whole_notes(&time);
-        let bar = time.measure_length();
         // Where the new event starts, and the first event it writes over.
         let (first, from, onset) = match silence_around(events, &onsets, filled, &time, wanted) {
             Some(run) => (
                 run.first,
                 run.from,
-                snapped(run.from, run.to, grid(&event, &time), wanted),
+                snapped(run.from, run.to, grid(event, &time), wanted),
             ),
             None => {
                 // A tie goes to the earlier start, since the comparison is
@@ -2455,71 +2549,33 @@ impl Session {
             }
         };
 
-        // Everything that starts before the new event ends is written over,
-        // and so are the bare rests right after it, so the leftover reads as
-        // one stretch of silence rather than as rests spelled piece by piece.
-        // A rest carrying a clef change, a fermata or a direction stays: the
-        // rewrite would move what it carries to an earlier moment.
-        let bare = |event: &Event| {
-            is_plain_rest(event)
-                && event.clef_change().is_none()
-                && event.fermata().is_none()
-                && event.directions().is_empty()
-        };
-        let after = onset + length;
-        let mut last = first;
-        while last < events.len() && onsets[last] < after {
-            last += 1;
-        }
-        while last < events.len() && bare(&events[last]) {
-            last += 1;
-        }
-        let to = match last.checked_sub(1) {
-            Some(end) if end >= first => onsets[end] + events[end].whole_notes(&time),
-            // Past the last event: the silence nobody wrote down runs to the
-            // end of the bar.
-            _ => bar,
-        };
-
-        // Running past both what is written and the bar would overfill it.
-        // A tuplet or a two-chord tremolo pair cut through is no longer one,
-        // so neither is written over.
-        if (after > to && after > bar) || events[first..last].iter().any(is_tuplet_member) {
-            return None;
-        }
-
-        // A curve with an end on a chord written over goes with it, since the
-        // model refuses to remove an event a curve still ends on.
-        let replaced: BTreeSet<Id> = events[first..last].iter().flat_map(Event::ids).collect();
-        let mut commands: Vec<Command> = self
-            .score
-            .parts
-            .iter()
-            .flat_map(|part| &part.spanners)
-            .filter(|spanner| replaced.contains(&spanner.from) || replaced.contains(&spanner.to))
-            .map(|spanner| Command::RemoveSpanner { id: spanner.id })
-            .collect();
-        let run = Silence {
+        Some(Landing {
+            at,
+            events,
+            onsets,
+            time,
+            onset,
             first,
-            last,
             from,
-            to,
-        };
-        commands.extend(self.write_over(at, events, run, event, &time, onset));
-        Some(Entry { onset, commands })
+        })
     }
 
     /// Writes a stretch of a voice again with an event standing in it at
     /// `onset`: rests before it, the event, rests after it up to `run.to`.
     fn write_over(
         &self,
-        at: VoiceRef,
-        events: &[Event],
+        landing: &Landing,
         run: Silence,
         mut event: Event,
-        time: &TimeSignature,
-        onset: Beats,
+        mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Vec<Command> {
+        let Landing {
+            at,
+            events,
+            ref time,
+            onset,
+            ..
+        } = *landing;
         let length = event.whole_notes(time);
 
         let mut standing: Vec<Event> = time
@@ -2595,10 +2651,13 @@ impl Session {
         let mut commands: Vec<Command> = standing
             .into_iter()
             .rev()
-            .map(|event| Command::InsertEvent {
-                voice: at,
-                after: anchor,
-                event,
+            .map(|mut event| {
+                mint.adopt(&mut event);
+                Command::InsertEvent {
+                    voice: at,
+                    after: anchor,
+                    event,
+                }
             })
             .collect();
         commands.extend(
@@ -3065,6 +3124,54 @@ fn label_mut<'a>(
     match nth {
         Part::ABBREVIATION => abbreviation,
         _ => name,
+    }
+}
+
+/// Where an entered event falls in a voice: see [`Session::landing`].
+struct Landing<'a> {
+    at: VoiceRef,
+    events: &'a [Event],
+    /// The start of each event, from the start of the measure.
+    onsets: Vec<Beats>,
+    time: TimeSignature,
+    /// Where the entered event starts.
+    onset: Beats,
+    /// The first event it writes over, and where that stretch begins.
+    first: usize,
+    from: Beats,
+}
+
+/// Hands out the ids an entry names before it is applied.
+struct Mint<I: Iterator<Item = Id>>(I);
+
+impl<I: Iterator<Item = Id>> Mint<I> {
+    fn id(&mut self) -> Id {
+        self.0.next().expect("unminted ids do not run out")
+    }
+
+    /// Gives every id in `event` that has none one: the event's, its notes',
+    /// and its graces' and their notes'.
+    fn adopt(&mut self, event: &mut Event) {
+        let mut give = |id: &mut Id| {
+            if !id.is_assigned() {
+                *id = self.id();
+            }
+        };
+        match event {
+            Event::Chord(chord) => {
+                give(&mut chord.id);
+                for note in &mut chord.notes {
+                    give(&mut note.id);
+                }
+                for grace in &mut chord.graces {
+                    give(&mut grace.id);
+                    for note in &mut grace.notes {
+                        give(&mut note.id);
+                    }
+                }
+            }
+            Event::Rest(rest) => give(&mut rest.id),
+        }
     }
 }
 
