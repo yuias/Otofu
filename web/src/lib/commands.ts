@@ -202,11 +202,16 @@ export type Marked = { breath: boolean; cue: boolean; fingering: string | null }
 /// written on, to select afterwards. No commands means Delete does nothing.
 export type Erasure = { commands: Command[]; owners: number[] };
 
+/// How an entered note treats what stands where it goes: Insert moves the
+/// later music of the voice on, Overwrite writes over it.
+export type EntryMode = 'Insert' | 'Overwrite';
+
 /// What putting an event in at a spot takes, as `Otofu.entry` answers: where
-/// it lands, and the batch that puts it there. The commands go straight back
-/// to `apply` unread — entering into silence rewrites the rests around the new
-/// note, which is several commands and one thing the user did.
-export type Entry = { onset: Beats; commands: Command[] };
+/// it lands, the batch that puts it there, and the notes to select once it is
+/// applied (every tied piece of the entered note). The commands go straight
+/// back to `apply` unread — entering rewrites the music around the new note,
+/// which is several commands and one thing the user did.
+export type Entry = { onset: Beats; commands: Command[]; entered: number[] };
 
 /// What a new document is made of, as `blankDocument` asks for it. The page is
 /// in millimetres, turned the way it is to be read.

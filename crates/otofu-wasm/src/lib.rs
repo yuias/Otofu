@@ -307,23 +307,29 @@ impl Otofu {
     ///
     /// Into silence the moment is rounded to the grid the entered value sets;
     /// on a note it is rounded to the nearest start of an event, since a voice
-    /// keeps no onsets. The event writes over what it covers, so the bar keeps
-    /// its length. The commands go straight back to `apply`, unread and as one
-    /// batch.
+    /// keeps no onsets. `mode` is `"Insert"` or `"Overwrite"`. Insert moves the
+    /// later events of the voice on by the entered length, across barlines,
+    /// until rests absorb it, splitting what straddles a barline into tied
+    /// pieces and appending bars when the rests run out. Overwrite writes over
+    /// what the event covers, so the bar keeps its length. The commands go
+    /// straight back to `apply`, unread and as one batch, and `entered` names
+    /// the notes to select afterwards.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
-    /// the measure's first. Answers nothing where the event would overfill the
-    /// bar or cut into a tuplet.
+    /// the measure's first. Answers nothing where overwrite would overfill the
+    /// bar, or where either mode would cut into a tuplet.
     pub fn entry(
         &self,
         spot: &str,
         voice: Option<u8>,
         event: &str,
+        mode: &str,
     ) -> Result<Option<String>, JsError> {
         let spot = serde_json::from_str(spot).map_err(refused)?;
         let event = serde_json::from_str(event).map_err(refused)?;
+        let mode: EntryMode = read_name(mode)?;
         self.session
-            .entry(spot, voice, event, EntryMode::Overwrite)
+            .entry(spot, voice, event, mode)
             .as_ref()
             .map(written)
             .transpose()
@@ -663,8 +669,9 @@ impl Otofu {
     }
 
     /// What a click in entry mode takes: a one-note chord of `value`, as a
-    /// bare name, entered where the point falls. The answer is the same
-    /// `{"onset", "commands"}` as [`Otofu::entry`]'s.
+    /// bare name, entered where the point falls in `mode` (`"Insert"` or
+    /// `"Overwrite"`). The answer is the same `{"onset", "commands",
+    /// "entered"}` as [`Otofu::entry`]'s.
     ///
     /// Answers nothing where the point is off every staff or `entry` would
     /// answer nothing there.
@@ -675,10 +682,12 @@ impl Otofu {
         y: f32,
         value: &str,
         voice: Option<u8>,
+        mode: &str,
     ) -> Result<Option<String>, JsError> {
         let value: NoteValue = read_name(value)?;
+        let mode: EntryMode = read_name(mode)?;
         self.session
-            .placing(page, Point::new(x, y), value, voice, EntryMode::Overwrite)
+            .placing(page, Point::new(x, y), value, voice, mode)
             .as_ref()
             .map(written)
             .transpose()
@@ -871,6 +880,23 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&drawn).expect("an answer is writable"),
             r#"{"page":2,"rect":{"left":1.0,"top":2.5,"right":3.0,"bottom":4.0}}"#
+        );
+    }
+
+    /// The front end names the mode by these words, which `read_name` reads.
+    /// Read through serde directly, since a refusal builds a `JsError`, which
+    /// only exists on wasm.
+    #[test]
+    fn an_entry_mode_crosses_as_its_name() {
+        let read = |name: &str| {
+            <EntryMode as serde::Deserialize>::deserialize(name.into_deserializer())
+                .map_err(|error: serde::de::value::Error| error.to_string())
+        };
+        assert_eq!(read("Insert"), Ok(EntryMode::Insert));
+        assert_eq!(read("Overwrite"), Ok(EntryMode::Overwrite));
+        assert!(
+            read("insert").is_err(),
+            "a name the engine does not use is refused"
         );
     }
 }

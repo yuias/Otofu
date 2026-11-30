@@ -55,6 +55,7 @@
     type Changed,
     type Command,
     type Entry,
+    type EntryMode,
     type Erasure,
     type FileSummary,
     type FormatInfo,
@@ -872,7 +873,8 @@
     // Where it lands and what putting it there takes are the engine's, not
     // this end's: entering into silence rewrites the rests around the note,
     // which is several commands and one thing the user did.
-    const going = engine.placing(index, x, y, value, voice ?? undefined);
+    const mode: EntryMode = 'Insert';
+    const going = engine.placing(index, x, y, value, voice ?? undefined, mode);
     if (!going) {
       status = m.status_nothing();
       return;
@@ -883,8 +885,9 @@
     // The note that just went in is what the next gesture is about, so it is
     // selected: a run of notes can be stepped or respelled without clicking
     // each one again. Every piece of a note's ink carries the note itself,
-    // and a notehead is the first of them.
-    picks = changed.added
+    // and a notehead is the first of them. `changed.added` would also name
+    // the music an insert moved on, so the entry's own list is used.
+    picks = at.entered
       .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
       .filter((pick) => pick.reading !== null && isNote(pick.reading));
     status = m.status_entered({ value: valueName(value), onset: fraction(at.onset) });
