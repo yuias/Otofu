@@ -37,6 +37,7 @@
   } from './lib/midi';
   import {
     actionFor,
+    ALTERNATE_KEY,
     keysFor,
     valueOf,
     ENTERABLE,
@@ -135,6 +136,9 @@
   /// The value a click enters, kept while selecting so the mode comes back
   /// where it was left.
   let value: Enterable = $state('Quarter');
+  /// What a click does to the music it lands on, kept while selecting for the
+  /// same reason as `value`.
+  let entryMode: EntryMode = $state('Insert');
   // Which voice a new note joins, or nothing to let the engine take the
   // measure's own — which is what a bar whose only voice is numbered two
   // wants, and what a single-voice score wants everywhere.
@@ -269,6 +273,10 @@
         // put a note.
         ...(picks.length > 0 ? [del, rest] : []),
         { keys: keysFor('select'), label: m.hint_leave() },
+        {
+          keys: [ALTERNATE_KEY],
+          label: entryMode === 'Insert' ? m.hint_click_overwrite() : m.hint_click_insert(),
+        },
       ];
     }
     const stem = { keys: keysFor('stem'), label: m.hint_stem() };
@@ -550,6 +558,11 @@
     if (entering) announce();
   }
 
+  function chooseEntryMode(chosen: EntryMode) {
+    entryMode = chosen;
+    if (entering) announce();
+  }
+
   function chooseVoice(chosen: number | null) {
     voice = chosen;
     if (entering) announce();
@@ -560,8 +573,12 @@
     status = m.status_entering({
       value: valueName(value),
       voice: voice ?? m.voice_auto(),
-      mode: m.entry_insert(),
+      mode: modeName(entryMode),
     });
+  }
+
+  function modeName(chosen: EntryMode): string {
+    return chosen === 'Insert' ? m.entry_insert() : m.entry_overwrite();
   }
 
   function show(wanted: number) {
@@ -592,10 +609,10 @@
   // slur drawn over a note would otherwise answer for the note. The boxes the
   // engine keeps are ink, so the padding is added here, where the zoom is
   // known: three screen pixels, whatever the page is drawn at.
-  function pickAt(x: number, y: number, additive: boolean) {
+  function pickAt(x: number, y: number, additive: boolean, alternate: boolean) {
     if (!engine) return;
     if (entering) {
-      place(x, y, value);
+      place(x, y, value, alternate);
       return;
     }
     const answer = engine.hit(index, x, y, 3 / zoom);
@@ -872,13 +889,16 @@
   /// Nothing is hit-tested: in this mode the click is about where the point is
   /// rather than about what is drawn there, which is the other half of what a
   /// click means and the reason the engine answers both separately.
-  function place(x: number, y: number, value: Enterable) {
+  ///
+  /// `alternate` uses the other entry mode for this click only.
+  function place(x: number, y: number, value: Enterable, alternate: boolean) {
     if (!engine) return;
     // Where it lands and what putting it there takes are the engine's, not
     // this end's: entering into silence rewrites the rests around the note,
     // which is several commands and one thing the user did.
-    const mode: EntryMode = 'Insert';
-    const going = engine.placing(index, x, y, value, voice ?? undefined, mode);
+    const other: EntryMode = entryMode === 'Insert' ? 'Overwrite' : 'Insert';
+    const used = alternate ? other : entryMode;
+    const going = engine.placing(index, x, y, value, voice ?? undefined, used);
     if (!going) {
       status = m.status_nothing();
       return;
@@ -897,7 +917,7 @@
     status = m.status_entered({
       value: valueName(value),
       onset: fraction(at.onset),
-      mode: m.entry_insert(),
+      mode: modeName(used),
     });
   }
 
@@ -1161,6 +1181,12 @@
       if (action === 'select' && !entering) return;
       event.preventDefault();
       mode(action === 'enter');
+      return;
+    }
+    if (action === 'entryMode') {
+      if (!entering) return;
+      event.preventDefault();
+      chooseEntryMode(entryMode === 'Insert' ? 'Overwrite' : 'Insert');
       return;
     }
     if (action === 'undo' || action === 'redo' || action === 'save') {
@@ -1569,11 +1595,13 @@
           {entering}
           {value}
           {voice}
+          {entryMode}
           canAccidental={notes.length > 0}
           canDot={chords.length > 0}
           onmode={mode}
           onvalue={chooseValue}
           onvoice={chooseVoice}
+          onentrymode={chooseEntryMode}
           onaccidental={accidental}
           ondot={dot}
         />

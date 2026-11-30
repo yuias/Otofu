@@ -52,7 +52,7 @@
     dragged?: Set<number>;
     /// The live pitch-step offset a drag preview is drawn at.
     dragSteps?: number;
-    onpick?: (x: number, y: number, additive: boolean) => void;
+    onpick?: (x: number, y: number, additive: boolean, alternate: boolean) => void;
     onsweep?: (box: Box, additive: boolean) => void;
     onhover?: (x: number, y: number) => void;
     /// A double-click, which is what opens a piece of text for typing.
@@ -174,7 +174,7 @@
     } else if (from && swept && box) {
       onsweep?.(box, event.shiftKey);
     } else if (from) {
-      onpick?.(point.x, point.y, event.shiftKey);
+      onpick?.(point.x, point.y, event.shiftKey, event.altKey);
     }
     from = null;
     swept = false;

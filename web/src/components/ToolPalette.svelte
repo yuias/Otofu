@@ -3,7 +3,7 @@
   import { m } from '../paraglide/messages.js';
   import { ENTERABLE, keysFor, type Enterable } from '../lib/shortcuts';
   import { valueName } from '../lib/labels';
-  import type { Accidental } from '../lib/commands';
+  import type { Accidental, EntryMode } from '../lib/commands';
   import Icon from './Icon.svelte';
   import Tip from './Tip.svelte';
 
@@ -11,11 +11,13 @@
     entering,
     value,
     voice,
+    entryMode,
     canAccidental,
     canDot,
     onmode,
     onvalue,
     onvoice,
+    onentrymode,
     onaccidental,
     ondot,
   }: {
@@ -23,6 +25,8 @@
     value: Enterable;
     /// The voice a new note joins, or nothing for the bar's own.
     voice: number | null;
+    /// What a click does to the music it lands on.
+    entryMode: EntryMode;
     /// Whether a note is selected to take an accidental.
     canAccidental: boolean;
     /// Whether a chord is selected to take a dot.
@@ -30,6 +34,7 @@
     onmode: (entering: boolean) => void;
     onvalue: (value: Enterable) => void;
     onvoice: (voice: number | null) => void;
+    onentrymode: (mode: EntryMode) => void;
     onaccidental: (accidental: Accidental) => void;
     ondot: () => void;
   } = $props();
@@ -114,6 +119,11 @@
 
   const VOICES = [1, 2, 3, 4];
 
+  const ENTRY_MODES = [
+    ['Insert', 'insert', m.entry_insert()],
+    ['Overwrite', 'overwrite', m.entry_overwrite()],
+  ] as const;
+
   const ACCIDENTAL = { sharp: 'Sharp', flat: 'Flat', natural: 'Natural' } as const;
   const SIGNS = [
     ['sharp', m.tool_sharp(), keysFor('sharp')],
@@ -195,7 +205,32 @@
       {/each}
     </Toolbar.Group>
 
-    {#if !placement.collapsed}<div class="separator"></div>{/if}
+    {#if !placement.collapsed}
+      <!-- Chosen from like the tools, but sized like the signs. Only entering
+           has a click to enter with. -->
+      <Toolbar.Group
+        type="single"
+        class="entry-modes"
+        disabled={!entering}
+        value={entryMode}
+        onValueChange={(chosen: string) => {
+          // Two modes, so the one that is off is the toggle; the one that is on
+          // is pressed off and ignored.
+          if (chosen) onentrymode(chosen as EntryMode);
+        }}
+      >
+        {#each ENTRY_MODES as [mode, icon, label] (mode)}
+          <Tip {label} keys={entering ? keysFor('entryMode') : []} side="right">
+            {#snippet trigger(props)}
+              <Toolbar.GroupItem {...props} value={mode} class="entry-mode" aria-label={label}>
+                <Icon name={icon} size={16} />
+              </Toolbar.GroupItem>
+            {/snippet}
+          </Tip>
+        {/each}
+      </Toolbar.Group>
+      <div class="separator"></div>
+    {/if}
 
     <Toolbar.Group
       type="single"
@@ -395,9 +430,41 @@
     font-weight: 500;
   }
 
-  .palette :global(:is(.voice, .sign):disabled) {
+  .palette :global(:is(.voice, .sign, .entry-mode):disabled) {
     opacity: 0.45;
     cursor: default;
+  }
+
+  .palette :global(.entry-modes) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+    /* The tool above fills to its edge, so the pair is held clear of it. */
+    margin-top: var(--space-1);
+  }
+
+  .palette :global(.entry-mode) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--easing);
+  }
+
+  .palette :global(.entry-mode:hover:enabled) {
+    background: var(--item-hover);
+  }
+
+  .palette :global(.entry-mode[data-state='on']) {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
   }
 
   .signs {

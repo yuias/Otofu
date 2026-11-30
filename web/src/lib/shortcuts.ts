@@ -48,6 +48,9 @@ const BINDINGS = Object.fromEntries(
 
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
+/// The label of the Alt key as a reader sees it on their keyboard.
+export const ALTERNATE_KEY = MAC ? '⌥' : 'Alt';
+
 /// The action a keystroke asks for, or nothing. Matched on `event.code`, the
 /// physical key, because with a Japanese input method switched on a letter
 /// arrives as `key: "Process"`.

@@ -9,6 +9,8 @@
     | 'down'
     | 'select'
     | 'enter'
+    | 'insert'
+    | 'overwrite'
     | 'fold'
     | 'unfold'
     | 'grip'
@@ -62,6 +64,10 @@
     <path d="M5.5 3.5 15 9.2l-4.3 1.1-2.2 4.2z" />
   {:else if name === 'enter'}
     <path d="M4 16l.9-3.6 8.3-8.3 2.7 2.7-8.3 8.3z" /><path d="M11.6 5.7l2.7 2.7" />
+  {:else if name === 'insert'}
+    <path d="M5 4v12M8.5 10H16M13 7l3 3-3 3" />
+  {:else if name === 'overwrite'}
+    <path d="M4 6.5h12v7H4z M7 15l6-10" />
   {:else if name === 'fold'}
     <path d="M11 5 6 10l5 5M15 5l-5 5 5 5" />
   {:else if name === 'unfold'}
