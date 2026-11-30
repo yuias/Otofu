@@ -3,6 +3,10 @@
 A music engraving engine, with a command line and a notation editor (browser
 and desktop) built on it.
 
+![Entering notes in the browser editor: an inserted note pushes the later notes on and ties the whole note across the barline](docs/images/note-entry.gif)
+
+![The opening of Beethoven's Piano Sonata No. 14 as engraved by Otofu](docs/images/engraving-moonlight.png)
+
 ## Features
 
 - Engrave MusicXML (partwise and timewise, `.musicxml` and `.mxl`) and MIDI to
