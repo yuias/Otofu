@@ -185,12 +185,14 @@
     <Toolbar.Group
       type="single"
       class="group"
-      value={entering ? 'enter' : 'select'}
-      onValueChange={(chosen: string) => {
-        // A single group lets its pressed item be pressed off; a mode cannot be
-        // nothing, so that press is ignored.
-        if (chosen) onmode(chosen === 'enter');
-      }}
+      bind:value={
+        () => (entering ? 'enter' : 'select'),
+        (chosen: string) => {
+          // A single group turns a press on its pressed item into no value; bound
+          // through the mode, that press reads back as the mode still in force.
+          if (chosen) onmode(chosen === 'enter');
+        }
+      }
     >
       {#each [['select', m.tool_select(), keysFor('select')], ['enter', m.tool_enter(), keysFor('enter')]] as const as [mode, label, keys] (mode)}
         {#if !placement.collapsed || (mode === 'enter') === entering}
@@ -238,10 +240,12 @@
     <Toolbar.Group
       type="single"
       class="group"
-      {value}
-      onValueChange={(chosen: string) => {
-        if (chosen) onvalue(chosen as Enterable);
-      }}
+      bind:value={
+        () => value,
+        (chosen: string) => {
+          if (chosen) onvalue(chosen as Enterable);
+        }
+      }
     >
       {#each ENTERABLE as each (each)}
         {#if !placement.collapsed || each === value}
@@ -285,10 +289,12 @@
         type="single"
         class="group voices"
         disabled={!entering}
-        value={voice === null ? 'auto' : `${voice}`}
-        onValueChange={(chosen: string) => {
-          if (chosen) onvoice(chosen === 'auto' ? null : Number(chosen));
-        }}
+        bind:value={
+          () => (voice === null ? 'auto' : `${voice}`),
+          (chosen: string) => {
+            if (chosen) onvoice(chosen === 'auto' ? null : Number(chosen));
+          }
+        }
       >
         <Tip label={m.voice_auto_hint()} side="right">
           {#snippet trigger(props)}
