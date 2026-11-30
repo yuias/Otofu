@@ -153,7 +153,7 @@ fn a_click_in_entry_mode_enters_the_chosen_value() {
     // selection.
     key(&mut harness, Key::Num8);
     assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
-    harness.get_by_label("Entering \u{b7} Eighth note \u{b7} voice Auto");
+    harness.get_by_label("Entering \u{b7} Eighth note \u{b7} voice Auto \u{b7} Overwrite");
     assert_eq!(harness.state().editor.doc().session().score(), &before);
 
     let at = screen(&harness, on_staff(&harness, 2.0));

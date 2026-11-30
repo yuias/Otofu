@@ -557,7 +557,11 @@
 
   /// What the status line says while entering.
   function announce() {
-    status = m.status_entering({ value: valueName(value), voice: voice ?? m.voice_auto() });
+    status = m.status_entering({
+      value: valueName(value),
+      voice: voice ?? m.voice_auto(),
+      mode: m.entry_insert(),
+    });
   }
 
   function show(wanted: number) {
@@ -890,7 +894,11 @@
     picks = at.entered
       .map((id) => ({ key: `${id}.0`, id, nth: 0, role: 'Notehead', reading: readingOf(id) }))
       .filter((pick) => pick.reading !== null && isNote(pick.reading));
-    status = m.status_entered({ value: valueName(value), onset: fraction(at.onset) });
+    status = m.status_entered({
+      value: valueName(value),
+      onset: fraction(at.onset),
+      mode: m.entry_insert(),
+    });
   }
 
   /// Sends a batch and draws again only what it says differs.

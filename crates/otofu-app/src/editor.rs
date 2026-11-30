@@ -322,6 +322,7 @@ impl Editor {
                     &[
                         ("value", &status::value_name(self.value)),
                         ("voice", &voice),
+                        ("mode", tr(Msg::EntryOverwrite)),
                     ],
                 )
             }
@@ -330,6 +331,7 @@ impl Editor {
                 &[
                     ("value", &status::value_name(*value)),
                     ("onset", &status::fraction(*onset)),
+                    ("mode", tr(Msg::EntryOverwrite)),
                 ],
             ),
             Status::Typing(role) => trf(Msg::StatusTyping, &[("role", &status::role_name(*role))]),
