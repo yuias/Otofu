@@ -11,7 +11,8 @@
 //! metre. Events are moved by being removed and inserted again with their
 //! ids, which is what keeps their curves, and what lets an undo put back the
 //! same things. What would cross a barline is written as one piece in each
-//! bar, tied where it is a chord.
+//! bar, tied where it is a chord. Where the staff ends before the push is
+//! absorbed, bars are appended to every staff of the score.
 
 use super::{
     Entry, Landing, Mint, Session, filled_value, is_plain_rest, is_spacer, is_tuplet_member,
@@ -19,8 +20,8 @@ use super::{
 };
 use otofu_engrave::place::Spot;
 use otofu_model::{
-    Beats, Command, Direction, Duration, Event, Id, NoteValue, Spanner, SpannerKind, TimeSignature,
-    VoiceRef,
+    Barline, Beats, Command, Direction, Duration, Event, Id, Measure, NoteValue, Rest, Spanner,
+    SpannerKind, TimeSignature, Voice, VoiceRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,10 +132,10 @@ struct Stretch<'a> {
 }
 
 impl Session {
-    /// The bar `index` of a staff as the voice `number` has it, which is
-    /// silence where the bar lacks the voice. `previous` is the metre of the
-    /// bar before, which holds where this one states none. `None` past the
-    /// last bar, and where the bar has no metre to fill.
+    /// The existing bar `index` of a staff as the voice `number` has it, which
+    /// is silence where the bar lacks the voice. `previous` is the metre of the
+    /// bar before, which holds where this one states none. `None` where the
+    /// bar has no metre to fill.
     fn stretch(
         &self,
         part: usize,
@@ -192,11 +193,12 @@ impl Session {
     /// apply time are minted the same numbers.
     ///
     /// What crosses a barline is split into tied pieces, which is what
-    /// `Entry::entered` names for the entered event, piece by piece. For now
-    /// the push has to be absorbed before the end of the staff, and every bar
-    /// it runs through has to have a metre and no tuplet or tremolo pair. A
-    /// chord that cannot be spelled in written values where it is cut is
-    /// refused too. Anything else answers `None`.
+    /// `Entry::entered` names for the entered event, piece by piece. A push
+    /// that outlasts the staff appends bars to every staff of the score, which
+    /// needs the staves to be of one length and none to end on a closing clef.
+    /// Every bar the push runs through has to have a metre and no tuplet or
+    /// tremolo pair. A chord that cannot be spelled in written values where it
+    /// is cut is refused too. Anything else answers `None`.
     pub(super) fn insertion(
         &self,
         spot: Spot,
@@ -226,6 +228,14 @@ impl Session {
         // What is carried, with its length where it stood.
         let mut moved: Vec<(Event, Beats)> = Vec::new();
         let mut bars: Vec<Stretch> = Vec::new();
+        let existing = self
+            .score
+            .parts
+            .get(spot.part)?
+            .staves
+            .get(spot.staff)?
+            .measures
+            .len();
         // Where the last rest absorbing the push ends, in the last bar, and
         // whether that rest was a spacer.
         let (until, spacer_left) = 'walk: loop {
@@ -240,6 +250,22 @@ impl Session {
                     capacity: landing.time.measure_length().max(landing.filled),
                     first,
                     end: landing.events.len(),
+                    spent: Vec::new(),
+                }
+            } else if index >= existing {
+                // Past the last bar: a new one, which is silence for the
+                // whole of its metre. It is named here, since the commands
+                // that fill it refer to it.
+                let time = bars[bars.len() - 1].time.clone();
+                Stretch {
+                    measure: mint.id(),
+                    events: &[],
+                    onsets: Vec::new(),
+                    capacity: time.measure_length(),
+                    time,
+                    filled: zero,
+                    first: 0,
+                    end: 0,
                     spent: Vec::new(),
                 }
             } else {
@@ -300,6 +326,27 @@ impl Session {
             }
             bars.push(bar);
         };
+
+        // The bars the push ran past the end of the staff into. Every staff
+        // gets them, so they have to line up, and a clef closing the last bar
+        // has no command to move it into the new one.
+        let appended = bars.len().saturating_sub(existing - spot.measure);
+        if appended > 0
+            && self
+                .score
+                .parts
+                .iter()
+                .flat_map(|part| &part.staves)
+                .any(|staff| {
+                    staff.measures.len() != existing
+                        || staff
+                            .measures
+                            .last()
+                            .is_some_and(|last| last.closing_clef.is_some())
+                })
+        {
+            return None;
+        }
 
         // The stretch, as it is written afterwards, each with how long it
         // runs.
@@ -458,6 +505,10 @@ impl Session {
             }
         }
 
+        // What goes into the appended bars is inserted with them, in one piece
+        // for each bar.
+        let added = laid.split_off(bars.len() - appended);
+
         // A curve with an end on an event that is taken out has to go before
         // it, and comes back after the event is in again. A tie into the
         // event at the onset from outside it would now jump over the entered
@@ -501,6 +552,52 @@ impl Session {
                 .flat_map(|bar| &bar.events[bar.first..bar.end])
                 .map(|held| Command::RemoveEvent { id: held.id() }),
         );
+        // The model puts a bar at one index of every staff, so each appended
+        // bar is a command of its own. Each is built in full, since it names
+        // what it holds, and the new barline is one the old last bar gives up.
+        let mut barlines: Vec<Command> = Vec::new();
+        for (step, (bar, content)) in bars[bars.len() - appended..].iter().zip(added).enumerate() {
+            let mut content: Vec<Event> = content.into_iter().map(|(_, held)| held).collect();
+            let mut measures: Vec<Vec<Measure>> = Vec::new();
+            for (part_index, part) in self.score.parts.iter().enumerate() {
+                let mut staves = Vec::new();
+                for (staff_index, staff) in part.staves.iter().enumerate() {
+                    let last = &staff.measures[existing - 1];
+                    let edited = (part_index, staff_index) == (spot.part, spot.staff);
+                    let mut measure = Measure::new(last.number + step as u32 + 1);
+                    measure.id = if edited { bar.measure } else { mint.id() };
+                    if step + 1 == appended && last.right_barline == Barline::Final {
+                        measure.right_barline = Barline::Final;
+                        barlines.push(Command::SetRightBarline {
+                            measure: last.id,
+                            barline: Barline::Regular,
+                        });
+                    }
+                    // The voice that was entered into holds what was laid out;
+                    // voice 1 is otherwise the whole bar's rest.
+                    if !edited || number != 1 {
+                        let mut whole = Event::Rest(Rest::new(Duration::Measure));
+                        mint.adopt(&mut whole);
+                        measure.voices.push(Voice {
+                            number: 1,
+                            events: vec![whole],
+                        });
+                    }
+                    if edited {
+                        measure.voices.push(Voice {
+                            number,
+                            events: std::mem::take(&mut content),
+                        });
+                    }
+                    staves.push(measure);
+                }
+                measures.push(staves);
+            }
+            commands.push(Command::InsertMeasure {
+                at: existing + step,
+                measures,
+            });
+        }
         // They share one `after` in a bar and so go in backwards, each
         // landing in front of the one before it. In the bars after the first
         // the stretch starts at the front.
@@ -519,6 +616,7 @@ impl Session {
                     }),
             );
         }
+        commands.extend(barlines);
         // A curve leaving a chord that was split leaves from its last piece,
         // and a line over chords ends there too. One entering it, or a slur,
         // stays on the first.
