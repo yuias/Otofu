@@ -8,7 +8,8 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
-    Fermata, Id, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step, TimeSignature,
+    Fermata, Id, Lyric, LyricAlign, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step,
+    Syllabic, TimeSignature, Voice,
 };
 use otofu_session::{Entry, EntryMode, Session};
 use std::collections::BTreeSet;
@@ -664,4 +665,341 @@ fn an_insert_undoes_as_one_batch() {
     session.redo().expect("redo");
     assert_eq!(session.score(), &after);
     assert_ids_unique(session.score());
+}
+
+fn steps_of(events: &[Event]) -> Vec<Option<Step>> {
+    events
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.notes[0].pitch().map(|pitch| pitch.step),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+/// The rests a bar of `time` writes for silence from `from` of length `span`.
+fn rests_for(time: &TimeSignature, from: Beats, span: Beats) -> Vec<(bool, Duration)> {
+    time.rests(from, span).into_iter().map(rest).collect()
+}
+
+fn sum_in(events: &[Event], time: &TimeSignature) -> Beats {
+    events.iter().map(|event| event.whole_notes(time)).sum()
+}
+
+#[test]
+fn inserting_into_a_full_bar_pushes_the_last_quarter_into_the_next_bar() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ],
+        vec![whole_rest()],
+        vec![whole_rest()],
+    ]);
+    let ids: Vec<Id> = (0..4).map(|index| id_of(&score, 0, index)).collect();
+    let third_bar = score.parts[0].staves[0].measures[2].clone();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    assert_eq!(entry.onset, beats(1, 4));
+    let entered = entry.entered.clone();
+    session.apply(entry.commands).expect("the batch applies");
+
+    let first = events(&session, 0);
+    assert_eq!(shape(first), vec![chord(q()); 4]);
+    assert_eq!(
+        steps_of(first),
+        [Step::C, Step::B, Step::D, Step::E].map(Some).to_vec()
+    );
+    assert_eq!(
+        [first[0].id(), first[2].id(), first[3].id()],
+        [ids[0], ids[1], ids[2]],
+        "C, D and E were kept"
+    );
+    assert_eq!(entered, note_ids(&first[1]));
+
+    let second = events(&session, 1);
+    let mut expected = vec![chord(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(second), expected);
+    assert_eq!(second[0].id(), ids[3], "F was moved, not copied");
+    assert_eq!(length(second), beats(1, 1));
+    assert_eq!(
+        session.score().parts[0].staves[0].measures[2],
+        third_bar,
+        "the bar after is untouched"
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+    assert!(!session.can_undo(), "the click was one batch");
+}
+
+#[test]
+fn a_slur_and_a_lyric_travel_with_a_pushed_chord() {
+    let font = font_or_skip!();
+    let mut sung = quarter_at(Step::F);
+    if let Event::Chord(chord) = &mut sung {
+        chord.lyrics.push(Lyric {
+            number: 1,
+            text: "la".to_owned(),
+            syllabic: Syllabic::Single,
+            extend: false,
+            align: LyricAlign::default(),
+        });
+    }
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            sung,
+        ],
+        vec![whole_rest()],
+    ]);
+    let (e, f) = (id_of(&score, 0, 2), id_of(&score, 0, 3));
+    let moved_event = score.parts[0].staves[0].measures[0].voices[0].events[3].clone();
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, e, f));
+    score.assign_ids();
+    let slur = score.parts[0].spanners[0];
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let second = events(&session, 1);
+    assert_eq!(second[0], moved_event, "the chord arrived as it was");
+    let Event::Chord(arrived) = &second[0] else {
+        panic!("expected a chord");
+    };
+    assert_eq!(arrived.lyrics[0].text, "la");
+    assert_eq!(
+        session.score().parts[0].spanners,
+        vec![slur],
+        "the slur runs on from E to F across the barline"
+    );
+    assert_ids_unique(session.score());
+}
+
+#[test]
+fn the_push_follows_the_voice_by_number_into_a_bar_without_it() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![whole_rest()], vec![whole_rest()]]);
+    let mut lower = Voice::new(2);
+    lower.events = vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ];
+    score.parts[0].staves[0].measures[0].voices.push(lower);
+    score.assign_ids();
+    let before = score.clone();
+    let measures = &before.parts[0].staves[0].measures;
+    let (upper_first, upper_second) =
+        (measures[0].voices[0].clone(), measures[1].voices[0].clone());
+    let f = measures[0].voices[1].events[3].id();
+    let mut session = opened(score, font);
+
+    let entry = session
+        .entry(
+            at(0, beats(1, 4)),
+            Some(2),
+            quarter_at(Step::B),
+            EntryMode::Insert,
+        )
+        .expect("the entry should be taken");
+    session.apply(entry.commands).expect("the batch applies");
+
+    let measures = &session.score().parts[0].staves[0].measures;
+    assert_eq!(
+        measures[0].voices[0], upper_first,
+        "voice 1 was not touched"
+    );
+    assert_eq!(measures[1].voices[0], upper_second);
+    let numbers: Vec<u8> = measures[1]
+        .voices
+        .iter()
+        .map(|voice| voice.number)
+        .collect();
+    assert_eq!(numbers, [1, 2], "the next bar gained the voice");
+    let carried = &measures[1].voices[1].events;
+    let mut expected = vec![chord(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(carried), expected);
+    assert_eq!(carried[0].id(), f);
+    assert_eq!(
+        steps_of(&measures[0].voices[1].events),
+        [Step::C, Step::B, Step::D, Step::E].map(Some).to_vec()
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_bar_under_another_metre_fills_to_its_own_metre() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ],
+        vec![whole_rest()],
+        vec![whole_rest()],
+    ]);
+    let three_four = TimeSignature::new(3, 4);
+    score.parts[0].staves[0].measures[1].attributes.time = Some(three_four.clone());
+    let before = score.clone();
+    let f = id_of(&score, 0, 3);
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let second = events(&session, 1);
+    assert_eq!(
+        shape(second),
+        vec![chord(q()), rest(q()), rest(q())],
+        "the rest of the bar is spelled for three-four"
+    );
+    assert_eq!(second[0].id(), f);
+    assert_eq!(sum_in(second, &three_four), beats(3, 4));
+    assert_eq!(length(events(&session, 0)), beats(1, 1));
+    assert_eq!(
+        session.score().parts[0].staves[0].measures[2],
+        before.parts[0].staves[0].measures[2],
+        "the bar after is untouched"
+    );
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn other_voices_and_staves_are_untouched() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::TREBLE, Clef::BASS],
+        measures: 2,
+        ..Blank::default()
+    });
+    let quarters = |steps: [Step; 4]| steps.map(quarter_at).to_vec();
+    let staves = &mut score.parts[0].staves;
+    staves[0].measures[0].voices[0].events = quarters([Step::C, Step::D, Step::E, Step::F]);
+    let mut other = Voice::new(2);
+    other.events = quarters([Step::G, Step::A, Step::B, Step::C]);
+    staves[0].measures[0].voices.push(other.clone());
+    staves[0].measures[1].voices.push(other);
+    staves[1].measures[0].voices[0].events = quarters([Step::C, Step::D, Step::E, Step::F]);
+    score.assign_ids();
+    let before = score.clone();
+    let f = id_of(&score, 0, 3);
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let (now, was) = (session.score(), &before);
+    assert_eq!(
+        now.parts[0].staves[1], was.parts[0].staves[1],
+        "the staff below was not touched"
+    );
+    for bar in 0..2 {
+        assert_eq!(
+            now.parts[0].staves[0].measures[bar].voices[1],
+            was.parts[0].staves[0].measures[bar].voices[1],
+            "voice 2 of bar {bar} was not touched"
+        );
+    }
+    let upper = &now.parts[0].staves[0].measures;
+    assert_eq!(
+        steps_of(&upper[0].voices[0].events),
+        [Step::C, Step::B, Step::D, Step::E].map(Some).to_vec()
+    );
+    assert_eq!(upper[1].voices[0].events[0].id(), f);
+    assert_eq!(upper[1].voices[0].events.len(), 3);
+    assert_ids_unique(now);
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_push_runs_on_through_full_bars_to_the_first_rest() {
+    let font = font_or_skip!();
+    let full = |steps: [Step; 4]| steps.map(quarter_at).to_vec();
+    let score = scored(vec![
+        full([Step::C, Step::D, Step::E, Step::F]),
+        full([Step::G, Step::A, Step::B, Step::C]),
+        vec![whole_rest()],
+    ]);
+    let moved: Vec<Id> = [(0, 3), (1, 0), (1, 1), (1, 2), (1, 3)]
+        .map(|(bar, index)| id_of(&score, bar, index))
+        .to_vec();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let ids = |bar: usize| -> Vec<Id> { events(&session, bar).iter().map(Event::id).collect() };
+    assert_eq!(shape(events(&session, 1)), vec![chord(q()); 4]);
+    assert_eq!(ids(1), moved[..4], "F and then G, A and B follow it");
+    let last = events(&session, 2);
+    let mut expected = vec![chord(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(last), expected);
+    assert_eq!(last[0].id(), moved[4]);
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
 }

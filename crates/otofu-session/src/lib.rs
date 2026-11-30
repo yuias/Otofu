@@ -2408,9 +2408,10 @@ impl Session {
     ///
     /// Overwrite answers `None` where the event would run past both the
     /// written voice and the bar, or would cut into a tuplet or a two-chord
-    /// tremolo pair. Insert answers `None` where the rests of the bar cannot
-    /// absorb the push, where the bar has no metre, and where a tuplet or a
-    /// two-chord tremolo pair stands in the stretch it rewrites.
+    /// tremolo pair. Insert answers `None` where an event it moves would
+    /// straddle a barline, where the rests of the staff to its end cannot
+    /// absorb the push, and where a bar it runs through has no metre or holds
+    /// a tuplet or a two-chord tremolo pair in the stretch it rewrites.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
@@ -2435,7 +2436,7 @@ impl Session {
             Event::Rest(rest) => vec![rest.id],
         };
         if mode == EntryMode::Insert {
-            return self.insertion(&landing, event, entered, &mut mint);
+            return self.insertion(spot, &landing, event, entered, &mut mint);
         }
 
         let Landing {
