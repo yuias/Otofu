@@ -19,8 +19,8 @@ density.
 white. It changes the screen only; a PDF is always written on paper white. The
 browser remembers the choice.
 
-The palette sets what a click on the page does (select or enter, the value, the
-voice). It can be dragged by its dots and folded to show only the current tool
+The palette sets what a click on the page does (select or enter, insert or
+overwrite, the value, the voice). It can be dragged by its dots and folded to show only the current tool
 and value; the browser remembers both. Its controls do not take focus on a
 pointer press, so letter keys still reach the score; Tab reaches them from the
 keyboard.
@@ -90,16 +90,52 @@ A click asks the engine where on the staff it fell, and the note goes in at
 that position:
 
 - In rests, an empty bar, or after the last note of a short bar, the position
-  is rounded to the grid of the entered value, and rests are rewritten on either
-  side of the new note.
+  is rounded to the grid of the entered value.
 - On a note, the position is rounded to the nearest start of a note or rest.
-- The new note replaces what it covers, so the bar keeps its length; the rest
-  of a note it cuts short becomes rests. A note that would run past the end of
-  the bar, or cut into a tuplet, is not entered.
 - On a percussion staff, an unpitched note is entered at the clicked position.
 
-The **voice** buttons choose the voice; the default is the bar's own voice. The
-entered note is selected afterwards.
+What happens to the music already there depends on the entry mode. Entry starts
+in **insert**. The palette's insert and overwrite buttons, or `i` while
+entering, switch between the two. Option-click (macOS) or Alt-click (Windows
+and Linux) uses the other mode for that one click. The status line names the
+mode while entering, and after each click names the mode that click used.
+
+**Insert** puts the note in and moves the later music of the same voice on the
+same staff later by its length:
+
+- Rests after the note absorb the move, earliest first, so music past the
+  absorbed rests stays where it was. A rest that only partly absorbs it is
+  shortened. A rest carrying a fermata or a clef change is moved, not absorbed.
+- The move crosses barlines into the following bars. Each bar is filled to its
+  own time signature, and a bar without the voice counts as silence.
+- A note or chord that would straddle a barline is split there into tied
+  pieces, one tie per note. The first piece keeps the articulations, lyrics,
+  accidental and anything else that belongs to the attack; the last keeps the
+  fermata and any tie or line that leaves the note. A rest is split the same
+  way, without ties. The entered note is split the same way too.
+- When the rests run out before the end of the score, bars are appended to
+  every staff, holding whole-bar rests, and the music runs into them. A final
+  barline moves to the new last bar.
+- Slurs, lyrics, directions and clef changes travel with the note they belong
+  to. A dynamic on an absorbed rest stays at its place in the bar, on whatever
+  now stands there. A tie that would jump over the entered note is removed.
+- Written beams in the bars the move touches are cleared, and the notes are
+  beamed by the time signature. A bar in free time keeps its written beams,
+  since nothing beams it otherwise.
+- A tuplet or a two-chord tremolo moves whole. An entry inside one, or a move
+  that would carry one across a barline, is refused.
+- A bar in free time takes what reaches it as extra length, and the move stops
+  there; entering into such a bar makes it longer.
+- An entry that would need appended bars is refused when the staves have
+  different numbers of bars, or a staff ends with a clef change.
+
+**Overwrite** replaces what the note covers, so the bar keeps its length; the
+rest of a note it cuts short becomes rests. A note that would run past the end
+of the bar, or cut into a tuplet, is not entered.
+
+The **voice** buttons choose the voice; the default is the bar's own voice.
+After a click the entered note is selected, every tied piece of it, and one undo
+takes the whole click back.
 
 ## Editing text
 
