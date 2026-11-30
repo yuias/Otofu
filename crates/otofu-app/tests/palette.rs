@@ -195,7 +195,7 @@ fn a_click_in_entry_mode_enters_the_chosen_value() {
 /// A blank score whose first bar holds four quarter notes and whose second is
 /// a whole rest.
 fn four_quarters(fonts: &Fonts) -> Harness<'static, App> {
-    let mut doc = Doc::new_blank(&NewDocument::default(), &Fonts::load().unwrap());
+    let mut doc = Doc::new_blank(&NewDocument::default(), fonts);
     for beat in 0..4 {
         let onset = Beats::new(beat, 4);
         let spot = Spot {
