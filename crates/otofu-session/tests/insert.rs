@@ -7,9 +7,9 @@ use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration, Event,
-    Fermata, Id, Lyric, LyricAlign, NoteValue, Pitch, Rest, Score, Spanner, SpannerKind, Step,
-    Syllabic, TimeSignature, Voice,
+    Accidental, BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind, Duration,
+    Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Rest, Score, Spanner,
+    SpannerKind, Step, Syllabic, TimeSignature, Tremolo, Voice,
 };
 use otofu_session::{Entry, EntryMode, Session};
 use std::collections::BTreeSet;
@@ -998,6 +998,533 @@ fn a_push_runs_on_through_full_bars_to_the_first_rest() {
     ));
     assert_eq!(shape(last), expected);
     assert_eq!(last[0].id(), moved[4]);
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+/// Every spanner of the first part as its kind and ends, in the order of its
+/// ends so that a comparison does not depend on where a re-added one landed.
+fn curves(score: &Score) -> Vec<(SpannerKind, Id, Id)> {
+    let mut found: Vec<_> = score.parts[0]
+        .spanners
+        .iter()
+        .map(|spanner| (spanner.kind, spanner.from, spanner.to))
+        .collect();
+    found.sort_by_key(|&(_, from, to)| (from, to));
+    found
+}
+
+fn first_note(event: &Event) -> Id {
+    note_ids(event)[0]
+}
+
+fn lyric(text: &str) -> Lyric {
+    Lyric {
+        number: 1,
+        text: text.to_owned(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::default(),
+    }
+}
+
+#[test]
+fn a_half_note_on_the_last_beat_is_tied_into_the_next_bar() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            rest_of(NoteValue::Quarter),
+        ],
+        vec![
+            quarter_at(Step::F),
+            quarter_at(Step::G),
+            rest_of(NoteValue::Half),
+        ],
+    ]);
+    let (f, g) = (id_of(&score, 1, 0), id_of(&score, 1, 1));
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(3, 4)),
+        note(Step::B, NoteValue::Half),
+        EntryMode::Insert,
+    );
+    let entered = entry.entered.clone();
+    session.apply(entry.commands).expect("the batch applies");
+
+    let first = events(&session, 0);
+    let second = events(&session, 1);
+    assert_eq!(shape(first), vec![chord(q()); 4]);
+    assert_eq!(
+        shape(second),
+        vec![chord(q()), chord(q()), chord(q()), rest(q())]
+    );
+    assert_eq!(
+        steps_of(second),
+        [Step::B, Step::F, Step::G]
+            .map(Some)
+            .into_iter()
+            .chain([None])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!((second[1].id(), second[2].id()), (f, g));
+    assert_eq!(length(first), beats(1, 1));
+    assert_eq!(length(second), beats(1, 1));
+
+    let (head, tail) = (first_note(&first[3]), first_note(&second[0]));
+    assert_ne!(head, tail);
+    assert_eq!(
+        entered,
+        vec![head, tail],
+        "both pieces of the entered note are selected"
+    );
+    assert_eq!(
+        curves(session.score()),
+        vec![(SpannerKind::Tie, head, tail)]
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+    assert!(!session.can_undo(), "the click was one batch");
+}
+
+#[test]
+fn overwriting_a_half_note_on_the_last_beat_still_takes_nothing() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            rest_of(NoteValue::Quarter),
+        ],
+        vec![
+            quarter_at(Step::F),
+            quarter_at(Step::G),
+            rest_of(NoteValue::Half),
+        ],
+    ]);
+    let session = opened(score, font);
+
+    assert!(
+        session
+            .entry(
+                at(0, beats(3, 4)),
+                None,
+                note(Step::B, NoteValue::Half),
+                EntryMode::Overwrite,
+            )
+            .is_none(),
+        "overwrite does not cross a barline"
+    );
+}
+
+#[test]
+fn a_pushed_half_note_straddling_the_barline_is_split_and_tied() {
+    let font = font_or_skip!();
+    let mut sung = note(Step::E, NoteValue::Half);
+    if let Event::Chord(chord) = &mut sung {
+        chord.lyrics.push(lyric("la"));
+        chord.notes[0].accidental = Some(Accidental::Natural);
+    }
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D), sung],
+        vec![whole_rest()],
+    ]);
+    let kept = id_of(&score, 0, 2);
+    let kept_note = first_note(&score.parts[0].staves[0].measures[0].voices[0].events[2]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    let entered = entry.entered.clone();
+    session.apply(entry.commands).expect("the batch applies");
+
+    let first = events(&session, 0);
+    let second = events(&session, 1);
+    assert_eq!(shape(first), vec![chord(q()); 4]);
+    assert_eq!(entered, note_ids(&first[0]), "only the entered note");
+    let mut expected = vec![chord(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(second), expected);
+
+    let (Event::Chord(head), Event::Chord(tail)) = (&first[3], &second[0]) else {
+        panic!("expected two chords");
+    };
+    assert_eq!(head.id, kept, "the first piece keeps the chord");
+    assert_eq!(head.notes[0].id, kept_note);
+    assert_eq!(head.lyrics[0].text, "la", "and the lyric");
+    assert_eq!(head.notes[0].accidental, Some(Accidental::Natural));
+    assert!(tail.lyrics.is_empty(), "the continuation sings nothing");
+    assert_eq!(tail.notes[0].accidental, None, "and prints no accidental");
+    assert_ne!(tail.id, kept);
+    assert_eq!(tail.notes[0].pitch(), head.notes[0].pitch());
+    assert_eq!(
+        curves(session.score()),
+        vec![(SpannerKind::Tie, kept_note, tail.notes[0].id)]
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_note_already_tied_forward_keeps_its_tie_on_the_last_piece() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            note(Step::E, NoteValue::Half),
+        ],
+        vec![
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+            rest_of(NoteValue::Half),
+        ],
+    ]);
+    let (held, next) = (
+        first_note(&score.parts[0].staves[0].measures[0].voices[0].events[2]),
+        first_note(&score.parts[0].staves[0].measures[1].voices[0].events[0]),
+    );
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, held, next));
+    score.assign_ids();
+    let old_tie = score.parts[0].spanners[0].id;
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let first = events(&session, 0);
+    let second = events(&session, 1);
+    assert_eq!(
+        shape(second),
+        vec![chord(q()), chord(q()), chord(q()), rest(q())]
+    );
+    assert_eq!(first[3].id(), id_of(&before, 0, 2), "the first piece is E");
+    assert_eq!(second[1].id(), id_of(&before, 1, 0), "the next E is kept");
+    let (head, tail) = (first_note(&first[3]), first_note(&second[0]));
+    assert_eq!(head, held);
+    assert_eq!(
+        curves(session.score()),
+        vec![
+            (SpannerKind::Tie, head, tail),
+            (SpannerKind::Tie, tail, next),
+        ],
+        "the old tie leaves from the last piece, and a new one joins the pieces"
+    );
+    assert!(
+        session.score().parts[0]
+            .spanners
+            .iter()
+            .any(|spanner| spanner.id == old_tie && spanner.from == tail),
+        "it is the same tie, rewired"
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_pushed_chord_splits_with_one_tie_per_note() {
+    let font = font_or_skip!();
+    let mut triad = note(Step::C, NoteValue::Half);
+    if let Event::Chord(chord) = &mut triad {
+        for step in [Step::E, Step::G] {
+            chord.notes.push(Note::new(Pitch::new(step, 0, 4)));
+        }
+    }
+    let score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D), triad],
+        vec![whole_rest()],
+    ]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let (head, tail) = (
+        note_ids(&events(&session, 0)[3]),
+        note_ids(&events(&session, 1)[0]),
+    );
+    assert_eq!((head.len(), tail.len()), (3, 3));
+    let expected: Vec<_> = head
+        .iter()
+        .zip(&tail)
+        .map(|(&from, &to)| (SpannerKind::Tie, from, to))
+        .collect();
+    assert_eq!(curves(session.score()), expected, "note j to note j");
+    let (Event::Chord(first), Event::Chord(second)) =
+        (&events(&session, 0)[3], &events(&session, 1)[0])
+    else {
+        panic!("expected two chords");
+    };
+    let pitches = |chord: &Chord| chord.notes.iter().map(Note::pitch).collect::<Vec<_>>();
+    assert_eq!(pitches(first), pitches(second));
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_pushed_rest_with_a_fermata_splits_untied_with_the_fermata_last() {
+    let font = font_or_skip!();
+    let mut held = whole_rest();
+    if let Event::Rest(rest) = &mut held {
+        rest.fermata = Some(Fermata::default());
+        rest.clef_change = Some(Clef::BASS);
+        rest.directions.push(dynamic("p", Beats::default()));
+    }
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ],
+        vec![held],
+        vec![whole_rest()],
+    ]);
+    let (f, fermata_rest) = (id_of(&score, 0, 3), id_of(&score, 1, 0));
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(3, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let second = events(&session, 1);
+    assert_eq!(
+        shape(second),
+        vec![chord(q()), rest(q()), rest(Duration::new(NoteValue::Half))]
+    );
+    assert_eq!(second[0].id(), f);
+    assert_eq!(
+        second[1].id(),
+        fermata_rest,
+        "the first piece keeps the rest"
+    );
+    assert_eq!(second[1].directions().len(), 1);
+    assert_eq!(second[1].clef_change(), Some(Clef::BASS));
+    assert!(second[1].fermata().is_none() && second[2].fermata().is_none());
+
+    let third = events(&session, 2);
+    let mut expected = vec![rest(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(third), expected);
+    assert!(
+        third[0].fermata().is_some(),
+        "the fermata is on the last piece"
+    );
+    assert!(third[0].directions().is_empty() && third[0].clef_change().is_none());
+    assert_ne!(third[0].id(), fermata_rest);
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "rests are not tied"
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_moved_whole_bar_rest_is_respelled_for_the_bar_it_lands_in() {
+    let font = font_or_skip!();
+    let mut held = whole_rest();
+    if let Event::Rest(rest) = &mut held {
+        rest.fermata = Some(Fermata::default());
+        rest.directions.push(dynamic("p", Beats::default()));
+    }
+    let mut score = scored(vec![vec![held], vec![whole_rest()]]);
+    let measures = &mut score.parts[0].staves[0].measures;
+    measures[0].attributes.time = Some(TimeSignature::new(3, 4));
+    measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+    let fermata_rest = id_of(&score, 0, 0);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        Event::Chord(Chord::single(
+            Pitch::new(Step::B, 0, 4),
+            Duration::dotted(NoteValue::Half, 1),
+        )),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let second = events(&session, 1);
+    let half = Duration::new(NoteValue::Half);
+    assert_eq!(shape(second), vec![rest(half), rest(q()), rest(q())]);
+    assert_eq!(second[0].id(), fermata_rest);
+    assert_eq!(second[0].directions().len(), 1);
+    assert!(second[0].fermata().is_none());
+    assert!(
+        second[1].fermata().is_some(),
+        "the fermata is on the last piece"
+    );
+    assert!(second[1].directions().is_empty());
+    assert_eq!(sum_in(second, &TimeSignature::new(4, 4)), beats(1, 1));
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_piece_is_spelled_on_the_beat_grid_and_tied_throughout() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![note(Step::C, NoteValue::Whole)],
+        vec![whole_rest()],
+    ]);
+    let whole = id_of(&score, 0, 0);
+    let whole_note = first_note(&score.parts[0].staves[0].measures[0].voices[0].events[0]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        note(Step::B, NoteValue::Eighth),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let value = |value| Duration::new(value);
+    let first = events(&session, 0);
+    assert_eq!(
+        shape(first),
+        vec![
+            chord(value(NoteValue::Eighth)),
+            chord(value(NoteValue::Eighth)),
+            chord(value(NoteValue::Quarter)),
+            chord(value(NoteValue::Half)),
+        ]
+    );
+    let second = events(&session, 1);
+    let mut expected = vec![chord(value(NoteValue::Eighth))];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 8),
+        beats(7, 8),
+    ));
+    assert_eq!(shape(second), expected);
+    assert_eq!(first[1].id(), whole, "the first piece keeps the chord");
+
+    let chain = [&first[1], &first[2], &first[3], &second[0]].map(first_note);
+    assert_eq!(chain[0], whole_note);
+    assert_eq!(
+        curves(session.score()),
+        vec![
+            (SpannerKind::Tie, chain[0], chain[1]),
+            (SpannerKind::Tie, chain[1], chain[2]),
+            (SpannerKind::Tie, chain[2], chain[3]),
+        ]
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_line_ends_on_the_last_piece_while_a_slur_stays_on_the_first() {
+    let font = font_or_skip!();
+    let mut held = note(Step::E, NoteValue::Half);
+    if let Event::Chord(chord) = &mut held {
+        chord.fermata = Some(Fermata::default());
+        chord.tremolo = Some(Tremolo::single(2));
+    }
+    let mut score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D), held],
+        vec![whole_rest()],
+    ]);
+    let (d, e) = (id_of(&score, 0, 1), id_of(&score, 0, 2));
+    let line = SpannerKind::OctaveLine { octaves: 1 };
+    for kind in [SpannerKind::Slur, line] {
+        score.parts[0].spanners.push(Spanner::new(kind, d, e));
+    }
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, Beats::default()),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let (head, tail) = (&events(&session, 0)[3], &events(&session, 1)[0]);
+    let (Event::Chord(first), Event::Chord(second)) = (head, tail) else {
+        panic!("expected two chords");
+    };
+    assert_eq!(first.id, e);
+    assert_eq!(
+        (first.fermata, second.fermata.is_some()),
+        (None, true),
+        "the fermata is on the last piece"
+    );
+    assert_eq!(
+        (first.tremolo, second.tremolo),
+        (Some(Tremolo::single(2)), Some(Tremolo::single(2))),
+        "a single-note tremolo is on every piece"
+    );
+    let mut found = curves(session.score());
+    found.sort_by_key(|&(_, _, to)| to);
+    let mut expected = vec![
+        (SpannerKind::Slur, d, e),
+        (line, d, second.id),
+        (SpannerKind::Tie, first.notes[0].id, second.notes[0].id),
+    ];
+    expected.sort_by_key(|&(_, _, to)| to);
+    assert_eq!(found, expected);
     assert_ids_unique(session.score());
 
     session.undo().expect("one undo");

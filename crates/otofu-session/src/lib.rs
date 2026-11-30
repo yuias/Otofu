@@ -205,8 +205,9 @@ pub struct Entry {
     pub onset: Beats,
     /// What to send to [`Session::apply`], unread.
     pub commands: Vec<Command>,
-    /// What to select once the batch is applied: every note of the entered
-    /// event (a rest's own id for an entered rest).
+    /// What to select once the batch is applied: every note of every tied
+    /// piece of the entered event, piece by piece (a rest's own id for each
+    /// piece of an entered rest).
     ///
     /// Named before the batch runs, since the batch carries these ids already.
     /// `Changed::added` is no substitute: it also names every event the batch
@@ -2408,8 +2409,9 @@ impl Session {
     ///
     /// Overwrite answers `None` where the event would run past both the
     /// written voice and the bar, or would cut into a tuplet or a two-chord
-    /// tremolo pair. Insert answers `None` where an event it moves would
-    /// straddle a barline, where the rests of the staff to its end cannot
+    /// tremolo pair. Insert splits what would straddle a barline into tied
+    /// pieces, and answers `None` where a chord cannot be spelled in written
+    /// values at the cut, where the rests of the staff to its end cannot
     /// absorb the push, and where a bar it runs through has no metre or holds
     /// a tuplet or a two-chord tremolo pair in the stretch it rewrites.
     ///
@@ -2431,13 +2433,13 @@ impl Session {
         // numbers at apply time.
         let mut mint = Mint(self.score.unminted());
         mint.adopt(&mut event);
+        if mode == EntryMode::Insert {
+            return self.insertion(spot, &landing, event, &mut mint);
+        }
         let entered = match &event {
             Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
             Event::Rest(rest) => vec![rest.id],
         };
-        if mode == EntryMode::Insert {
-            return self.insertion(spot, &landing, event, entered, &mut mint);
-        }
 
         let Landing {
             events,

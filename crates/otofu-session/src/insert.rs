@@ -10,23 +10,104 @@
 //! enough, the voice followed by its number and each bar read under its own
 //! metre. Events are moved by being removed and inserted again with their
 //! ids, which is what keeps their curves, and what lets an undo put back the
-//! same things.
+//! same things. What would cross a barline is written as one piece in each
+//! bar, tied where it is a chord.
 
 use super::{
-    Entry, Landing, Mint, Session, is_plain_rest, is_spacer, is_tuplet_member, rehomed,
-    silence_rest,
+    Entry, Landing, Mint, Session, filled_value, is_plain_rest, is_spacer, is_tuplet_member,
+    rehomed, silence_rest,
 };
 use otofu_engrave::place::Spot;
 use otofu_model::{
-    Beats, Command, Direction, Duration, Event, Id, Spanner, SpannerKind, TimeSignature, VoiceRef,
+    Beats, Command, Direction, Duration, Event, Id, NoteValue, Spanner, SpannerKind, TimeSignature,
+    VoiceRef,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether the push may use an event up: a rest that is only time. A rest
 /// carrying a fermata or a clef change says something at that moment, so it is
 /// moved rather than absorbed.
 fn is_absorbable(event: &Event) -> bool {
     is_plain_rest(event) && event.fermata().is_none() && event.clef_change().is_none()
+}
+
+/// How a chord is written over `length` from `position` in a bar: one value
+/// where it fills the bar and has one, and otherwise the rest spelling of the
+/// stretch, which keeps every piece on the beat grid. `None` where that takes a
+/// length no written value expresses, since a note cannot be written as one.
+fn chord_spelling(position: Beats, length: Beats, time: &TimeSignature) -> Option<Vec<Duration>> {
+    if position == Beats::default()
+        && length == time.measure_length()
+        && let Some(value) = filled_value(length, time)
+    {
+        return Some(vec![value]);
+    }
+    let mut spelled = time.rests(position, length);
+    if spelled == [Duration::Measure] {
+        // A bar of no single value: the longest value that fits, then the
+        // rest of it from where that ends.
+        let value = NoteValue::ALL
+            .into_iter()
+            .find(|value| value.whole_notes() <= length)?;
+        let first = value.whole_notes();
+        spelled = std::iter::once(Duration::new(value))
+            .chain(time.rests(first, length - first))
+            .collect();
+    }
+    spelled
+        .iter()
+        .all(|duration| !matches!(duration, Duration::Exact(_)))
+        .then_some(spelled)
+}
+
+/// Writes `held` as one event for each of `spelled` (a bar, a position in it
+/// and a duration), in order. The first keeps what it had, ids included, and
+/// the fermata goes to the last. The others are new events: a chord's notes
+/// keep their placement and head but not the accidental, and nothing tied to
+/// the attack is repeated.
+fn pieces(
+    held: &Event,
+    spelled: Vec<(usize, Beats, Duration)>,
+    mint: &mut Mint<impl Iterator<Item = Id>>,
+) -> Vec<(usize, Beats, Event)> {
+    let last = spelled.len() - 1;
+    let fermata = held.fermata();
+    spelled
+        .into_iter()
+        .enumerate()
+        .map(|(index, (bar, position, duration))| {
+            let mut piece = held.clone();
+            match &mut piece {
+                Event::Chord(chord) => chord.duration = duration,
+                Event::Rest(rest) => rest.duration = duration,
+            }
+            *piece.fermata_mut() = if index == last { fermata } else { None };
+            if index > 0 {
+                match &mut piece {
+                    Event::Chord(chord) => {
+                        chord.id = Id::UNASSIGNED;
+                        for note in &mut chord.notes {
+                            note.id = Id::UNASSIGNED;
+                            note.accidental = None;
+                            note.accidental_parentheses = false;
+                            note.fingering = None;
+                        }
+                        chord.beams.clear();
+                        chord.articulations.clear();
+                        chord.lyrics.clear();
+                        chord.graces.clear();
+                        chord.arpeggio = None;
+                        chord.ornament = None;
+                    }
+                    Event::Rest(rest) => rest.id = Id::UNASSIGNED,
+                }
+                piece.directions_mut().clear();
+                *piece.clef_change_mut() = None;
+                mint.adopt(&mut piece);
+            }
+            (bar, position, piece)
+        })
+        .collect()
 }
 
 /// One bar of the voice that a push runs through.
@@ -110,17 +191,17 @@ impl Session {
     /// time, every new thing in the batch has to be, or the ones left for
     /// apply time are minted the same numbers.
     ///
-    /// For now nothing may straddle a barline, the push has to be absorbed
-    /// before the end of the staff, and every bar it runs through has to have
-    /// a metre and no tuplet or tremolo pair. A moved whole-bar rest that
-    /// would need more than one rest where it lands is refused too. Anything
-    /// else answers `None`.
+    /// What crosses a barline is split into tied pieces, which is what
+    /// `Entry::entered` names for the entered event, piece by piece. For now
+    /// the push has to be absorbed before the end of the staff, and every bar
+    /// it runs through has to have a metre and no tuplet or tremolo pair. A
+    /// chord that cannot be spelled in written values where it is cut is
+    /// refused too. Anything else answers `None`.
     pub(super) fn insertion(
         &self,
         spot: Spot,
         landing: &Landing,
         event: Event,
-        entered: Vec<Id>,
         mint: &mut Mint<impl Iterator<Item = Id>>,
     ) -> Option<Entry> {
         let onset = landing.onset;
@@ -145,9 +226,9 @@ impl Session {
         // What is carried, with its length where it stood.
         let mut moved: Vec<(Event, Beats)> = Vec::new();
         let mut bars: Vec<Stretch> = Vec::new();
-        // Where the push ends and where the last rest absorbing it ends, in
-        // the last bar, and whether that rest was a spacer.
-        let (pushed_to, until, spacer_left) = 'walk: loop {
+        // Where the last rest absorbing the push ends, in the last bar, and
+        // whether that rest was a spacer.
+        let (until, spacer_left) = 'walk: loop {
             let index = spot.measure + bars.len();
             let mut bar = if bars.is_empty() {
                 Stretch {
@@ -195,7 +276,7 @@ impl Session {
                 bar.spent.push((start, directions));
                 if absorbed + span >= length {
                     bar.end = at + 1;
-                    let left = (start + (length - absorbed), start + span, is_spacer(held));
+                    let left = (start + span, is_spacer(held));
                     bars.push(bar);
                     break 'walk left;
                 }
@@ -211,7 +292,7 @@ impl Session {
             if start < bar.capacity {
                 let span = bar.capacity - start;
                 if absorbed + span >= length {
-                    let left = (start + (length - absorbed), bar.capacity, false);
+                    let left = (bar.capacity, false);
                     bars.push(bar);
                     break 'walk left;
                 }
@@ -243,6 +324,7 @@ impl Session {
                 *span = held.whole_notes(time);
             }
         }
+        let entered_at = standing.len();
         standing.push((event, length));
         // Explicit beaming does not survive a rhythmic shift.
         for (held, _) in &mut moved {
@@ -251,54 +333,115 @@ impl Session {
             }
         }
         standing.extend(moved);
-        let last = bars.len() - 1;
-        let time_last = &bars[last].time;
-        standing.extend(
-            time_last
-                .rests(pushed_to, until - pushed_to)
-                .into_iter()
-                .map(|duration| {
-                    let rest = Event::Rest(silence_rest(spacer_left, duration));
-                    let span = rest.whole_notes(time_last);
-                    (rest, span)
-                }),
-        );
         for (held, _) in &mut standing {
             mint.adopt(held);
         }
 
         // Lay the stretch out from where it starts, each bar filled to what
-        // it holds. Nothing is cut at a barline, so an event that does not
-        // end where a bar ends cannot be taken.
+        // it holds. What does not end where its bar does is written as a
+        // piece in each bar it runs through.
+        let last = bars.len() - 1;
         let mut laid: Vec<Vec<(Beats, Event)>> = bars.iter().map(|_| Vec::new()).collect();
+        let mut entered: Vec<Id> = Vec::new();
+        // Where each note and chord that was split ends up, for the curves
+        // that have to leave from the last piece, and the notes that the
+        // pieces of a chord are tied across.
+        let mut last_piece: BTreeMap<Id, Id> = BTreeMap::new();
+        let mut ties: Vec<(Id, Id)> = Vec::new();
         let (mut at, mut position) = (0, from);
-        for (mut held, span) in standing {
-            if position + span > bars[at].capacity {
-                return None;
-            }
-            // `Measure` is the length of the bar that holds it, so a moved
-            // one is spelled for where it lands.
-            if let Event::Rest(rest) = &mut held
-                && rest.duration == Duration::Measure
-            {
-                let mut spelled = bars[at].time.rests(position, span);
-                if spelled.len() != 1 {
+        for (index, (held, span)) in standing.into_iter().enumerate() {
+            let mut shares: Vec<(usize, Beats, Beats)> = Vec::new();
+            let mut left = span;
+            loop {
+                let room = bars[at].capacity - position;
+                if room <= zero && left > zero {
                     return None;
                 }
-                rest.duration = spelled.remove(0);
+                let share = left.min(room);
+                shares.push((at, position, share));
+                left -= share;
+                position += share;
+                if position == bars[at].capacity && at < last {
+                    at += 1;
+                    position = zero;
+                }
+                if left <= zero {
+                    break;
+                }
             }
-            laid[at].push((position, held));
-            position += span;
-            if position == bars[at].capacity && at < last {
-                at += 1;
-                position = zero;
+
+            // `Measure` is the length of the bar that holds it, so a moved
+            // one is spelled for where it lands. Anything else keeps its
+            // duration unless it is cut at a barline.
+            let measure_rest =
+                matches!(&held, Event::Rest(rest) if rest.duration == Duration::Measure);
+            let written = if shares.len() > 1 || measure_rest {
+                // The ratio and the bracket cannot be cut across bars.
+                if is_tuplet_member(&held) {
+                    return None;
+                }
+                let mut spelled = Vec::new();
+                for &(bar, start, share) in &shares {
+                    let time = &bars[bar].time;
+                    let durations = match &held {
+                        Event::Rest(_) => time.rests(start, share),
+                        Event::Chord(_) => chord_spelling(start, share, time)?,
+                    };
+                    let mut start = start;
+                    for duration in durations {
+                        spelled.push((bar, start, duration));
+                        start += duration.whole_notes(time);
+                    }
+                }
+                let written = pieces(&held, spelled, mint);
+                if let (Event::Chord(first), Some((_, _, Event::Chord(final_piece)))) =
+                    (&held, written.last())
+                {
+                    last_piece.insert(first.id, final_piece.id);
+                    for (note, ending) in first.notes.iter().zip(&final_piece.notes) {
+                        last_piece.insert(note.id, ending.id);
+                    }
+                    for pair in written.windows(2) {
+                        if let [(_, _, Event::Chord(before)), (_, _, Event::Chord(after))] = pair {
+                            ties.extend(
+                                before
+                                    .notes
+                                    .iter()
+                                    .zip(&after.notes)
+                                    .map(|(source, target)| (source.id, target.id)),
+                            );
+                        }
+                    }
+                }
+                written
+            } else {
+                vec![(shares[0].0, shares[0].1, held)]
+            };
+            for (bar, start, piece) in written {
+                if index == entered_at {
+                    entered.extend(match &piece {
+                        Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+                        Event::Rest(rest) => vec![rest.id],
+                    });
+                }
+                laid[bar].push((start, piece));
             }
         }
-        debug_assert_eq!(
-            (at, position),
-            (last, until),
-            "the stretch must end where it began to end"
-        );
+
+        // What is left of the rest that absorbed the last of the push is
+        // whatever the other content leaves of the last bar's stretch, so the
+        // bars come out exactly as long as what they held.
+        if at != last || position > until {
+            return None;
+        }
+        let time_last = &bars[last].time;
+        for duration in time_last.rests(position, until - position) {
+            let mut rest = Event::Rest(silence_rest(spacer_left, duration));
+            mint.adopt(&mut rest);
+            let span = rest.whole_notes(time_last);
+            laid[last].push((position, rest));
+            position += span;
+        }
 
         // A direction keeps the bar position it was written at, on whatever
         // now stands there. They go in back to front so that those of
@@ -376,6 +519,9 @@ impl Session {
                     }),
             );
         }
+        // A curve leaving a chord that was split leaves from its last piece,
+        // and a line over chords ends there too. One entering it, or a slur,
+        // stays on the first.
         commands.extend(
             curves
                 .into_iter()
@@ -384,8 +530,25 @@ impl Session {
                         || !at_onset.contains(&spanner.to)
                         || at_onset.contains(&spanner.from)
                 })
-                .map(|spanner| Command::AddSpanner { spanner }),
+                .map(|mut spanner| {
+                    match spanner.kind {
+                        SpannerKind::Tie | SpannerKind::Glissando { .. } => {
+                            spanner.from = *last_piece.get(&spanner.from).unwrap_or(&spanner.from);
+                        }
+                        SpannerKind::OctaveLine { .. } | SpannerKind::TrillLine => {
+                            spanner.to = *last_piece.get(&spanner.to).unwrap_or(&spanner.to);
+                        }
+                        SpannerKind::Slur => {}
+                    }
+                    Command::AddSpanner { spanner }
+                }),
         );
+        commands.extend(ties.into_iter().map(|(from, to)| Command::AddSpanner {
+            spanner: Spanner {
+                id: mint.id(),
+                ..Spanner::new(SpannerKind::Tie, from, to)
+            },
+        }));
         Some(Entry {
             onset,
             commands,
