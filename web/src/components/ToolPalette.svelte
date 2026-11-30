@@ -212,12 +212,15 @@
         type="single"
         class="entry-modes"
         disabled={!entering}
-        value={entryMode}
-        onValueChange={(chosen: string) => {
-          // Two modes, so the one that is off is the toggle; the one that is on
-          // is pressed off and ignored.
-          if (chosen) onentrymode(chosen as EntryMode);
-        }}
+        bind:value={
+          () => entryMode,
+          (chosen: string) => {
+            // Bound through the mode itself, so a press on the cell that is on,
+            // which a single group turns into no value, reads back as that mode
+            // instead of leaving both cells off.
+            if (chosen) onentrymode(chosen as EntryMode);
+          }
+        }
       >
         {#each ENTRY_MODES as [mode, icon, label] (mode)}
           <Tip {label} keys={entering ? keysFor('entryMode') : []} side="right">
