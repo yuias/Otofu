@@ -9,7 +9,7 @@ use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
     Accidental, Barline, BeamAction, Beats, Blank, Chord, Clef, Command, Direction, DirectionKind,
     Duration, Event, Fermata, Id, Lyric, LyricAlign, Note, NoteValue, Pitch, Rest, Score, Spanner,
-    SpannerKind, Step, Syllabic, TimeSignature, Tremolo, Voice,
+    SpannerKind, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
 };
 use otofu_session::{Entry, EntryMode, Session};
 use std::collections::BTreeSet;
@@ -91,6 +91,10 @@ fn entering(session: &Session, spot: Spot, event: Event, mode: EntryMode) -> Ent
     session
         .entry(spot, None, event, mode)
         .expect("the entry should be taken")
+}
+
+fn events_of(score: &Score, measure: usize) -> &Vec<Event> {
+    &score.parts[0].staves[0].measures[measure].voices[0].events
 }
 
 fn events(session: &Session, measure: usize) -> &Vec<Event> {
@@ -1824,6 +1828,667 @@ fn a_second_voice_appends_beside_the_whole_bar_rest_of_the_first() {
     assert!(matches!(appended.voices[1].events[0], Event::Chord(_)));
     assert_ids_unique(session.score());
 
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+/// Three chords in the time of two of their value, bracketed, and beamed when
+/// they are eighths.
+fn triplet(steps: [Step; 3], value: NoteValue) -> Vec<Event> {
+    let duration = Duration::new(value).with_tuplet(TupletRatio::new(3, 2));
+    let beams = [BeamAction::Begin, BeamAction::Continue, BeamAction::End];
+    steps
+        .into_iter()
+        .zip(beams)
+        .enumerate()
+        .map(|(index, (step, beam))| {
+            let mut chord = Chord::single(Pitch::new(step, 0, 4), duration);
+            chord.tuplet_start = index == 0;
+            chord.tuplet_stop = index == 2;
+            chord.beams = vec![beam];
+            Event::Chord(chord)
+        })
+        .collect()
+}
+
+/// What a chord moved by an insert looks like: the same, with the explicit
+/// beaming gone.
+fn unbeamed(events: &[Event]) -> Vec<Event> {
+    events
+        .iter()
+        .cloned()
+        .map(|mut event| {
+            if let Event::Chord(chord) = &mut event {
+                chord.beams.clear();
+            }
+            event
+        })
+        .collect()
+}
+
+/// A two-chord tremolo pair of `value` notes, sounding half as long each.
+fn tremolo_pair(value: NoteValue) -> Vec<Event> {
+    let paired = Duration::new(value).with_tuplet(TREMOLO_PAIR_RATIO);
+    let mut first = Chord::single(Pitch::new(Step::C, 0, 4), paired);
+    first.tremolo = Some(Tremolo::alternating(3));
+    vec![
+        Event::Chord(first),
+        Event::Chord(Chord::single(Pitch::new(Step::E, 0, 4), paired)),
+    ]
+}
+
+#[test]
+fn a_triplet_in_the_way_moves_whole() {
+    let font = font_or_skip!();
+    let block = triplet([Step::E, Step::F, Step::G], NoteValue::Eighth);
+    let mut bar = vec![quarter_at(Step::C)];
+    bar.extend(block.clone());
+    bar.push(rest_of(NoteValue::Half));
+    let mut score = scored(vec![bar]);
+    let (first, last) = (events_of(&score, 0)[1].id(), events_of(&score, 0)[3].id());
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, first, last));
+    score.assign_ids();
+    let slur = score.parts[0].spanners[0].id;
+    let before = score.clone();
+    let moved = unbeamed(&events_of(&score, 0)[1..4]);
+    let c = id_of(&score, 0, 0);
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        quarter_at(Step::D),
+        EntryMode::Insert,
+    );
+    let entered = entry.entered.clone();
+    session.apply(entry.commands).expect("the batch applies");
+
+    let bar = events(&session, 0);
+    assert_eq!(entered, note_ids(&bar[0]));
+    assert_eq!(bar[1].id(), c, "C was moved, not copied");
+    assert_eq!(
+        bar[2..5],
+        moved[..],
+        "the members keep ids, durations and brackets, and lose explicit beams"
+    );
+    assert_eq!(
+        shape(&bar[5..]),
+        rests_for(&TimeSignature::new(4, 4), beats(3, 4), beats(1, 4))
+    );
+    assert_eq!(length(bar), beats(1, 1));
+    let slurs: Vec<_> = session.score().parts[0]
+        .spanners
+        .iter()
+        .map(|spanner| (spanner.id, spanner.from, spanner.to))
+        .collect();
+    assert_eq!(slurs, vec![(slur, first, last)], "the slur is the same");
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_triplet_that_would_straddle_the_barline_takes_nothing() {
+    let font = font_or_skip!();
+    let block = triplet([Step::E, Step::F, Step::G], NoteValue::Eighth);
+    let mut bar = vec![note(Step::C, NoteValue::Half), quarter_at(Step::D)];
+    bar.extend(block);
+    let session = opened(scored(vec![bar, vec![whole_rest()]]), font_or_skip!());
+    let before = session.score().clone();
+
+    // An eighth leaves the second member across the barline.
+    assert_eq!(
+        session.entry(
+            at(0, beats(0, 1)),
+            None,
+            note(Step::B, NoteValue::Eighth),
+            EntryMode::Insert
+        ),
+        None
+    );
+    // A triplet eighth puts the barline between the second member and the
+    // third, so that no member is cut and the block still is.
+    let triplet_eighth = Event::Chord(Chord::single(
+        Pitch::new(Step::B, 0, 4),
+        Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2)),
+    ));
+    assert_eq!(
+        session.entry(at(0, beats(0, 1)), None, triplet_eighth, EntryMode::Insert),
+        None
+    );
+    assert_eq!(session.score(), &before);
+
+    // A pair of half notes on the last two beats, pushed a quarter, is the
+    // same with the barline between its two chords.
+    let mut bar = vec![note(Step::C, NoteValue::Half)];
+    bar.extend(tremolo_pair(NoteValue::Half));
+    let session = opened(scored(vec![bar, vec![whole_rest()]]), font);
+    assert_eq!(
+        session.entry(
+            at(0, beats(0, 1)),
+            None,
+            quarter_at(Step::B),
+            EntryMode::Insert
+        ),
+        None
+    );
+}
+
+#[test]
+fn inserting_inside_a_triplet_takes_nothing() {
+    let font = font_or_skip!();
+    let mut bar = triplet([Step::E, Step::F, Step::G], NoteValue::Quarter);
+    bar.push(rest_of(NoteValue::Half));
+    let session = opened(scored(vec![bar]), font);
+
+    for onset in [beats(1, 6), beats(1, 3)] {
+        assert_eq!(
+            session.entry(at(0, onset), None, quarter_at(Step::B), EntryMode::Insert),
+            None,
+            "an event at {onset} is inside the triplet"
+        );
+    }
+    // Before the first member the triplet is only in the way.
+    assert!(
+        session
+            .entry(
+                at(0, beats(0, 1)),
+                None,
+                quarter_at(Step::B),
+                EntryMode::Insert
+            )
+            .is_some()
+    );
+}
+
+#[test]
+fn a_tremolo_pair_moves_as_one() {
+    let font = font_or_skip!();
+
+    // Within the bar, the rest after it takes up the push.
+    let mut bar = tremolo_pair(NoteValue::Half);
+    bar.push(rest_of(NoteValue::Half));
+    let mut session = opened(scored(vec![bar]), font_or_skip!());
+    let pair = events(&session, 0)[..2].to_vec();
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        note(Step::B, NoteValue::Eighth),
+        EntryMode::Insert,
+    );
+    let before = session.score().clone();
+    session.apply(entry.commands).expect("the batch applies");
+    let bar = events(&session, 0);
+    assert_eq!(
+        bar[1..3],
+        pair[..],
+        "the pair keeps its ids, ratio and tremolo"
+    );
+    assert_eq!(
+        shape(&bar[3..]),
+        rests_for(&TimeSignature::new(4, 4), beats(5, 8), beats(3, 8))
+    );
+    assert_eq!(length(bar), beats(1, 1));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+
+    // Across the barline, whole: the pair starts the next bar.
+    let mut bar = vec![note(Step::G, NoteValue::Half)];
+    bar.extend(tremolo_pair(NoteValue::Half));
+    let score = scored(vec![bar, vec![whole_rest()]]);
+    let before = score.clone();
+    let pair = events_of(&score, 0)[1..].to_vec();
+    let mut session = opened(score, font);
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        note(Step::B, NoteValue::Half),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(steps_of(events(&session, 0)), [Step::B, Step::G].map(Some));
+    let next = events(&session, 1);
+    assert_eq!(next[..2], pair[..]);
+    assert_eq!(
+        shape(&next[2..]),
+        rests_for(&TimeSignature::new(4, 4), beats(1, 2), beats(1, 2))
+    );
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_bar_in_free_time_grows_instead_of_pushing() {
+    let font = font_or_skip!();
+    let metre = |score: &mut Score, bar: usize, time| {
+        score.parts[0].staves[0].measures[bar].attributes.time = Some(time);
+    };
+
+    // An entry made in a free bar stands at its onset: nothing is pushed or
+    // absorbed, and a tie that would jump it is dropped.
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+        ],
+        vec![whole_rest()],
+    ]);
+    metre(&mut score, 0, TimeSignature::Free);
+    metre(&mut score, 1, TimeSignature::new(4, 4));
+    // Nothing beams by the metre in free time, so the beams are explicit.
+    for (event, beam) in score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter_mut()
+        .zip([BeamAction::Begin, BeamAction::Continue, BeamAction::End])
+    {
+        if let Event::Chord(chord) = event {
+            chord.beams = vec![beam];
+        }
+    }
+    let (c, d) = (
+        first_note(&events_of(&score, 0)[0]),
+        first_note(&events_of(&score, 0)[1]),
+    );
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, c, d));
+    score.assign_ids();
+    let before = score.clone();
+    let ids: Vec<Id> = (0..3).map(|index| id_of(&score, 0, index)).collect();
+    let next_bar = score.parts[0].staves[0].measures[1].clone();
+    let mut session = opened(score, font_or_skip!());
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    assert_eq!(entry.onset, beats(1, 4));
+    let entered = entry.entered.clone();
+    session.apply(entry.commands).expect("the batch applies");
+    let bar = events(&session, 0);
+    assert_eq!(
+        steps_of(bar),
+        [Step::C, Step::B, Step::D, Step::E].map(Some)
+    );
+    assert_eq!(
+        [bar[0].id(), bar[2].id(), bar[3].id()],
+        [ids[0], ids[1], ids[2]]
+    );
+    assert_eq!(entered, note_ids(&bar[1]));
+    assert_eq!(
+        sum_in(bar, &TimeSignature::Free),
+        beats(1, 1),
+        "the bar is a quarter longer"
+    );
+    assert!(
+        session.score().parts[0].spanners.is_empty(),
+        "the tie is gone"
+    );
+    let beams: Vec<Vec<BeamAction>> = bar
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        beams,
+        vec![
+            vec![BeamAction::Begin],
+            vec![],
+            vec![BeamAction::Continue],
+            vec![BeamAction::End]
+        ],
+        "nothing beams a free bar by the metre, so its beams stay"
+    );
+    assert_eq!(session.score().parts[0].staves[0].measures[1], next_bar);
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+
+    // Past the written end the event goes where the voice ends.
+    let mut score = scored(vec![vec![quarter_at(Step::C), quarter_at(Step::D)]]);
+    metre(&mut score, 0, TimeSignature::Free);
+    let before = score.clone();
+    let session = opened(score, font_or_skip!());
+    let entry = entering(
+        &session,
+        at(0, beats(3, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    assert_eq!(entry.onset, beats(1, 2));
+    let mut session = session;
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(
+        steps_of(events(&session, 0)),
+        [Step::C, Step::D, Step::B].map(Some)
+    );
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+
+    // Inside a rest, which absorbs nothing, the rest is cut and both parts
+    // stay.
+    let mut score = scored(vec![vec![quarter_at(Step::C), rest_of(NoteValue::Half)]]);
+    metre(&mut score, 0, TimeSignature::Free);
+    let before = score.clone();
+    let cut = id_of(&score, 0, 1);
+    let mut session = opened(score, font_or_skip!());
+    let entry = entering(
+        &session,
+        at(0, beats(1, 2)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    assert_eq!(entry.onset, beats(1, 2));
+    session.apply(entry.commands).expect("the batch applies");
+    let bar = events(&session, 0);
+    assert_eq!(
+        shape(bar),
+        vec![chord(q()), rest(q()), chord(q()), rest(q())]
+    );
+    assert_eq!(bar[1].id(), cut, "the part before the onset is the rest");
+    assert_eq!(sum_in(bar, &TimeSignature::Free), beats(1, 1));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+
+    // A push that reaches a free bar stops there: the bar takes in what
+    // reaches it, at its start, and the bar after it is not touched.
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ],
+        vec![quarter_at(Step::G), quarter_at(Step::A)],
+        vec![whole_rest()],
+    ]);
+    for (event, beam) in score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .iter_mut()
+        .zip([BeamAction::Begin, BeamAction::End])
+    {
+        if let Event::Chord(chord) = event {
+            chord.beams = vec![beam];
+        }
+    }
+    metre(&mut score, 1, TimeSignature::Free);
+    metre(&mut score, 2, TimeSignature::new(4, 4));
+    let before = score.clone();
+    let f = id_of(&score, 0, 3);
+    let last_bar = score.parts[0].staves[0].measures[2].clone();
+    let mut session = opened(score, font);
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(
+        steps_of(events(&session, 0)),
+        [Step::B, Step::C, Step::D, Step::E].map(Some)
+    );
+    let free = events(&session, 1);
+    assert_eq!(steps_of(free), [Step::F, Step::G, Step::A].map(Some));
+    assert_eq!(free[0].id(), f, "F was moved, not copied");
+    let beams: Vec<Vec<BeamAction>> = free
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        beams,
+        vec![vec![], vec![BeamAction::Begin], vec![BeamAction::End]],
+        "the free bar keeps its own beams, which nothing would set again"
+    );
+    assert_eq!(sum_in(free, &TimeSignature::Free), beats(3, 4));
+    assert_eq!(session.score().parts[0].staves[0].measures.len(), 3);
+    assert_eq!(session.score().parts[0].staves[0].measures[2], last_bar);
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn an_overfull_bar_keeps_its_length_and_pushes_its_last_event_on() {
+    let font = font_or_skip!();
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+            quarter_at(Step::G),
+        ],
+        vec![whole_rest()],
+    ]);
+    let ids: Vec<Id> = (0..5).map(|index| id_of(&score, 0, index)).collect();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+
+    let first = events(&session, 0);
+    assert_eq!(
+        steps_of(first),
+        [Step::C, Step::B, Step::D, Step::E, Step::F].map(Some)
+    );
+    assert_eq!(
+        sum_in(first, &TimeSignature::new(4, 4)),
+        beats(5, 4),
+        "the bar is as long as it was written"
+    );
+    assert_eq!(
+        [first[0].id(), first[2].id(), first[3].id(), first[4].id()],
+        [ids[0], ids[1], ids[2], ids[3]]
+    );
+    let second = events(&session, 1);
+    assert_eq!(second[0].id(), ids[4], "G was moved, not copied");
+    let mut expected = vec![chord(q())];
+    expected.extend(rests_for(
+        &TimeSignature::new(4, 4),
+        beats(1, 4),
+        beats(3, 4),
+    ));
+    assert_eq!(shape(second), expected);
+    assert_eq!(session.score().parts[0].staves[0].measures.len(), 2);
+    assert_ids_unique(session.score());
+
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_click_past_a_long_free_bar_enters_at_its_end() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A]
+            .map(quarter_at)
+            .to_vec(),
+        vec![quarter_at(Step::F), rest_of(NoteValue::Half)],
+    ]);
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    score.parts[0].staves[0].measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+    // The tie out of the last note would jump what is entered after it.
+    let (last, next) = (
+        first_note(&events_of(&score, 0)[5]),
+        first_note(&events_of(&score, 1)[0]),
+    );
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, last, next));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(7, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    assert_eq!(entry.onset, beats(3, 2), "the end of the voice");
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(
+        steps_of(events(&session, 0)),
+        [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B
+        ]
+        .map(Some)
+    );
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_tie_out_of_a_short_bar_does_not_jump_an_event_entered_in_its_tail() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        vec![quarter_at(Step::C), quarter_at(Step::D)],
+        vec![quarter_at(Step::D), rest_of(NoteValue::Half)],
+    ]);
+    let (d, next) = (
+        first_note(&events_of(&score, 0)[1]),
+        first_note(&events_of(&score, 1)[0]),
+    );
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Tie, d, next));
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 2)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(
+        steps_of(events(&session, 0))[..3],
+        [Step::C, Step::D, Step::B].map(Some)
+    );
+    assert!(session.score().parts[0].spanners.is_empty());
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn an_entry_between_two_triplets_is_taken() {
+    let font = font_or_skip!();
+    let first = triplet([Step::C, Step::D, Step::E], NoteValue::Eighth);
+    let second = triplet([Step::F, Step::G, Step::A], NoteValue::Eighth);
+    let mut bar = first.clone();
+    bar.extend(second.clone());
+    bar.push(rest_of(NoteValue::Half));
+    let score = scored(vec![bar]);
+    let before = score.clone();
+    let moved = unbeamed(&events_of(&score, 0)[3..6]);
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    let bar = events(&session, 0);
+    assert_eq!(bar[..3], unbeamed(&events_of(&before, 0)[..3])[..]);
+    assert!(matches!(&bar[3], Event::Chord(chord) if chord.duration == q()));
+    assert_eq!(bar[4..7], moved[..], "the second triplet moved whole");
+    assert_eq!(length(bar), beats(1, 1));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn an_entry_between_two_tremolo_pairs_is_taken() {
+    let font = font_or_skip!();
+    let mut bar = tremolo_pair(NoteValue::Quarter);
+    bar.extend(tremolo_pair(NoteValue::Quarter));
+    bar.push(rest_of(NoteValue::Half));
+    let score = scored(vec![bar]);
+    let before = score.clone();
+    let second = events_of(&score, 0)[2..4].to_vec();
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(1, 4)),
+        note(Step::B, NoteValue::Eighth),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    let bar = events(&session, 0);
+    assert_eq!(bar[0..2], events_of(&before, 0)[0..2]);
+    assert!(
+        matches!(&bar[2], Event::Chord(chord) if chord.duration == Duration::new(NoteValue::Eighth))
+    );
+    assert_eq!(bar[3..5], second[..], "the second pair moved whole");
+    assert_eq!(length(bar), beats(1, 1));
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn a_barline_between_two_triplets_cuts_neither() {
+    let font = font_or_skip!();
+    let first = triplet([Step::C, Step::D, Step::E], NoteValue::Eighth);
+    let second = triplet([Step::F, Step::G, Step::A], NoteValue::Eighth);
+    let mut bar = vec![note(Step::B, NoteValue::Half)];
+    bar.extend(first);
+    bar.extend(second);
+    let score = scored(vec![bar, vec![whole_rest()]]);
+    let before = score.clone();
+    let (stays, moves) = (
+        unbeamed(&events_of(&score, 0)[1..4]),
+        unbeamed(&events_of(&score, 0)[4..7]),
+    );
+    let mut session = opened(score, font);
+
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    assert_eq!(events(&session, 0)[2..5], stays[..]);
+    assert_eq!(events(&session, 1)[..3], moves[..]);
+    assert_ids_unique(session.score());
     session.undo().expect("one undo");
     assert_restored(session.score(), &before);
 }

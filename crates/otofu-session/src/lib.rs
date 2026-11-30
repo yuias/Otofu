@@ -2411,11 +2411,12 @@ impl Session {
     /// written voice and the bar, or would cut into a tuplet or a two-chord
     /// tremolo pair. Insert splits what would straddle a barline into tied
     /// pieces, and appends bars to every staff where the rests of the staff
-    /// to its end cannot absorb the push. It answers `None` where a chord
-    /// cannot be spelled in written values at the cut, where appending needs
-    /// staves of unequal length or one ending on a closing clef, and where a
-    /// bar it runs through has no metre or holds a tuplet or a two-chord
-    /// tremolo pair in the stretch it rewrites.
+    /// to its end cannot absorb the push. It moves a tuplet or a tremolo pair
+    /// whole, and a bar in free time takes in what reaches it without a push
+    /// going further. It answers `None` where a chord cannot be spelled in
+    /// written values at the cut, where appending needs staves of unequal
+    /// length or one ending on a closing clef, where the point is inside a
+    /// tuplet or a tremolo pair, and where one would be left across a barline.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty

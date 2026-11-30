@@ -13,10 +13,17 @@
 //! same things. What would cross a barline is written as one piece in each
 //! bar, tied where it is a chord. Where the staff ends before the push is
 //! absorbed, bars are appended to every staff of the score.
+//!
+//! A tuplet or a tremolo pair is moved whole and never cut, so one is refused
+//! where the entry would land inside it or where it would end up across a
+//! barline. A bar in free time has no length to fill: the push stops at the
+//! start of one and it takes in what reaches it, and an entry made in one just
+//! stands at its onset, cutting the rest that holds it, and the bar grows by
+//! its length.
 
 use super::{
-    Entry, Landing, Mint, Session, filled_value, is_plain_rest, is_spacer, is_tuplet_member,
-    rehomed, silence_rest,
+    Entry, Landing, Mint, Session, as_length, filled_value, is_plain_rest, is_spacer,
+    is_tuplet_member, rehomed, silence_rest,
 };
 use otofu_engrave::place::Spot;
 use otofu_model::{
@@ -30,6 +37,36 @@ use std::collections::{BTreeMap, BTreeSet};
 /// moved rather than absorbed.
 fn is_absorbable(event: &Event) -> bool {
     is_plain_rest(event) && event.fermata().is_none() && event.clef_change().is_none()
+}
+
+/// Whether the members at `index - 1` and `index` of a voice belong to
+/// different blocks, since a run of members is one block only until the source
+/// says where one tuplet or pair ends and the next begins. The boundaries it
+/// recorded are what tell them apart (a tuplet closing or opening, a different
+/// ratio, a two-chord tremolo starting or ending). Two tuplets of one ratio
+/// with no boundary recorded cannot be told apart and stay one block.
+fn parts_blocks(voice: &Voice, index: usize) -> bool {
+    let closes = |event: &Event| match event {
+        Event::Chord(chord) => chord.tuplet_stop,
+        Event::Rest(rest) => rest.tuplet_stop,
+    };
+    let opens = |event: &Event| match event {
+        Event::Chord(chord) => chord.tuplet_start,
+        Event::Rest(rest) => rest.tuplet_start,
+    };
+    let (before, after) = (&voice.events[index - 1], &voice.events[index]);
+    closes(before)
+        || opens(after)
+        || matches!(
+            (before.duration().tuplet(), after.duration().tuplet()),
+            (Some(a), Some(b)) if a != b
+        )
+        || voice
+            .tremolo_pair_of(index - 1)
+            .is_some_and(|(_, second)| second == index - 1)
+        || voice
+            .tremolo_pair_of(index)
+            .is_some_and(|(first, _)| first == index)
 }
 
 /// How a chord is written over `length` from `position` in a bar: one value
@@ -124,6 +161,10 @@ struct Stretch<'a> {
     /// What the bar holds: its metre, or the length it is written at where
     /// that is more.
     capacity: Beats,
+    /// Whether the bar is in free time, which takes in whatever reaches it and
+    /// gives nothing back. Nothing of it is taken out, and it is the last bar
+    /// of a push.
+    free: bool,
     /// The events from `first` up to `end` are the ones the push takes out.
     first: usize,
     end: usize,
@@ -135,7 +176,7 @@ impl Session {
     /// The existing bar `index` of a staff as the voice `number` has it, which
     /// is silence where the bar lacks the voice. `previous` is the metre of the
     /// bar before, which holds where this one states none. `None` where the
-    /// bar has no metre to fill.
+    /// bar does not exist.
     fn stretch(
         &self,
         part: usize,
@@ -157,9 +198,7 @@ impl Session {
             .time
             .clone()
             .unwrap_or_else(|| previous.clone());
-        if matches!(time, TimeSignature::Free) {
-            return None;
-        }
+        let free = matches!(time, TimeSignature::Free);
         let events = measure
             .voices
             .iter()
@@ -178,8 +217,9 @@ impl Session {
             capacity: time.measure_length().max(filled),
             time,
             filled,
+            free,
             first: 0,
-            end: events.len(),
+            end: if free { 0 } else { events.len() },
             spent: Vec::new(),
         })
     }
@@ -196,9 +236,11 @@ impl Session {
     /// `Entry::entered` names for the entered event, piece by piece. A push
     /// that outlasts the staff appends bars to every staff of the score, which
     /// needs the staves to be of one length and none to end on a closing clef.
-    /// Every bar the push runs through has to have a metre and no tuplet or
-    /// tremolo pair. A chord that cannot be spelled in written values where it
-    /// is cut is refused too. Anything else answers `None`.
+    /// A tuplet or tremolo pair the push meets is moved whole, so an entry
+    /// inside one, or one that would leave it across a barline, is refused. A
+    /// bar in free time ends the push, which it takes in as extra length. A
+    /// chord that cannot be spelled in written values where it is cut is
+    /// refused too. Anything else answers `None`.
     pub(super) fn insertion(
         &self,
         spot: Spot,
@@ -210,23 +252,167 @@ impl Session {
         let zero = Beats::from_integer(0);
         let number = landing.at.number;
 
-        // A free bar has no length to fill, so there is nothing to absorb a
-        // push into.
-        if matches!(landing.time, TimeSignature::Free) {
-            return None;
-        }
         let length = event.whole_notes(&landing.time);
 
         // Where the rewritten stretch starts: at the rest the onset is in,
         // or at the onset itself on a note.
         let (first, from) = landing.rest.unwrap_or((landing.first, onset));
 
+        // A tuplet is not cut, and the notes of a block belong together, so
+        // the onset cannot be one of them but the first.
+        let at_voice = Voice {
+            number,
+            events: landing.events.to_vec(),
+        };
+        let in_block = |index: usize| {
+            index > 0
+                && landing.events.get(index).is_some_and(is_tuplet_member)
+                && is_tuplet_member(&landing.events[index - 1])
+                && !parts_blocks(&at_voice, index)
+        };
+
+        // Where the entry goes past the last event of its bar, a tie from that
+        // event into the first of the next bar would jump the entered event.
+        let ending: BTreeSet<Id> = landing
+            .events
+            .last()
+            .map(|held| held.ids().into_iter().collect())
+            .unwrap_or_default();
+        let following: BTreeSet<Id> = self.score.parts[spot.part].staves[spot.staff]
+            .measures
+            .get(spot.measure + 1)
+            .and_then(|measure| measure.voices.iter().find(|voice| voice.number == number))
+            .and_then(|voice| voice.events.first())
+            .map(|held| held.ids().into_iter().collect())
+            .unwrap_or_default();
+        let past_end = landing
+            .rest
+            .is_some_and(|(index, _)| index == landing.events.len());
+        // The ties the entered event would stand between: into the event at
+        // the onset from elsewhere, and past the end of the voice, from its
+        // last event into the next bar's first.
+        let jumps = |spanner: &Spanner, at_onset: &BTreeSet<Id>, past_end: bool| {
+            spanner.kind == SpannerKind::Tie
+                && ((at_onset.contains(&spanner.to) && !at_onset.contains(&spanner.from))
+                    || (past_end
+                        && ending.contains(&spanner.from)
+                        && following.contains(&spanner.to)))
+        };
+
+        // A free bar has no length to fill, so nothing is pushed: the event
+        // stands at the onset and the bar is that much longer. Nothing beams
+        // by the metre there, so explicit beams stay; a group the event falls
+        // in is closed at it by the engraver. Its rests
+        // absorb nothing, so one holding the onset is cut there and both
+        // halves stay. Silence cannot be written past the end of the voice to
+        // hold a place, so the event goes where the voice ends when the onset
+        // is past it.
+        if matches!(landing.time, TimeSignature::Free) {
+            // Landing rounds a point past a voice that is a whole note or more
+            // back onto its last event, since it reads the bar as a whole note
+            // long; here the end of the voice is a place too.
+            let onset = if landing.rest.is_none() {
+                let before = as_length(spot.before);
+                let wanted =
+                    (before + spot.across as f64 * (as_length(spot.after) - before)).max(0.0);
+                let mut nearest = (f64::INFINITY, landing.filled);
+                for start in landing.onsets.iter().copied().chain([landing.filled]) {
+                    let gap = (as_length(start) - wanted).abs();
+                    if gap < nearest.0 {
+                        nearest = (gap, start);
+                    }
+                }
+                nearest.1
+            } else {
+                onset.min(landing.filled)
+            };
+            let (index, cut) = if onset == landing.filled {
+                (landing.events.len(), false)
+            } else if let Some(index) = landing.onsets.iter().position(|start| *start == onset) {
+                (index, false)
+            } else {
+                let index = landing.onsets.iter().rposition(|start| *start < onset)?;
+                if !is_plain_rest(&landing.events[index]) {
+                    return None;
+                }
+                (index, true)
+            };
+            if !cut && in_block(index) {
+                return None;
+            }
+            let time = &landing.time;
+            let entered = match &event {
+                Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
+                Event::Rest(rest) => vec![rest.id],
+            };
+            let mut placed: Vec<Event> = Vec::new();
+            let mut after: BTreeSet<Id> = BTreeSet::new();
+            let mut commands: Vec<Command> = Vec::new();
+            if cut {
+                let held = &landing.events[index];
+                let spacer = is_spacer(held);
+                let start = landing.onsets[index];
+                let end = start + held.whole_notes(time);
+                let mut durations = time.rests(start, onset - start).into_iter();
+                // The part before the onset keeps everything the rest carried.
+                let mut kept = held.clone();
+                if let (Event::Rest(rest), Some(duration)) = (&mut kept, durations.next()) {
+                    rest.duration = duration;
+                }
+                placed.push(kept);
+                placed
+                    .extend(durations.map(|duration| Event::Rest(silence_rest(spacer, duration))));
+                placed.push(event);
+                placed.extend(
+                    time.rests(onset, end - onset)
+                        .into_iter()
+                        .map(|duration| Event::Rest(silence_rest(spacer, duration))),
+                );
+                commands.push(Command::RemoveEvent { id: held.id() });
+            } else {
+                if let Some(held) = landing.events.get(index) {
+                    after.extend(held.ids());
+                }
+                placed.push(event);
+            }
+            for held in &mut placed {
+                mint.adopt(held);
+            }
+            commands.extend(
+                self.score
+                    .parts
+                    .iter()
+                    .flat_map(|part| &part.spanners)
+                    .filter(|spanner| jumps(spanner, &after, index == landing.events.len()))
+                    .map(|spanner| Command::RemoveSpanner { id: spanner.id }),
+            );
+            commands.extend(placed.into_iter().rev().map(|held| {
+                Command::InsertEvent {
+                    voice: landing.at,
+                    after: index
+                        .checked_sub(1)
+                        .map(|before| landing.events[before].id()),
+                    event: held,
+                }
+            }));
+            return Some(Entry {
+                onset,
+                commands,
+                entered,
+            });
+        }
+        if in_block(first) {
+            return None;
+        }
+
         // Walk forward from the onset, bar by bar. A rest absorbs what it
         // can, and so does the silence at the end of a short bar; anything
         // else is carried along behind the entered event.
         let mut absorbed = zero;
-        // What is carried, with its length where it stood.
-        let mut moved: Vec<(Event, Beats)> = Vec::new();
+        // What is carried, with its length where it stood and the block it is
+        // a member of, if it is.
+        let mut moved: Vec<(Event, Beats, Option<usize>)> = Vec::new();
+        let mut blocks = 0;
         let mut bars: Vec<Stretch> = Vec::new();
         let existing = self
             .score
@@ -248,6 +434,7 @@ impl Session {
                     time: landing.time.clone(),
                     filled: landing.filled,
                     capacity: landing.time.measure_length().max(landing.filled),
+                    free: false,
                     first,
                     end: landing.events.len(),
                     spent: Vec::new(),
@@ -264,6 +451,7 @@ impl Session {
                     capacity: time.measure_length(),
                     time,
                     filled: zero,
+                    free: false,
                     first: 0,
                     end: 0,
                     spent: Vec::new(),
@@ -277,11 +465,18 @@ impl Session {
                     &bars[bars.len() - 1].time,
                 )?
             };
+            // A free bar is where the push stops: what has not been absorbed
+            // by now goes in at its start.
+            if bar.free {
+                bars.push(bar);
+                break 'walk (zero, false);
+            }
+            let voice = Voice {
+                number,
+                events: bar.events.to_vec(),
+            };
             for at in bar.first..bar.events.len() {
                 let held = &bar.events[at];
-                if is_tuplet_member(held) {
-                    return None;
-                }
                 // A rest holding the onset is cut there: what follows the
                 // onset is a bare rest, and what precedes it stays as it was.
                 let cut = bars.is_empty()
@@ -289,7 +484,18 @@ impl Session {
                     && landing.rest.is_some()
                     && onset > bar.onsets[at];
                 if !cut && !is_absorbable(held) {
-                    moved.push((held.clone(), held.whole_notes(&bar.time)));
+                    // A run of members is one block, however many tuplets it
+                    // holds; it ends where the bar's next non-member does.
+                    let block = is_tuplet_member(held).then(|| {
+                        if at == bar.first
+                            || !is_tuplet_member(&bar.events[at - 1])
+                            || parts_blocks(&voice, at)
+                        {
+                            blocks += 1;
+                        }
+                        blocks
+                    });
+                    moved.push((held.clone(), held.whole_notes(&bar.time), block));
                     continue;
                 }
                 let start = if cut { onset } else { bar.onsets[at] };
@@ -351,7 +557,7 @@ impl Session {
         // The stretch, as it is written afterwards, each with how long it
         // runs.
         let time = &landing.time;
-        let mut standing: Vec<(Event, Beats)> = Vec::new();
+        let mut standing: Vec<(Event, Beats, Option<usize>)> = Vec::new();
         if onset > from {
             let mut durations = time.rests(from, onset - from).into_iter();
             let mut spacer = false;
@@ -362,25 +568,19 @@ impl Session {
                 if let (Event::Rest(rest), Some(duration)) = (&mut kept, durations.next()) {
                     rest.duration = duration;
                 }
-                standing.push((kept, zero));
+                standing.push((kept, zero, None));
             }
             standing.extend(
-                durations.map(|duration| (Event::Rest(silence_rest(spacer, duration)), zero)),
+                durations.map(|duration| (Event::Rest(silence_rest(spacer, duration)), zero, None)),
             );
-            for (held, span) in &mut standing {
+            for (held, span, _) in &mut standing {
                 *span = held.whole_notes(time);
             }
         }
         let entered_at = standing.len();
-        standing.push((event, length));
-        // Explicit beaming does not survive a rhythmic shift.
-        for (held, _) in &mut moved {
-            if let Event::Chord(chord) = held {
-                chord.beams.clear();
-            }
-        }
+        standing.push((event, length, None));
         standing.extend(moved);
-        for (held, _) in &mut standing {
+        for (held, _, _) in &mut standing {
             mint.adopt(held);
         }
 
@@ -395,12 +595,20 @@ impl Session {
         // pieces of a chord are tied across.
         let mut last_piece: BTreeMap<Id, Id> = BTreeMap::new();
         let mut ties: Vec<(Id, Id)> = Vec::new();
+        // The bar each block began in, since it cannot be cut by a barline
+        // between its members any more than through one.
+        let mut block_bars: BTreeMap<usize, usize> = BTreeMap::new();
         let (mut at, mut position) = (0, from);
-        for (index, (held, span)) in standing.into_iter().enumerate() {
+        for (index, (held, span, block)) in standing.into_iter().enumerate() {
             let mut shares: Vec<(usize, Beats, Beats)> = Vec::new();
             let mut left = span;
             loop {
-                let room = bars[at].capacity - position;
+                // A free bar has room for whatever is put in it.
+                let room = if bars[at].free {
+                    left
+                } else {
+                    bars[at].capacity - position
+                };
                 if room <= zero && left > zero {
                     return None;
                 }
@@ -408,13 +616,19 @@ impl Session {
                 shares.push((at, position, share));
                 left -= share;
                 position += share;
-                if position == bars[at].capacity && at < last {
+                if position == bars[at].capacity && at < last && !bars[at].free {
                     at += 1;
                     position = zero;
                 }
                 if left <= zero {
                     break;
                 }
+            }
+
+            if let Some(block) = block
+                && *block_bars.entry(block).or_insert(shares[0].0) != shares[0].0
+            {
+                return None;
             }
 
             // `Measure` is the length of the bar that holds it, so a moved
@@ -464,7 +678,15 @@ impl Session {
             } else {
                 vec![(shares[0].0, shares[0].1, held)]
             };
-            for (bar, start, piece) in written {
+            for (bar, start, mut piece) in written {
+                // Explicit beaming does not survive a rhythmic shift, except in
+                // a free bar, where nothing would beam the chord again.
+                if index > entered_at
+                    && !bars[bar].free
+                    && let Event::Chord(chord) = &mut piece
+                {
+                    chord.beams.clear();
+                }
                 if index == entered_at {
                     entered.extend(match &piece {
                         Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
@@ -477,17 +699,20 @@ impl Session {
 
         // What is left of the rest that absorbed the last of the push is
         // whatever the other content leaves of the last bar's stretch, so the
-        // bars come out exactly as long as what they held.
-        if at != last || position > until {
+        // bars come out exactly as long as what they held. A free bar that
+        // ends the push is as long as what it was given and has no rest left.
+        if at != last || (!bars[last].free && position > until) {
             return None;
         }
-        let time_last = &bars[last].time;
-        for duration in time_last.rests(position, until - position) {
-            let mut rest = Event::Rest(silence_rest(spacer_left, duration));
-            mint.adopt(&mut rest);
-            let span = rest.whole_notes(time_last);
-            laid[last].push((position, rest));
-            position += span;
+        if !bars[last].free {
+            let time_last = &bars[last].time;
+            for duration in time_last.rests(position, until - position) {
+                let mut rest = Event::Rest(silence_rest(spacer_left, duration));
+                mint.adopt(&mut rest);
+                let span = rest.whole_notes(time_last);
+                laid[last].push((position, rest));
+                position += span;
+            }
         }
 
         // A direction keeps the bar position it was written at, on whatever
@@ -510,9 +735,8 @@ impl Session {
         let added = laid.split_off(bars.len() - appended);
 
         // A curve with an end on an event that is taken out has to go before
-        // it, and comes back after the event is in again. A tie into the
-        // event at the onset from outside it would now jump over the entered
-        // one, so that one does not come back.
+        // it, and comes back after the event is in again. A tie that would now
+        // jump over the entered event does not come back; see `jumps`.
         let removed: BTreeSet<Id> = bars
             .iter()
             .flat_map(|bar| &bar.events[bar.first..bar.end])
@@ -527,7 +751,11 @@ impl Session {
             .parts
             .iter()
             .flat_map(|part| &part.spanners)
-            .filter(|spanner| removed.contains(&spanner.from) || removed.contains(&spanner.to))
+            .filter(|spanner| {
+                removed.contains(&spanner.from)
+                    || removed.contains(&spanner.to)
+                    || jumps(spanner, &at_onset, past_end)
+            })
             .copied()
             .collect();
 
@@ -535,7 +763,9 @@ impl Session {
             .iter()
             .map(|spanner| Command::RemoveSpanner { id: spanner.id })
             .collect();
-        commands.extend(bars.iter().flat_map(|bar| {
+        // A free bar that ends the push keeps its beams: its own events do not
+        // move relative to each other, and nothing beams by the metre there.
+        commands.extend(bars.iter().filter(|bar| !bar.free).flat_map(|bar| {
             bar.events[..bar.first]
                 .iter()
                 .chain(&bar.events[bar.end..])
@@ -623,11 +853,7 @@ impl Session {
         commands.extend(
             curves
                 .into_iter()
-                .filter(|spanner| {
-                    spanner.kind != SpannerKind::Tie
-                        || !at_onset.contains(&spanner.to)
-                        || at_onset.contains(&spanner.from)
-                })
+                .filter(|spanner| !jumps(spanner, &at_onset, past_end))
                 .map(|mut spanner| {
                     match spanner.kind {
                         SpannerKind::Tie | SpannerKind::Glissando { .. } => {
