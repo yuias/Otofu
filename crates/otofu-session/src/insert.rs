@@ -19,7 +19,8 @@
 //! barline. A bar in free time has no length to fill: the push stops at the
 //! start of one and it takes in what reaches it, and an entry made in one just
 //! stands at its onset, cutting the rest that holds it, and the bar grows by
-//! its length.
+//! its length. A whole-bar rest there that is joined by other events is
+//! written as the whole rest it lasts.
 
 use super::{
     Entry, Landing, Mint, Session, as_length, filled_value, is_plain_rest, is_spacer,
@@ -67,6 +68,29 @@ fn parts_blocks(voice: &Voice, index: usize) -> bool {
         || voice
             .tremolo_pair_of(index)
             .is_some_and(|(first, _)| first == index)
+}
+
+/// The whole-bar rest of a bar in free time, written as the whole rest it
+/// lasts there. `Measure` reads as a bar with nothing else in it, so it stays
+/// only while it is alone.
+fn whole_rest_in_free_bar(event: &Event) -> Option<Duration> {
+    matches!(event, Event::Rest(rest) if rest.duration == Duration::Measure)
+        .then(|| Duration::new(NoteValue::Whole))
+}
+
+/// The commands that write each whole-bar rest of `events`, a free bar that
+/// is joined by other events, as a whole rest, leaving out the `removed`.
+fn respell_whole_bar_rests(events: &[Event], removed: &BTreeSet<Id>) -> Vec<Command> {
+    events
+        .iter()
+        .filter(|held| !removed.contains(&held.id()))
+        .filter_map(|held| {
+            whole_rest_in_free_bar(held).map(|duration| Command::SetDuration {
+                event: held.id(),
+                duration,
+            })
+        })
+        .collect()
 }
 
 /// How a chord is written over `length` from `position` in a bar: one value
@@ -376,8 +400,19 @@ impl Session {
                 placed.push(event);
             }
             for held in &mut placed {
+                if let (Some(duration), Event::Rest(rest)) =
+                    (whole_rest_in_free_bar(held), &mut *held)
+                {
+                    rest.duration = duration;
+                }
                 mint.adopt(held);
             }
+            let cut_away: BTreeSet<Id> = if cut {
+                BTreeSet::from([landing.events[index].id()])
+            } else {
+                BTreeSet::new()
+            };
+            commands.extend(respell_whole_bar_rests(landing.events, &cut_away));
             commands.extend(
                 self.score
                     .parts
@@ -734,6 +769,20 @@ impl Session {
         // for each bar.
         let added = laid.split_off(bars.len() - appended);
 
+        // A free bar that ends the push keeps its own events beside what it
+        // takes in.
+        let mut respelled: Vec<Command> = Vec::new();
+        if bars[last].free && last < laid.len() && !laid[last].is_empty() {
+            for (_, held) in &mut laid[last] {
+                if let (Some(duration), Event::Rest(rest)) =
+                    (whole_rest_in_free_bar(held), &mut *held)
+                {
+                    rest.duration = duration;
+                }
+            }
+            respelled = respell_whole_bar_rests(bars[last].events, &BTreeSet::new());
+        }
+
         // A curve with an end on an event that is taken out has to go before
         // it, and comes back after the event is in again. A tie that would now
         // jump over the entered event does not come back; see `jumps`.
@@ -847,6 +896,7 @@ impl Session {
             );
         }
         commands.extend(barlines);
+        commands.extend(respelled);
         // A curve leaving a chord that was split leaves from its last piece,
         // and a line over chords ends there too. One entering it, or a slur,
         // stays on the first.

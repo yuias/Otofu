@@ -2555,3 +2555,82 @@ fn a_barline_between_two_triplets_cuts_neither() {
     session.undo().expect("one undo");
     assert_restored(session.score(), &before);
 }
+
+/// Whether a bar's rest is the whole-bar rest beside other events, which reads
+/// as the bar being empty although it is not.
+fn measure_rest_beside_events(events: &[Event]) -> bool {
+    events.len() > 1
+        && events
+            .iter()
+            .any(|event| matches!(event, Event::Rest(rest) if rest.duration == Duration::Measure))
+}
+
+#[test]
+fn a_whole_bar_rest_in_free_time_is_written_as_a_whole_rest_once_joined() {
+    let font = font_or_skip!();
+    let free_score = |bars: Vec<Vec<Event>>, free: usize| {
+        let mut score = scored(bars);
+        for (bar, measure) in score.parts[0].staves[0].measures.iter_mut().enumerate() {
+            measure.attributes.time = Some(if bar == free {
+                TimeSignature::Free
+            } else {
+                TimeSignature::new(4, 4)
+            });
+        }
+        score
+    };
+
+    // An entry before the empty free bar's rest, and one after it.
+    for (click, entered_at) in [(beats(0, 1), 0), (beats(1, 1), 1)] {
+        let score = free_score(vec![vec![whole_rest()]], 0);
+        let before = score.clone();
+        let held = id_of(&score, 0, 0);
+        let mut session = opened(score, font_or_skip!());
+        let entry = entering(
+            &session,
+            at(0, click),
+            quarter_at(Step::B),
+            EntryMode::Insert,
+        );
+        session.apply(entry.commands).expect("the batch applies");
+        let bar = events(&session, 0);
+        assert!(!measure_rest_beside_events(bar), "{bar:?}");
+        assert_eq!(bar[1 - entered_at].id(), held, "the rest stays itself");
+        assert_eq!(
+            shape(bar)[1 - entered_at],
+            rest(Duration::new(NoteValue::Whole))
+        );
+        assert_eq!(sum_in(bar, &TimeSignature::Free), beats(5, 4));
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+    }
+
+    // A push that stops in an empty free bar.
+    let score = free_score(
+        vec![
+            [Step::C, Step::D, Step::E, Step::F]
+                .map(quarter_at)
+                .to_vec(),
+            vec![whole_rest()],
+        ],
+        1,
+    );
+    let before = score.clone();
+    let mut session = opened(score, font);
+    let entry = entering(
+        &session,
+        at(0, beats(0, 1)),
+        quarter_at(Step::B),
+        EntryMode::Insert,
+    );
+    session.apply(entry.commands).expect("the batch applies");
+    let free = events(&session, 1);
+    assert!(!measure_rest_beside_events(free), "{free:?}");
+    assert_eq!(
+        shape(free),
+        vec![chord(q()), rest(Duration::new(NoteValue::Whole))]
+    );
+    assert_ids_unique(session.score());
+    session.undo().expect("one undo");
+    assert_restored(session.score(), &before);
+}
