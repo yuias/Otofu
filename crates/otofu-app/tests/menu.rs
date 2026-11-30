@@ -305,7 +305,7 @@ fn the_page_menu_offers_marks_for_what_is_held() {
         (head.rect.left + head.rect.right) / 2.0,
         (head.rect.top + head.rect.bottom) / 2.0,
     );
-    editor.click(at, false);
+    editor.click(at, false, false);
     assert!(!editor.held().notes.is_empty(), "a click holds the note");
 
     let fingering = |editor: &Editor| {

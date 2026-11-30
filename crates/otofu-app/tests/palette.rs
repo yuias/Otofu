@@ -24,8 +24,10 @@ use otofu_app::{
 };
 use otofu_drawlist::Point;
 use otofu_engrave::layout::MarkRole;
-use otofu_model::{Duration, NoteValue};
-use otofu_session::{NewDocument, Reading};
+use otofu_engrave::place::Spot;
+use otofu_engrave::staffpos::MIDDLE_POSITION;
+use otofu_model::{Beats, Chord, Duration, Event as Written, NoteValue, Pitch, Step};
+use otofu_session::{EntryMode, NewDocument, Reading};
 use reference::HarnessExt;
 
 /// The size the web editor's reference screenshots were taken at.
@@ -97,11 +99,15 @@ fn on_staff(harness: &Harness<'_, App>, down: f32) -> Point {
 }
 
 fn press(harness: &Harness<'_, App>, at: Pos2, pressed: bool) {
+    press_with(harness, at, pressed, Modifiers::NONE);
+}
+
+fn press_with(harness: &Harness<'_, App>, at: Pos2, pressed: bool, modifiers: Modifiers) {
     harness.event(Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,
         pressed,
-        modifiers: Modifiers::NONE,
+        modifiers,
     });
 }
 
@@ -153,7 +159,7 @@ fn a_click_in_entry_mode_enters_the_chosen_value() {
     // selection.
     key(&mut harness, Key::Num8);
     assert_eq!(harness.state().editor.value(), NoteValue::Eighth);
-    harness.get_by_label("Entering \u{b7} Eighth note \u{b7} voice Auto \u{b7} Overwrite");
+    harness.get_by_label("Entering \u{b7} Eighth note \u{b7} voice Auto \u{b7} Insert");
     assert_eq!(harness.state().editor.doc().session().score(), &before);
 
     let at = screen(&harness, on_staff(&harness, 2.0));
@@ -184,6 +190,120 @@ fn a_click_in_entry_mode_enters_the_chosen_value() {
             stem: otofu_model::StemDirection::Automatic,
         })
     );
+}
+
+/// A blank score whose first bar holds four quarter notes and whose second is
+/// a whole rest.
+fn four_quarters(fonts: &Fonts) -> Harness<'static, App> {
+    let mut doc = Doc::new_blank(&NewDocument::default(), &Fonts::load().unwrap());
+    for beat in 0..4 {
+        let onset = Beats::new(beat, 4);
+        let spot = Spot {
+            part: 0,
+            staff: 0,
+            measure: 0,
+            position: MIDDLE_POSITION,
+            before: onset,
+            after: onset + Beats::new(1, 4),
+            across: 0.0,
+        };
+        let quarter = Written::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Quarter),
+        ));
+        let entry = doc
+            .session()
+            .entry(spot, None, quarter, EntryMode::Overwrite)
+            .expect("the bar takes the quarter");
+        doc.session_mut()
+            .apply(entry.commands)
+            .expect("the bar takes the quarter");
+    }
+    harness(Theme::Light, fonts, Prefs::default(), move |app| {
+        app.editor = Editor::new(doc);
+    })
+}
+
+fn events(editor: &Editor, measure: usize) -> &[Written] {
+    &editor.doc().session().score().parts[0].staves[0].measures[measure].voices[0].events
+}
+
+/// Where the notehead of the second quarter of the first bar is on the screen.
+fn second_quarter(harness: &Harness<'_, App>) -> Pos2 {
+    let editor = &harness.state().editor;
+    let Written::Chord(chord) = &events(editor, 0)[1] else {
+        panic!("the second event of the bar is a quarter")
+    };
+    let (_, rect) = editor
+        .doc()
+        .session()
+        .drawn_at(chord.notes[0].id)
+        .expect("the note is drawn");
+    screen(
+        harness,
+        Point::new(
+            (rect.left + rect.right) / 2.0,
+            (rect.top + rect.bottom) / 2.0,
+        ),
+    )
+}
+
+#[test]
+fn entry_inserts_by_default_and_i_switches_to_overwrite() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = blank(Theme::Light, &fonts);
+    assert_eq!(harness.state().editor.mode(), EntryMode::Insert);
+
+    // Selecting has no mode to switch.
+    key(&mut harness, Key::I);
+    assert_eq!(harness.state().editor.mode(), EntryMode::Insert);
+
+    key(&mut harness, Key::E);
+    assert!(harness.state().editor.status().ends_with("\u{b7} Insert"));
+    key(&mut harness, Key::I);
+    assert_eq!(harness.state().editor.mode(), EntryMode::Overwrite);
+    assert!(
+        harness
+            .state()
+            .editor
+            .status()
+            .ends_with("\u{b7} Overwrite")
+    );
+    key(&mut harness, Key::I);
+    assert!(harness.state().editor.status().ends_with("\u{b7} Insert"));
+}
+
+#[test]
+fn an_option_click_uses_the_other_mode_once() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    key(&mut harness, Key::E);
+    let rest = events(&harness.state().editor, 1).to_vec();
+    assert!(matches!(rest.as_slice(), [Written::Rest(_)]));
+
+    // Overwriting the second quarter leaves the next bar alone.
+    let at = second_quarter(&harness);
+    harness.event(Event::ModifiersChanged(Modifiers::ALT));
+    harness.event(Event::PointerMoved(at));
+    harness.run();
+    press_with(&harness, at, true, Modifiers::ALT);
+    harness.run();
+    press_with(&harness, at, false, Modifiers::ALT);
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
+    harness.run();
+    let editor = &harness.state().editor;
+    assert_eq!(editor.mode(), EntryMode::Insert, "the mode did not change");
+    assert!(editor.status().ends_with("\u{b7} Overwrite"));
+    assert_eq!(events(editor, 0).len(), 4);
+    assert_eq!(events(editor, 1), rest.as_slice());
+
+    // The next plain click inserts, which pushes the last quarter over.
+    let at = second_quarter(&harness);
+    click(&mut harness, at);
+    let editor = &harness.state().editor;
+    assert!(editor.status().ends_with("\u{b7} Insert"));
+    assert_eq!(events(editor, 0).len(), 4);
+    assert!(matches!(events(editor, 1).first(), Some(Written::Chord(_))));
 }
 
 #[test]

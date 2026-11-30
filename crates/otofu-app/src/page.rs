@@ -178,11 +178,12 @@ impl PageView {
                 let at = (at - top_left) / zoom;
                 Point::new(at.x, at.y)
             };
-            let (here, primary, shift) = ui.input(|input| {
+            let (here, primary, shift, alt) = ui.input(|input| {
                 (
                     input.pointer.latest_pos(),
                     input.pointer.primary_down(),
                     input.modifiers.shift,
+                    input.modifiers.alt,
                 )
             });
             let menu_id = Popup::default_response_id(&response);
@@ -221,7 +222,7 @@ impl PageView {
                         shift,
                     );
                 } else {
-                    editor.click(to_page(here), shift);
+                    editor.click(to_page(here), shift, alt);
                     if response.double_clicked() {
                         editor.open_text(to_page(here));
                     }

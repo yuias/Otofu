@@ -50,12 +50,21 @@ enum Status {
     Entered {
         value: NoteValue,
         onset: otofu_model::Beats,
+        /// The mode that click used, which an Option click turns around.
+        mode: EntryMode,
     },
     Typing(MarkRole),
     Cleared,
     Retyped(String),
     /// What the engine refused, in its own words.
     Failed(String),
+}
+
+fn entry_mode_name(mode: EntryMode) -> &'static str {
+    tr(match mode {
+        EntryMode::Insert => Msg::EntryInsert,
+        EntryMode::Overwrite => Msg::EntryOverwrite,
+    })
 }
 
 /// One thing the selection holds: what was clicked on and what the engine
@@ -197,6 +206,8 @@ pub struct Editor {
     reveal: Option<Rect>,
     /// Whether a click puts a note in rather than selecting.
     entering: bool,
+    /// Whether a click pushes what is there along or writes over it.
+    mode: EntryMode,
     /// The value a click enters, kept while selecting so that the mode comes
     /// back where it was left.
     value: NoteValue,
@@ -237,6 +248,7 @@ impl Editor {
             status,
             reveal: None,
             entering: false,
+            mode: EntryMode::Insert,
             value: NoteValue::Quarter,
             voice: None,
             redraw: false,
@@ -322,16 +334,16 @@ impl Editor {
                     &[
                         ("value", &status::value_name(self.value)),
                         ("voice", &voice),
-                        ("mode", tr(Msg::EntryOverwrite)),
+                        ("mode", entry_mode_name(self.mode)),
                     ],
                 )
             }
-            Status::Entered { value, onset } => trf(
+            Status::Entered { value, onset, mode } => trf(
                 Msg::StatusEntered,
                 &[
                     ("value", &status::value_name(*value)),
                     ("onset", &status::fraction(*onset)),
-                    ("mode", tr(Msg::EntryOverwrite)),
+                    ("mode", entry_mode_name(*mode)),
                 ],
             ),
             Status::Typing(role) => trf(Msg::StatusTyping, &[("role", &status::role_name(*role))]),
@@ -365,6 +377,10 @@ impl Editor {
 
     pub fn voice(&self) -> Option<u8> {
         self.voice
+    }
+
+    pub fn mode(&self) -> EntryMode {
+        self.mode
     }
 
     /// Switches between entering and selecting. Entering starts with nothing
@@ -408,14 +424,11 @@ impl Editor {
     /// Puts a note where a click fell, at `point` on the page shown. Nothing is
     /// hit-tested: in this mode the click is about where the point is rather
     /// than about what is drawn there.
-    fn place(&mut self, point: Point) {
-        let entry = self.doc.session().placing(
-            self.index,
-            point,
-            self.value,
-            self.voice,
-            EntryMode::Overwrite,
-        );
+    fn place(&mut self, point: Point, mode: EntryMode) {
+        let entry = self
+            .doc
+            .session()
+            .placing(self.index, point, self.value, self.voice, mode);
         let Some(entry) = entry else {
             self.status = Status::Nothing;
             return;
@@ -435,6 +448,7 @@ impl Editor {
         self.status = Status::Entered {
             value: self.value,
             onset: entry.onset,
+            mode,
         };
     }
 
@@ -492,9 +506,15 @@ impl Editor {
 
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
     /// the selection what is hit, or takes it away where it is held already.
-    pub fn click(&mut self, point: Point, additive: bool) {
+    /// While entering, `alternate` (Option or Alt) makes this one click use the
+    /// other entry mode; selecting ignores it.
+    pub fn click(&mut self, point: Point, additive: bool, alternate: bool) {
         if self.entering {
-            self.place(point);
+            let mode = match (self.mode, alternate) {
+                (EntryMode::Insert, false) | (EntryMode::Overwrite, true) => EntryMode::Insert,
+                _ => EntryMode::Overwrite,
+            };
+            self.place(point, mode);
             return;
         }
         let target = self
@@ -887,6 +907,14 @@ impl Editor {
             Action::Redo if self.doc.session().can_redo() => self.doc.session_mut().redo(),
             Action::Enter => {
                 self.set_mode(true);
+                None
+            }
+            Action::EntryMode if self.entering => {
+                self.mode = match self.mode {
+                    EntryMode::Insert => EntryMode::Overwrite,
+                    EntryMode::Overwrite => EntryMode::Insert,
+                };
+                self.announce();
                 None
             }
             // Escape's other meaning waits for a drag to give up the pointer.

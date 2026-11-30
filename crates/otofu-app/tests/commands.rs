@@ -128,7 +128,7 @@ fn select(editor: &mut Editor, id: Id, additive: bool) {
         (rect.left + rect.right) / 2.0,
         (rect.top + rect.bottom) / 2.0,
     );
-    editor.click(at, additive);
+    editor.click(at, additive, false);
 }
 
 fn placement(editor: &Editor, id: Id) -> otofu_model::Pitch {
@@ -282,7 +282,7 @@ fn delete_takes_a_mark_off_then_its_note() {
     let bare = editor.doc().session().score().clone();
     finger(&mut editor, note);
     let fingered = editor.doc().session().score().clone();
-    editor.click(centre(fingering_of(&editor, note).rect), false);
+    editor.click(centre(fingering_of(&editor, note).rect), false, false);
     let [pick] = editor.picks() else {
         panic!("the fingering is selected, got {:?}", editor.picks());
     };
