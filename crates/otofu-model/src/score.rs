@@ -2614,6 +2614,17 @@ impl Score {
         Id(self.next_id)
     }
 
+    /// The ids the next mints would hand out, in order: for a batch that must
+    /// name what it inserts before it is applied.
+    ///
+    /// Every new thing in such a batch must carry one of these, since anything
+    /// left unassigned is minted from the same numbers. The iterator holds no
+    /// borrow, so the score can be edited while it is in use.
+    pub fn unminted(&self) -> impl Iterator<Item = Id> + use<> {
+        let start = self.next_id.max(self.largest_id());
+        (start + 1..).map(Id)
+    }
+
     /// Gives an id to everything built without one.
     ///
     /// The ordinary constructors leave ids unassigned, so that building a chord

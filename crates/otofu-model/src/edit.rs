@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashSet;
 use std::mem;
 
 use crate::duration::{Duration, NoteValue, NoteheadShape};
@@ -140,6 +141,11 @@ impl std::fmt::Display for EditError {
                 to.number()
             ),
             Self::OutOfRange(at) => write!(out, "position {at} is past the end"),
+            Self::Taken(id) => write!(
+                out,
+                "id {} already names something in the score",
+                id.number()
+            ),
             // Counted from one, since it is read by whoever wrote the batch
             // rather than by whatever indexes it.
             Self::InBatch { index, cause } => {
@@ -529,6 +535,9 @@ pub enum EditError {
     CrossesParts { from: Id, to: Id },
     /// A position past the end of what it indexes.
     OutOfRange(usize),
+    /// An inserted thing carries an id something in the score already has,
+    /// which would leave two things answering to one id.
+    Taken(Id),
     /// Which command of a batch was refused, and what was wrong with it.
     ///
     /// A batch is one gesture and a gesture over a selection is as long as the
@@ -904,6 +913,7 @@ impl Score {
         after: Option<Id>,
         event: Event,
     ) -> Result<Command, EditError> {
+        self.refuse_if_taken(event.ids())?;
         let Located::Measure {
             part,
             staff,
@@ -1048,6 +1058,15 @@ impl Score {
         {
             return Err(EditError::OutOfRange(at));
         }
+        self.refuse_if_taken(measures.iter().flatten().flat_map(|measure| {
+            std::iter::once(measure.id).chain(
+                measure
+                    .voices
+                    .iter()
+                    .flat_map(|voice| &voice.events)
+                    .flat_map(Event::ids),
+            )
+        }))?;
         for (part_index, part) in self.parts.iter_mut().enumerate() {
             for (staff_index, staff) in part.staves.iter_mut().enumerate() {
                 let given = measures
@@ -1068,6 +1087,20 @@ impl Score {
         }
         self.assign_ids();
         Ok(Command::RemoveMeasure { at })
+    }
+
+    /// Refuses an insertion carrying an id the score already has. Insertions
+    /// keep the ids they carry so that an undo restores the thing itself, and
+    /// that is only sound while nothing else answers to them.
+    fn refuse_if_taken(&self, carried: impl IntoIterator<Item = Id>) -> Result<(), EditError> {
+        let held: HashSet<Id> = self.ids().collect();
+        match carried
+            .into_iter()
+            .find(|id| id.is_assigned() && held.contains(id))
+        {
+            Some(id) => Err(EditError::Taken(id)),
+            None => Ok(()),
+        }
     }
 
     fn remove_measure(&mut self, at: usize) -> Result<Command, EditError> {
@@ -1103,6 +1136,7 @@ impl Score {
     }
 
     fn add_spanner(&mut self, spanner: Spanner) -> Result<Command, EditError> {
+        self.refuse_if_taken([spanner.id])?;
         let wants = |id: Id, found: Located| match (spanner.kind, found) {
             (SpannerKind::Tie | SpannerKind::Glissando { .. }, Located::Note { event, .. })
             | (
@@ -2078,6 +2112,105 @@ mod tests {
         // is: the score promises never to hand it out again.
         let fresh = score.mint();
         assert_eq!(score.locate(fresh), None);
+    }
+
+    #[test]
+    fn an_event_carrying_an_id_the_score_has_is_refused() {
+        let mut score = score();
+        let rest = named(&score).rest;
+        let lower = &score.parts[0].staves[1].measures[0];
+        let voice = VoiceRef {
+            measure: lower.id,
+            number: lower.voices[0].number,
+        };
+        let copy = lower.voices[0].events[0].clone();
+        let before = score.clone();
+
+        assert_eq!(
+            score.apply(Command::InsertEvent {
+                voice,
+                after: Some(rest),
+                event: copy,
+            }),
+            Err(EditError::Taken(rest))
+        );
+        assert_eq!(score, before, "a refused insert changed the score");
+    }
+
+    #[test]
+    fn a_measure_or_spanner_carrying_a_taken_id_is_refused() {
+        let mut score = score();
+        let at = named(&score);
+        let copies: Vec<Measure> = score.parts[0]
+            .staves
+            .iter()
+            .map(|staff| staff.measures[1].clone())
+            .collect();
+        let first = copies[0].id;
+        assert_eq!(
+            score.apply(Command::InsertMeasure {
+                at: 2,
+                measures: vec![copies],
+            }),
+            Err(EditError::Taken(first))
+        );
+
+        let spanner = score.parts[0].spanners[0];
+        assert_eq!(
+            score.apply(Command::AddSpanner { spanner }),
+            Err(EditError::Taken(at.spanner))
+        );
+        assert_eq!(
+            EditError::Taken(at.spanner).to_string(),
+            format!(
+                "id {} already names something in the score",
+                at.spanner.number()
+            )
+        );
+    }
+
+    #[test]
+    fn unminted_ids_are_kept_by_the_insert_carrying_them() {
+        let mut score = score();
+        let rest = named(&score).rest;
+        let lower = &score.parts[0].staves[1].measures[0];
+        let voice = VoiceRef {
+            measure: lower.id,
+            number: lower.voices[0].number,
+        };
+        let mut chord = Chord::single(Pitch::new(Step::G, 0, 3), Duration::new(NoteValue::Half));
+        chord.notes.push(Note::new(Pitch::new(Step::B, 0, 3)));
+        let mut unminted = score.unminted();
+        chord.id = unminted.next().expect("endless");
+        for note in &mut chord.notes {
+            note.id = unminted.next().expect("endless");
+        }
+        let event = Event::Chord(chord);
+        let carried = event.ids();
+
+        let inverse = score
+            .apply(Command::InsertEvent {
+                voice,
+                after: Some(rest),
+                event,
+            })
+            .expect("fresh ids are not taken");
+        assert_eq!(inverse, Command::RemoveEvent { id: carried[0] });
+        for id in &carried {
+            assert!(
+                score.locate(*id).is_some(),
+                "id {} was not kept",
+                id.number()
+            );
+        }
+
+        let later = score.mint();
+        assert!(carried.iter().all(|id| later > *id));
+        let mut all = score.ids().collect::<Vec<_>>();
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), count, "two things answer to one id");
     }
 
     #[test]
