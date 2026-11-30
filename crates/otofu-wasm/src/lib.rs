@@ -35,7 +35,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
-use otofu_session::{NewDocument, Session};
+use otofu_session::{EntryMode, NewDocument, Session};
 use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
@@ -323,7 +323,7 @@ impl Otofu {
         let spot = serde_json::from_str(spot).map_err(refused)?;
         let event = serde_json::from_str(event).map_err(refused)?;
         self.session
-            .entry(spot, voice, event)
+            .entry(spot, voice, event, EntryMode::Overwrite)
             .as_ref()
             .map(written)
             .transpose()
@@ -678,7 +678,7 @@ impl Otofu {
     ) -> Result<Option<String>, JsError> {
         let value: NoteValue = read_name(value)?;
         self.session
-            .placing(page, Point::new(x, y), value, voice)
+            .placing(page, Point::new(x, y), value, voice, EntryMode::Overwrite)
             .as_ref()
             .map(written)
             .transpose()

@@ -14,7 +14,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::MarkRole;
 use otofu_formats::{Format, FormatError, Imported};
 use otofu_model::{Command, NoteValue};
-use otofu_session::{NewDocument, Reading};
+use otofu_session::{EntryMode, NewDocument, Reading};
 
 fn editor() -> Option<Editor> {
     let Ok(fonts) = Fonts::load() else {
@@ -274,7 +274,7 @@ fn the_page_menu_offers_marks_for_what_is_held() {
     let bar = &staff.measures[0];
     let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + 2.0);
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None)
+        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
         .expect("the point is on the staff");
     let changed = editor
         .doc_mut()

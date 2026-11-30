@@ -15,7 +15,7 @@ use otofu_model::{
     Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
     TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
 };
-use otofu_session::{Entry, Erasure, Marked, Reading, Session, Toward};
+use otofu_session::{Entry, EntryMode, Erasure, Marked, Reading, Session, Toward};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -677,7 +677,7 @@ fn an_empty_bar_takes_a_note_anywhere_in_it() {
     let (start, end) = (bar.columns[0].x, bar.columns[1].x);
     let spot = spot_of(&session, 0.5 * (start + end), staff.top + 2.0);
     let entry = session
-        .entry(spot, None, quarter())
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(1, 2));
     session.apply(entry.commands).expect("the bar takes it");
@@ -732,7 +732,7 @@ fn an_overwrite_entry_names_the_notes_it_enters() {
         .graces
         .push(Grace::single(Pitch::new(Step::A, 0, 4), NoteValue::Eighth));
     let entry = session
-        .entry(spot, None, Event::Chord(chord))
+        .entry(spot, None, Event::Chord(chord), EntryMode::Overwrite)
         .expect("the point is on the staff");
 
     let inserted: Vec<&Event> = entry
@@ -823,7 +823,7 @@ fn a_note_entered_onto_rests_takes_their_time() {
     // The fourth column, which is the last beat of the bar.
     let spot = spot_of(&session, bar.columns[3].x, staff.top + 2.0);
     let entry = session
-        .entry(spot, None, quarter())
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(3, 4));
     session.apply(entry.commands).expect("the rests give way");
@@ -898,7 +898,7 @@ fn a_bar_whose_voice_is_numbered_two_is_that_voice() {
 
     assert_eq!(
         session
-            .entry(spot, None, quarter())
+            .entry(spot, None, quarter(), EntryMode::Overwrite)
             .map(|entry| voice_of(&entry).number),
         Some(2)
     );
@@ -923,7 +923,7 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
     // bar is silence, and the note lands on the grid its own value sets.
     let spot = spot_of(&session, bar.right - 1.0, staff.top + 2.0);
     let entry = session
-        .entry(spot, Some(2), quarter())
+        .entry(spot, Some(2), quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(3, 4));
     assert_eq!(voice_of(&entry).number, 2);
@@ -943,7 +943,7 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
     // Asked for a voice the measure has not got: inserting creates it, so the
     // whole bar is silence and nothing is removed.
     let entry = session
-        .entry(spot, Some(3), quarter())
+        .entry(spot, Some(3), quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(3, 4));
     assert_eq!(
@@ -957,7 +957,7 @@ fn a_new_event_goes_in_the_voice_it_is_asked_for() {
     // Nothing asked for is still the measure's first voice.
     assert_eq!(
         session
-            .entry(spot, None, quarter())
+            .entry(spot, None, quarter(), EntryMode::Overwrite)
             .map(|entry| voice_of(&entry).number),
         Some(1)
     );
@@ -1285,20 +1285,26 @@ fn a_point_on_a_note_writes_over_the_nearest_event() {
 
     // Just past the first note is still the first note's own moment.
     let early = spot_of(&session, start + 0.1 * (next - start), staff.top + 2.0);
-    let entry = session.entry(early, None, quarter()).expect("on the staff");
+    let entry = session
+        .entry(early, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
     assert_eq!(entry.onset, Beats::default());
     assert_eq!(replaced(&entry), vec![first]);
 
     // A little to the left of the second note means the second note, which is
     // the whole reason a spot answers a gap rather than a beat.
     let late = spot_of(&session, start + 0.9 * (next - start), staff.top + 2.0);
-    let entry = session.entry(late, None, quarter()).expect("on the staff");
+    let entry = session
+        .entry(late, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
     assert_eq!(entry.onset, beats(1, 4));
     assert_eq!(replaced(&entry), vec![second]);
 
     // The slur starting on the first note goes with it, or the model would
     // refuse to take the note out.
-    let entry = session.entry(early, None, quarter()).expect("on the staff");
+    let entry = session
+        .entry(early, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
     session.apply(entry.commands).expect("the batch applies");
     assert_eq!(voice_events(&session, 0, 0).len(), 4);
     assert_eq!(voice_length(&session, 0, 0), beats(1, 1));
@@ -1319,7 +1325,7 @@ fn a_point_past_the_last_note_of_a_full_bar_writes_over_it() {
 
     let spot = spot_of(&session, last + 0.95 * (bar.right - last), staff.top + 2.0);
     let entry = session
-        .entry(spot, None, quarter())
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     // Four quarters fill the bar, so nothing starts at its end and the last
     // quarter is what the click means.
@@ -1354,7 +1360,7 @@ fn a_run_of_quarters_never_overfills_the_bar() {
     // beat, and so does every click after it.
     for _ in 0..3 {
         let entry = session
-            .entry(spot(1.5), None, quarter())
+            .entry(spot(1.5), None, quarter(), EntryMode::Overwrite)
             .expect("the point is on the staff");
         assert_eq!(entry.onset, beats(3, 4));
         session.apply(entry.commands).expect("the batch applies");
@@ -1389,7 +1395,7 @@ fn a_value_too_long_for_what_is_left_of_the_bar_takes_nothing() {
         after: beats(1, 1),
         across: 0.0,
     };
-    assert_eq!(session.entry(spot, None, half), None);
+    assert_eq!(session.entry(spot, None, half, EntryMode::Overwrite), None);
 }
 
 #[test]
@@ -1417,7 +1423,9 @@ fn a_long_note_entered_on_a_rest_writes_over_the_note_after_it() {
         Pitch::new(Step::B, 0, 4),
         Duration::new(NoteValue::Half),
     ));
-    let entry = session.entry(spot, None, half).expect("on the staff");
+    let entry = session
+        .entry(spot, None, half, EntryMode::Overwrite)
+        .expect("on the staff");
     session.apply(entry.commands).expect("the batch applies");
     assert_eq!(
         written(&session, 0, 0),
@@ -1448,7 +1456,9 @@ fn a_short_note_on_a_long_one_leaves_rests_for_the_rest_of_it() {
         after: beats(1, 2),
         across: 0.0,
     };
-    let entry = session.entry(spot, None, quarter()).expect("on the staff");
+    let entry = session
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
     session.apply(entry.commands).expect("the batch applies");
     let events = voice_events(&session, 0, 0);
     assert!(matches!(events[0], Event::Chord(_)));
@@ -1479,7 +1489,9 @@ fn a_rest_carrying_a_clef_change_after_the_entered_note_stays() {
         after: beats(1, 2),
         across: 0.0,
     };
-    let entry = session.entry(spot, None, quarter()).expect("on the staff");
+    let entry = session
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
     session.apply(entry.commands).expect("the batch applies");
     let events = voice_events(&session, 0, 0);
     assert_eq!(
@@ -1488,6 +1500,38 @@ fn a_rest_carrying_a_clef_change_after_the_entered_note_stays() {
         "the change did not move earlier"
     );
     assert_eq!(events[2].clef_change(), Some(Clef::BASS));
+}
+
+#[test]
+fn entry_mode_insert_is_not_overwrite() {
+    let font = font_or_skip!();
+    let session = opened(
+        scored(vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ]]),
+        font,
+    );
+    let spot = Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before: beats(1, 4),
+        after: beats(1, 2),
+        across: 0.0,
+    };
+    assert!(
+        session
+            .entry(spot, None, quarter(), EntryMode::Overwrite)
+            .is_some()
+    );
+    assert_eq!(
+        session.entry(spot, None, quarter(), EntryMode::Insert),
+        None
+    );
 }
 
 #[test]
@@ -1501,7 +1545,10 @@ fn a_spot_naming_no_staff_takes_nothing() {
     );
     spot.part = 9;
 
-    assert_eq!(session.entry(spot, None, quarter()), None);
+    assert_eq!(
+        session.entry(spot, None, quarter(), EntryMode::Overwrite),
+        None
+    );
 }
 
 /// The chord a note belongs to, which is what an insertion names rather than
@@ -2500,7 +2547,7 @@ fn a_dynamic_under_rests_a_note_replaces_keeps_its_bar_position() {
 
     let spot = spot_of(&session, bar.columns[3].x, staff.top + 2.0);
     let entry = session
-        .entry(spot, None, quarter())
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
         .expect("the point is on the staff");
     session.apply(entry.commands).expect("the rests give way");
 
@@ -3622,7 +3669,7 @@ fn entering_on_a_clef_change_hands_it_to_the_entered_note() {
     let event = Event::Chord(Chord::single(pitch, Duration::new(NoteValue::Quarter)));
 
     let entry = session
-        .entry(spot, None, event)
+        .entry(spot, None, event, EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, Beats::new(1, 4));
 
@@ -3687,6 +3734,7 @@ fn entering_over_a_refill_rest_keeps_the_change_it_carries() {
                 Pitch::new(Step::B, 0, 4),
                 Duration::new(NoteValue::Quarter),
             )),
+            EntryMode::Overwrite,
         )
         .expect("the point is on the staff");
     session.apply(entry.commands).expect("the batch applies");
@@ -4011,6 +4059,7 @@ fn entering_over_a_rest_takes_its_fermata() {
                 Pitch::new(Step::B, 0, 4),
                 Duration::new(NoteValue::Quarter),
             )),
+            EntryMode::Overwrite,
         )
         .expect("the point is on the staff");
     session.apply(entry.commands).expect("the batch applies");
@@ -4261,7 +4310,10 @@ fn entering_on_a_tremolo_pair_takes_nothing() {
             Pitch::new(Step::B, 0, 4),
             Duration::new(NoteValue::Eighth),
         ));
-        assert_eq!(session.entry(spot, None, eighth), None);
+        assert_eq!(
+            session.entry(spot, None, eighth, EntryMode::Overwrite),
+            None
+        );
     }
 }
 
@@ -4745,7 +4797,7 @@ fn a_click_in_entry_mode_places_a_note() {
     let spot = spot_of(&session, point.x, point.y);
     let placement = session.placement_at(spot).expect("the spot is on a staff");
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None)
+        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
         .expect("the point is on the staff");
     assert_eq!(entry.onset, beats(1, 2));
     session.apply(entry.commands).expect("the bar takes it");
@@ -4761,10 +4813,19 @@ fn a_click_in_entry_mode_places_a_note() {
     // Off every staff there is nowhere to put it, and so is a page that is not
     // there.
     assert_eq!(
-        session.placing(0, Point::new(-50.0, -50.0), NoteValue::Quarter, None),
+        session.placing(
+            0,
+            Point::new(-50.0, -50.0),
+            NoteValue::Quarter,
+            None,
+            EntryMode::Overwrite
+        ),
         None
     );
-    assert_eq!(session.placing(9, point, NoteValue::Quarter, None), None);
+    assert_eq!(
+        session.placing(9, point, NoteValue::Quarter, None, EntryMode::Overwrite),
+        None
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@ use otofu_engrave::{
 use otofu_model::{
     Accidental, Command, Duration, Fingering, Id, NotePlacement, NoteValue, StemDirection,
 };
-use otofu_session::{NewDocument, Reading};
+use otofu_session::{EntryMode, NewDocument, Reading};
 
 /// A blank score with a quarter note entered into each of its first measures.
 struct Setup {
@@ -32,7 +32,7 @@ fn enter(editor: &mut Editor, measure: usize, across: f32, down: f32) -> Id {
     let bar = &staff.measures[measure];
     let point = Point::new(bar.left + (bar.right - bar.left) * across, staff.top + down);
     let entry = session
-        .placing(0, point, NoteValue::Quarter, None)
+        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
         .expect("the point is on the staff");
     let changed = editor
         .doc_mut()
@@ -40,11 +40,7 @@ fn enter(editor: &mut Editor, measure: usize, across: f32, down: f32) -> Id {
         .apply(entry.commands)
         .expect("the measure takes the note");
     editor.settle(&changed);
-    *changed
-        .added
-        .iter()
-        .find(|&&id| matches!(editor.doc().session().read(id), Some(Reading::Note { .. })))
-        .expect("a note was entered")
+    entry.entered[0]
 }
 
 fn setup(downs: &[f32]) -> Option<Setup> {

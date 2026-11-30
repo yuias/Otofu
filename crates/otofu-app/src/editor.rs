@@ -9,7 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
-use otofu_session::{Changed, Marked, Reading, Toward};
+use otofu_session::{Changed, EntryMode, Marked, Reading, Toward};
 
 use crate::{
     actions::Action,
@@ -407,10 +407,13 @@ impl Editor {
     /// hit-tested: in this mode the click is about where the point is rather
     /// than about what is drawn there.
     fn place(&mut self, point: Point) {
-        let entry = self
-            .doc
-            .session()
-            .placing(self.index, point, self.value, self.voice);
+        let entry = self.doc.session().placing(
+            self.index,
+            point,
+            self.value,
+            self.voice,
+            EntryMode::Overwrite,
+        );
         let Some(entry) = entry else {
             self.status = Status::Nothing;
             return;
@@ -421,10 +424,9 @@ impl Editor {
         self.redraw |= self.settle(&changed);
         // The note that went in is what the next gesture is about, so a run of
         // notes can be respelled or stepped without clicking each one again.
-        let entered: Vec<Pick> = changed
-            .added
+        let entered: Vec<Pick> = entry
+            .entered
             .iter()
-            .filter(|&&id| matches!(self.doc.session().read(id), Some(Reading::Note { .. })))
             .map(|&id| self.pick(Source::new(id), MarkRole::Notehead))
             .collect();
         self.picks = entered;

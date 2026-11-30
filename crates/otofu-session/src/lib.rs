@@ -183,6 +183,15 @@ pub enum Toward {
     Down,
 }
 
+/// How an entered event treats what already stands where it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryMode {
+    /// Later events of the voice move later by the entered length; rests absorb it.
+    Insert,
+    /// The entered event replaces what it covers; the bar keeps its length.
+    Overwrite,
+}
+
 /// What putting an event in at a spot takes.
 ///
 /// One batch, so one undo takes the whole gesture back: a note entered into
@@ -2321,18 +2330,19 @@ impl Session {
     /// [`Session::hit`] answer separately.
     ///
     /// `None` where the point is off every staff, or where [`Session::entry`]
-    /// answers nothing there.
+    /// answers nothing there for `mode`.
     pub fn placing(
         &self,
         page: usize,
         point: Point,
         value: NoteValue,
         voice: Option<u8>,
+        mode: EntryMode,
     ) -> Option<Entry> {
         let spot = self.spot(page, point)?;
         let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(value));
         chord.notes = vec![Note::placed(self.placement_at(spot)?)];
-        self.entry(spot, voice, Event::Chord(chord))
+        self.entry(spot, voice, Event::Chord(chord), mode)
     }
 
     /// The page an id is drawn on and the union of its hit boxes there, for a
@@ -2374,7 +2384,9 @@ impl Session {
 
     /// What putting `event` in at a spot takes, as one batch.
     ///
-    /// The new event writes over what it covers, so the bar keeps its length:
+    /// In [`EntryMode::Overwrite`] the new event writes over what it covers, so
+    /// the bar keeps its length. [`EntryMode::Insert`] answers `None`: it is not
+    /// written yet.
     ///
     /// **Into silence** — a run of rests, an empty bar, or the space past the
     /// last event of a short one — the point is rounded to the grid the
@@ -2397,7 +2409,16 @@ impl Session {
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
     /// one, since inserting creates it.
-    pub fn entry(&self, spot: Spot, voice: Option<u8>, mut event: Event) -> Option<Entry> {
+    pub fn entry(
+        &self,
+        spot: Spot,
+        voice: Option<u8>,
+        mut event: Event,
+        mode: EntryMode,
+    ) -> Option<Entry> {
+        if mode == EntryMode::Insert {
+            return None;
+        }
         let landing = self.landing(spot, voice, &event)?;
         let Landing {
             events,
