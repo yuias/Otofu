@@ -1504,16 +1504,16 @@ fn a_rest_carrying_a_clef_change_after_the_entered_note_stays() {
 
 #[test]
 fn entry_mode_insert_is_not_overwrite() {
-    let font = font_or_skip!();
-    let session = opened(
+    // On the second beat of `C D r r`, overwrite takes D's place and the rests
+    // after it, where insert moves D on into the rests.
+    let bar = || {
         scored(vec![vec![
             quarter_at(Step::C),
             quarter_at(Step::D),
-            quarter_at(Step::E),
-            quarter_at(Step::F),
-        ]]),
-        font,
-    );
+            rest_of(NoteValue::Quarter),
+            rest_of(NoteValue::Quarter),
+        ]])
+    };
     let spot = Spot {
         part: 0,
         staff: 0,
@@ -1523,14 +1523,40 @@ fn entry_mode_insert_is_not_overwrite() {
         after: beats(1, 2),
         across: 0.0,
     };
-    assert!(
-        session
-            .entry(spot, None, quarter(), EntryMode::Overwrite)
-            .is_some()
+    let mut kinds = Vec::new();
+    for mode in [EntryMode::Overwrite, EntryMode::Insert] {
+        let font = font_or_skip!();
+        let mut session = opened(bar(), font);
+        let entry = session
+            .entry(spot, None, quarter(), mode)
+            .expect("both modes take a note on the second beat");
+        session.apply(entry.commands).expect("the batch applies");
+        kinds.push(
+            voice_events(&session, 0, 0)
+                .iter()
+                .map(|event| (matches!(event, Event::Rest(_)), event.duration()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let (chord, rest) = (false, true);
+    let (quarter, half) = (
+        Duration::new(NoteValue::Quarter),
+        Duration::new(NoteValue::Half),
     );
     assert_eq!(
-        session.entry(spot, None, quarter(), EntryMode::Insert),
-        None
+        kinds[0],
+        vec![(chord, quarter), (chord, quarter), (rest, half)],
+        "overwrite"
+    );
+    assert_eq!(
+        kinds[1],
+        vec![
+            (chord, quarter),
+            (chord, quarter),
+            (chord, quarter),
+            (rest, quarter)
+        ],
+        "insert"
     );
 }
 

@@ -40,6 +40,8 @@ use otofu_model::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod insert;
+
 /// What an edit did to the pages.
 ///
 /// A page is named when its geometry differs, which is not the same as the
@@ -2385,8 +2387,9 @@ impl Session {
     /// What putting `event` in at a spot takes, as one batch.
     ///
     /// In [`EntryMode::Overwrite`] the new event writes over what it covers, so
-    /// the bar keeps its length. [`EntryMode::Insert`] answers `None`: it is not
-    /// written yet.
+    /// the bar keeps its length. In [`EntryMode::Insert`] the later events of
+    /// the voice move later by its length instead, and the rests after it
+    /// absorb the push; see the `insert` module.
     ///
     /// **Into silence** — a run of rests, an empty bar, or the space past the
     /// last event of a short one — the point is rounded to the grid the
@@ -2397,14 +2400,17 @@ impl Session {
     /// since a voice is a bare sequence and the model keeps no onsets; past
     /// the last event of a full voice it rounds to that last event.
     ///
-    /// Either way everything starting before the new event ends is replaced,
-    /// together with the rests right after it, and the stretch is written
-    /// again as rests before the event, the event, and rests up to where the
-    /// replaced stretch ended. A curve ending on a replaced chord goes with
-    /// it.
+    /// In overwrite, either way, everything starting before the new event ends
+    /// is replaced, together with the rests right after it, and the stretch is
+    /// written again as rests before the event, the event, and rests up to
+    /// where the replaced stretch ended. A curve ending on a replaced chord
+    /// goes with it.
     ///
-    /// Answers `None` where the event would run past both the written voice
-    /// and the bar, or would cut into a tuplet or a two-chord tremolo pair.
+    /// Overwrite answers `None` where the event would run past both the
+    /// written voice and the bar, or would cut into a tuplet or a two-chord
+    /// tremolo pair. Insert answers `None` where the rests of the bar cannot
+    /// absorb the push, where the bar has no metre, and where a tuplet or a
+    /// two-chord tremolo pair stands in the stretch it rewrites.
     ///
     /// `voice` names which voice of the measure to put it in, or nothing for
     /// the measure's first. A voice the measure has not got yet is an empty
@@ -2416,19 +2422,7 @@ impl Session {
         mut event: Event,
         mode: EntryMode,
     ) -> Option<Entry> {
-        if mode == EntryMode::Insert {
-            return None;
-        }
         let landing = self.landing(spot, voice, &event)?;
-        let Landing {
-            events,
-            ref onsets,
-            ref time,
-            onset,
-            first,
-            from,
-            ..
-        } = landing;
 
         // Everything the batch inserts is named here rather than at apply
         // time, so that the entered notes are known before the batch runs.
@@ -2440,6 +2434,19 @@ impl Session {
             Event::Chord(chord) => chord.notes.iter().map(|note| note.id).collect(),
             Event::Rest(rest) => vec![rest.id],
         };
+        if mode == EntryMode::Insert {
+            return self.insertion(&landing, event, entered, &mut mint);
+        }
+
+        let Landing {
+            events,
+            ref onsets,
+            ref time,
+            onset,
+            first,
+            from,
+            ..
+        } = landing;
 
         let length = event.whole_notes(time);
         let bar = time.measure_length();
@@ -2546,38 +2553,49 @@ impl Session {
         }
 
         // Where the new event starts, and the first event it writes over.
-        let (first, from, onset) = match silence_around(events, &onsets, filled, &time, wanted) {
-            Some(run) => (
-                run.first,
-                run.from,
-                snapped(run.from, run.to, grid(event, &time), wanted),
-            ),
-            None => {
-                // A tie goes to the earlier start, since the comparison is
-                // strict. The end of a full voice counts as a candidate so a
-                // point past the last event rounds there, and then writes
-                // over the last event: nothing starts at the end itself.
-                let mut nearest = (f64::INFINITY, 0);
-                for index in 0..=events.len() {
-                    let start = onsets.get(index).copied().unwrap_or(filled);
-                    let gap = (as_length(start) - wanted).abs();
-                    if gap < nearest.0 {
-                        nearest = (gap, index);
-                    }
+        let (first, from, onset, rest) =
+            match silence_around(events, &onsets, filled, &time, wanted) {
+                Some(run) => {
+                    let onset = snapped(run.from, run.to, grid(event, &time), wanted);
+                    // The rest holding the onset: what insert splits, where
+                    // overwrite takes the whole run. Past the last event it is
+                    // the unwritten space, which starts where the voice ends.
+                    let holding = (run.first..run.last)
+                        .find(|&index| {
+                            onsets[index] <= onset
+                                && onset < onsets[index] + events[index].whole_notes(&time)
+                        })
+                        .map_or((events.len(), filled), |index| (index, onsets[index]));
+                    (run.first, run.from, onset, Some(holding))
                 }
-                let index = nearest.1.min(events.len().checked_sub(1)?);
-                (index, onsets[index], onsets[index])
-            }
-        };
+                None => {
+                    // A tie goes to the earlier start, since the comparison is
+                    // strict. The end of a full voice counts as a candidate so a
+                    // point past the last event rounds there, and then writes
+                    // over the last event: nothing starts at the end itself.
+                    let mut nearest = (f64::INFINITY, 0);
+                    for index in 0..=events.len() {
+                        let start = onsets.get(index).copied().unwrap_or(filled);
+                        let gap = (as_length(start) - wanted).abs();
+                        if gap < nearest.0 {
+                            nearest = (gap, index);
+                        }
+                    }
+                    let index = nearest.1.min(events.len().checked_sub(1)?);
+                    (index, onsets[index], onsets[index], None)
+                }
+            };
 
         Some(Landing {
             at,
             events,
             onsets,
             time,
+            filled,
             onset,
             first,
             from,
+            rest,
         })
     }
 
@@ -3155,11 +3173,19 @@ struct Landing<'a> {
     /// The start of each event, from the start of the measure.
     onsets: Vec<Beats>,
     time: TimeSignature,
+    /// How long the events run, which is less than a bar where the voice is
+    /// short and more where it is overfull.
+    filled: Beats,
     /// Where the entered event starts.
     onset: Beats,
-    /// The first event it writes over, and where that stretch begins.
+    /// The first event an overwrite writes over, and where that stretch
+    /// begins. An insert reads `rest` instead.
     first: usize,
     from: Beats,
+    /// Where the onset fell in silence: the index of the rest that holds it
+    /// and where that rest starts, or `events.len()` and `filled` where it
+    /// fell in the space past the last event. `None` where it fell on a note.
+    rest: Option<(usize, Beats)>,
 }
 
 /// Hands out the ids an entry names before it is applied.
