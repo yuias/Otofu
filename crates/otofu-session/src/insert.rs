@@ -93,6 +93,17 @@ fn respell_whole_bar_rests(events: &[Event], removed: &BTreeSet<Id>) -> Vec<Comm
         .collect()
 }
 
+/// Silence from `from` for `length` written as rests, where every one is a
+/// written value. A rest of [`Duration::Exact`] is what is left beside an
+/// incomplete tuplet, and an edit does not write one; `None` there.
+fn written_rests(time: &TimeSignature, from: Beats, length: Beats) -> Option<Vec<Duration>> {
+    let spelled = time.rests(from, length);
+    spelled
+        .iter()
+        .all(|duration| !matches!(duration, Duration::Exact(_)))
+        .then_some(spelled)
+}
+
 /// How a chord is written over `length` from `position` in a bar: one value
 /// where it fills the bar and has one, and otherwise the rest spelling of the
 /// stretch, which keeps every piece on the beat grid. `None` where that takes a
@@ -264,7 +275,9 @@ impl Session {
     /// inside one, or one that would leave it across a barline, is refused. A
     /// bar in free time ends the push, which it takes in as extra length. A
     /// chord that cannot be spelled in written values where it is cut is
-    /// refused too. Anything else answers `None`.
+    /// refused too, and so is a plan that would write a rest no written value
+    /// expresses, which an incomplete tuplet moved off its place leaves.
+    /// Anything else answers `None`.
     pub(super) fn insertion(
         &self,
         spot: Spot,
@@ -377,7 +390,7 @@ impl Session {
                 let spacer = is_spacer(held);
                 let start = landing.onsets[index];
                 let end = start + held.whole_notes(time);
-                let mut durations = time.rests(start, onset - start).into_iter();
+                let mut durations = written_rests(time, start, onset - start)?.into_iter();
                 // The part before the onset keeps everything the rest carried.
                 let mut kept = held.clone();
                 if let (Event::Rest(rest), Some(duration)) = (&mut kept, durations.next()) {
@@ -388,7 +401,7 @@ impl Session {
                     .extend(durations.map(|duration| Event::Rest(silence_rest(spacer, duration))));
                 placed.push(event);
                 placed.extend(
-                    time.rests(onset, end - onset)
+                    written_rests(time, onset, end - onset)?
                         .into_iter()
                         .map(|duration| Event::Rest(silence_rest(spacer, duration))),
                 );
@@ -594,7 +607,7 @@ impl Session {
         let time = &landing.time;
         let mut standing: Vec<(Event, Beats, Option<usize>)> = Vec::new();
         if onset > from {
-            let mut durations = time.rests(from, onset - from).into_iter();
+            let mut durations = written_rests(time, from, onset - from)?.into_iter();
             let mut spacer = false;
             if let Some(cut) = landing.events.get(first) {
                 // The rest that was cut keeps everything it carried.
@@ -680,7 +693,7 @@ impl Session {
                 for &(bar, start, share) in &shares {
                     let time = &bars[bar].time;
                     let durations = match &held {
-                        Event::Rest(_) => time.rests(start, share),
+                        Event::Rest(_) => written_rests(time, start, share)?,
                         Event::Chord(_) => chord_spelling(start, share, time)?,
                     };
                     let mut start = start;
@@ -741,7 +754,7 @@ impl Session {
         }
         if !bars[last].free {
             let time_last = &bars[last].time;
-            for duration in time_last.rests(position, until - position) {
+            for duration in written_rests(time_last, position, until - position)? {
                 let mut rest = Event::Rest(silence_rest(spacer_left, duration));
                 mint.adopt(&mut rest);
                 let span = rest.whole_notes(time_last);

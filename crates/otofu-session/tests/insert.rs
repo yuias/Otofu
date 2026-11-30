@@ -2634,3 +2634,56 @@ fn a_whole_bar_rest_in_free_time_is_written_as_a_whole_rest_once_joined() {
     session.undo().expect("one undo");
     assert_restored(session.score(), &before);
 }
+
+/// Two bars of four-four as a file would bring them in: a half note, a
+/// quarter and a triplet with only two of its eighths, which leaves the bar a
+/// twelfth short, then a bar of rest.
+const INCOMPLETE_TRIPLET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Music</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>12</divisions><key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>24</duration><type>half</type></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>12</duration><type>quarter</type></note>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>eighth</type>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>
+        <notations><tuplet type="start"/></notations></note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><type>eighth</type>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>
+        <notations><tuplet type="stop"/></notations></note>
+    </measure>
+    <measure number="2">
+      <note><rest measure="yes"/><duration>48</duration></note>
+    </measure>
+  </part>
+</score-partwise>
+"#;
+
+#[test]
+fn an_insert_that_would_write_a_rest_off_the_beat_grid_is_refused() {
+    let font = font_or_skip!();
+    let score = otofu_musicxml::parse_score(INCOMPLETE_TRIPLET).expect("the score imports");
+    let session = opened(score, font);
+    // The triplet would start the next bar, leaving five sixths after it.
+    assert!(
+        session
+            .entry(
+                at(0, beats(0, 1)),
+                None,
+                quarter_at(Step::B),
+                EntryMode::Insert,
+            )
+            .is_none(),
+        "the push would leave the next bar a rest no written value expresses"
+    );
+    // Overwrite moves nothing, so it still takes the entry.
+    entering(
+        &session,
+        at(0, beats(0, 1)),
+        quarter_at(Step::B),
+        EntryMode::Overwrite,
+    );
+}
