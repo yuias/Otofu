@@ -141,6 +141,15 @@ fn keys_match_by_physical_key() {
         pressed(&[press(Key::Backspace, None, SHIFT)], false, false),
         [Action::Delete]
     );
+    // A bare I switches the entry mode.
+    assert_eq!(
+        pressed(
+            &[press(Key::I, Some(Key::I), Modifiers::NONE)],
+            false,
+            false
+        ),
+        [Action::EntryMode]
+    );
     let alt = Modifiers {
         alt: true,
         ..Modifiers::NONE

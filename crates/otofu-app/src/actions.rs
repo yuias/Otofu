@@ -42,6 +42,8 @@ pub enum Action {
     Dot,
     Select,
     Enter,
+    /// Switches between inserting and overwriting while entering.
+    EntryMode,
     Value(NoteValue),
     New,
     Open,
@@ -105,6 +107,7 @@ impl Action {
             "dot" => Action::Dot,
             "select" => Action::Select,
             "enter" => Action::Enter,
+            "entryMode" => Action::EntryMode,
             "new" => Action::New,
             "open" => Action::Open,
             "saveAs" => Action::SaveAs,

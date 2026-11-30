@@ -48,6 +48,10 @@
   "dot": { "bindings": [{ "code": "Period" }, { "code": "NumpadDecimal" }] },
   "select": { "bindings": [{ "code": "Escape" }] },
   "enter": { "bindings": [{ "code": "KeyE" }] },
+  "entryMode": {
+    "why": "Dorico's key for its insert toggle, which is the behaviour the mode follows; only meaningful while entering.",
+    "bindings": [{ "code": "KeyI" }]
+  },
   "value:Whole": {
     "why": "A musician names a value by what it divides a whole note into, so the number row's key is that number; sixteen and thirty-two need two digits and a keystroke is one, so the last digit stands for each. The numpad instead follows Finale's own layout, counting down from 7 for a whole note to 2 for a thirty-second.",
     "bindings": [{ "code": "Digit1" }, { "code": "Numpad7" }]

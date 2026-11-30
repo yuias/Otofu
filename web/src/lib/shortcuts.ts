@@ -32,6 +32,7 @@ export type Action =
   | 'dot'
   | 'select'
   | 'enter'
+  | 'entryMode'
   | `value:${Enterable}`;
 
 /// One way of pressing an action. `primary` is Ctrl, or Command on a Mac.
