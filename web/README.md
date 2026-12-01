@@ -9,12 +9,12 @@ Run from `web/`:
 
 ```sh
 ../scripts/fetch-assets.sh   # once: downloads the fonts
-npm install
-npm run wasm                 # builds the engine bindings into src/wasm
-npm run dev
+pnpm install
+pnpm run wasm                # builds the engine bindings into src/wasm
+pnpm run dev
 ```
 
-`npm run wasm` needs the `wasm32-unknown-unknown` Rust target and `wasm-pack`.
+`pnpm run wasm` needs the `wasm32-unknown-unknown` Rust target and `wasm-pack`.
 Run it again after changing the Rust crates.
 
 The first run downloads the Paraglide message-format plugin from jsDelivr and
@@ -24,12 +24,12 @@ caches it under `project.inlang/`.
 
 | Script | What it does |
 | --- | --- |
-| `npm run dev` | Start the Vite dev server |
-| `npm run build` | Build into `dist/` |
-| `npm run preview` | Serve the built `dist/` |
-| `npm run check` | Compile messages, then type-check with `svelte-check` and `tsc` |
-| `npm run wasm` | Build the engine bindings (`../scripts/build-wasm.sh`) |
-| `npm run deploy` | `wasm`, `build`, then `wrangler deploy` |
+| `pnpm run dev` | Start the Vite dev server |
+| `pnpm run build` | Build into `dist/` |
+| `pnpm run preview` | Serve the built `dist/` |
+| `pnpm run check` | Compile messages, then type-check with `svelte-check` and `tsc` |
+| `pnpm run wasm` | Build the engine bindings (`../scripts/build-wasm.sh`) |
+| `pnpm run deploy` | `wasm`, `build`, then `wrangler deploy` |
 
 Deployment is described in the [top-level README](../README.md#deploy).
 

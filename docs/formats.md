@@ -109,7 +109,7 @@ test "$(cargo tree -p otofu-cli -e normal --prefix none | grep -c '^otofu-musx')
 # the browser module, with and without MIDI
 ./scripts/build-wasm.sh -- --no-default-features --features musicxml
 ./scripts/build-wasm.sh -- --no-default-features --features midi
-npm run check --prefix web
+pnpm -C web run check
 ```
 
 With every feature off the registry is empty and still builds:

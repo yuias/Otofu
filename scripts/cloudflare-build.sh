@@ -3,15 +3,15 @@ set -euo pipefail
 
 # Cloudflare Workers Builds entrypoint.
 #
-# The build image ships Node + npm but no Rust toolchain, so we install
+# The build image ships Node but no Rust toolchain, so we install
 # rustup + wasm-pack on the fly, then run the same pipeline used locally.
 # Nothing under ~/.cargo or assets/ is cached between builds, so the toolchain
 # install and the font downloads run on every build.
 #
 # Workers Builds settings:
 #   Root directory:  web
-#   Build command:   npm run cloudflare:build
-#   Deploy command:  npx wrangler deploy   (reads web/wrangler.jsonc)
+#   Build command:   pnpm run cloudflare:build
+#   Deploy command:  pnpm exec wrangler deploy   (reads web/wrangler.jsonc)
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -39,6 +39,6 @@ bash "$root/scripts/fetch-assets.sh"
 
 # 4. Build the engine, then the Svelte app.
 cd "$root/web"
-npm ci
-npm run wasm
-npm run build
+pnpm install --frozen-lockfile
+pnpm run wasm
+pnpm run build

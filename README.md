@@ -23,7 +23,7 @@ See [docs/notation.md](docs/notation.md) for the notation that is engraved.
 
 - Rust 1.100 or later
 - For the browser build: the `wasm32-unknown-unknown` target, `wasm-pack`, and
-  Node.js with npm
+  Node.js with pnpm
 - macOS only: `iconutil`, to regenerate the app icon
 
 ## Setup
@@ -57,8 +57,8 @@ To include the `.musx` reader, build with `--features musx`.
 ```sh
 ./scripts/build-wasm.sh   # writes the bindings to web/src/wasm
 cd web
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 See [web/README.md](web/README.md) for the front end.
@@ -71,8 +71,8 @@ Worker.
 ```sh
 cd web
 cp wrangler.example.jsonc wrangler.jsonc   # once, then set the hostname in routes
-npx wrangler login   # once
-npm run deploy       # wasm, Vite build, wrangler deploy
+pnpm exec wrangler login   # once
+pnpm run deploy            # wasm, Vite build, wrangler deploy
 ```
 
 `wrangler.jsonc` is git-ignored because it holds the account's hostname; only
