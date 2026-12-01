@@ -10,7 +10,6 @@
     "preview": "vite preview",
     "check": "pnpm run i18n && svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "wasm": "bash ../scripts/build-wasm.sh",
-    "cloudflare:build": "bash ../scripts/cloudflare-build.sh",
     "deploy": "pnpm run wasm && pnpm run build && wrangler deploy",
     "i18n": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale"
   },

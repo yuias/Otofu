@@ -78,9 +78,6 @@ pnpm run deploy            # wasm, Vite build, wrangler deploy
 `wrangler.jsonc` is git-ignored because it holds the account's hostname; only
 `wrangler.example.jsonc` is tracked.
 
-To deploy on push, connect the repository in Workers Builds with the settings
-at the top of `scripts/cloudflare-build.sh`.
-
 ## Desktop app
 
 ```sh
