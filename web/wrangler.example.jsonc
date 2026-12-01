@@ -1,3 +1,6 @@
+// Template for the git-ignored `wrangler.jsonc`. Copy it to `wrangler.jsonc`,
+// then fill in the value marked below. Keep this file in sync when changing
+// anything that is not environment-specific.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "otofu",
@@ -7,7 +10,9 @@
     "enabled": true
   },
   "workers_dev": true,
-  "routes": [{ "pattern": "otofu.rly3h.app", "custom_domain": true }],
+  // FILL IN: the hostname to serve from. The zone must be on this account;
+  // wrangler creates the DNS record and certificate on deploy.
+  "routes": [{ "pattern": "otofu.example.com", "custom_domain": true }],
   // Static assets only, no Worker script: the app is a single page and needs
   // no cross-origin isolation, so neither routing nor headers are configured.
   "assets": {

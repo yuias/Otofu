@@ -66,13 +66,17 @@ See [web/README.md](web/README.md) for the front end.
 ### Deploy
 
 The browser editor is served on `otofu.rly3h.app` by the `otofu` Cloudflare
-Worker (`web/wrangler.jsonc`).
+Worker.
 
 ```sh
 cd web
+cp wrangler.example.jsonc wrangler.jsonc   # once, then set the hostname in routes
 npx wrangler login   # once
 npm run deploy       # wasm, Vite build, wrangler deploy
 ```
+
+`wrangler.jsonc` is git-ignored because it holds the account's hostname; only
+`wrangler.example.jsonc` is tracked.
 
 To deploy on push, connect the repository in Workers Builds with the settings
 at the top of `scripts/cloudflare-build.sh`.

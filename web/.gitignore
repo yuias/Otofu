@@ -14,3 +14,7 @@ src/wasm
 
 # Wrangler local state
 .wrangler
+
+# The real wrangler config holds the account's hostname; wrangler.example.jsonc
+# is the tracked template
+wrangler.jsonc
