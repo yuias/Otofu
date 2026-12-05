@@ -4080,6 +4080,34 @@ fn a_direction_on_the_first_silent_measure_keeps_the_rest_whole() {
         "the mark on the opener was not drawn"
     );
 
+    // A gathered rest has no beats, so a mark written later in the first bar
+    // still stands at the start rather than far along the run.
+    let first_x = |layout: &otofu_engrave::layout::Layout| -> f32 {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.marks())
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => {
+                    Some(glyph.position.x)
+                }
+                _ => None,
+            })
+            .expect("a dynamic glyph")
+    };
+    let mut later = silent_score(&[(0, dynamic.clone())]);
+    let Event::Rest(rest) = &mut later.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("the first bar holds a rest");
+    };
+    rest.directions[0].offset = Beats::new(1, 2);
+    let later = layout_of(&later, &options());
+    assert_eq!(numbers(&later), vec![1]);
+    assert!(
+        (first_x(&later) - first_x(&first)).abs() < 1e-3,
+        "an offset mark moved along the gathered rest"
+    );
+
     let inside = layout_of(&silent_score(&[(3, dynamic.clone())]), &options());
     assert_eq!(numbers(&inside), vec![1, 4]);
     assert!(

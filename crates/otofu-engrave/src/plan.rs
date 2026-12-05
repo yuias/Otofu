@@ -8967,10 +8967,21 @@ fn emit_measure(
         {
             for event in &voice.events {
                 if let Event::Rest(rest) = event {
+                    // A gathered rest has no beats to place a later moment
+                    // against: an offset measured in one bar would land far
+                    // along the whole run, so every mark stands at its start.
+                    let at_start: Vec<Direction> = rest
+                        .directions
+                        .iter()
+                        .map(|direction| Direction {
+                            offset: Beats::from_integer(0),
+                            ..direction.clone()
+                        })
+                        .collect();
                     collect_directions(
                         &mut curves,
                         rest.id,
-                        &rest.directions,
+                        &at_start,
                         content_start,
                         content_start,
                         music_right,
