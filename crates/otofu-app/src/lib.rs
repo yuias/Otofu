@@ -38,7 +38,7 @@ pub mod ui_font;
 use actions::Action;
 use assets::Fonts;
 use dialogs::{
-    file_info, new_score,
+    file_info, layout, new_score,
     notice::{self, Answer, Notice},
     pdf_export, preferences,
 };
@@ -78,6 +78,7 @@ enum Ask {
 enum Form {
     NewScore,
     FileInfo(Box<file_info::Wanted>),
+    Layout(Box<layout::Wanted>),
     Preferences(preferences::Wanted),
     /// File › Export › PDF…: the options of the job, before the save panel.
     PdfExport(pdf_export::Wanted),
@@ -372,6 +373,15 @@ impl App {
                 self.form = Some(Form::FileInfo(Box::new(file_info::Wanted::new(info))));
                 ctx.request_repaint();
             }
+            Effect::Layout => {
+                let session = self.editor.doc().session();
+                let label = self.editor.doc().view_label(session.view());
+                self.form = Some(Form::Layout(Box::new(layout::Wanted::new(
+                    session.view_options(),
+                    label,
+                ))));
+                ctx.request_repaint();
+            }
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
@@ -493,6 +503,17 @@ impl eframe::App for App {
                 Some(file_info::Outcome::Close) => true,
                 Some(file_info::Outcome::Apply(info)) => {
                     self.editor.set_info(info);
+                    if self.editor.take_redraw() {
+                        self.page.invalidate();
+                    }
+                    true
+                }
+            },
+            Some(Form::Layout(wanted)) => match layout::show(&ctx, wanted) {
+                None => false,
+                Some(layout::Outcome::Cancel) => true,
+                Some(layout::Outcome::Apply(options)) => {
+                    self.editor.set_options(options);
                     if self.editor.take_redraw() {
                         self.page.invalidate();
                     }

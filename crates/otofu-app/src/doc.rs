@@ -9,6 +9,7 @@ use std::{
 };
 
 use otofu_document::{Document, DocumentError, Origin};
+use otofu_engrave::EngraveOptions;
 use otofu_font::FontLibrary;
 use otofu_session::{Changed, NewDocument, Session, View};
 
@@ -197,6 +198,14 @@ impl Doc {
     /// it was; `None` where `view` names no part of the score.
     pub fn show_view(&mut self, view: View) -> Option<Changed> {
         self.session.set_view(view)
+    }
+
+    /// Sets the shown view's page layout as one undoable edit. The document is
+    /// unsaved only when something changed; `None` where nothing did.
+    pub fn set_options(&mut self, options: EngraveOptions) -> Option<Changed> {
+        let changed = self.session.set_options(options)?;
+        self.unsaved = true;
+        Some(changed)
     }
 
     /// What the picker calls `view`: the full score, the part's name, or its

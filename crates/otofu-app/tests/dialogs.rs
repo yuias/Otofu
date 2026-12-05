@@ -279,6 +279,46 @@ fn new_score_dialog_looks_right() {
 }
 
 #[test]
+fn page_layout_ok_is_one_undo() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = harness(Theme::Light, &fonts);
+    let before = harness
+        .state()
+        .editor
+        .doc()
+        .session()
+        .view_options()
+        .staff
+        .space_mm;
+    assert_eq!(before, 1.75);
+
+    // OK with nothing changed is not an edit.
+    open(&mut harness, Action::Layout);
+    assert!(harness.state().dialog_open());
+    harness.get_by_label(tr(Msg::LayoutOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    let doc = harness.state().editor.doc();
+    assert!(!doc.session().can_undo());
+    assert!(!doc.unsaved());
+
+    open(&mut harness, Action::Layout);
+    type_into(&mut harness, tr(Msg::LayoutStaff), "2.5");
+    harness.get_by_label(tr(Msg::LayoutOk)).click();
+    harness.run();
+    assert!(!harness.state().dialog_open());
+    let doc = harness.state().editor.doc();
+    assert_eq!(doc.session().view_options().staff.space_mm, 2.5);
+    assert!(doc.session().can_undo());
+    assert!(doc.unsaved());
+
+    harness.state_mut().editor.perform(Action::Undo);
+    let doc = harness.state().editor.doc();
+    assert_eq!(doc.session().view_options().staff.space_mm, 1.75);
+    assert!(!doc.session().can_undo());
+}
+
+#[test]
 fn file_info_ok_is_one_undo() {
     let Some(fonts) = fonts() else { return };
     let mut harness = harness(Theme::Light, &fonts);

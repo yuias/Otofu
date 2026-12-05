@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use otofu_drawlist::{DrawItem, FontSpec, Page, Point, Rect, Text, TextAlign};
 use otofu_engrave::{
-    Target,
+    EngraveOptions, Target,
     layout::{MarkRole, Source},
 };
 use otofu_font::TextMetrics;
@@ -179,6 +179,8 @@ pub enum Effect {
     Unsaved(Leave),
     /// Show the File Info dialog.
     FileInfo,
+    /// Show the Page Layout dialog.
+    Layout,
     /// Pick a file and write the PDF.
     ExportPdf,
     /// Write the document, to a file picked first when `as_new` or when it has
@@ -806,6 +808,14 @@ impl Editor {
         self.redraw |= self.settle(&changed);
     }
 
+    /// Sets the shown view's page layout, as one step to undo.
+    pub fn set_options(&mut self, options: EngraveOptions) {
+        let Some(changed) = self.doc.set_options(options) else {
+            return;
+        };
+        self.redraw |= self.settle(&changed);
+    }
+
     /// Gives up the edit. Nothing was applied, so the text stands as it was.
     pub fn abandon_text(&mut self) {
         if self.typing.take().is_some() {
@@ -1083,6 +1093,7 @@ impl Editor {
             Action::New => return self.leaving(Leave::New),
             Action::Open => return self.leaving(Leave::Open),
             Action::FileInfo => return Effect::FileInfo,
+            Action::Layout => return Effect::Layout,
             Action::ShowView(view) => {
                 let Some(changed) = self.doc.show_view(view) else {
                     return Effect::None;
