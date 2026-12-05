@@ -257,6 +257,26 @@ fn a_newer_setting_falls_back_to_its_default() {
 }
 
 #[test]
+fn a_newer_part_layout_setting_falls_back_to_its_default() {
+    let opened = open_newer("clarinet", |value| {
+        let cello = value["score"]["parts"][1]["id"].clone();
+        let mut layout =
+            serde_json::to_value(EngraveOptions::default()).expect("settings serialise");
+        layout["parts"] = json!({ "Only": [cello] });
+        layout["system"]["hide_empty"] = json!("Sometimes");
+        value["part_layouts"] = json!([layout]);
+    })
+    .expect("a newer document opens");
+
+    let document = opened.document;
+    let [layout] = document.part_layouts.as_slice() else {
+        panic!("the entry should stay");
+    };
+    assert_eq!(layout.system.hide_empty, HideEmptyStaves::AsSource);
+    assert_eq!(layout.parts, Parts::Only(vec![document.score.parts[1].id]));
+}
+
+#[test]
 fn a_newer_event_kind_is_unreadable() {
     let at = unreadable_at(open_newer("tie_placement", |value| {
         *value

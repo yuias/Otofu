@@ -53,8 +53,8 @@
 
 use std::cmp::Ordering;
 
-use otofu_engrave::EngraveOptions;
-use otofu_model::Score;
+use otofu_engrave::{EngraveOptions, Parts};
+use otofu_model::{Id, Score};
 use serde::{Deserialize, Serialize};
 
 mod check;
@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -86,6 +86,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     rehearsal_boxed_to_enclosure,
     name_parts_by_id,
+    unchanged,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -118,6 +119,27 @@ pub struct Document {
     pub version: u32,
     pub score: Score,
     pub options: EngraveOptions,
+    /// Settings for parts engraved on their own, where the user changed them
+    /// from what `EngraveOptions::for_part` derives from `options`. Each entry
+    /// names its one part in `parts`. A part with no entry follows the score's
+    /// settings as they change.
+    #[serde(default)]
+    pub part_layouts: Vec<EngraveOptions>,
+}
+
+/// The settings `part` is engraved with on its own: the first entry of
+/// `layouts` whose `parts` is `Parts::Only(vec![part])`, else
+/// `options.for_part(part)`.
+pub fn part_options(
+    options: &EngraveOptions,
+    layouts: &[EngraveOptions],
+    part: Id,
+) -> EngraveOptions {
+    layouts
+        .iter()
+        .find(|layout| matches!(&layout.parts, Parts::Only(ids) if ids.as_slice() == [part]))
+        .cloned()
+        .unwrap_or_else(|| options.for_part(part))
 }
 
 impl Document {
@@ -127,6 +149,7 @@ impl Document {
             version: VERSION,
             score,
             options,
+            part_layouts: Vec::new(),
         }
     }
 

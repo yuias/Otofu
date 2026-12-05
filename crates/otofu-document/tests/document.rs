@@ -1,7 +1,9 @@
 //! Saving and loading, and what a file is not allowed to get away with.
 
-use otofu_document::{Document, DocumentError, Done, Problem, Trouble, lint, pointer, repair};
-use otofu_engrave::{EngraveOptions, HideEmptyStaves};
+use otofu_document::{
+    Document, DocumentError, Done, Problem, Trouble, lint, part_options, pointer, repair,
+};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{
     Beats, Direction, DirectionAlign, DirectionKind, Event, Grace, Located, NoteValue, PartGroup,
     Pitch, Score, SourceBreak, SpannerKind, Step,
@@ -982,4 +984,69 @@ fn a_damaged_compressed_file_is_refused() {
         Document::file_text(&[0xff, 0xfe, 0x00]),
         Err(DocumentError::NotText)
     ));
+}
+
+/// A score with two parts, for what a part's own settings are chosen among.
+fn two_parts() -> Score {
+    otofu_musicxml::parse_score(include_str!(
+        "../../otofu-musicxml/tests/fixtures/clarinet.musicxml"
+    ))
+    .expect("the fixture should be readable")
+}
+
+#[test]
+fn part_layouts_survive_a_save() {
+    let score = two_parts();
+    let mut document = Document::new(score.clone(), EngraveOptions::default());
+    let mut layout = document.options.for_part(score.parts[1].id);
+    layout.staff.space_mm = 2.5;
+    document.part_layouts.push(layout);
+
+    let file = document.to_file();
+    let text = Document::file_text(&file).expect("the file should decompress");
+    let read = Document::from_json(&text).expect("the document");
+    assert_eq!(read.part_layouts, document.part_layouts);
+}
+
+#[test]
+fn a_part_without_settings_of_its_own_follows_the_score() {
+    let score = two_parts();
+    let (clarinet, cello) = (score.parts[0].id, score.parts[1].id);
+    let mut options = EngraveOptions::default();
+    options.staff.space_mm = 2.0;
+
+    assert_eq!(
+        part_options(&options, &[], cello),
+        options.for_part(cello),
+        "no entries"
+    );
+
+    let mut own = options.for_part(cello);
+    own.page.margins.top = 31.0;
+    assert_eq!(
+        part_options(&options, std::slice::from_ref(&own), cello),
+        own,
+        "an entry that names the part"
+    );
+    assert_eq!(
+        part_options(&options, std::slice::from_ref(&own), clarinet),
+        options.for_part(clarinet),
+        "an entry that names another part"
+    );
+
+    let mut both = own.clone();
+    both.parts = Parts::Only(vec![clarinet, cello]);
+    assert_eq!(
+        part_options(&options, &[both], cello),
+        options.for_part(cello),
+        "an entry that names two parts"
+    );
+
+    let mut stray = own;
+    stray.parts = Parts::Only(vec![score.info.id]);
+    assert_eq!(
+        part_options(&options, &[stray], cello),
+        options.for_part(cello),
+        "an entry that names no part"
+    );
 }

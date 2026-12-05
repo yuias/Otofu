@@ -86,8 +86,11 @@ What the rules do with the last token of the failing path:
   under `/score` named `notes`, `graces`, `directions`, `articulations`,
   `lyrics`, `degrees` and `spanners`, and the list `/score/groups`.
 - **An index in any other list** (a `Beats` pair, the groups of a time
-  signature, anything under `/options`) treats the list as one value: the
-  index is dropped and the list's own key is decided again.
+  signature, anything under `/options` or `/part_layouts`) treats the list as
+  one value: the index is dropped and the list's own key is decided again.
+  `/part_layouts` holds settings, not music, so an unreadable setting inside
+  an entry falls back to its default as one under `/options` does, and an
+  entry that fails as a whole drops the list.
 - **Any other key**, a field name or an enum variant, is removed from its
   object. A field with a serde default then takes it. A field without one
   fails again at the parent, so the removal moves outward until it reaches
@@ -96,7 +99,8 @@ What the rules do with the last token of the failing path:
 
 So a newer file opens, with the warning, when what this build cannot read is:
 
-- a chord-name kind, articulation, ornament, notehead or settings value;
+- a chord-name kind, articulation, ornament, notehead or settings value, in
+  the score's settings or in a part's own (`part_layouts`);
 - a barline, which falls back to the regular one;
 - a clef or key signature, which falls back to the one in force before. Pitches
   and printed accidentals are stored on the notes, so only the drawn signature
