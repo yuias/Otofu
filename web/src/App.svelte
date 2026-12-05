@@ -9,6 +9,7 @@
   import PdfExportDialog from './components/PdfExportDialog.svelte';
   import PageView from './components/PageView.svelte';
   import QuantisationDialog from './components/QuantisationDialog.svelte';
+  import RecoveryDialog from './components/RecoveryDialog.svelte';
   import StatusBar, { type Hint } from './components/StatusBar.svelte';
   import ToolPalette from './components/ToolPalette.svelte';
   import TopBar, { type Fit } from './components/TopBar.svelte';
@@ -19,6 +20,7 @@
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
   import { recallPdf, type PdfChoice } from './lib/pdf';
   import { printPdf } from './lib/print';
+  import { Autosave, claimSlot, nextOrphan, type Orphan } from './lib/recovery';
   import { focusPage } from './lib/focus';
   import {
     blank,
@@ -160,9 +162,67 @@
   const readable = $derived(formatList.flatMap((format) => format.reads));
   const musicxml = $derived(formatList.find((format) => format.id === 'musicxml'));
   const midi = $derived(formatList.find((format) => format.id === 'midi'));
-  onMount(async () => {
-    formatList = await formats();
+  /// The tab's recovery copy, or nothing where the browser keeps none.
+  let autosave: Autosave | null = null;
+  /// The engine's revision when the document was last downloaded or opened,
+  /// so a changed revision means unsaved changes.
+  let savedRevision = 0;
+  /// The copy offered back at start, kept locked until it is answered.
+  let recovering: Orphan | null = $state(null);
+  let recoverOpen = $state(false);
+
+  onMount(() => {
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') void autosave?.flush();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    void (async () => {
+      formatList = await formats();
+      const slot = await claimSlot();
+      if (slot) {
+        autosave = new Autosave(slot, () =>
+          engine && engine.revision() !== savedRevision ? { bytes: engine.save(), name: opened } : null,
+        );
+      }
+      await offer();
+    })();
+    return () => document.removeEventListener('visibilitychange', hidden);
   });
+
+  async function offer() {
+    recovering = await nextOrphan();
+    recoverOpen = recovering !== null;
+  }
+
+  async function restore() {
+    const orphan = recovering;
+    if (!orphan) return;
+    try {
+      await began(await documentText(orphan.bytes), orphan.name);
+    } catch (error) {
+      status = `${error}`;
+    }
+    if (engine) {
+      // Differs from every revision, so the restored document is kept again
+      // under this tab's own slot before the old copy goes.
+      savedRevision = -1;
+      await autosave?.flush();
+      await orphan.discard();
+    } else {
+      orphan.release();
+    }
+    recovering = null;
+  }
+
+  async function discardRecovered() {
+    await recovering?.discard();
+    await offer();
+  }
+
+  function keepRecovered() {
+    recovering?.release();
+    recovering = null;
+  }
 
   let opening: HTMLInputElement | null = $state(null);
   /// The picker File › Import › MusicXML opens, limited to MusicXML files so
@@ -456,6 +516,8 @@
     try {
       const started = await open(document);
       engine = started.engine;
+      savedRevision = engine.revision();
+      void autosave?.clear();
       family = started.family;
       capHeight = started.capHeight;
       opened = name;
@@ -970,6 +1032,7 @@
     // they now read as does not, and an undone step has to say so.
     picks = picks.map((pick) => ({ ...pick, reading: readingOf(pick.id) }));
     describe();
+    if (engine && engine.revision() !== savedRevision) autosave?.edited();
   }
 
   /// Removes what is selected — notes, chords and rests in any mix — as one
@@ -1132,6 +1195,8 @@
       return;
     }
     download(new Blob([engine.save().slice()], { type: 'application/octet-stream' }), opened);
+    savedRevision = engine.revision();
+    void autosave?.clear();
     status = m.status_saved({ name: opened });
   }
 
@@ -1234,7 +1299,7 @@
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1729,6 +1794,15 @@
     }}
   />
   <PdfExportDialog bind:open={pdfOpen} onexport={writePdf} />
+  {#if recovering}
+    <RecoveryDialog
+      bind:open={recoverOpen}
+      name={recovering.name}
+      onrestore={restore}
+      ondiscard={discardRecovered}
+      onlater={keepRecovered}
+    />
+  {/if}
   <MidiImportDialog
     bind:open={midiOpen}
     mapping={mappingRows}
