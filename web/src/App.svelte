@@ -1180,9 +1180,13 @@
   function writePdf(choice: PdfChoice) {
     if (!engine) return;
     const name = exportName('pdf');
-    const bytes = engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks);
-    download(new Blob([bytes.slice()], { type: 'application/pdf' }), name);
-    status = m.status_exported({ name });
+    try {
+      const bytes = engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks);
+      download(new Blob([bytes.slice()], { type: 'application/pdf' }), name);
+      status = m.status_exported({ name });
+    } catch (error) {
+      status = `${error}`;
+    }
   }
 
   /// Prints the view shown through the browser: the PDF File › Export › PDF…
@@ -1190,8 +1194,12 @@
   async function print() {
     if (!engine) return;
     const choice = recallPdf();
-    const printed = await printPdf(engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks));
-    if (printed === 'blocked') status = m.status_print_blocked();
+    try {
+      const printed = await printPdf(engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks));
+      if (printed === 'blocked') status = m.status_print_blocked();
+    } catch (error) {
+      status = `${error}`;
+    }
   }
 
   /// Opens the File Info dialog on the score's current title block.
