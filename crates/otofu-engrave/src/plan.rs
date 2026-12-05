@@ -13898,13 +13898,15 @@ fn emit_pedals(
 ) {
     // A pedal line is named by where it goes down, which is the first thing in
     // its span, and keeps that name through every retake to where it comes up.
-    let mut open: Option<(f32, bool, Source)> = None;
+    // The moment it went down is kept apart from `from`, which a sideways
+    // shift has moved, so two downs written at one moment still compare equal.
+    let mut open: Option<(f32, bool, Source, f32)> = None;
     let mut notches: Vec<f32> = Vec::new();
     let close = |marks: &mut Marks<'_>,
-                 open: &mut Option<(f32, bool, Source)>,
+                 open: &mut Option<(f32, bool, Source, f32)>,
                  to: f32,
                  notches: &mut Vec<f32>| {
-        if let Some((from, line, source)) = open.take() {
+        if let Some((from, line, source, _)) = open.take() {
             push_pedal(
                 &mut marks.on(source),
                 metrics,
@@ -13921,8 +13923,14 @@ fn emit_pedals(
     for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
         match anchor.kind {
             DirectionKind::PedalDown { line } => {
+                // Some exporters write a sign and a line down together to say
+                // one pedal. Closing the first on the second would draw its
+                // star on top of its own word, so the first one written stands.
+                if open.is_some_and(|(.., moment)| (moment - anchor.moment).abs() < TIER_EPSILON) {
+                    continue;
+                }
                 close(marks, &mut open, anchor.position(), &mut notches);
-                open = Some((anchor.position(), line, anchor.source));
+                open = Some((anchor.position(), line, anchor.source, anchor.moment));
             }
             DirectionKind::PedalChange => notches.push(anchor.position()),
             DirectionKind::PedalUp => close(marks, &mut open, anchor.position(), &mut notches),
@@ -26726,6 +26734,91 @@ mod tests {
             (left - expected).abs() < 1e-3,
             "the pedal should go down half way between the notes, left={left} \
              expected={expected}"
+        );
+    }
+
+    /// The glyphs and the number of lines of the pedal marks in the first
+    /// system of four quarters carrying `directions`.
+    fn pedal_marks(
+        font: &otofu_font::SmuflFont,
+        directions: [Vec<Direction>; 4],
+    ) -> (Vec<(&'static str, f32)>, usize) {
+        let pitch = Pitch::new(Step::C, 0, 5);
+        let score = score_of(vec![part_of(
+            "P1",
+            vec![vec![quarters_with([pitch; 4], directions)]],
+        )]);
+        let layout = engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let mut glyphs = Vec::new();
+        let mut lines = 0;
+        for mark in marks {
+            match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Pedal => {
+                    glyphs.push((glyph.glyph, glyph.position.x));
+                }
+                MarkKind::Line(line) if line.role == MarkRole::Pedal => lines += 1,
+                _ => {}
+            }
+        }
+        (glyphs, lines)
+    }
+
+    #[test]
+    fn a_sign_and_a_line_going_down_together_are_one_pedal() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let sign = |kind| direction(kind, Placement::Below);
+        let (glyphs, lines) = pedal_marks(
+            &font,
+            [
+                Vec::new(),
+                vec![
+                    sign(DirectionKind::PedalDown { line: false }),
+                    sign(DirectionKind::PedalDown { line: true }),
+                ],
+                vec![sign(DirectionKind::PedalUp)],
+                vec![sign(DirectionKind::PedalUp)],
+            ],
+        );
+        let names: Vec<_> = glyphs.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["keyboardPedalPed", "keyboardPedalUp"],
+            "the first one written should stand, once"
+        );
+        assert_eq!(lines, 0, "the line that came second should not be drawn");
+        assert!(
+            glyphs[0].1 < glyphs[1].1,
+            "the star should stand where the pedal comes up, not on the word"
+        );
+
+        // Downs a beat apart are a retake, not a duplicate.
+        let (glyphs, _) = pedal_marks(
+            &font,
+            [
+                vec![sign(DirectionKind::PedalDown { line: false })],
+                vec![sign(DirectionKind::PedalDown { line: false })],
+                vec![sign(DirectionKind::PedalUp)],
+                Vec::new(),
+            ],
+        );
+        let names: Vec<_> = glyphs.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "keyboardPedalPed",
+                "keyboardPedalUp",
+                "keyboardPedalPed",
+                "keyboardPedalUp"
+            ]
         );
     }
 
