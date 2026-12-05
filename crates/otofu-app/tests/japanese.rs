@@ -22,6 +22,7 @@ use otofu_app::{
     assets::Fonts,
     i18n::{Locale, Msg, tr, trf},
     prefs::Prefs,
+    recovery::Recovery,
     style,
 };
 use otofu_document::VERSION;
@@ -425,6 +426,13 @@ fn japanese_notices() {
     let dir = Scratch::new("japanese-notices");
     let newer = dir.write("future.otofu", saved_as_version(VERSION + 1).as_bytes());
     let older = dir.write("past.otofu", saved_as_version(VERSION - 1).as_bytes());
+    // A copy left by an Otofu that did not close. Each harness below holds its
+    // lock only while it lives, so every theme is offered it.
+    let copies = newer.parent().unwrap().join("recovery");
+    let mut slot = Recovery::claim(&copies).unwrap();
+    slot.write(&NewDocument::default().document().to_file(), "Sonata.otofu")
+        .unwrap();
+    drop(slot);
     let mut results = SnapshotResults::new();
     for (theme, name) in THEMES {
         // A file from a newer Otofu.
@@ -471,6 +479,17 @@ fn japanese_notices() {
             &mut harness,
             &mut results,
             &format!("japanese_prompt_unsaved_{name}"),
+        );
+
+        // A copy of unsaved edits left by an Otofu that did not close.
+        let mut harness = window(theme, NOTICE, &fonts, |app| app.attach_recovery(&copies));
+        harness.get_by_label(&trf(Msg::RecoverTitle, &[("name", "Sonata.otofu")]));
+        harness.get_by_label(tr(Msg::RecoverBody));
+        settle(&mut harness);
+        snapshot(
+            &mut harness,
+            &mut results,
+            &format!("japanese_prompt_recover_{name}"),
         );
     }
 }

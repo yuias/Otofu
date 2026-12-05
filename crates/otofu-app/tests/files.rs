@@ -18,6 +18,7 @@ use otofu_app::{
     assets::Fonts,
     i18n::{Locale, Msg, tr, trf},
     prefs::Prefs,
+    recovery::Recovery,
     style,
 };
 use otofu_document::{Document, Origin, VERSION};
@@ -310,6 +311,36 @@ fn closing_with_unsaved_changes_asks() {
     harness.state_mut().perform(&ctx, Action::ImportMusicXml);
     harness.run();
     assert!(harness.state().asking());
+}
+
+#[test]
+fn restore_prompt_looks_right() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("restore-prompt");
+    let copies = dir.path("recovery");
+    // A copy left by an Otofu that did not close; the harnesses below only
+    // hold its lock while the prompt is up, so each theme sees it.
+    let mut slot = Recovery::claim(&copies).unwrap();
+    slot.write(&NewDocument::default().document().to_file(), "Sonata.otofu")
+        .unwrap();
+    drop(slot);
+
+    let mut results = SnapshotResults::new();
+    for (theme, name) in [
+        (Theme::Light, "prompt_recover_light"),
+        (Theme::Dark, "prompt_recover_dark"),
+    ] {
+        let mut harness = harness(theme, &fonts, |app| app.attach_recovery(&copies));
+        harness.run();
+        assert!(harness.state().asking());
+        harness.get_by_label(&trf(Msg::RecoverTitle, &[("name", "Sonata.otofu")]));
+        harness.get_by_label(tr(Msg::RecoverBody));
+        harness.get_by_label(tr(Msg::RecoverDiscard));
+        harness.get_by_label(tr(Msg::RecoverRestore));
+        settle(&mut harness);
+        harness.snapshot_or_create(name);
+        results.extend(harness.take_snapshot_results());
+    }
 }
 
 #[test]
