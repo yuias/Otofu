@@ -37,7 +37,7 @@ What the engraver draws today.
 - Fingering, bowing marks
 - Breath marks and caesuras
 - Glissandos and slides
-- Segno and coda signs, metronome marks, boxed rehearsal marks, line brackets
+- Segno and coda signs, metronome marks, boxed and circled rehearsal marks, line brackets
 - Chord names
 
 ## Text

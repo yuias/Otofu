@@ -28,10 +28,10 @@ use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
     CaesuraShape, Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
-    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign,
-    Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part,
-    PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner,
+    DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric,
+    LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
+    Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo, SourceBreak, Spanner,
     SpannerKind, Staff, StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo,
     TupletRatio, Voice,
 };
@@ -13719,9 +13719,9 @@ fn rehearsal_score() -> Score {
         shift: 0,
         align: None,
     };
-    let rehearsal = |text: &str, boxed| DirectionKind::Rehearsal {
+    let rehearsal = |text: &str, enclosure| DirectionKind::Rehearsal {
         text: text.into(),
-        boxed,
+        enclosure,
     };
     let bar = |number: u32, directions: Vec<Direction>| {
         let mut measure = Measure::new(number);
@@ -13737,15 +13737,18 @@ fn rehearsal_score() -> Score {
         measure.voices.push(voice);
         measure
     };
-    let mut first = bar(1, vec![direction(rehearsal("A", true), None)]);
+    let mut first = bar(
+        1,
+        vec![direction(rehearsal("A", Enclosure::Rectangle), None)],
+    );
     first.attributes.clef = Some(Clef::TREBLE);
     first.attributes.key = Some(Key::C_MAJOR);
     first.attributes.time = Some(TimeSignature::new(4, 4));
-    let second = bar(2, vec![direction(rehearsal("B", false), None)]);
+    let second = bar(2, vec![direction(rehearsal("B", Enclosure::None), None)]);
     let mut third = bar(
         3,
         vec![
-            direction(rehearsal("C", true), None),
+            direction(rehearsal("C", Enclosure::Rectangle), None),
             direction(DirectionKind::Dynamic("p".into()), Some(Placement::Below)),
         ],
     );
@@ -13805,6 +13808,78 @@ fn a_rehearsal_box_encloses_its_text() {
             "the box's {name} edge is at {got}, not at {want}"
         );
     }
+}
+
+/// The rehearsal score with its first mark circled and spelling `text`.
+fn circled_rehearsal_score(text: &str) -> Score {
+    let mut score = rehearsal_score();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!("the first event is a chord")
+    };
+    chord.directions[0].kind = DirectionKind::Rehearsal {
+        text: text.into(),
+        enclosure: Enclosure::Circle,
+    };
+    score
+}
+
+#[test]
+fn a_circled_rehearsal_mark_is_a_circle_around_a_short_text() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = circled_rehearsal_score("A");
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = direction_marks_from(staff, &score, 0, 0);
+    assert_eq!(marks.len(), 2);
+    let MarkKind::Path(shape) = &marks[0].kind else {
+        panic!("the circle is drawn first");
+    };
+    assert!(shape.stroke.is_some());
+    assert!(
+        shape
+            .path
+            .commands
+            .iter()
+            .all(|command| !matches!(command, PathCommand::LineTo(_))),
+        "a circle has no straight side"
+    );
+    let frame = bounds(marks[0], &metrics);
+    let ink = bounds(marks[1], &metrics);
+    assert!(((frame.right - frame.left) - (frame.bottom - frame.top)).abs() < 1e-2);
+    assert!(frame.left <= ink.left && frame.right >= ink.right);
+    assert!(frame.top <= ink.top && frame.bottom >= ink.bottom);
+}
+
+#[test]
+fn a_circled_rehearsal_mark_is_a_capsule_around_a_wide_text() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = circled_rehearsal_score("Intro");
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    let marks = direction_marks_from(staff, &score, 0, 0);
+    assert_eq!(marks.len(), 2);
+    let MarkKind::Path(shape) = &marks[0].kind else {
+        panic!("the capsule is drawn first");
+    };
+    assert_eq!(
+        shape
+            .path
+            .commands
+            .iter()
+            .filter(|command| matches!(command, PathCommand::LineTo(_)))
+            .count(),
+        2
+    );
+    let frame = bounds(marks[0], &metrics);
+    let ink = bounds(marks[1], &metrics);
+    assert!((frame.right - frame.left) > (frame.bottom - frame.top));
+    assert!(frame.left <= ink.left && frame.right >= ink.right);
 }
 
 #[test]

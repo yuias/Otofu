@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -84,6 +84,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     unchanged,
+    rehearsal_boxed_to_enclosure,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -273,6 +274,30 @@ fn move_chord_name_offsets(value: &mut serde_json::Value) {
             direction.values_mut().for_each(move_chord_name_offsets);
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(move_chord_name_offsets),
+        _ => {}
+    }
+}
+
+/// Version 8 stored a rehearsal mark's `boxed` flag, where 9 stores the shape of
+/// its enclosure. A box was the only shape drawn, so `true` becomes a rectangle.
+fn rehearsal_boxed_to_enclosure(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(mark) = object
+                .get_mut("Rehearsal")
+                .and_then(serde_json::Value::as_object_mut)
+                && let Some(boxed) = mark.remove("boxed")
+            {
+                let shape = if boxed == serde_json::Value::Bool(false) {
+                    "None"
+                } else {
+                    "Rectangle"
+                };
+                mark.insert("enclosure".to_owned(), shape.into());
+            }
+            object.values_mut().for_each(rehearsal_boxed_to_enclosure);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(rehearsal_boxed_to_enclosure),
         _ => {}
     }
 }

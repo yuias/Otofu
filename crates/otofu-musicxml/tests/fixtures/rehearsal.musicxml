@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Rehearsal marks: the default square, no enclosure, a circle (drawn as a
-     box), and an empty one, which is dropped. -->
+<!-- Rehearsal marks: the default square, no enclosure, a circle, and an empty
+     one, which is dropped. -->
 <score-partwise version="4.0">
   <part-list>
     <score-part id="P1">

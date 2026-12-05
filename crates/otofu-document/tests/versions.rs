@@ -5,7 +5,7 @@ use std::path::Path;
 
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
 use otofu_engrave::{EngraveOptions, HideEmptyStaves};
-use otofu_model::{Beats, Chord, DirectionKind, Event, Score};
+use otofu_model::{Beats, Chord, DirectionKind, Enclosure, Event, Score};
 use serde_json::{Value, json};
 
 /// A real score, read from the importer's own fixture rather than built by
@@ -70,6 +70,35 @@ fn the_first_step_moves_a_chord_name_offset_to_its_direction() {
         unreachable!("a chord opens the fixture")
     };
     assert_eq!(chord.directions[1].offset, Beats::new(1, 2));
+}
+
+#[test]
+fn the_ninth_step_turns_a_rehearsal_mark_s_box_flag_into_an_enclosure() {
+    let json =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8.otofu"))
+            .expect("the version 8 fixture");
+    assert!(json.contains(r#""boxed":true"#) && json.contains(r#""boxed":false"#));
+    let read = Document::open(&json).expect("the version 8 fixture should open");
+
+    // The fixture's three marks are written boxed, unboxed and, with a circle
+    // that version 8 drew as a box, boxed.
+    let enclosures = read.document.score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .filter_map(|event| match event {
+            Event::Chord(chord) => chord.directions.first(),
+            _ => None,
+        })
+        .filter_map(|direction| match direction.kind {
+            DirectionKind::Rehearsal { enclosure, .. } => Some(enclosure),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        enclosures,
+        [Enclosure::Rectangle, Enclosure::None, Enclosure::Rectangle]
+    );
 }
 
 #[test]

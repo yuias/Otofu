@@ -6,12 +6,12 @@ use std::collections::BTreeSet;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, Fingering, GlissandoLine,
-    Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric, LyricAlign,
-    Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape, Ornament,
-    OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score, ScoreInfo,
-    SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature, TimeSymbol,
-    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
+    DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, Fingering,
+    GlissandoLine, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, Lyric,
+    LyricAlign, Measure, MeasureAttributes, Note, NotePlacement, NoteValue, NoteheadShape,
+    Ornament, OrnamentKind, Part, PartGroup, Pitch, Placement, Rest, RollDirection, Score,
+    ScoreInfo, SourceBreak, SpannerKind, Staff, StemDirection, Step, Syllabic, TimeSignature,
+    TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::error::MusicXmlError;
@@ -3219,7 +3219,11 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                             Direction {
                                 kind: DirectionKind::Rehearsal {
                                     text: text.to_owned(),
-                                    boxed: item.attribute("enclosure") != Some("none"),
+                                    enclosure: match item.attribute("enclosure") {
+                                        Some("none") => Enclosure::None,
+                                        Some("circle" | "oval") => Enclosure::Circle,
+                                        _ => Enclosure::Rectangle,
+                                    },
                                 },
                                 placement,
                                 source_height: read_source_height(item),

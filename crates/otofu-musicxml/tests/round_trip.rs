@@ -13,10 +13,10 @@ use otofu_format::{
 };
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape,
-    Fingering, Grace, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament, OrnamentKind,
-    Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, Staff, Step,
-    Syllabic, TimeSignature, Tremolo, Voice,
+    Chord, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata,
+    FermataShape, Fingering, Grace, Id, Key, Lyric, LyricAlign, Measure, Note, NoteValue, Ornament,
+    OrnamentKind, Part, Pitch, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
+    SpannerKind, Staff, Step, Syllabic, TimeSignature, Tremolo, Voice,
 };
 use otofu_musicxml::{parse_score, parse_score_with_layout, write_score};
 use serde_json::Value;
@@ -1084,6 +1084,39 @@ fn direction_shift_and_negative_offsets_round_trip() {
     assert_eq!(xml.matches("relative-x=\"-8\"").count(), 1, "{xml}");
     assert!(!xml.contains("default-x"), "{xml}");
     assert_eq!(xml.matches("<offset>").count(), 2, "{xml}");
+}
+
+#[test]
+fn direction_a_rehearsal_mark_keeps_its_enclosure() {
+    let zero = Beats::from_integer(0);
+    let mut chord = note(Step::C, 5, NoteValue::Quarter);
+    chord.directions = [
+        ("A", Enclosure::Circle),
+        ("B", Enclosure::Rectangle),
+        ("C", Enclosure::None),
+    ]
+    .into_iter()
+    .map(|(text, enclosure)| {
+        direction_of(
+            DirectionKind::Rehearsal {
+                text: text.to_owned(),
+                enclosure,
+            },
+            zero,
+            0,
+        )
+    })
+    .collect();
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(chord)],
+    )])]);
+
+    let xml = assert_round_trips("direction_a_rehearsal_mark_keeps_its_enclosure", &score);
+    for enclosure in ["circle", "square", "none"] {
+        assert!(xml.contains(&format!("enclosure=\"{enclosure}\"")), "{xml}");
+    }
 }
 
 #[test]

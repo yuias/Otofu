@@ -1,8 +1,8 @@
 //! `<direction>` and `<harmony>`.
 
 use otofu_model::{
-    Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Hairpin, Harmony, HarmonyNote,
-    LineEnd, Placement,
+    Degree, DegreeKind, Direction, DirectionAlign, DirectionKind, Enclosure, Hairpin, Harmony,
+    HarmonyNote, LineEnd, Placement,
 };
 
 use super::Xml;
@@ -175,9 +175,16 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
             xml.text("per-minute", &[], per_minute);
             xml.close("metronome");
         }
-        DirectionKind::Rehearsal { text, boxed } => {
+        DirectionKind::Rehearsal { text, enclosure } => {
             let mut attributes = position(true);
-            attributes.push(("enclosure", if *boxed { "square" } else { "none" }));
+            attributes.push((
+                "enclosure",
+                match enclosure {
+                    Enclosure::None => "none",
+                    Enclosure::Rectangle => "square",
+                    Enclosure::Circle => "circle",
+                },
+            ));
             xml.text("rehearsal", &attributes, text);
         }
         DirectionKind::Harmony(_) => unreachable!("a chord name is written above"),

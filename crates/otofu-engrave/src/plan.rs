@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, Beats, Chord, Clef, ClefShape, Direction,
-    DirectionAlign, DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering,
-    GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign, Measure,
-    MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
+    DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt, Fermata,
+    Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign,
+    Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
     RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Syllabic,
     TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
@@ -811,7 +811,7 @@ const METRONOME_DOT_GAP: f32 = 0.25;
 
 /// A rehearsal mark's text size against the words' size: Finale's.
 const REHEARSAL_SCALE: f32 = 1.17;
-/// Space between a rehearsal mark's text ink and its box.
+/// Space between a rehearsal mark's text ink and its enclosure.
 const REHEARSAL_PAD: f32 = 0.4;
 
 /// The chord name's text size, a cap height in staff spaces like `WORDS_SIZE`.
@@ -13447,7 +13447,7 @@ fn direction_marks(
             marks.push(text(tail, cursor));
             Some(marks)
         }
-        DirectionKind::Rehearsal { text, boxed } => {
+        DirectionKind::Rehearsal { text, enclosure } => {
             let text = TextMark {
                 role: MarkRole::Direction,
                 content: text.clone(),
@@ -13461,7 +13461,7 @@ fn direction_marks(
                 family: None,
             };
             let mut marks = Vec::new();
-            if *boxed {
+            if *enclosure != Enclosure::None {
                 let ink = hit::bounds(&Mark::from(text.clone()), metrics);
                 let (left, right) = (ink.left - REHEARSAL_PAD, ink.right + REHEARSAL_PAD);
                 let (top, bottom) = (
@@ -13469,10 +13469,35 @@ fn direction_marks(
                     text_ink_bottom(&text, metrics) + REHEARSAL_PAD,
                 );
                 let mut path = Path::new();
-                path.move_to(left, top);
-                path.line_to(right, top);
-                path.line_to(right, bottom);
-                path.line_to(left, bottom);
+                if *enclosure == Enclosure::Circle {
+                    // A circle as tall as the padded text, or a capsule of that
+                    // height where the text is wider than it is tall.
+                    let radius = (bottom - top) / 2.0;
+                    let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
+                    // The straight part is longer than the padded box needs: the
+                    // rounded ends cut its corners off, and the text's own corners
+                    // would otherwise touch the stroke.
+                    let half_straight = ((right - left) / 2.0 - radius).max(0.0) * 1.5;
+                    let (west, east) = (cx - half_straight, cx + half_straight);
+                    // Cubic control distance that approximates a quarter circle.
+                    let k = radius * 0.552_284_8;
+                    path.move_to(west, top);
+                    if half_straight > 0.0 {
+                        path.line_to(east, top);
+                    }
+                    path.cubic_to(east + k, top, east + radius, cy - k, east + radius, cy);
+                    path.cubic_to(east + radius, cy + k, east + k, bottom, east, bottom);
+                    if half_straight > 0.0 {
+                        path.line_to(west, bottom);
+                    }
+                    path.cubic_to(west - k, bottom, west - radius, cy + k, west - radius, cy);
+                    path.cubic_to(west - radius, cy - k, west - k, top, west, top);
+                } else {
+                    path.move_to(left, top);
+                    path.line_to(right, top);
+                    path.line_to(right, bottom);
+                    path.line_to(left, bottom);
+                }
                 path.close();
                 marks.push(Mark::from(PathMark {
                     role: MarkRole::Direction,

@@ -6,11 +6,11 @@ use std::path::Path;
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, ClefShape, Degree, DegreeKind, Direction, DirectionAlign,
-    DirectionKind, Duration, EndingStop, Event, Fermata, FermataShape, GlissandoLine, GroupSymbol,
-    Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, LyricAlign, Note, NotePlacement, NoteValue,
-    NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection, Score,
-    SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO, TimeSignature,
-    TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
+    DirectionKind, Duration, Enclosure, EndingStop, Event, Fermata, FermataShape, GlissandoLine,
+    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, LineEnd, LyricAlign, Note, NotePlacement,
+    NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, Pitch, Placement, Rest, RollDirection,
+    Score, SourceBreak, Spanner, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
+    TimeSignature, TimeSymbol, Transpose, Tremolo, TupletBracket, TupletNumber, TupletStyle,
 };
 use otofu_musicxml::{MusicXmlError, parse_score};
 
@@ -4431,16 +4431,48 @@ fn rehearsal_marks_are_read() {
             .map(|direction| direction.kind.clone())
             .collect::<Vec<_>>()
     };
-    let mark = |text: &str, boxed| DirectionKind::Rehearsal {
+    let mark = |text: &str, enclosure| DirectionKind::Rehearsal {
         text: text.to_owned(),
-        boxed,
+        enclosure,
     };
 
-    assert_eq!(directions(0), vec![mark("A", true)]);
-    assert_eq!(directions(1), vec![mark("B", false)]);
-    // A circle is drawn as a box.
-    assert_eq!(directions(2), vec![mark("C", true)]);
+    assert_eq!(directions(0), vec![mark("A", Enclosure::Rectangle)]);
+    assert_eq!(directions(1), vec![mark("B", Enclosure::None)]);
+    assert_eq!(directions(2), vec![mark("C", Enclosure::Circle)]);
     assert_eq!(directions(3), vec![]);
+}
+
+#[test]
+fn a_rehearsal_enclosure_the_engraver_does_not_draw_reads_as_the_nearest_shape() {
+    let xml = |enclosure: &str| {
+        format!(
+            r#"<score-partwise><part-list><score-part id="P1"><part-name>V</part-name></score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+<direction><direction-type><rehearsal enclosure="{enclosure}">A</rehearsal></direction-type></direction>
+<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+</measure></part></score-partwise>"#
+        )
+    };
+    for (written, expected) in [
+        ("square", Enclosure::Rectangle),
+        ("rectangle", Enclosure::Rectangle),
+        ("circle", Enclosure::Circle),
+        ("oval", Enclosure::Circle),
+        ("diamond", Enclosure::Rectangle),
+        ("none", Enclosure::None),
+    ] {
+        let score = parse(&xml(written));
+        let direction =
+            &chord(&score.parts[0].staves[0].measures[0].voices[0].events[0]).directions[0];
+        assert_eq!(
+            direction.kind,
+            DirectionKind::Rehearsal {
+                text: "A".to_owned(),
+                enclosure: expected
+            },
+            "{written}"
+        );
+    }
 }
 
 #[test]

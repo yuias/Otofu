@@ -463,6 +463,17 @@ pub enum CaesuraShape {
     Single,
 }
 
+/// The shape drawn around a rehearsal mark: MusicXML `<rehearsal enclosure>`.
+/// Only the shapes the engraver draws are kept: `square` and `rectangle` read
+/// as `Rectangle`, `circle` and `oval` as `Circle`, and any other shape as
+/// `Rectangle`, because MusicXML's default is a square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Enclosure {
+    None,
+    Rectangle,
+    Circle,
+}
+
 /// Which way the end of a line bracket turns: MusicXML `<bracket line-end>`.
 /// The ends `both` and `arrow` have no counterpart and read as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -676,9 +687,9 @@ pub enum DirectionKind {
         per_minute: String,
         parentheses: bool,
     },
-    /// A rehearsal mark, such as "A" or "12". `boxed` is false only where the
-    /// source asked for no enclosure, because MusicXML's default is a square.
-    Rehearsal { text: String, boxed: bool },
+    /// A rehearsal mark, such as "A" or "12", in the enclosure the source asked
+    /// for.
+    Rehearsal { text: String, enclosure: Enclosure },
     /// Where a line bracket opens. The `number` tells overlapping brackets
     /// apart, as a hairpin's does; `end` is how the opening end turns.
     BracketStart { number: u8, end: LineEnd },
@@ -3577,14 +3588,17 @@ mod tests {
         };
         let rehearsal = DirectionKind::Rehearsal {
             text: "A".to_string(),
-            boxed: true,
+            enclosure: Enclosure::Rectangle,
         };
         for (kind, expected) in [
             (
                 &metronome,
                 r#"{"Metronome":{"beat":"Quarter","dots":1,"per_minute":"126","parentheses":true}}"#,
             ),
-            (&rehearsal, r#"{"Rehearsal":{"text":"A","boxed":true}}"#),
+            (
+                &rehearsal,
+                r#"{"Rehearsal":{"text":"A","enclosure":"Rectangle"}}"#,
+            ),
         ] {
             let json = serde_json::to_string(kind).expect("a direction kind serialises");
             assert_eq!(json, expected);
@@ -3633,14 +3647,14 @@ mod tests {
             rehearsal,
             DirectionKind::Rehearsal {
                 text: "A".to_string(),
-                boxed: false
+                enclosure: Enclosure::None
             }
         );
         assert_ne!(
             rehearsal,
             DirectionKind::Rehearsal {
                 text: "B".to_string(),
-                boxed: true
+                enclosure: Enclosure::Rectangle
             }
         );
     }
