@@ -430,6 +430,28 @@ pub struct EngraveOptions {
     pub parts: Parts,
 }
 
+impl EngraveOptions {
+    /// The settings one part is engraved with on its own, derived from the
+    /// score's. Kept: paper, margins, fonts, lyric and line styles, spacing,
+    /// measure numbers. Changed: only what a full score sets for its own sake.
+    pub fn for_part(&self, part: Id) -> EngraveOptions {
+        let mut options = self.clone();
+        options.parts = Parts::Only(vec![part]);
+        // The part's name goes in the page heading; `WhenSeveral` is asked of
+        // the whole score, so it would print the label as well.
+        options.part_names.show = PartNames::Never;
+        // A source's indent is sized for the full score's names.
+        options.part_names.first_indent = PartNameStyle::default().first_indent;
+        options.rests.consolidate = true;
+        // The source's hidden staves and breaks belong to the full score.
+        options.system.hide_empty = HideEmptyStaves::Never;
+        options.system.breaks = SystemBreaks::Own;
+        // An orchestral score's small staff is too small for a player.
+        options.staff.space_mm = options.staff.space_mm.max(StaffStyle::default().space_mm);
+        options
+    }
+}
+
 /// Which parts an engraving covers.
 ///
 /// Extracting a part is a view of the score rather than a copy of it: the same
@@ -18352,6 +18374,45 @@ mod tests {
     /// A page lead of nothing: the paging tests set their pages by height alone.
     fn no_lead(_top_ink: f32) -> f32 {
         0.0
+    }
+
+    #[test]
+    fn for_part_keeps_the_page_and_changes_what_a_part_reads_differently() {
+        let part = Score::new().mint();
+        let mut score = EngraveOptions::default();
+        score.page.size = PageSize::new(250.0, 320.0);
+        score.page.margins = Margins {
+            top: 11.0,
+            right: 12.0,
+            bottom: 13.0,
+            left: 14.0,
+        };
+        score.lyrics.family = Some("Lyric Serif".to_owned());
+        score.staff.space_mm = 1.2;
+        score.system.hide_empty = HideEmptyStaves::AsSource;
+        score.system.breaks = SystemBreaks::AsSource;
+        score.part_names.show = PartNames::WhenSeveral;
+        score.part_names.first_indent = 0.0;
+        score.rests.consolidate = false;
+
+        let own = score.for_part(part);
+
+        assert_eq!(own.parts, Parts::Only(vec![part]));
+        assert_eq!(own.part_names.show, PartNames::Never);
+        assert_eq!(
+            own.part_names.first_indent,
+            PartNameStyle::default().first_indent
+        );
+        assert!(own.rests.consolidate);
+        assert_eq!(own.system.hide_empty, HideEmptyStaves::Never);
+        assert_eq!(own.system.breaks, SystemBreaks::Own);
+        assert_eq!(own.staff.space_mm, StaffStyle::default().space_mm);
+        assert_eq!(own.page, score.page);
+        assert_eq!(own.lyrics, score.lyrics);
+        assert_eq!(own.lines, score.lines);
+
+        score.staff.space_mm = 2.0;
+        assert_eq!(score.for_part(part).staff.space_mm, 2.0);
     }
 
     #[test]
