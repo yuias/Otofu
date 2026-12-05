@@ -146,22 +146,22 @@ document format that can carry performance data beside the notation.
 
 ## Not read yet
 
-Three of Finale's options are understood but not implemented. Each is a model
-change rather than a reading change, which is why none of them is in the
-dialog.
+Three of Finale's options are understood but not implemented, so none of them
+is in the dialog. Continuous Data needs a model change; the other two need
+only the reader.
 
-- **Tempo Changes.** The decided shape is a direction the model does not have
-  yet — a metronome mark carrying a note value, its dots and a number per
-  minute — written at the start and at each later change that holds for at
-  least a beat, a ramp coalesced to the value it lands on. The same direction
-  is what MusicXML's `<metronome>` would read into, which today is skipped.
+- **Tempo Changes.** A tempo becomes the model's metronome mark (a note value,
+  its dots and a number per minute, the direction MusicXML's `<metronome>`
+  reads into), written at the start and at each later change that holds for at
+  least a beat, a ramp coalesced to the value it lands on. The MIDI reader does
+  not write it yet.
 - **Continuous Data.** Only the sustain pedal (CC64) has anything to map to:
   pedal-down and pedal-up marks on the chord at or after the event. Wanted,
   but low priority. Pitch bend, aftertouch and programme changes have no
   counterpart at all.
 - **Convert Markers.** A marker meta event becomes bold words above the first
-  chord of the measure it falls in. A rehearsal-mark type in the model would be
-  the fuller answer; the words are what is decided for now.
+  chord of the measure it falls in. The model's rehearsal mark would be the
+  fuller answer; the words are what is decided for now.
 
 ## What the command line cannot choose yet
 
