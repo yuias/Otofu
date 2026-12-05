@@ -4923,6 +4923,43 @@ fn two_fingered_voices_score(upper: Option<Placement>, lower: Option<Placement>)
 }
 
 #[test]
+fn a_fingering_without_a_side_in_a_lower_voice_goes_below_its_notes() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    for (lower, lower_below) in [
+        (None, true),
+        (Some(Placement::Below), true),
+        (Some(Placement::Above), false),
+    ] {
+        let mut score = two_fingered_voices_score(None, lower);
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        for (voice, below) in [(0, false), (1, lower_below)] {
+            for event in 0..8 {
+                let note = &chord_at(&score, 0, 0, voice, event).notes[0];
+                let finger = marks_of(staff, MarkRole::Fingering, note.id);
+                let head = marks_of(staff, MarkRole::Notehead, note.id);
+                assert_eq!((finger.len(), head.len()), (1, 1));
+                let (finger_top, finger_bottom) = glyph_ink(&metrics, finger[0]);
+                let (head_top, head_bottom) = glyph_ink(&metrics, head[0]);
+                if below {
+                    assert!(
+                        finger_top > head_bottom,
+                        "voice {voice} event {event}: the digit at {finger_top} is not under its note"
+                    );
+                } else {
+                    assert!(
+                        finger_bottom < head_top,
+                        "voice {voice} event {event}: the digit at {finger_bottom} is not over its note"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn fingerings_of_two_voices_stand_clear_of_each_others_ink() {
     let font = font_or_skip!();
     let metrics = Metrics::new(&font, &NominalText);

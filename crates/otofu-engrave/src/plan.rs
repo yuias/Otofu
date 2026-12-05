@@ -9963,7 +9963,8 @@ struct ChordPlacement<'a> {
     /// where a fingering with no side of its own goes below the notes.
     lower_staff: bool,
     /// Whether the chord is in a lower voice of a staff that holds more than
-    /// one, where its bowing goes below the notes.
+    /// one, where its bowing, and a fingering with no side of its own, go
+    /// below the notes.
     bowing_below: bool,
     /// Index of the chord's voice within its measure, which tells its own ink
     /// from the other voices' in `other_ink`.
@@ -11051,10 +11052,14 @@ fn emit_fingerings(
 ) -> (f32, f32) {
     let ChordPlacement {
         lower_staff,
+        bowing_below,
         voice_index,
         other_ink,
         ..
     } = *placement;
+    // A lower voice keeps its own digits below, like its bowing, rather than
+    // past the upper voice's stems and beams.
+    let default_below = lower_staff || bowing_below;
     let mut reach = (f32::MAX, f32::MIN);
     for above in [true, false] {
         let mut stack: Vec<(i32, &Note, &Fingering)> = chord
@@ -11065,7 +11070,7 @@ fn emit_fingerings(
                 let fingering = note.fingering.as_ref()?;
                 let on_this_side = fingering
                     .placement
-                    .map_or(!lower_staff, |side| side == Placement::Above)
+                    .map_or(!default_below, |side| side == Placement::Above)
                     == above;
                 (note.visible && on_this_side).then_some((position, note, fingering))
             })
