@@ -555,8 +555,9 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         for (staff, now) in &hidden_changes {
             hidden[*staff] = *now;
         }
-        // Staves that agree share one element; where they differ (a signature
-        // hidden on some staves only), each states its own with a `number`.
+        // An unnumbered element reads back on every staff, so staves share one
+        // only when all of them state it and agree; otherwise each staff that
+        // states one gets its own with a `number`.
         let keys: Vec<(usize, &Key, bool)> = bars
             .iter()
             .filter_map(|bar| Some((bar.staff, bar.key?, bar.key_hidden)))
@@ -577,9 +578,10 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 xml.text("divisions", &[], &divisions.to_string());
             }
             if let Some(&(_, key, hidden)) = keys.first() {
-                if keys
-                    .iter()
-                    .all(|&(_, other, h)| other == key && h == hidden)
+                if keys.len() == staves.len()
+                    && keys
+                        .iter()
+                        .all(|&(_, other, h)| other == key && h == hidden)
                 {
                     write_key(xml, key, hidden, None);
                 } else {
@@ -589,9 +591,10 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                 }
             }
             if let Some(&(_, time, hidden)) = times.first() {
-                if times
-                    .iter()
-                    .all(|&(_, other, h)| other == time && h == hidden)
+                if times.len() == staves.len()
+                    && times
+                        .iter()
+                        .all(|&(_, other, h)| other == time && h == hidden)
                 {
                     write_time(xml, time, hidden, None);
                 } else {

@@ -745,6 +745,39 @@ fn measure_key_and_time_hidden_on_one_staff_round_trip() {
 }
 
 #[test]
+fn measure_key_and_time_stated_on_one_staff_only_round_trip() {
+    let staff = |changes: bool| {
+        let measures = (1..=2)
+            .map(|number| {
+                let mut measure = measure_of(
+                    number,
+                    (number == 1).then_some(Clef::TREBLE),
+                    vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+                );
+                if number == 1 {
+                    measure.attributes.key = Some(Key::Fifths(0));
+                    measure.attributes.time = Some(TimeSignature::new(4, 4));
+                } else if changes {
+                    measure.attributes.key = Some(Key::Fifths(2));
+                    measure.attributes.time = Some(TimeSignature::new(3, 4));
+                }
+                measure
+            })
+            .collect();
+        Staff::new(measures)
+    };
+    // Only the second staff changes in bar 2; an unnumbered element there
+    // would read back on the first staff too.
+    let score = score_of(vec![staff(false), staff(true)]);
+
+    let xml = assert_round_trips("measure_key_and_time_stated_on_one_staff_only", &score);
+    assert_eq!(xml.matches("<key>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<time>").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<key number=\"2\">").count(), 1, "{xml}");
+    assert_eq!(xml.matches("<time number=\"2\">").count(), 1, "{xml}");
+}
+
+#[test]
 fn measure_every_barline_and_ending_round_trips() {
     let mut measures: Vec<Measure> = (1..=5)
         .map(|number| {
