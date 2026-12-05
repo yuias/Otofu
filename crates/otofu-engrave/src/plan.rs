@@ -3960,6 +3960,15 @@ fn plan_measures(
 ) -> Vec<MeasurePlan> {
     let count = score.measure_count();
     let forced = forced_breaks(score, options.system.breaks);
+    // Built once per pass: every measure asks it, and scanning every spanner
+    // per measure grows with the square of an orchestral score's length.
+    let tie_stops: HashSet<Id> = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| spanner.to)
+        .collect();
     let mut plans = Vec::with_capacity(count);
     let mut index = 0;
     while index < count {
@@ -3969,7 +3978,7 @@ fn plan_measures(
             1
         };
         plans.push(plan_measure(
-            score, staves, attributes, octaves, index, span, metrics, options,
+            score, staves, attributes, octaves, &tie_stops, index, span, metrics, options,
         ));
         index += span;
     }
@@ -4365,6 +4374,7 @@ fn plan_measure(
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
     octaves: &HashMap<Id, i8>,
+    tie_stops: &HashSet<Id>,
     index: usize,
     span: usize,
     metrics: &Metrics,
@@ -4379,13 +4389,6 @@ fn plan_measure(
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
     let clearance = options.spacing.clearance;
-    let tie_stops: HashSet<Id> = score
-        .parts
-        .iter()
-        .flat_map(|part| &part.spanners)
-        .filter(|spanner| spanner.kind == SpannerKind::Tie)
-        .map(|spanner| spanner.to)
-        .collect();
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
@@ -24129,6 +24132,7 @@ mod tests {
             &staves,
             &attributes,
             &octaves,
+            &HashSet::new(),
             0,
             1,
             &metrics,
