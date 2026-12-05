@@ -633,7 +633,7 @@ impl Session {
         let mut at = at;
         loop {
             at = self.step_once(at, forward)?;
-            if !is_spacer(self.score.event(at)?) && !self.under_gathered_rest(at) {
+            if !is_spacer(self.score.event(at)?) && !self.not_drawn(at) {
                 return Some(at);
             }
         }
@@ -687,17 +687,18 @@ impl Session {
                 event: 0,
                 ..at
             };
-            if !self.under_gathered_rest(at) {
+            if !self.not_drawn(at) {
                 return Some(at);
             }
         }
     }
 
-    /// Whether `at` lies in a measure the shown layout draws inside the
-    /// multi-measure rest of an earlier one. Nothing is drawn for it, so a
-    /// selection landing there would highlight nothing and an entry would go
-    /// into a bar nobody sees.
-    fn under_gathered_rest(&self, at: EventAt) -> bool {
+    /// Whether the shown layout draws nothing for the measure at `at`: it lies
+    /// inside the multi-measure rest of an earlier one, or its staff is left
+    /// out of its system (`HideEmptyStaves`). A selection landing there would
+    /// highlight nothing and an entry would go into a bar nobody sees, so moves
+    /// follow what is drawn.
+    fn not_drawn(&self, at: EventAt) -> bool {
         // Read from the layout, not the score: what is gathered depends on the
         // view shown.
         let covering = self

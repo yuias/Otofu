@@ -4611,6 +4611,64 @@ fn caret_moves_and_an_edit_in_a_hidden_parts_measure_never_panic() {
     session.undo().expect("the edit undoes");
 }
 
+/// Moving by key follows what is drawn: the bars of a staff that
+/// `HideEmptyStaves` leaves out of a system are passed over, not selected.
+#[test]
+fn moving_in_the_full_score_skips_the_bars_of_a_hidden_staff() {
+    let font = font_or_skip!();
+    let mut score = hidden_staff_score();
+    // A last note after the rests, so there is something drawn to land on.
+    let bars = &mut score.parts[1].staves[0].measures;
+    let last = bars.last_mut().expect("bars");
+    last.voices[0].events[0] = Event::Chord(Chord::single(
+        Pitch::new(Step::C, 0, 4),
+        Duration::new(NoteValue::Whole),
+    ));
+    score.assign_ids();
+    let ids: Vec<Id> = score.parts[1].staves[0]
+        .measures
+        .iter()
+        .map(|measure| match &measure.voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(rest) => rest.id,
+        })
+        .collect();
+    let mut options = EngraveOptions::default();
+    options.system.hide_empty = HideEmptyStaves::Always;
+    // Large enough staves for the 24 bars to need three systems or more.
+    options.staff.space_mm = 3.0;
+    let session = opened_with(score, font, options);
+
+    let drawn: Vec<usize> = session
+        .layout()
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| &system.staves)
+        .filter(|staff| staff.part == 1)
+        .flat_map(|staff| staff.measures.iter().map(|measure| measure.index))
+        .collect();
+    assert!(
+        drawn.len() < ids.len() && drawn.last() == Some(&(ids.len() - 1)),
+        "premise: some bars are left out and the last is drawn: {drawn:?}"
+    );
+
+    let (first, last) = (ids[0], ids[ids.len() - 1]);
+    for (from, to, toward) in [(first, last, Toward::Next), (last, first, Toward::Previous)] {
+        let mut path = vec![from];
+        while let Some(next) = session.adjacent(*path.last().unwrap(), toward) {
+            assert!(
+                session.drawn_at(next).is_some(),
+                "moved onto {:?}, which nothing drawn answers to",
+                session.locate(next)
+            );
+            path.push(next);
+        }
+        assert_eq!(path.last(), Some(&to));
+        assert_eq!(path.len(), drawn.len(), "one stop for each bar drawn");
+    }
+}
+
 /// A chord of the given steps at the given value, one note per step.
 fn chord_of_steps(steps: &[Step], duration: Duration) -> Event {
     let mut chord = Chord::single(Pitch::new(steps[0], 0, 4), duration);
