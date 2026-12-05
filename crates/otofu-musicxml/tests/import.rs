@@ -971,6 +971,25 @@ fn a_default_x_is_read_against_the_note_it_marks() {
 }
 
 #[test]
+fn a_musescore_default_x_counts_from_the_direction_itself() {
+    // MuseScore writes a dynamic's `default-x` as the distance from its own
+    // moment, so the note's x must not be subtracted from it.
+    let xml = format!(
+        "<score-partwise><identification><encoding><software>MuseScore 2.2.0</software></encoding></identification>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>8</divisions></attributes>\
+        <note default-x=\"20\">{QUARTER}</note>\
+        <direction><direction-type><dynamics default-x=\"3.29\"><sf/></dynamics></direction-type></direction>\
+        <note default-x=\"80\">{QUARTER}</note>\
+        </measure></part></score-partwise>"
+    );
+    let score = parse(&xml);
+    let direction = &score.parts[0].staves[0].measures[0].voices[0].events[1].directions()[0];
+
+    assert_eq!(direction.shift, 3);
+}
+
+#[test]
 fn a_default_x_between_notes_is_read_against_the_interpolated_x() {
     let score = parse(&bar(&format!(
         "<direction><direction-type><dynamics default-x=\"30\"><p/></dynamics></direction-type><offset>1</offset></direction>\

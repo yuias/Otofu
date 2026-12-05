@@ -31,6 +31,14 @@ pub(crate) fn score_from_root(
         return Err(MusicXmlError::UnexpectedRoot(root.name.clone()));
     }
 
+    // MuseScore writes a direction's `default-x` as a distance from the
+    // direction's own moment; Finale writes it from the start of the measure.
+    let from_moment = root
+        .child("identification")
+        .and_then(|identification| identification.child("encoding"))
+        .and_then(|encoding| encoding.child_text("software"))
+        .is_some_and(|software| software.trim_start().starts_with("MuseScore"));
+
     let mut parts = declared_parts(root);
     let mut ends: Vec<Vec<SpannerEnd>> = vec![Vec::new(); parts.len()];
     for element in root.children("part") {
@@ -48,7 +56,7 @@ pub(crate) fn score_from_root(
                 parts.len() - 1
             }
         };
-        ends[index].extend(read_part(element, &mut parts[index])?);
+        ends[index].extend(read_part(element, &mut parts[index], from_moment)?);
     }
 
     let score = Score {
@@ -440,8 +448,13 @@ fn credit_lines(credit: &Element) -> Vec<String> {
         .collect()
 }
 
-fn read_part(element: &Element, part: &mut Part) -> Result<Vec<SpannerEnd>, MusicXmlError> {
+fn read_part(
+    element: &Element,
+    part: &mut Part,
+    from_moment: bool,
+) -> Result<Vec<SpannerEnd>, MusicXmlError> {
     let mut reader = PartReader::new(&part.source_id);
+    reader.directions_from_moment = from_moment;
     for measure in element.children("measure") {
         reader.read_measure(measure)?;
     }
@@ -745,6 +758,9 @@ struct PartReader<'a> {
     /// and a stop resolved from another do not scramble `gather`'s ordering
     /// (`Place` sorts by voice, not by when either end was read).
     open_octaves: BTreeMap<(usize, u8), u8>,
+    /// Whether a direction's `default-x` counts from its own moment instead of
+    /// from the start of the measure (see `read_shift`).
+    directions_from_moment: bool,
 }
 
 impl<'a> PartReader<'a> {
@@ -766,6 +782,7 @@ impl<'a> PartReader<'a> {
             pending_octaves: Vec::new(),
             last_chord: BTreeMap::new(),
             open_octaves: BTreeMap::new(),
+            directions_from_moment: false,
         }
     }
 
@@ -812,7 +829,12 @@ impl<'a> PartReader<'a> {
                     if at < Beats::from_integer(0) {
                         at = bar.cursor.at;
                     }
-                    let directions = read_directions(child, bar.source.x_at(at));
+                    let source_x = if self.directions_from_moment {
+                        Some(0.0)
+                    } else {
+                        bar.source.x_at(at)
+                    };
+                    let directions = read_directions(child, source_x);
                     if !directions.is_empty() || !octave_shifts.is_empty() {
                         // An octave line clamps at zero rather than falling back
                         // to the cursor: a negative offset still reaches as far
