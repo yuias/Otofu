@@ -3115,6 +3115,25 @@ fn untyped_centred_credits_extend_a_typed_title() {
 }
 
 #[test]
+fn a_superscript_ordinal_credit_run_is_glued_to_its_number() {
+    let xml = "<score-partwise><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
+        <defaults><page-layout><page-height>1760</page-height><page-width>1360</page-width></page-layout></defaults>\
+        <credit page=\"1\"><credit-type>title</credit-type><credit-words>Sonata</credit-words></credit>\
+        <credit page=\"1\"><credit-words default-y=\"1580\" justify=\"center\">3\n</credit-words>\
+        <credit-words>rd\n</credit-words><credit-words> Movement\n</credit-words>\
+        <credit-words>Opus 1</credit-words></credit>\
+        <part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>\
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>\
+        </measure></part></score-partwise>";
+    let score = parse(xml);
+
+    // The ordinal is its own run on its own line, so the line join would
+    // otherwise read "3 rd Movement".
+    assert_eq!(score.info.subtitle.as_deref(), Some("3rd Movement Opus 1"));
+}
+
+#[test]
 fn a_clef_change_inside_a_bar_lands_on_the_note_after_it() {
     let score = parse(include_str!("fixtures/mid_measure_clef.musicxml"));
     let lower = &score.parts[0].staves[1].measures[0];

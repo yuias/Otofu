@@ -247,12 +247,12 @@ fn read_info(root: &Element) -> ScoreInfo {
     // the file has one, is what the source actually meant and wins.
     let mut subtitle_from_title = None;
     for (credit_type, lines) in credits {
-        let joined = || lines.join(" ");
+        let joined = || join_credit_lines(&lines);
         match credit_type {
             "title" => {
                 info.title = Some(lines[0].clone());
                 if lines.len() > 1 {
-                    subtitle_from_title = Some(lines[1..].join(" "));
+                    subtitle_from_title = Some(join_credit_lines(&lines[1..]));
                 }
             }
             "subtitle" => info.subtitle = Some(joined()),
@@ -313,7 +313,7 @@ fn read_info(root: &Element) -> ScoreInfo {
             let (_, _, lines) = title_group.remove(elected);
             info.title = Some(lines[0].clone());
             if lines.len() > 1 {
-                first_subtitle_part = Some(lines[1..].join(" "));
+                first_subtitle_part = Some(join_credit_lines(&lines[1..]));
             }
         }
         // Whatever centred top-of-page credits are left, top to bottom, are
@@ -321,17 +321,17 @@ fn read_info(root: &Element) -> ScoreInfo {
         title_group.sort_by(|(y1, ..), (y2, ..)| y2.total_cmp(y1));
         other_subtitle_parts = title_group
             .into_iter()
-            .map(|(_, _, lines)| lines.join(" "))
+            .map(|(_, _, lines)| join_credit_lines(&lines))
             .collect();
 
         if !has_typed_composer && let Some(lines) = composer_lines {
-            info.composer = Some(lines.join(" "));
+            info.composer = Some(join_credit_lines(&lines));
         }
         if !has_typed_lyricist && let Some(lines) = lyricist_lines {
-            info.lyricist = Some(lines.join(" "));
+            info.lyricist = Some(join_credit_lines(&lines));
         }
         if !has_typed_rights && let Some(lines) = rights_lines {
-            info.copyright = Some(lines.join(" "));
+            info.copyright = Some(join_credit_lines(&lines));
         }
     }
 
@@ -446,6 +446,24 @@ fn credit_lines(credit: &Element) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Joins credit lines with a space, except that an ordinal suffix on a line
+/// of its own is glued to the number before it.
+///
+/// Exporters write a superscript ordinal ("3" then "rd") as separate runs that
+/// end up on separate lines, which a plain join would spell "3 rd".
+fn join_credit_lines(lines: &[String]) -> String {
+    let mut joined = String::new();
+    for line in lines {
+        let is_ordinal_suffix = matches!(line.as_str(), "st" | "nd" | "rd" | "th");
+        let after_digit = joined.ends_with(|c: char| c.is_ascii_digit());
+        if !joined.is_empty() && !(is_ordinal_suffix && after_digit) {
+            joined.push(' ');
+        }
+        joined.push_str(line);
+    }
+    joined
 }
 
 fn read_part(
