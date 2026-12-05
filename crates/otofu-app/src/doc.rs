@@ -271,18 +271,27 @@ impl Doc {
         Ok(())
     }
 
-    /// Writes the score as it now stands, unsaved edits included, as the PDF
-    /// `otofu render` writes for the same score and settings and the same print
-    /// flags.
+    /// The view shown as it now stands, unsaved edits included, as the PDF
+    /// `otofu render` writes for the same score, part, settings and print
+    /// flags. Export writes these bytes and Print prints them.
+    pub fn pdf(
+        &self,
+        options: otofu_render_pdf::PdfOptions,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(otofu_render_pdf::render_with(
+            self.session.drawing(),
+            &self.text,
+            options,
+        )?)
+    }
+
+    /// [`Doc::pdf`], written to `path`.
     pub fn write_pdf(
         &self,
         path: &Path,
         options: otofu_render_pdf::PdfOptions,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        fs::write(
-            path,
-            otofu_render_pdf::render_with(self.session.drawing(), &self.text, options)?,
-        )?;
+        fs::write(path, self.pdf(options)?)?;
         Ok(())
     }
 

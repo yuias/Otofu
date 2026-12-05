@@ -336,3 +336,28 @@ fn pdf_export_with_print_options() {
         "the print options changed nothing"
     );
 }
+
+/// Print takes the bytes the export writes, from the same call.
+#[cfg(feature = "musicxml")]
+#[test]
+fn print_and_export_take_the_same_pdf() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("print-export");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/clarinet.musicxml");
+    let doc = ready(Doc::open_path(&path, &fonts).unwrap());
+    let options = PdfOptions {
+        crop_marks: true,
+        bleed_mm: 3.0,
+        ..Default::default()
+    };
+    let written = dir.path("out.pdf");
+    doc.write_pdf(&written, options).unwrap();
+
+    let bytes = fs::read(&written).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(
+        bytes == doc.pdf(options).unwrap(),
+        "print and export differ"
+    );
+}
