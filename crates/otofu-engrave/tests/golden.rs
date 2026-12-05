@@ -12544,6 +12544,63 @@ fn a_placed_rest_in_a_second_voice_takes_no_voice_shift() {
     );
 }
 
+/// Two voices rest together: the second states its position, the first may
+/// not. The voice shift alone would put the first rest one space from the
+/// second, and two eighth rests that close read as one sixteenth rest.
+fn paired_rests_score(first: Option<(Step, i8)>, second: Option<(Step, i8)>) -> Score {
+    let eighth = Duration::new(NoteValue::Eighth);
+    let rest = |position| {
+        Event::Rest(Rest {
+            position,
+            ..Rest::new(eighth)
+        })
+    };
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(3, 8));
+    let mut upper = Voice::new(1);
+    upper.events.push(note(Step::A, 5, NoteValue::Quarter));
+    upper.events.push(rest(first));
+    let mut lower = Voice::new(2);
+    lower.events.push(note(Step::A, 3, NoteValue::Quarter));
+    lower.events.push(rest(second));
+    measure.voices = vec![upper, lower];
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn an_unplaced_rest_clears_a_placed_rest_of_another_voice() {
+    let font = font_or_skip!();
+    // B4 is the middle line, where the unplaced rest's shift alone would put
+    // it one space away.
+    let mut score = paired_rests_score(None, Some((Step::B, 4)));
+    let upper = rest_depth(&mut score, &font, 0, 0, 1);
+    let lower = rest_depth(&mut score, &font, 0, 1, 1);
+    assert!((lower - 2.0).abs() < 1e-3, "the placed rest is at {lower}");
+    assert!(
+        (lower - upper - 2.0).abs() < 1e-3,
+        "the rests stand {} apart",
+        lower - upper
+    );
+
+    // Neither placed: each keeps its own voice's shift, as before.
+    let mut score = paired_rests_score(None, None);
+    let upper = rest_depth(&mut score, &font, 0, 0, 1);
+    let lower = rest_depth(&mut score, &font, 0, 1, 1);
+    assert!((upper - 1.0).abs() < 1e-3, "the upper rest is at {upper}");
+    assert!((lower - 3.0).abs() < 1e-3, "the lower rest is at {lower}");
+
+    // Both placed: the source decides, even a step apart.
+    let mut score = paired_rests_score(Some((Step::B, 4)), Some((Step::A, 4)));
+    let upper = rest_depth(&mut score, &font, 0, 0, 1);
+    let lower = rest_depth(&mut score, &font, 0, 1, 1);
+    assert!((lower - upper - 0.5).abs() < 1e-3, "{upper}, {lower}");
+}
+
 /// A quarter or half chord on one pitch with the marks given.
 fn marked_note(step: Step, octave: i8, value: NoteValue, marks: Vec<Articulation>) -> Chord {
     let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));

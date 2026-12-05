@@ -9143,6 +9143,15 @@ fn emit_measure(
                             fills,
                             &readings[voice_index][index].clef,
                             rest_shift(rank, voice_count),
+                            &placed_rests_at(
+                                metrics,
+                                measure,
+                                &attributes.time,
+                                &readings,
+                                voice_index,
+                                onset,
+                                staff_top,
+                            ),
                         );
                     }
                 }
@@ -9443,6 +9452,46 @@ fn rest_shift(voice_index: usize, voice_count: usize) -> f32 {
     } else {
         1.0
     }
+}
+
+/// The vertical extents, as `(top, bottom)` in page `y`, of the rests other
+/// voices of the staff place by their source at `onset`.
+///
+/// An unplaced rest cannot tell from its voice alone that it would land on one
+/// of these: the source's position replaces the other voice's shift, so the
+/// two can end up a single space apart and read as one shorter rest.
+fn placed_rests_at(
+    metrics: &Metrics,
+    measure: &Measure,
+    time: &TimeSignature,
+    readings: &[Vec<Reading>],
+    voice_index: usize,
+    onset: Beats,
+    staff_top: f32,
+) -> Vec<(f32, f32)> {
+    let mut extents = Vec::new();
+    for (peer_index, peer) in measure.voices.iter().enumerate() {
+        if peer_index == voice_index || !voice_is_drawn(peer) {
+            continue;
+        }
+        let (_, voice_count) = voice_slot(measure, peer_index);
+        let mut peer_onset = Beats::from_integer(0);
+        for (event_index, event) in peer.events.iter().enumerate() {
+            if let Event::Rest(rest) = event
+                && peer_onset == onset
+                && rest.visible
+                && let Some(y) =
+                    rest_source_y(rest, staff_top, &readings[peer_index][event_index].clef)
+            {
+                let glyph = rest_glyph(rest, rest_fills_measure(rest, peer, voice_count));
+                let scale = if rest.cue { metrics.cue_scale } else { 1.0 };
+                let (above, below) = metrics.vertical_extent(glyph);
+                extents.push((y + above * scale, y + below * scale));
+            }
+            peer_onset += event.whole_notes(time);
+        }
+    }
+    extents
 }
 
 /// Resolves an automatic stem direction.
@@ -17055,6 +17104,24 @@ fn emit_stem(
     });
 }
 
+/// The least space between the glyphs of two rests of different voices.
+const REST_CLEARANCE: f32 = 0.25;
+
+/// Where the source puts a rest, as the `y` of its glyph; `None` when it does
+/// not say.
+fn rest_source_y(rest: &Rest, staff_top: f32, clef: &Clef) -> Option<f32> {
+    let (step, octave) = rest.position?;
+    // A percussion staff has no pitches to read a rest against, so, as for an
+    // unpitched note, it is read as if the staff were a treble.
+    let clef = if clef.shape == ClefShape::Percussion {
+        &Clef::TREBLE
+    } else {
+        clef
+    };
+    let position = i32::from(octave) * 7 + step.diatonic_index() - clef.bottom_line_position();
+    Some(staff_top + staffpos::offset(position))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_rest(
     marks: &mut Marks<'_>,
@@ -17067,6 +17134,7 @@ fn emit_rest(
     fills_measure: bool,
     clef: &Clef,
     voice_shift: f32,
+    placed_peers: &[(f32, f32)],
 ) {
     if !rest.visible {
         return;
@@ -17082,22 +17150,27 @@ fn emit_rest(
         } else {
             staffpos::offset(MIDDLE_POSITION)
         };
+    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
+    let (glyph_above, glyph_below) = (glyph_above * scale, glyph_below * scale);
     // A position the source states replaces the voice shift: it already says
     // where this rest stands among the other voices.
-    let y = match rest.position {
-        Some((step, octave)) => {
-            // A percussion staff has no pitches to read a rest against, so, as
-            // for an unpitched note, it is read as if the staff were a treble.
-            let clef = if clef.shape == ClefShape::Percussion {
-                &Clef::TREBLE
-            } else {
-                clef
-            };
-            let position =
-                i32::from(octave) * 7 + step.diatonic_index() - clef.bottom_line_position();
-            staff_top + staffpos::offset(position)
+    let y = match rest_source_y(rest, staff_top, clef) {
+        Some(y) => y,
+        None => {
+            // A rest the source placed in another voice does not move for this
+            // one, so this one steps away from it on its own voice's side
+            // until the two glyphs clear each other.
+            let mut y = anchor + voice_shift;
+            while voice_shift != 0.0
+                && placed_peers.iter().any(|&(top, bottom)| {
+                    y + glyph_below + REST_CLEARANCE > top
+                        && y + glyph_above < bottom + REST_CLEARANCE
+                })
+            {
+                y += voice_shift;
+            }
+            y
         }
-        None => anchor + voice_shift,
     };
     let position_x = if fills_measure {
         // A rest standing for the whole measure belongs in its centre, not at
@@ -17131,8 +17204,6 @@ fn emit_rest(
         });
     }
 
-    let (glyph_above, glyph_below) = metrics.vertical_extent(glyph);
-    let (glyph_above, glyph_below) = (glyph_above * scale, glyph_below * scale);
     emit_fermata(
         marks,
         metrics,
