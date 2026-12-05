@@ -439,12 +439,13 @@ pub struct EngraveOptions {
 pub enum Parts {
     #[default]
     All,
-    /// Just these, by index into the score, taken in the score's own order.
-    Only(Vec<usize>),
+    /// Just these, by id, taken in the score's own order.
+    Only(Vec<Id>),
 }
 
 impl Parts {
-    fn covers(&self, part: usize) -> bool {
+    /// Whether the engraving covers the part with this id.
+    pub fn covers(&self, part: Id) -> bool {
         match self {
             Self::All => true,
             Self::Only(parts) => parts.contains(&part),
@@ -2558,7 +2559,7 @@ fn new_page(options: &EngraveOptions, space_mm: f32) -> PageLayout {
 fn staff_keys(score: &Score, parts: &Parts) -> Vec<StaffKey> {
     let mut keys = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
-        if !parts.covers(part_index) {
+        if !parts.covers(part.id) {
             continue;
         }
         // A part with no staves still needs one, otherwise its measures would

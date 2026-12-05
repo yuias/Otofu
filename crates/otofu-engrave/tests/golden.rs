@@ -6141,12 +6141,14 @@ fn metres_engrave_as_expected() {
 #[test]
 fn an_extracted_part_engraves_as_expected() {
     let font = font_or_skip!();
+    let mut score = grouped_score();
+    score.assign_ids();
     check_with(
         "extracted_part",
-        &grouped_score(),
+        &score,
         &font,
         &EngraveOptions {
-            parts: Parts::Only(vec![4]),
+            parts: Parts::Only(vec![score.parts[4].id]),
             ..options()
         },
     );
@@ -6188,7 +6190,7 @@ fn an_extracted_part_gathers_the_bars_it_rests_through() {
     cello[0].attributes.key = Some(Key::C_MAJOR);
     cello[0].attributes.time = Some(TimeSignature::new(4, 4));
 
-    let score = Score {
+    let mut score = Score {
         parts: vec![
             Part {
                 name: Some("Flute".into()),
@@ -6203,6 +6205,7 @@ fn an_extracted_part_gathers_the_bars_it_rests_through() {
         ],
         ..Score::default()
     };
+    score.assign_ids();
 
     let bars = |parts: Parts| {
         let options = EngraveOptions { parts, ..options() };
@@ -6212,7 +6215,7 @@ fn an_extracted_part_gathers_the_bars_it_rests_through() {
 
     assert_eq!(bars(Parts::All), 4, "the flute is playing through all four");
     assert_eq!(
-        bars(Parts::Only(vec![1])),
+        bars(Parts::Only(vec![score.parts[1].id])),
         1,
         "the cello's four silent bars are one rest on its own part"
     );

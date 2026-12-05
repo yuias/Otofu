@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -85,6 +85,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     rehearsal_boxed_to_enclosure,
+    name_parts_by_id,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -299,6 +300,25 @@ fn rehearsal_boxed_to_enclosure(value: &mut serde_json::Value) {
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(rehearsal_boxed_to_enclosure),
         _ => {}
+    }
+}
+
+/// Version 9 named the parts an engraving covers by position, 10 by id. An
+/// index past the last part is dropped.
+fn name_parts_by_id(value: &mut serde_json::Value) {
+    let ids: Vec<serde_json::Value> = value
+        .pointer("/score/parts")
+        .and_then(serde_json::Value::as_array)
+        .map(|parts| parts.iter().map(|part| part["id"].clone()).collect())
+        .unwrap_or_default();
+    if let Some(only) = value
+        .pointer_mut("/options/parts/Only")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        *only = only
+            .iter()
+            .filter_map(|index| ids.get(usize::try_from(index.as_u64()?).ok()?).cloned())
+            .collect();
     }
 }
 

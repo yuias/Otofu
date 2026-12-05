@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use otofu_document::{Document, DocumentError, Opened, Origin, VERSION};
-use otofu_engrave::{EngraveOptions, HideEmptyStaves};
+use otofu_engrave::{EngraveOptions, HideEmptyStaves, Parts};
 use otofu_model::{Beats, Chord, DirectionKind, Enclosure, Event, Score};
 use serde_json::{Value, json};
 
@@ -102,6 +102,22 @@ fn the_ninth_step_turns_a_rehearsal_mark_s_box_flag_into_an_enclosure() {
         enclosures,
         [Enclosure::Rectangle, Enclosure::None, Enclosure::Rectangle]
     );
+}
+
+#[test]
+fn the_step_to_version_10_names_parts_by_id() {
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v9.otofu")).unwrap(),
+    )
+    .expect("the version 9 fixture");
+    assert!(json.contains(r#""parts":{"Only":[1]}"#));
+    let read = Document::open(&json).expect("the version 9 fixture should open");
+
+    // Version 9 named the second part, the oboe, by its position.
+    let parts = &read.document.score.parts;
+    assert_eq!(parts[1].source_id, "P2");
+    assert_ne!(parts[1].id.number(), 1);
+    assert_eq!(read.document.options.parts, Parts::Only(vec![parts[1].id]));
 }
 
 #[test]
