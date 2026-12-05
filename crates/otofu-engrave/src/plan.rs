@@ -1493,12 +1493,34 @@ fn shrink_to_fit(
             .pages
             .len()
     });
+    // A source page break fixes how many pages the source set the score on;
+    // the music is made smaller to keep to that rather than spill a system.
+    let source_pages = 1 + forced_page_breaks(score, options.system.breaks)
+        .iter()
+        .skip(1)
+        .filter(|&&starts| starts)
+        .count();
+    let wanted = if source_pages > 1 {
+        wanted.min(source_pages)
+    } else {
+        wanted
+    };
 
     let mut space = nominal;
+    let mut best: Option<Layout> = None;
     loop {
         let layout = engrave_at(score, font, text, options, space, 0.0);
-        if layout.pages.len() <= wanted || space <= least {
+        if layout.pages.len() <= wanted {
             return layout;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|kept| layout.pages.len() < kept.pages.len())
+        {
+            best = Some(layout);
+        }
+        if space <= least {
+            return best.expect("one pass ran");
         }
         space = (space * SHRINK_STEP).max(least);
     }
