@@ -14417,3 +14417,154 @@ fn a_part_with_no_staves_is_engraved_as_an_empty_staff() {
     let layout = engrave(&score, &font, &NominalText, &options());
     assert_eq!(layout.pages[0].systems[0].staves.len(), 2);
 }
+
+/// A treble staff whose low dotted half carries an "sf" below it, over a bass
+/// staff whose fermata rises into the gap beside it: the gap is too small for
+/// the row to clear both, so the row is centred and would land on the head.
+fn squeezed_dynamic_over_a_low_note_score() -> Score {
+    let mut upper = Measure::new(1);
+    upper.attributes.clef = Some(Clef::TREBLE);
+    upper.attributes.key = Some(Key::C_MAJOR);
+    upper.attributes.time = Some(TimeSignature::new(4, 4));
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    let mut low = Chord::single(
+        Pitch::new(Step::G, 1, 3),
+        Duration::dotted(NoteValue::Half, 1),
+    );
+    low.directions = vec![Direction {
+        kind: DirectionKind::Dynamic("sf".into()),
+        placement: Some(Placement::Below),
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    }];
+    voice.events.push(Event::Chord(low));
+    upper.voices.push(voice);
+
+    let mut lower = Measure::new(1);
+    lower.attributes.clef = Some(Clef::BASS);
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    let mut high = Chord::single(
+        Pitch::new(Step::G, 1, 2),
+        Duration::dotted(NoteValue::Half, 1),
+    );
+    high.fermata = Some(Fermata::default());
+    voice.events.push(Event::Chord(high));
+    lower.voices.push(voice);
+
+    // A beam crossing the gap in the next bar takes the gap out of the rows'
+    // column-by-column fit, so the first bar's row is centred in whatever the
+    // staves leave it.
+    let mut crossing = Measure::new(2);
+    crossing.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    for (index, (step, octave)) in [(Step::C, 5), (Step::C, 3), (Step::D, 3), (Step::E, 5)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut chord = Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Eighth),
+        );
+        chord.beams = vec![match index {
+            0 => BeamAction::Begin,
+            3 => BeamAction::End,
+            _ => BeamAction::Continue,
+        }];
+        if (1..3).contains(&index) {
+            chord.staff_shift = 1;
+        }
+        voice.events.push(Event::Chord(chord));
+    }
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+    crossing.voices.push(voice);
+    let mut below = Measure::new(2);
+    below.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+    below.voices.push(voice);
+
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![Part {
+            source_id: "P1".into(),
+            name: Some("Piano".into()),
+            staves: vec![
+                Staff::new(vec![upper, crossing]),
+                Staff::new(vec![lower, below]),
+            ],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn a_squeezed_dynamic_is_slid_off_the_notehead_it_would_land_on() {
+    let font = font_or_skip!();
+    let score = squeezed_dynamic_over_a_low_note_score();
+    let mut opts = options();
+    opts.system.staff_gap = 4.5;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let metrics = Metrics::new(&font, &NominalText);
+    let system = &layout.pages[0].systems[0];
+
+    let chord = chord_at(&score, 0, 0, 0, 1);
+    let source = Source::attached(chord.id, Attached::Direction, 0);
+    let mut dynamic: Option<Rect> = None;
+    for mark in Layout::page_marks(&layout.pages[0]) {
+        if mark.role() != MarkRole::Direction || mark.source != Some(source) {
+            continue;
+        }
+        let rect = bounds(mark, &metrics);
+        dynamic = Some(dynamic.map_or(rect, |acc| {
+            Rect::new(
+                acc.left.min(rect.left),
+                acc.top.min(rect.top),
+                acc.right.max(rect.right),
+                acc.bottom.max(rect.bottom),
+            )
+        }));
+    }
+    let dynamic = dynamic.expect("the sf is drawn");
+
+    let ink: Vec<(MarkRole, Rect)> = system
+        .staves
+        .iter()
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.marks)
+        .filter(|mark| {
+            matches!(
+                mark.role(),
+                MarkRole::Notehead | MarkRole::LedgerLine | MarkRole::Stem
+            )
+        })
+        .map(|mark| (mark.role(), bounds(mark, &metrics)))
+        .collect();
+    assert!(
+        ink.iter().any(|(role, _)| *role == MarkRole::LedgerLine),
+        "the low note should hang on ledger lines"
+    );
+    for (role, rect) in &ink {
+        assert!(
+            !(dynamic.left < rect.right
+                && rect.left < dynamic.right
+                && dynamic.top < rect.bottom
+                && rect.top < dynamic.bottom),
+            "the squeezed dynamic should clear every {role:?}: {dynamic:?} vs {rect:?}"
+        );
+    }
+}

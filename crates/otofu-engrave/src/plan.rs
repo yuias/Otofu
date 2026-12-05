@@ -12773,7 +12773,7 @@ fn place_directions(
                 }
             })
             .collect();
-        let (under, over) = match bounds.as_slice() {
+        let ((under, squeezed_below), (over, squeezed_above)) = match bounds.as_slice() {
             [only] => (
                 row_below(metrics, only.anchors, only.lowest, only.next_highest),
                 row_above(metrics, only.anchors, only.highest, only.previous_lowest),
@@ -12787,11 +12787,24 @@ fn place_directions(
         // `gap_obstacles[g]` is the gap below staff `g` (equally, above staff
         // `g + 1`), so the row below staff `index` reads its own entry and
         // the row above it reads the one before.
-        let obstacles_below = gap_obstacles.get(index).map_or(&[][..], Vec::as_slice);
-        let obstacles_above = index
-            .checked_sub(1)
-            .and_then(|gap| gap_obstacles.get(gap))
-            .map_or(&[][..], Vec::as_slice);
+        //
+        // A row centred between staves that leave it too little room can end
+        // on a notehead of either, which no beam obstacle stands for: the two
+        // staves' noteheads, ledger lines and stems are what it is slid off.
+        let obstacles_in = |gap: Option<usize>, squeezed: bool| -> Vec<&Mark> {
+            let Some(gap) = gap else {
+                return Vec::new();
+            };
+            let mut obstacles = gap_obstacles.get(gap).cloned().unwrap_or_default();
+            if squeezed {
+                for marks in gap_marks.iter().skip(gap).take(2) {
+                    obstacles.extend(marks.heads.iter().chain(&marks.stems));
+                }
+            }
+            obstacles
+        };
+        let obstacles_below = obstacles_in(Some(index), squeezed_below);
+        let obstacles_above = obstacles_in(index.checked_sub(1), squeezed_above);
         let mut placed = Vec::new();
         emit_rows(
             &mut placed,
@@ -12799,8 +12812,8 @@ fn place_directions(
             staff_anchors,
             under,
             over,
-            obstacles_below,
-            obstacles_above,
+            &obstacles_below,
+            &obstacles_above,
             &system.staves,
             offsets,
             top,
@@ -13181,21 +13194,25 @@ fn footprint_of(
 
 /// One staff's own beam and stem marks — what [`cross_staff_beam_obstacles`]
 /// reads to tell a beam that runs between two staves from one that merely
-/// reaches far within its own.
+/// reaches far within its own — and its noteheads and ledger lines, which a
+/// squeezed row is dodged off (see [`place_directions`]).
 struct GapMarks {
     beams: Vec<Mark>,
     stems: Vec<Mark>,
+    heads: Vec<Mark>,
 }
 
 fn gap_marks_of(staff: &StaffLayout) -> GapMarks {
     let mut marks = GapMarks {
         beams: Vec::new(),
         stems: Vec::new(),
+        heads: Vec::new(),
     };
     for mark in staff.measures.iter().flat_map(|measure| &measure.marks) {
         match mark.role() {
             MarkRole::Beam => marks.beams.push(mark.clone()),
             MarkRole::Stem => marks.stems.push(mark.clone()),
+            MarkRole::Notehead | MarkRole::LedgerLine => marks.heads.push(mark.clone()),
             _ => {}
         }
     }
@@ -14384,9 +14401,12 @@ fn undodged_baseline(anchor: &DirectionAnchor, under: f32, over: f32, raised_ove
 }
 
 /// Dodges, for one staff's row, whichever directions' boxes land on a beam
-/// that runs between two staves through the gap they were centred in —
+/// that runs between two staves through the gap they were centred in, or on
+/// any other ink `obstacles` holds (the noteheads, ledger lines and stems of a
+/// squeezed gap) —
 /// sliding a box left first (see [`dodge_gap_ink`]), and where that cannot
-/// clear it, trying to move it vertically instead (see [`dodge_vertically`]).
+/// clear it, trying to move it vertically instead (see [`dodge_vertically`]),
+/// which only beams are read for.
 ///
 /// Processed left to right per side (below/above), so an already-dodged
 /// direction is what the next one on the same side may not be pushed into.
@@ -14457,9 +14477,16 @@ fn dodge_directions(
             (baseline, own)
         } else {
             let far = if anchor.below { far_below } else { far_above };
+            // The band either side of a beam is no answer to a notehead, so
+            // the fallback reads the beams alone.
+            let beams: Vec<&Mark> = obstacles
+                .iter()
+                .copied()
+                .filter(|mark| mark.role() == MarkRole::Beam)
+                .collect();
             far.and_then(|(far_staff, far_top)| {
                 dodge_vertically(
-                    metrics, anchor, reference, baseline, obstacles, own_staff, own_top, far_staff,
+                    metrics, anchor, reference, baseline, &beams, own_staff, own_top, far_staff,
                     far_top,
                 )
             })
@@ -15436,7 +15463,7 @@ fn part_asks(
 /// part clears the ink above it in its own columns, kept off the far staff's
 /// ink in each part's own columns, or centred between the two where they
 /// cross.
-fn row_below_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
+fn row_below_parts(metrics: &Metrics, parts: &[PartBounds]) -> (f32, bool) {
     let asking: Vec<&PartBounds> = parts.iter().filter(|part| part.asks_below).collect();
     let asking = if asking.is_empty() {
         parts.iter().collect()
@@ -15455,14 +15482,14 @@ fn row_below_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
         })
         .fold(f32::MAX, f32::min);
     if highest < lowest {
-        (lowest + highest) * 0.5
+        ((lowest + highest) * 0.5, true)
     } else {
-        lowest
+        (lowest, false)
     }
 }
 
 /// The same above a staff, see [`row_below_parts`].
-fn row_above_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
+fn row_above_parts(metrics: &Metrics, parts: &[PartBounds]) -> (f32, bool) {
     let asking: Vec<&PartBounds> = parts.iter().filter(|part| part.asks_above).collect();
     let asking = if asking.is_empty() {
         parts.iter().collect()
@@ -15481,9 +15508,9 @@ fn row_above_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
         })
         .fold(f32::MIN, f32::max);
     if at_most < at_least {
-        (at_most + at_least) * 0.5
+        ((at_most + at_least) * 0.5, true)
     } else {
-        at_most
+        (at_most, false)
     }
 }
 
@@ -15495,7 +15522,7 @@ fn row_above_parts(metrics: &Metrics, parts: &[PartBounds]) -> f32 {
 /// from it with its clearance) and no lower than the ink below allows (`limit`
 /// less the furthest any reaches down, likewise). Where the two leave less room
 /// than the row needs, the row is centred in what there is, so that whatever it
-/// touches it touches equally.
+/// touches it touches equally; the flag answered with the baseline says so.
 ///
 /// `lowest` is the ink the row starts below: the staff's whole ink for a row
 /// under the last staff, the same less the ink spanning the gap for a gap with
@@ -15511,17 +15538,18 @@ fn row_below(
     anchors: &[DirectionAnchor],
     lowest: f32,
     next_highest: Option<f32>,
-) -> f32 {
+) -> (f32, bool) {
     let rises = side_extent(metrics, anchors, true, true, true);
     let drops = side_extent(metrics, anchors, true, false, true);
     let first_free = lowest + rises.clearance;
-    let start = match next_highest {
-        Some(limit) if limit - drops.clearance - first_free < rises.extent + drops.extent => {
-            (first_free + limit - drops.clearance - rises.extent - drops.extent) * 0.5
-        }
-        _ => first_free,
+    let (start, squeezed) = match next_highest {
+        Some(limit) if limit - drops.clearance - first_free < rises.extent + drops.extent => (
+            (first_free + limit - drops.clearance - rises.extent - drops.extent) * 0.5,
+            true,
+        ),
+        _ => (first_free, false),
     };
-    start + rises.extent
+    (start + rises.extent, squeezed)
 }
 
 /// The same above a staff, kept clear of the staff before it. `highest` is
@@ -15531,17 +15559,18 @@ fn row_above(
     anchors: &[DirectionAnchor],
     highest: f32,
     previous_lowest: Option<f32>,
-) -> f32 {
+) -> (f32, bool) {
     let rises = side_extent(metrics, anchors, false, true, true);
     let drops = side_extent(metrics, anchors, false, false, true);
     let last_free = highest - drops.clearance;
-    let end = match previous_lowest {
-        Some(limit) if last_free - (limit + rises.clearance) < rises.extent + drops.extent => {
-            (last_free + limit + rises.clearance + rises.extent + drops.extent) * 0.5
-        }
-        _ => last_free,
+    let (end, squeezed) = match previous_lowest {
+        Some(limit) if last_free - (limit + rises.clearance) < rises.extent + drops.extent => (
+            (last_free + limit + rises.clearance + rises.extent + drops.extent) * 0.5,
+            true,
+        ),
+        _ => (last_free, false),
     };
-    end - drops.extent
+    (end - drops.extent, squeezed)
 }
 
 /// How far one staff's music reaches above and below, staff lines included.
@@ -20389,12 +20418,12 @@ mod tests {
         // Words alone: the gap from the baseline, and the letters hang
         // above it.
         let words = vec![words_anchor(true)];
-        let on_words = row_below(&metrics, &words, lowest, None);
+        let on_words = row_below(&metrics, &words, lowest, None).0;
         assert!((on_words - (lowest + DIRECTION_GAP + WORDS_SIZE)).abs() < 1e-4);
 
         // A dynamic alone clears by its own, smaller clearance.
         let dynamic = vec![dynamic_anchor(true)];
-        let on_dynamic = row_below(&metrics, &dynamic, lowest, None);
+        let on_dynamic = row_below(&metrics, &dynamic, lowest, None).0;
         assert!(
             (on_dynamic - (lowest + DYNAMIC_CLEARANCE + rise)).abs() < 1e-4,
             "a dynamic should start {DYNAMIC_CLEARANCE} from the ink, baseline \
@@ -20404,18 +20433,19 @@ mod tests {
         // Together, each item clears the ink above the row by its own gap.
         let mixed = vec![dynamic_anchor(true), words_anchor(true)];
         let from_above = (DYNAMIC_CLEARANCE + rise).max(DIRECTION_GAP + WORDS_SIZE);
-        assert!((row_below(&metrics, &mixed, lowest, None) - (lowest + from_above)).abs() < 1e-4);
+        assert!((row_below(&metrics, &mixed, lowest, None).0 - (lowest + from_above)).abs() < 1e-4);
 
         // And the ink below the row by its own: the dynamic hangs below the
         // baseline, the words do not.
         let from_below = (DYNAMIC_CLEARANCE + drop).max(DIRECTION_GAP);
         let exact = lowest + from_above + from_below;
-        let baseline = row_below(&metrics, &mixed, lowest, Some(exact));
+        let baseline = row_below(&metrics, &mixed, lowest, Some(exact)).0;
         assert!(
             (baseline - (lowest + from_above)).abs() < 1e-4,
             "a row that just fits should not be centred, baseline {baseline}"
         );
-        let short = row_below(&metrics, &mixed, lowest, Some(exact - 1.0));
+        let (short, squeezed) = row_below(&metrics, &mixed, lowest, Some(exact - 1.0));
+        assert!(squeezed);
         assert!(
             (short - (lowest + from_above - 0.5)).abs() < 1e-4,
             "a row 1 sp short should give up half of it each way, baseline {short}"
