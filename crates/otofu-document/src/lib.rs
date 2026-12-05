@@ -140,12 +140,11 @@ impl Document {
         Self::new(imported.score, options)
     }
 
-    /// Writes the document as indented JSON.
+    /// Writes the document as indented JSON, the text [`to_file`](Self::to_file)
+    /// compresses and the front ends pass to [`open`](Self::open).
     ///
-    /// Indented because a save file that a person can read is one they can
-    /// diff, and while the model is still moving that is worth more than the
-    /// bytes. Serialising cannot fail: every type in the document is a plain
-    /// tree of data with no map keyed by anything but a string.
+    /// Serialising cannot fail: every type in the document is a plain tree of
+    /// data with no map keyed by anything but a string.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a score is plain data")
     }

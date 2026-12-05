@@ -115,7 +115,7 @@ item plus one. That is accepted: newer files are rare.
 
 ## Changing the format
 
-This applies to any change to what `Document::to_json` writes: a field or
+This applies to any change to the JSON a document is written as (`Document::to_json`, which `Document::to_file` compresses): a field or
 variant added, removed, renamed, retyped or moved, in `otofu-model` or in
 `EngraveOptions`. A change to a *default value* is not a format change.
 
