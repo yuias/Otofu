@@ -32,10 +32,11 @@
 
 use otofu_document::{Document, Origin, source_layout_of};
 use otofu_drawlist::{Point, Rect};
+use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
-use otofu_session::{EntryMode, NewDocument, Session};
+use otofu_session::{EntryMode, NewDocument, Session, View};
 use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
@@ -159,8 +160,8 @@ impl Otofu {
         self.session.document().to_file()
     }
 
-    /// The score written as a file of `extension`, with the page settings the
-    /// document was laid out with.
+    /// What the view shown holds, written as a file of `extension`: the whole
+    /// score, or the part alone, with the page settings it is laid out with.
     ///
     /// The format is the one in this build that writes `extension`; the editor
     /// only asks for one `formats()` lists.
@@ -172,15 +173,16 @@ impl Otofu {
         })?;
         format
             .write(
-                self.session.score(),
-                &source_layout_of(self.session.options()),
+                &self.session.shown_score(),
+                &source_layout_of(self.session.view_options()),
                 extension,
             )
             .map_err(refused)
     }
 
-    /// The score as a PDF, as it now stands: the file `otofu render` writes
-    /// for the same score and settings with the same print flags. With
+    /// The view shown as a PDF, as it now stands: the file `otofu render`
+    /// writes for the same score, part and settings with the same print
+    /// flags. With
     /// `false`, `0.0` and `false` it is the plain print file.
     pub fn pdf(
         &self,
@@ -249,6 +251,47 @@ impl Otofu {
     #[wasm_bindgen(js_name = canRedo)]
     pub fn can_redo(&self) -> bool {
         self.session.can_redo()
+    }
+
+    /// The parts, in score order, as `[{"id", "name"}]`; `name` is `null` for a
+    /// part the source left unnamed.
+    #[wasm_bindgen(js_name = partViews)]
+    pub fn part_views(&self) -> Result<String, JsError> {
+        written(self.session.part_views())
+    }
+
+    /// The view shown: `"Score"` or `{"Part": id}`.
+    pub fn view(&self) -> Result<String, JsError> {
+        written(self.session.view())
+    }
+
+    /// Shows a view, answering which pages to draw again, or nothing where the
+    /// id names no part. Not an edit.
+    #[wasm_bindgen(js_name = setView)]
+    pub fn set_view(&mut self, view: &str) -> Result<Option<String>, JsError> {
+        let view: View = serde_json::from_str(view).map_err(refused)?;
+        self.session
+            .set_view(view)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The settings the view shown is engraved with, as `EngraveOptions` JSON.
+    pub fn options(&self) -> Result<String, JsError> {
+        written(self.session.view_options())
+    }
+
+    /// Sets them as one undoable edit, answering which pages to draw again, or
+    /// nothing where they are what the view already has.
+    #[wasm_bindgen(js_name = setOptions)]
+    pub fn set_options(&mut self, options: &str) -> Result<Option<String>, JsError> {
+        let options: EngraveOptions = serde_json::from_str(options).map_err(refused)?;
+        self.session
+            .set_options(options)
+            .as_ref()
+            .map(written)
+            .transpose()
     }
 
     /// What a point on a page lands on, in staff spaces from the page's
