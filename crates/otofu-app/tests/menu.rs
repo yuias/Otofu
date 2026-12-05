@@ -250,6 +250,35 @@ fn file_menu_offers_page_layout() {
 }
 
 #[test]
+fn file_menu_prints_after_page_layout() {
+    let Some(editor) = editor() else { return };
+    for mac in [true, false] {
+        let model = MenuModel::new(&editor, Paper::Neutral, &[], mac);
+        let file = titled(&model, Msg::MenuFile).expect("the menu bar has File");
+        let items: Vec<_> = file
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        let layout = items
+            .iter()
+            .position(|item| item.action == Action::Layout)
+            .expect("File holds Page Layout");
+        let print = items.get(layout + 1).expect("an item follows Page Layout");
+        assert_eq!(print.action, Action::Print, "mac: {mac}");
+        let binding = print.accelerator.expect("Print has an accelerator");
+        assert_eq!(
+            (binding.code.as_str(), binding.primary, binding.shift),
+            ("KeyP", true, false),
+            "mac: {mac}"
+        );
+    }
+}
+
+#[test]
 fn each_platform_has_its_own_layout() {
     let Some(editor) = editor() else { return };
     let title = |menu: &Menu| match menu.kind {

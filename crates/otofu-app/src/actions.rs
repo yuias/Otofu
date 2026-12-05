@@ -49,6 +49,7 @@ pub enum Action {
     New,
     Open,
     SaveAs,
+    Print,
     Preferences,
     Quit,
 
@@ -116,6 +117,7 @@ impl Action {
             "new" => Action::New,
             "open" => Action::Open,
             "saveAs" => Action::SaveAs,
+            "print" => Action::Print,
             "preferences" => Action::Preferences,
             "quit" => Action::Quit,
             _ => Action::Value(match name.strip_prefix("value:")? {
@@ -143,6 +145,7 @@ impl Action {
                 | Action::New
                 | Action::Open
                 | Action::SaveAs
+                | Action::Print
                 | Action::Preferences
                 | Action::Quit
         )

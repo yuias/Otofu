@@ -29,6 +29,7 @@ pub mod midi;
 pub mod page;
 pub mod palette;
 pub mod prefs;
+pub mod print;
 pub mod scene;
 pub mod status;
 pub mod style;
@@ -101,6 +102,7 @@ enum Job {
         then: Option<Leave>,
     },
     ExportPdf,
+    Print,
 }
 
 /// The editor window.
@@ -326,6 +328,15 @@ impl App {
                     self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
                 }
             }
+            Job::Print => {
+                let doc = self.editor.doc();
+                let printed = doc
+                    .pdf(self.prefs.pdf.options())
+                    .and_then(|pdf| print::print(&pdf, &doc.export_name("pdf")));
+                if let Err(error) = printed {
+                    self.ask = Some(Ask::Failed(error.to_string()));
+                }
+            }
         }
     }
 
@@ -353,6 +364,11 @@ impl App {
         }
         if action == Action::Preferences {
             self.form = Some(Form::Preferences(preferences::Wanted::new(&self.prefs)));
+            ctx.request_repaint();
+            return;
+        }
+        if action == Action::Print {
+            self.job = Some(Job::Print);
             ctx.request_repaint();
             return;
         }

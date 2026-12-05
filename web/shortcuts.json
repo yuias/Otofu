@@ -7,6 +7,7 @@
     ]
   },
   "save": { "bindings": [{ "code": "KeyS", "primary": true }] },
+  "print": { "bindings": [{ "code": "KeyP", "primary": true }] },
   "fileInfo": {
     "why": "Finale's ScoreManager > File Info shortcut, kept for the same dialog here.",
     "bindings": [{ "code": "KeyK", "primary": true }]

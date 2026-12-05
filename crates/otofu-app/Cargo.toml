@@ -55,6 +55,31 @@ ttf-parser.workspace = true
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 muda = "0.21"
 
+# The print panel is PDFKit's, reached through the objc2 bindings that muda and
+# winit already pull in.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSData",
+    "NSString",
+    "NSObject",
+    "NSGeometry",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "objc2-core-foundation",
+] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = [
+    "PDFDocument",
+    "PDFPage",
+    "objc2-app-kit",
+] }
+
+# Elsewhere the PDF opens in the default viewer, which prints it.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+open = "5"
+
 # The message hook that makes menu accelerators fire is installed on winit's
 # event loop builder, and calls the Win32 function muda documents for it.
 [target.'cfg(windows)'.dependencies]
