@@ -11097,10 +11097,12 @@ fn with_reach(
     stem_up: bool,
     beam_tip: Option<BeamTip>,
 ) -> ((f32, f32), Option<BeamTip>) {
+    // Only a mark that reached past the beam stands on it; one drawn on the
+    // other side leaves the beam as the outermost ink here.
     let on_beamed_side = if stem_up {
-        reach.0 != f32::MAX
+        reach.0 < ink.0
     } else {
-        reach.1 != f32::MIN
+        reach.1 > ink.1
     };
     (
         (ink.0.min(reach.0), ink.1.max(reach.1)),

@@ -5013,11 +5013,15 @@ fn fingerings_of_two_voices_stand_clear_of_each_others_ink() {
 /// Two eighths beamed with their stems up, the first fingered above and given
 /// a fermata, the second fingered above and given a trill.
 fn beamed_fingerings_with_marks_score() -> Score {
+    beamed_fingerings_with_marks_placed(Placement::Above)
+}
+
+fn beamed_fingerings_with_marks_placed(placement: Placement) -> Score {
     let events = [(Step::E, 4), (Step::G, 4)]
         .into_iter()
         .enumerate()
         .map(|(index, (step, octave))| {
-            let mut chord = fingered_chord(&[(step, octave, "3", Some(Placement::Above))]);
+            let mut chord = fingered_chord(&[(step, octave, "3", Some(placement))]);
             chord.duration = Duration::new(NoteValue::Eighth);
             chord.stem = StemDirection::Up;
             chord.beams = vec![if index == 0 {
@@ -5061,6 +5065,42 @@ fn a_fermata_or_ornament_over_a_beamed_fingering_clears_the_beam_once() {
             (finger_top - mark_bottom - 0.5).abs() < 1e-3,
             "{role:?} stands {} above the fingering",
             finger_top - mark_bottom
+        );
+    }
+}
+
+/// A fingering on the side away from the beam leaves the beam the outermost
+/// ink, so a fermata or trill over the beam still clears it as it does with no
+/// fingering at all.
+#[test]
+fn a_fingering_away_from_the_beam_leaves_the_beam_cleared() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let bottoms = |score: &mut Score| -> Vec<f32> {
+        score.assign_ids();
+        let layout = engrave(score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        [(0, MarkRole::Fermata), (1, MarkRole::Ornament)]
+            .into_iter()
+            .map(|(event, role)| {
+                let chord = chord_at(score, 0, 0, 0, event);
+                glyph_ink(&metrics, marks_of(staff, role, chord.id)[0]).1
+            })
+            .collect()
+    };
+    let mut below = beamed_fingerings_with_marks_placed(Placement::Below);
+    let mut bare = beamed_fingerings_with_marks_placed(Placement::Below);
+    for event in &mut bare.parts[0].staves[0].measures[0].voices[0].events {
+        if let Event::Chord(chord) = event {
+            for note in &mut chord.notes {
+                note.fingering = None;
+            }
+        }
+    }
+    for (with, without) in bottoms(&mut below).into_iter().zip(bottoms(&mut bare)) {
+        assert!(
+            (with - without).abs() < 1e-3,
+            "a fingering below moved the mark over the beam: {with} against {without}"
         );
     }
 }
