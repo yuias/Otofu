@@ -6154,6 +6154,76 @@ fn an_extracted_part_engraves_as_expected() {
     );
 }
 
+/// A part on its own is headed by its name, at the left margin, so the sheet
+/// says whose it is; the name is where it is retyped.
+#[test]
+fn an_extracted_part_is_headed_with_its_name() {
+    let font = font_or_skip!();
+    let mut score = grouped_score();
+    score.assign_ids();
+    score.info.title = Some("Suite".into());
+    let cello = score.parts[4].id;
+    let options = options();
+
+    let names =
+        |layout: &otofu_engrave::layout::Layout| -> Vec<(Source, otofu_engrave::layout::TextMark)> {
+            layout.pages[0]
+                .marks
+                .iter()
+                .filter_map(|mark| match (&mark.kind, mark.source) {
+                    (MarkKind::Text(text), Some(source)) if text.role == MarkRole::PartName => {
+                        Some((source, text.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+    let alone = EngraveOptions {
+        parts: Parts::Only(vec![cello]),
+        ..options.clone()
+    };
+    let layout = engrave(&score, &font, &NominalText, &alone);
+    let page = &layout.pages[0];
+    let found = names(&layout);
+    assert_eq!(found.len(), 1, "one part name on the page: {found:?}");
+    let (source, name) = &found[0];
+    assert_eq!(*source, Source::nth(cello, Part::NAME));
+    assert_eq!(name.content, "Violoncello");
+    assert_eq!(name.align, TextAlign::Start);
+    let left = options.page.margins.left / page.staff_space_mm;
+    assert!((name.position.x - left).abs() < 1e-3, "at the left margin");
+    let title = page
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::Heading => Some(text.clone()),
+            _ => None,
+        })
+        .expect("the title is drawn");
+    assert!(
+        (name.position.y - title.position.y).abs() < 1e-3,
+        "on the title's baseline"
+    );
+
+    let layout = engrave(&score, &font, &NominalText, &options);
+    assert!(
+        names(&layout).is_empty(),
+        "a full score has no part name in its heading"
+    );
+
+    score.info.title = None;
+    let layout = engrave(&score, &font, &NominalText, &alone);
+    let found = names(&layout);
+    assert_eq!(found.len(), 1, "an untitled part is still named");
+    let first_staff = layout.pages[0].systems[0].staves[0].top;
+    assert!(
+        found[0].1.position.y < first_staff,
+        "the name ({}) should stand above the first staff ({first_staff})",
+        found[0].1.position.y
+    );
+}
+
 /// A part that rests while the rest of the score plays gathers those bars once
 /// it is on its own.
 ///

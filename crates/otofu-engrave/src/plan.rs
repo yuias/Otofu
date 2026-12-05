@@ -18212,10 +18212,33 @@ fn emit_headings(
                 });
         };
 
+    // On its own, a part is headed by its name rather than labelled beside the
+    // first system, so the sheet says whose it is. The plain name is set
+    // whatever `print_name` says: that flag is about the label.
+    let part_name = match &options.parts {
+        Parts::Only(ids) if ids.len() == 1 => score
+            .parts
+            .iter()
+            .find(|part| part.id == ids[0])
+            .and_then(|part| Some((part.id, part.name.as_ref()?))),
+        _ => None,
+    };
+    let name_width = part_name.map_or(0.0, |(_, name)| {
+        text.width(name, false, false) * style.credit_size
+    });
+    let mut name_baseline = None;
+
     let mut used = 0.0;
     let mut last_baseline = 0.0;
     if let Some(title) = &info.title {
-        let size = fitted(title, style.title_size);
+        // The name stands on the title's line at the left, so the title is
+        // fitted to what is left once the same room is kept clear on the right
+        // and stays centred.
+        let size = fit_size(
+            text.width(title, false, false) * style.title_size,
+            style.title_size,
+            right - left - 2.0 * name_width,
+        );
         heading(
             ScoreInfo::TITLE,
             title,
@@ -18224,8 +18247,13 @@ fn emit_headings(
             size,
             TextAlign::Center,
         );
+        name_baseline = Some(top + size);
         last_baseline = size;
         used += size * 1.8;
+    } else if part_name.is_some() {
+        name_baseline = Some(top + style.credit_size);
+        last_baseline = style.credit_size;
+        used += style.credit_size * 2.0;
     }
     if let Some(subtitle) = &info.subtitle {
         let size = fitted(subtitle, style.title_size * 0.5);
@@ -18298,6 +18326,19 @@ fn emit_headings(
         );
         last_baseline = used + style.credit_size;
         used += style.credit_size * 2.0;
+    }
+    if let (Some((id, name)), Some(baseline)) = (part_name, name_baseline) {
+        Marks::new(&mut page.marks)
+            .on(Source::nth(id, Part::NAME))
+            .push(TextMark {
+                role: MarkRole::PartName,
+                content: name.clone(),
+                position: Point::new(left, baseline),
+                size: style.credit_size,
+                align: TextAlign::Start,
+                style: FontStyle::REGULAR,
+                family: None,
+            });
     }
     HeadingBlock {
         used,
