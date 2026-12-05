@@ -92,8 +92,8 @@ export async function claimSlot(): Promise<Slot | null> {
   };
 }
 
-/// The newest copy no open tab holds, or nothing. A slot without a copy whose
-/// lock is free is removed on the way.
+/// The newest copy no open tab holds, or nothing. A slot without a copy (or
+/// with an empty one) whose lock is free is removed on the way.
 export async function nextOrphan(): Promise<Orphan | null> {
   const recovery = await recoveryDir();
   if (!recovery) return null;
@@ -102,10 +102,12 @@ export async function nextOrphan(): Promise<Orphan | null> {
   for await (const [id, entry] of recovery.entries()) {
     if (entry.kind !== 'directory') continue;
     const dir = entry as FileSystemDirectoryHandle;
+    // `put` creates the file before writing it, so a 0-byte copy is a write
+    // that never finished, not a copy.
     const modified = await dir
       .getFileHandle(COPY)
       .then((file) => file.getFile())
-      .then((file) => file.lastModified)
+      .then((file) => (file.size > 0 ? file.lastModified : -1))
       .catch(() => -1);
     slots.push({ id, dir, modified });
   }
@@ -125,8 +127,11 @@ export async function nextOrphan(): Promise<Orphan | null> {
     if (!release) continue;
 
     if (modified < 0) {
-      await recovery.removeEntry(id, { recursive: true });
-      release();
+      try {
+        await recovery.removeEntry(id, { recursive: true });
+      } finally {
+        release();
+      }
       continue;
     }
 
@@ -176,20 +181,24 @@ export class Autosave {
     this.cap ??= setTimeout(() => void this.flush(), LONGEST_MS);
   }
 
-  /// Writes now if `take` answers something; drops any waiting timer.
-  flush(): Promise<void> {
+  /// Writes now if `take` answers something; drops any waiting timer. Answers
+  /// whether a copy was written: false when there was nothing to keep or the
+  /// write failed.
+  flush(): Promise<boolean> {
     this.stop();
     return this.run(async () => {
       const kept = this.take();
-      if (kept) await this.slot.write(kept.bytes, kept.name);
-    });
+      if (!kept) return false;
+      await this.slot.write(kept.bytes, kept.name);
+      return true;
+    }, false);
   }
 
   /// The document was saved or replaced: drops any waiting timer and removes
   /// the copy.
-  clear(): Promise<void> {
+  async clear(): Promise<void> {
     this.stop();
-    return this.run(() => this.slot.clear());
+    await this.run(() => this.slot.clear(), undefined);
   }
 
   private stop() {
@@ -198,8 +207,14 @@ export class Autosave {
     this.quiet = this.cap = undefined;
   }
 
-  private run(task: () => Promise<void>): Promise<void> {
-    this.chain = this.chain.then(task).catch((error) => console.warn('recovery copy failed', error));
-    return this.chain;
+  /// Runs `task` after the earlier ones; a failure is logged and answers
+  /// `failed`, so the chain goes on.
+  private run<T>(task: () => Promise<T>, failed: T): Promise<T> {
+    const result = this.chain.then(task).catch((error) => {
+      console.warn('recovery copy failed', error);
+      return failed;
+    });
+    this.chain = result.then(() => {});
+    return result;
   }
 }

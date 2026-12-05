@@ -197,20 +197,23 @@
   async function restore() {
     const orphan = recovering;
     if (!orphan) return;
+    let opened = false;
     try {
-      await began(await documentText(orphan.bytes), orphan.name);
+      opened = await began(await documentText(orphan.bytes), orphan.name);
     } catch (error) {
       status = `${error}`;
     }
-    if (engine) {
-      // Differs from every revision, so the restored document is kept again
-      // under this tab's own slot before the old copy goes.
+    // The old copy goes only once this tab's own holds the restored document;
+    // otherwise it stays to be offered again.
+    let kept = false;
+    if (opened) {
+      // Differs from every revision, so the restored document is written
+      // under this tab's own slot.
       savedRevision = -1;
-      await autosave?.flush();
-      await orphan.discard();
-    } else {
-      orphan.release();
+      kept = (await autosave?.flush()) === true;
     }
+    if (kept) await orphan.discard();
+    else orphan.release();
     recovering = null;
   }
 
@@ -511,8 +514,9 @@
   }
 
   /// Opens a document, however it was come by: read off disk, or just made.
-  /// One path, so the fonts are handed over in one place.
-  async function began(document: string, name: string) {
+  /// One path, so the fonts are handed over in one place. Answers whether it
+  /// opened.
+  async function began(document: string, name: string): Promise<boolean> {
     try {
       const started = await open(document);
       engine = started.engine;
@@ -538,10 +542,12 @@
         versionKind = 'newer';
         versionOpen = true;
       }
+      return true;
     } catch (error) {
       engine = null;
       page = null;
       status = `${error}`;
+      return false;
     }
   }
 
