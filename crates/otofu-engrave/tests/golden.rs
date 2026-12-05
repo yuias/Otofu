@@ -13218,6 +13218,66 @@ fn an_unplaced_rest_clears_a_placed_rest_of_another_voice() {
     assert!((lower - upper - 0.5).abs() < 1e-3, "{upper}, {lower}");
 }
 
+/// A rest's dots follow the rest when the voice shift moves it, so they stay in
+/// the space beside it as for a rest on the middle line.
+#[test]
+fn a_voice_shifted_rest_takes_its_dots_along() {
+    let font = font_or_skip!();
+    let dotted_rest = |value| Event::Rest(Rest::new(Duration::dotted(value, 1)));
+    let dotted_note = |step, octave, value| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::dotted(value, 1),
+        ))
+    };
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.time = Some(TimeSignature::new(3, 4));
+    let mut upper = Voice::new(1);
+    upper.events.push(dotted_rest(NoteValue::Quarter));
+    upper
+        .events
+        .push(dotted_note(Step::A, 5, NoteValue::Quarter));
+    let mut lower = Voice::new(2);
+    lower.events.push(dotted_rest(NoteValue::Eighth));
+    lower
+        .events
+        .push(dotted_note(Step::C, 4, NoteValue::Quarter));
+    lower
+        .events
+        .push(dotted_note(Step::E, 4, NoteValue::Eighth));
+    measure.voices = vec![upper, lower];
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    let glyph_y = |role, id| match &mark_of(staff, role, id).kind {
+        MarkKind::Glyph(glyph) => glyph.position.y - staff.top,
+        _ => panic!("a {role:?} is a glyph"),
+    };
+    let upper_rest = rest_at(&score, 0, 0, 0, 0).id;
+    let lower_rest = rest_at(&score, 0, 0, 1, 0).id;
+    // The middle line is 2 spaces down and the dot of a rest standing on it
+    // is half a space above; the voices move the rests one space up and down.
+    assert!((glyph_y(MarkRole::Rest, upper_rest) - 1.0).abs() < 1e-3);
+    assert!((glyph_y(MarkRole::Rest, lower_rest) - 3.0).abs() < 1e-3);
+    let upper_dot = glyph_y(MarkRole::AugmentationDot, upper_rest);
+    let lower_dot = glyph_y(MarkRole::AugmentationDot, lower_rest);
+    assert!(
+        (upper_dot - 0.5).abs() < 1e-3,
+        "the upper dot is at {upper_dot}"
+    );
+    assert!(
+        (lower_dot - 2.5).abs() < 1e-3,
+        "the lower dot is at {lower_dot}"
+    );
+}
+
 /// A quarter or half chord on one pitch with the marks given.
 fn marked_note(step: Step, octave: i8, value: NoteValue, marks: Vec<Articulation>) -> Chord {
     let mut chord = Chord::single(Pitch::new(step, 0, octave), Duration::new(value));

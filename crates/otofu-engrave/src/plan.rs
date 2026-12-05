@@ -17730,11 +17730,9 @@ fn emit_rest(
             glyph: "augmentationDot",
             position: Point::new(
                 position_x + width + DOT_GAP + f32::from(dot) * advance,
-                // A rest the source moved takes its dots along; the voice shift
-                // has never moved them.
-                staff_top
-                    + staffpos::offset(MIDDLE_POSITION + 1)
-                    + rest.position.map_or(0.0, |_| y - anchor),
+                // The dots follow the rest wherever it ended up, whether the
+                // source, the voice shift, or a clearance step moved it.
+                staff_top + staffpos::offset(MIDDLE_POSITION + 1) + (y - anchor),
             ),
             scale,
             rotation: 0,
