@@ -5200,11 +5200,12 @@ fn group_names_stand_outside_the_part_names_and_inside_the_margin() {
     assert_eq!(label("Strings").2, label("Woodwinds").2);
 }
 
-/// A group of one part, which labels a staff that holds two players, writes
-/// its name in the column outside the part's own and draws no symbol, and the
-/// staves keep the spacing of a score that declares no families.
+/// A group of one part, which labels a staff that holds two players, draws no
+/// symbol and takes no column of its own: its name stands right of the part's,
+/// next to the staff, and the staves keep the spacing of a score that declares
+/// no families.
 #[test]
-fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
+fn a_group_of_one_part_is_named_beside_its_part_without_a_symbol() {
     let font = font_or_skip!();
     let options = options();
     let mut score = twinned_group_score();
@@ -5219,7 +5220,7 @@ fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
     let layout = engrave(&score, &font, &NominalText, &options);
     let system = &layout.pages[0].systems[0];
 
-    let label = |content: &str| {
+    let label = |system: &SystemLayout, content: &str| {
         let text = system
             .marks()
             .find_map(|mark| match &mark.kind {
@@ -5230,9 +5231,14 @@ fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
         let width = NominalText.width(&text.content, false, false) * text.size;
         (text.role, text.position.x - width, text.position.x)
     };
-    let (role, _, right) = label("1 / 2");
+    let (role, left, right) = label(system, "1 / 2");
     assert_eq!(role, MarkRole::GroupName);
-    assert!(right <= label("Violin I").1);
+    let (_, _, name_right) = label(system, "Violin I");
+    assert!(name_right < left, "the label must stand right of the name");
+    assert!(
+        right <= system.left,
+        "the label must stand left of the staff"
+    );
 
     let drawn = |role: MarkRole| {
         layout
@@ -5242,6 +5248,14 @@ fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
             .any(|mark| mark.role() == role)
     };
     assert!(!drawn(MarkRole::Bracket) && !drawn(MarkRole::Brace));
+
+    // The indent is the one the part's name would take if it read as the
+    // two texts set together.
+    let mut combined = twinned_group_score();
+    combined.groups.clear();
+    combined.parts[0].name = Some("Violin I 1 / 2".into());
+    let joined = engrave(&combined, &font, &NominalText, &options);
+    assert!((joined.pages[0].systems[0].left - system.left).abs() < 1e-3);
 
     let mut ungrouped = twinned_group_score();
     ungrouped.groups.clear();
@@ -5254,6 +5268,63 @@ fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
             .collect()
     };
     assert_eq!(tops(&layout), tops(&plain));
+}
+
+/// Later systems carry the abbreviations, and a label without one falls back
+/// to its full name.
+#[test]
+fn a_group_of_one_part_is_named_beside_its_abbreviation_on_later_systems() {
+    let font = font_or_skip!();
+    let options = options();
+    let mut score = twinned_group_score();
+    for part in &mut score.parts {
+        let measure = part.staves[0].measures[0].clone();
+        part.staves[0].measures = (1..=40)
+            .map(|number| {
+                let mut copy = measure.clone();
+                copy.number = number;
+                copy
+            })
+            .collect();
+    }
+    score.groups = vec![
+        PartGroup {
+            first: 0,
+            end: 1,
+            symbol: GroupSymbol::None,
+            name: Some("1 / 2".into()),
+            abbreviation: Some("1/2".into()),
+            ..PartGroup::default()
+        },
+        PartGroup {
+            first: 1,
+            end: 2,
+            symbol: GroupSymbol::None,
+            name: Some("Solo".into()),
+            ..PartGroup::default()
+        },
+    ];
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let systems = &layout.pages[0].systems;
+    assert!(systems.len() > 1, "the fixture must break at least once");
+
+    let extent = |system: &SystemLayout, content: &str| {
+        system
+            .marks()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.content == content => {
+                    let width = NominalText.width(content, false, false) * text.size;
+                    Some((text.position.x - width, text.position.x))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{content} was not written beside the system"))
+    };
+    for (name, label) in [("Vln. I", "1/2"), ("Vln. II", "Solo")] {
+        let (_, name_right) = extent(&systems[1], name);
+        let (label_left, label_right) = extent(&systems[1], label);
+        assert!(name_right < label_left && label_right <= systems[1].left);
+    }
 }
 
 #[test]

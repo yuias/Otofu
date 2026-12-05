@@ -7406,7 +7406,9 @@ struct Label {
 /// needs: the names are read once and then only recalled. A part's name stands
 /// outside whatever the group symbols take and a group's name outside the part
 /// names, so the two passes share one running reach, and the one returned is
-/// what a system's indent is measured from.
+/// what a system's indent is measured from. A group of one part is the
+/// exception: its name is set beside that part's name and counts toward the
+/// part's reach.
 ///
 /// `several` decides [`PartNames::WhenSeveral`] and is asked of the whole
 /// score, not of `staves`: a system that leaves out every staff but one
@@ -7490,8 +7492,42 @@ fn plan_labels(
                     .filter(|_| part.print_abbreviation),
             )
         });
+        // A group of this part alone only tells apart the players who share
+        // its staff, so its label stands beside the part's name, nearer the
+        // staff, instead of taking a column of its own. Unlike a family's it
+        // falls back to the full name, since a staff that carries one has the
+        // label on every system.
+        let tag = score
+            .groups
+            .iter()
+            .find(|group| group.len() == 1 && group.first == part)
+            .and_then(|group| {
+                let text = if is_first {
+                    group.name.clone()
+                } else {
+                    group.abbreviation.clone().or_else(|| group.name.clone())
+                }?;
+                Some((group.id, text))
+            });
+        let mut out = reach[index..=last].iter().copied().fold(0.0f32, f32::max) + style.gap;
+        if let Some((owner, text)) = tag {
+            let width = label_lines(&text)
+                .iter()
+                .map(|line| label_line_width(metrics, line, style.size))
+                .fold(0.0f32, f32::max);
+            write(
+                &mut labels,
+                &mut reach,
+                owner,
+                MarkRole::GroupName,
+                text,
+                index,
+                last,
+                out,
+            );
+            out += width + metrics.text.width(" ", false, false) * style.size;
+        }
         if let (Some(text), Some(owner)) = (text, named.map(|part| part.id)) {
-            let out = reach[index..=last].iter().copied().fold(0.0f32, f32::max) + style.gap;
             write(
                 &mut labels,
                 &mut reach,
@@ -7514,6 +7550,7 @@ fn plan_labels(
     let named: Vec<(&PartGroup, usize, usize)> = score
         .groups
         .iter()
+        .filter(|group| group.len() != 1)
         .filter(|group| written(&group.name, &group.abbreviation).is_some())
         .filter_map(|group| {
             let first = staves.iter().position(|key| group.contains(key.part))?;
