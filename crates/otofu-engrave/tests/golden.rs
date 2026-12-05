@@ -5769,6 +5769,85 @@ fn a_tie_between_two_staves_is_drawn_as_one_curve() {
     );
 }
 
+/// A tie between two notes set at the minimum distance is still drawn, and
+/// long enough to see.
+///
+/// Spacing used to keep only the plain column gap between two neighbouring
+/// notes, which is exactly what the tie's two end gaps take back, so the tie
+/// had no length and was dropped.
+#[test]
+fn a_tie_between_notes_at_minimum_spacing_keeps_a_visible_length() {
+    let font = font_or_skip!();
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    // Quarter notes carry no flag to push the next note away, so the plain
+    // column gap is all that separates the tied pair.
+    for step in [Step::F, Step::E, Step::E, Step::D] {
+        voice.events.push(note(step, 4, NoteValue::Quarter));
+    }
+    measure.voices.push(voice);
+    let mut score = Score {
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    span(&mut score, SpannerKind::Tie, (0, 0, 0, 1), (0, 0, 0, 2));
+
+    for clearance in [
+        otofu_engrave::Clearance::PerStaff,
+        otofu_engrave::Clearance::AllStaves,
+    ] {
+        let mut options = options();
+        // A curve this tight puts every step at its ink floor, and the bar
+        // is left unjustified so nothing stretches it back out.
+        options.spacing.quarter = 0.5;
+        options.spacing.minimum = 0.5;
+        options.page.margins.right = 190.0;
+        options.spacing.clearance = clearance;
+        let layout = engrave(&score, &font, &NominalText, &options);
+        let ties = tie_extents(&layout);
+        assert_eq!(ties.len(), 1, "{clearance:?}: tie dropped");
+        let width = ties_width(&layout);
+        assert!(
+            width >= 1.0 - 1e-3,
+            "{clearance:?}: tie is {width} sp long, expected at least 1"
+        );
+    }
+}
+
+/// How far the first tie drawn in a layout reaches horizontally.
+fn ties_width(layout: &Layout) -> f32 {
+    layout
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .flat_map(|system| system.marks())
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Path(path) if path.role == MarkRole::Tie => {
+                let xs = path
+                    .path
+                    .commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        PathCommand::MoveTo(point) | PathCommand::LineTo(point) => Some(point.x),
+                        PathCommand::QuadTo { to, .. } | PathCommand::CubicTo { to, .. } => {
+                            Some(to.x)
+                        }
+                        PathCommand::Close => None,
+                    });
+                let (low, high) = xs.fold((f32::MAX, f32::MIN), |(low, high), x| {
+                    (low.min(x), high.max(x))
+                });
+                Some(high - low)
+            }
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
 #[test]
 fn slurs_engrave_as_expected() {
     let font = font_or_skip!();

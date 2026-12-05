@@ -745,6 +745,10 @@ const BRACE_GAP: f32 = 0.4;
 const GROUP_GAP: f32 = 0.4;
 /// Horizontal clearance between a tie and the noteheads it joins.
 const TIE_GAP: f32 = 0.2;
+/// Shortest tie that spacing keeps clear between two noteheads, measured
+/// after `TIE_GAP` is taken off both ends, so that two notes set at the
+/// minimum distance still leave a tie that can be seen.
+const TIE_MIN_LENGTH: f32 = 1.0;
 /// How far a tie stub reaches when its partner is on another system.
 const TIE_STUB: f32 = 1.5;
 
@@ -4335,6 +4339,13 @@ fn plan_measure(
     let mut number = index as u32 + 1;
     let mut id = Id::UNASSIGNED;
     let clearance = options.spacing.clearance;
+    let tie_stops: HashSet<Id> = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|spanner| spanner.kind == SpannerKind::Tie)
+        .map(|spanner| spanner.to)
+        .collect();
 
     for (staff_index, key) in staves.iter().enumerate() {
         let Some(measure) = measure_of(score, *key, index) else {
@@ -4420,6 +4431,19 @@ fn plan_measure(
                 }
                 lead += tremolo_pair_lead(voice, event_index);
                 ink_lead += tremolo_pair_lead(voice, event_index);
+                // The tie runs between the two heads, each end trimmed by
+                // `TIE_GAP`; at the plain column gap that leaves nothing to
+                // draw. The measure's first column has no previous body to
+                // clear (a tie into it starts across the barline), so the
+                // wider gap costs nothing there.
+                let gap = match event {
+                    Event::Chord(chord)
+                        if chord.notes.iter().any(|note| tie_stops.contains(&note.id)) =>
+                    {
+                        COLUMN_GAP.max(2.0 * TIE_GAP + TIE_MIN_LENGTH)
+                    }
+                    _ => COLUMN_GAP,
+                };
                 if let Event::Chord(chord) = event
                     && !chord.is_hidden()
                 {
@@ -4465,7 +4489,7 @@ fn plan_measure(
                             lead,
                             ink_lead,
                             body,
-                            COLUMN_GAP,
+                            gap,
                             staff_source(extent.lead_is_lyric),
                             staff_source(extent.body_is_lyric),
                         );
@@ -4518,7 +4542,7 @@ fn plan_measure(
                                 lead,
                                 ink_lead,
                                 body,
-                                COLUMN_GAP,
+                                gap,
                                 Some(FloorSource::Staff {
                                     part: target.part,
                                     staff: target.staff,
@@ -4820,6 +4844,7 @@ fn merge_extent(
         .find(|extent| extent.track == track)
     {
         Some(extent) => {
+            extent.gap = extent.gap.max(gap);
             if lead > extent.lead {
                 extent.lead = lead;
                 extent.lead_source = lead_source;
@@ -11928,9 +11953,15 @@ fn emit_ties(
         let (from, to, below) = match partner {
             Some((other, candidate)) => {
                 used[other] = true;
+                // Spacing leaves room for `TIE_MIN_LENGTH`, but notes placed
+                // by hand or squeezed by other ink can still end up closer;
+                // a tie hugging the heads is better than no tie.
+                let gap = TIE_GAP
+                    .min((candidate.left - anchor.right - TIE_MIN_LENGTH) / 2.0)
+                    .max(0.0);
                 (
-                    Point::new(anchor.right + TIE_GAP, anchor.y),
-                    Point::new(candidate.left - TIE_GAP, candidate.y),
+                    Point::new(anchor.right + gap, anchor.y),
+                    Point::new(candidate.left - gap, candidate.y),
                     curve_towards_gap(anchor.staff, candidate.staff).unwrap_or(anchor.below),
                 )
             }
