@@ -5307,8 +5307,8 @@ fn a_group_of_one_part_is_named_beside_its_part_without_a_symbol() {
     assert_eq!(tops(&layout), tops(&plain));
 }
 
-/// Later systems carry the abbreviations, and a label without one falls back
-/// to its full name.
+/// Later systems carry the abbreviations, and a label without one is left
+/// off them.
 #[test]
 fn a_group_of_one_part_is_named_beside_its_abbreviation_on_later_systems() {
     let font = font_or_skip!();
@@ -5357,11 +5357,16 @@ fn a_group_of_one_part_is_named_beside_its_abbreviation_on_later_systems() {
             })
             .unwrap_or_else(|| panic!("{content} was not written beside the system"))
     };
-    for (name, label) in [("Vln. I", "1/2"), ("Vln. II", "Solo")] {
-        let (_, name_right) = extent(&systems[1], name);
-        let (label_left, label_right) = extent(&systems[1], label);
-        assert!(name_right < label_left && label_right <= systems[1].left);
-    }
+    let (_, name_right) = extent(&systems[1], "Vln. I");
+    let (label_left, label_right) = extent(&systems[1], "1/2");
+    assert!(name_right < label_left && label_right <= systems[1].left);
+    assert!(
+        !systems[1].marks().any(|mark| matches!(
+            &mark.kind,
+            MarkKind::Text(text) if text.content == "Solo"
+        )),
+        "a label without an abbreviation stays on the first system"
+    );
 }
 
 #[test]

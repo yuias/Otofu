@@ -7711,9 +7711,9 @@ fn plan_labels(
         });
         // A group of this part alone only tells apart the players who share
         // its staff, so its label stands beside the part's name, nearer the
-        // staff, instead of taking a column of its own. Unlike a family's it
-        // falls back to the full name, since a staff that carries one has the
-        // label on every system.
+        // staff, instead of taking a column of its own. As a family's, it is
+        // left off later systems when it has no short form (Finale prints the
+        // players' "1 2" beside the first system only).
         let tag = score
             .groups
             .iter()
@@ -7722,7 +7722,7 @@ fn plan_labels(
                 let text = if is_first {
                     group.name.clone()
                 } else {
-                    group.abbreviation.clone().or_else(|| group.name.clone())
+                    group.abbreviation.clone()
                 }?;
                 Some((group.id, text))
             });
