@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use eframe::egui;
 use otofu_model::{NoteValue, NoteheadShape};
+use otofu_session::View;
 use serde::Deserialize;
 
 use crate::{editor::Fit, prefs::Paper};
@@ -67,6 +68,8 @@ pub enum Action {
     Cue,
     /// A choice from the page menu's Fingering submenu: a finger, or `None` for none.
     Fingering(Option<u8>),
+    /// A choice from the bar's view menu: the full score or one part.
+    ShowView(View),
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),

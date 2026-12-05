@@ -10,9 +10,12 @@ use std::{
 
 use otofu_document::{Document, DocumentError, Origin};
 use otofu_font::FontLibrary;
-use otofu_session::{NewDocument, Session};
+use otofu_session::{Changed, NewDocument, Session, View};
 
-use crate::assets::Fonts;
+use crate::{
+    assets::Fonts,
+    i18n::{Msg, tr, trf},
+};
 
 /// What opening a file produced.
 // A document is moved once per open, so a box would only add a hop for callers.
@@ -188,6 +191,29 @@ impl Doc {
     pub fn session_mut(&mut self) -> &mut Session {
         self.unsaved = true;
         &mut self.session
+    }
+
+    /// Shows the score or one part. Not an edit, so the unsaved flag stays as
+    /// it was; `None` where `view` names no part of the score.
+    pub fn show_view(&mut self, view: View) -> Option<Changed> {
+        self.session.set_view(view)
+    }
+
+    /// What the picker calls `view`: the full score, the part's name, or its
+    /// number in the score for a part the source left unnamed.
+    pub fn view_label(&self, view: View) -> String {
+        let View::Part(id) = view else {
+            return tr(Msg::ViewScore).to_owned();
+        };
+        let parts = self.session.part_views();
+        let at = parts
+            .iter()
+            .position(|part| part.id == id)
+            .expect("a view names a part of the score");
+        parts[at]
+            .name
+            .clone()
+            .unwrap_or_else(|| trf(Msg::ViewPartUnnamed, &[("number", &(at + 1).to_string())]))
     }
 
     /// The fonts the session was opened with, for painting its pages: the text

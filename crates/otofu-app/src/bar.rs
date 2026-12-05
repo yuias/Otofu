@@ -1,9 +1,11 @@
-//! The top bar: undo and redo, the page, and the zoom.
+//! The top bar: undo and redo, the view, the page, and the zoom.
 
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Panel, Popup, RectAlign, Response, Sense, Ui,
     WidgetInfo, accesskit::Role, vec2,
 };
+
+use otofu_session::View;
 
 use crate::{
     actions::Action,
@@ -79,6 +81,9 @@ pub fn show(ui: &mut Ui, editor: &Editor) -> Option<Action> {
                 if button(ui, Icon::Undo, Msg::BarUndo, session.can_undo()) {
                     asked = Some(Action::Undo);
                 }
+                if let Some(action) = view_menu(ui, editor) {
+                    asked = Some(action);
+                }
             });
         });
     asked
@@ -127,6 +132,42 @@ fn number(ui: &mut Ui, text: &str, name: &str, sense: Sense) -> Response {
     let at = rect.center() - galley.size() / 2.0;
     ui.painter().galley(at, galley, p.text);
     response
+}
+
+/// The view shown, which opens the menu of the full score and the parts. A
+/// score of one part has nothing to choose between, so it gets no menu.
+fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
+    let doc = editor.doc();
+    let session = doc.session();
+    let parts = session.part_views();
+    if parts.len() < 2 {
+        return None;
+    }
+    divider(ui);
+    let shown = session.view();
+    let response = number(ui, &doc.view_label(shown), tr(Msg::BarView), Sense::click());
+
+    let mut asked = None;
+    Popup::menu(&response)
+        .align(RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .style(style::menu_style)
+        .show(|ui| {
+            menu_body(ui);
+            let views =
+                std::iter::once(View::Score).chain(parts.iter().map(|part| View::Part(part.id)));
+            for view in views {
+                let item = MenuItem {
+                    label: &doc.view_label(view),
+                    checked: view == shown,
+                    ..MenuItem::default()
+                };
+                if menu_item(ui, &item).clicked() {
+                    asked = Some(Action::ShowView(view));
+                }
+            }
+        });
+    asked
 }
 
 /// The zoom as a percentage, which opens the menu of fits and percentages.

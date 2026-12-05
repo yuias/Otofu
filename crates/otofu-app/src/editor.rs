@@ -1083,6 +1083,17 @@ impl Editor {
             Action::New => return self.leaving(Leave::New),
             Action::Open => return self.leaving(Leave::Open),
             Action::FileInfo => return Effect::FileInfo,
+            Action::ShowView(view) => {
+                let Some(changed) = self.doc.show_view(view) else {
+                    return Effect::None;
+                };
+                // The selection and the hover name ink of the view just left.
+                self.picks.clear();
+                self.hovered = None;
+                self.show(0);
+                self.settle(&changed);
+                return Effect::Redraw;
+            }
             Action::ImportMusicXml => return self.leaving(Leave::Import),
             Action::ImportMidi => return self.leaving(Leave::ImportMidi),
             Action::ExportPdf => return Effect::ExportPdf,
