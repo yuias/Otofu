@@ -17,7 +17,8 @@
   import Icon from './components/Icon.svelte';
   import { durationName, headName, roleName, stemName, valueName } from './lib/labels';
   import { applyPaper, recallPaper, type Paper } from './lib/paper';
-  import type { PdfChoice } from './lib/pdf';
+  import { recallPdf, type PdfChoice } from './lib/pdf';
+  import { printPdf } from './lib/print';
   import { focusPage } from './lib/focus';
   import {
     blank,
@@ -1184,6 +1185,15 @@
     status = m.status_exported({ name });
   }
 
+  /// Prints the view shown through the browser: the PDF File › Export › PDF…
+  /// would write, with the options last chosen there.
+  async function print() {
+    if (!engine) return;
+    const choice = recallPdf();
+    const printed = await printPdf(engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks));
+    if (printed === 'blocked') status = m.status_print_blocked();
+  }
+
   /// Opens the File Info dialog on the score's current title block.
   function openInfo() {
     if (!engine) return;
@@ -1265,6 +1275,11 @@
     if (action === 'undo' || action === 'redo' || action === 'save') {
       event.preventDefault();
       ({ undo, redo, save })[action]();
+      return;
+    }
+    if (action === 'print') {
+      event.preventDefault();
+      void print();
       return;
     }
     if (action === 'fileInfo') {
@@ -1511,6 +1526,7 @@
       onsave={save}
       oninfo={openInfo}
       onlayout={openLayout}
+      onprint={print}
       onundo={undo}
       onredo={redo}
       onimportmidi={() => importingMidi?.click()}

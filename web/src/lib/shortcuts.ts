@@ -9,6 +9,7 @@ export type Action =
   | 'undo'
   | 'redo'
   | 'save'
+  | 'print'
   | 'fileInfo'
   | 'up'
   | 'down'

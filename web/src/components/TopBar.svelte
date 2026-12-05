@@ -31,6 +31,7 @@
     onsave,
     oninfo,
     onlayout,
+    onprint,
     onundo,
     onredo,
     onimportmidi,
@@ -68,6 +69,8 @@
     oninfo: () => void;
     /// Opens the Page Layout dialog on the settings of the view shown.
     onlayout: () => void;
+    /// Prints the view shown through the browser.
+    onprint: () => void;
     onundo: () => void;
     onredo: () => void;
     /// Opens a file picker limited to MIDI, always showing the Import MIDI
@@ -162,6 +165,7 @@
           {@render item(m.menu_save(), !ready, onsave, keysFor('save'))}
           {@render item(m.menu_file_info(), !ready, oninfo, keysFor('fileInfo'))}
           {@render item(m.menu_layout(), !ready, onlayout)}
+          {@render item(m.menu_print(), !ready, onprint, keysFor('print'))}
         </Menubar.Content>
       </Menubar.Portal>
     </Menubar.Menu>
