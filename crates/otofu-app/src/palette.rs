@@ -239,30 +239,17 @@ impl ToolPalette {
         }
 
         if !placement.collapsed {
-            // What a click enters: the same cells as the signs, but chosen
-            // from like the tools. Only entering has a click to enter with.
-            // Held off the tool above, whose fill would otherwise run into it.
+            // What a click enters, chosen from like the tools above. Only
+            // entering has a click to enter with. Held off the tool above,
+            // whose fill would otherwise run into it.
             ui.add_space(2.0);
-            let (area, _) = ui.allocate_exact_size(vec2(INNER, SIGN_SIZE.y), Sense::hover());
-            for (at, (icon, msg, mode)) in [
+            for (icon, msg, mode) in [
                 (Icon::Insert, Msg::EntryInsert, EntryMode::Insert),
                 (Icon::Overwrite, Msg::EntryOverwrite, EntryMode::Overwrite),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let rect = Rect::from_min_size(
-                    area.min + vec2(at as f32 * (SIGN_SIZE.x + GAP), 0.0),
-                    SIGN_SIZE,
-                );
+            ] {
                 let on = editor.mode() == mode;
-                let response = ui.interact(
-                    rect,
-                    ui.make_persistent_id(("entry mode", at)),
-                    Sense::CLICK,
-                );
+                let (rect, response) = ui.allocate_exact_size(vec2(INNER, TOOL_SIZE), Sense::CLICK);
                 response.widget_info(|| WidgetInfo::selected(Role::Button, entering, on, tr(msg)));
-                let painter = opaque(ui);
                 let dim = |color: Color32| {
                     if entering {
                         color
@@ -270,22 +257,13 @@ impl ToolPalette {
                         color.gamma_multiply(DIM)
                     }
                 };
-                let ink = if on {
-                    painter.rect(
-                        rect,
-                        RADIUS_MD,
-                        dim(p.accent_soft),
-                        Stroke::new(1.5, dim(p.accent)),
-                        StrokeKind::Inside,
-                    );
-                    dim(p.accent_strong)
-                } else {
-                    if response.hovered() && entering {
-                        painter.rect_filled(rect, RADIUS_MD, p.item_hover);
-                    }
-                    dim(p.text)
+                let (fill, ink) = match (on, response.hovered() && entering) {
+                    (true, _) => (p.accent, p.on_accent),
+                    (false, true) => (p.item_hover, p.text),
+                    (false, false) => (Color32::TRANSPARENT, p.text),
                 };
-                icons::paint(ui, icon, rect.center(), 16.0, ink);
+                opaque(ui).rect_filled(rect, RADIUS_LG, dim(fill));
+                icons::paint(ui, icon, rect.center(), 18.0, dim(ink));
                 if entering {
                     let keys = keys(Action::EntryMode);
                     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();

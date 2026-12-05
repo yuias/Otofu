@@ -208,8 +208,8 @@
     </Toolbar.Group>
 
     {#if !placement.collapsed}
-      <!-- Chosen from like the tools, but sized like the signs. Only entering
-           has a click to enter with. -->
+      <!-- Two cells like the tools, stacked. Only entering has a click to enter
+           with. -->
       <Toolbar.Group
         type="single"
         class="entry-modes"
@@ -227,8 +227,8 @@
         {#each ENTRY_MODES as [mode, icon, label] (mode)}
           <Tip {label} keys={entering ? keysFor('entryMode') : []} side="right">
             {#snippet trigger(props)}
-              <Toolbar.GroupItem {...props} value={mode} class="entry-mode" aria-label={label}>
-                <Icon name={icon} size={16} />
+              <Toolbar.GroupItem {...props} value={mode} class="tool entry-mode" aria-label={label}>
+                <Icon name={icon} />
               </Toolbar.GroupItem>
             {/snippet}
           </Tip>
@@ -380,6 +380,7 @@
   }
 
   .palette :global(.tools),
+  .palette :global(.entry-modes),
   .palette :global(.group) {
     display: flex;
     flex-direction: column;
@@ -445,35 +446,8 @@
   }
 
   .palette :global(.entry-modes) {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 2px;
     /* The tool above fills to its edge, so the pair is held clear of it. */
     margin-top: var(--space-1);
-  }
-
-  .palette :global(.entry-mode) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 28px;
-    padding: 0;
-    border: none;
-    border-radius: var(--radius-md);
-    background: none;
-    color: var(--text);
-    cursor: pointer;
-    transition: background-color var(--motion-fast) var(--easing);
-  }
-
-  .palette :global(.entry-mode:hover:enabled) {
-    background: var(--item-hover);
-  }
-
-  .palette :global(.entry-mode[data-state='on']) {
-    background: var(--accent-soft);
-    color: var(--accent-strong);
-    box-shadow: inset 0 0 0 1.5px var(--accent);
   }
 
   .signs {

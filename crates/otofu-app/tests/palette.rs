@@ -577,7 +577,7 @@ fn a_smaller_window_keeps_the_palette_inside_it() {
     };
     assert!(inside(&harness));
 
-    harness.set_size(vec2(500.0, 700.0));
+    harness.set_size(vec2(500.0, 760.0));
     harness.run();
     assert!(inside(&harness), "the palette was left outside the window");
     // What was stored is not rewritten by looking at a small window.
