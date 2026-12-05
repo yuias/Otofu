@@ -30,6 +30,7 @@ pub mod page;
 pub mod palette;
 pub mod prefs;
 pub mod print;
+pub mod recovery;
 pub mod scene;
 pub mod status;
 pub mod style;
