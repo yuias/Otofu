@@ -228,6 +228,28 @@ fn accelerators_are_the_first_binding_and_leave_egui_alone() {
 }
 
 #[test]
+fn file_menu_offers_page_layout() {
+    let Some(editor) = editor() else { return };
+    for mac in [true, false] {
+        let model = MenuModel::new(&editor, Paper::Neutral, &[], mac);
+        let file = titled(&model, Msg::MenuFile).expect("the menu bar has File");
+        let actions: Vec<_> = file
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some(item.action),
+                _ => None,
+            })
+            .collect();
+        let info = actions
+            .iter()
+            .position(|action| *action == Action::FileInfo)
+            .expect("File holds File Info");
+        assert_eq!(actions.get(info + 1), Some(&Action::Layout), "mac: {mac}");
+    }
+}
+
+#[test]
 fn each_platform_has_its_own_layout() {
     let Some(editor) = editor() else { return };
     let title = |menu: &Menu| match menu.kind {

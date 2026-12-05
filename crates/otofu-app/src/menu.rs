@@ -128,6 +128,7 @@ impl MenuModel {
         file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
         file.push(Entry::Item(item(Action::SaveAs, Msg::AppMenuSaveAs)));
         file.push(Entry::Item(item(Action::FileInfo, Msg::MenuFileInfo)));
+        file.push(Entry::Item(item(Action::Layout, Msg::MenuLayout)));
         if !mac {
             file.push(Entry::Separator);
             file.push(Entry::Item(item(Action::Quit, Msg::AppMenuExit)));

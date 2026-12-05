@@ -70,6 +70,8 @@ pub enum Action {
     Fingering(Option<u8>),
     /// A choice from the bar's view menu: the full score or one part.
     ShowView(View),
+    /// File › Page Layout…, which acts on the view shown.
+    Layout,
     ZoomIn,
     ZoomOut,
     ZoomTo(u32),

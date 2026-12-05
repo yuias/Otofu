@@ -5,6 +5,7 @@ pub mod assets;
 pub mod bar;
 pub mod dialogs {
     pub mod file_info;
+    pub mod layout;
     #[cfg(feature = "midi")]
     pub mod midi_import;
     pub mod new_score;
