@@ -840,6 +840,28 @@ fn reads_the_families_a_part_list_brackets() {
     assert!(!score.groups.iter().any(|group| group.contains(4)));
 }
 
+/// Finale labels one staff that holds two players with a group of that one
+/// part, so the name survives although the group draws no symbol.
+#[test]
+fn keeps_a_named_group_of_one_part() {
+    let score = parse(include_str!("fixtures/one_part_group.musicxml"));
+    assert_eq!(score.parts.len(), 2);
+    assert_eq!(score.groups.len(), 1);
+    let group = &score.groups[0];
+    assert_eq!((group.first, group.end), (0, 1));
+    assert_eq!(group.symbol, GroupSymbol::None);
+    assert_eq!(group.name.as_deref(), Some("1 / 2"));
+}
+
+#[test]
+fn drops_an_unnamed_group_of_one_part() {
+    let xml = include_str!("fixtures/one_part_group.musicxml").replace(
+        "<group-name-display><display-text>1 / 2</display-text></group-name-display>",
+        "",
+    );
+    assert!(parse(&xml).groups.is_empty());
+}
+
 #[test]
 fn directions_keep_the_height_the_source_drew_them_at() {
     let xml = "<score-partwise><part id=\"P1\"><measure number=\"1\">\

@@ -4670,6 +4670,62 @@ fn group_names_stand_outside_the_part_names_and_inside_the_margin() {
     assert_eq!(label("Strings").2, label("Woodwinds").2);
 }
 
+/// A group of one part, which labels a staff that holds two players, writes
+/// its name in the column outside the part's own and draws no symbol, and the
+/// staves keep the spacing of a score that declares no families.
+#[test]
+fn a_group_of_one_part_is_named_outside_its_part_without_a_symbol() {
+    let font = font_or_skip!();
+    let options = options();
+    let mut score = twinned_group_score();
+    score.groups = vec![PartGroup {
+        first: 0,
+        end: 1,
+        symbol: GroupSymbol::None,
+        name: Some("1 / 2".into()),
+        abbreviation: Some("1/2".into()),
+        ..PartGroup::default()
+    }];
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let system = &layout.pages[0].systems[0];
+
+    let label = |content: &str| {
+        let text = system
+            .marks()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.content == content => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{content} was not written beside the system"));
+        let width = NominalText.width(&text.content, false, false) * text.size;
+        (text.role, text.position.x - width, text.position.x)
+    };
+    let (role, _, right) = label("1 / 2");
+    assert_eq!(role, MarkRole::GroupName);
+    assert!(right <= label("Violin I").1);
+
+    let drawn = |role: MarkRole| {
+        layout
+            .pages
+            .iter()
+            .flat_map(Layout::page_marks)
+            .any(|mark| mark.role() == role)
+    };
+    assert!(!drawn(MarkRole::Bracket) && !drawn(MarkRole::Brace));
+
+    let mut ungrouped = twinned_group_score();
+    ungrouped.groups.clear();
+    let plain = engrave(&ungrouped, &font, &NominalText, &options);
+    let tops = |layout: &Layout| -> Vec<f32> {
+        layout.pages[0].systems[0]
+            .staves
+            .iter()
+            .map(|staff| staff.top)
+            .collect()
+    };
+    assert_eq!(tops(&layout), tops(&plain));
+}
+
 #[test]
 fn spacers_engrave_as_expected() {
     let font = font_or_skip!();

@@ -2476,10 +2476,11 @@ fn staff_boundary(groups: &[PartGroup], above: StaffKey, below: StaffKey) -> Sta
     if above.part == below.part {
         return StaffBoundary::SameInstrument;
     }
-    let together = groups.is_empty()
-        || groups
-            .iter()
-            .any(|group| group.contains(above.part) && group.contains(below.part));
+    // A group of one part only names a staff; it is no family, so a score
+    // with nothing else is still one family.
+    let mut families = groups.iter().filter(|group| group.len() > 1).peekable();
+    let together = families.peek().is_none()
+        || families.any(|group| group.contains(above.part) && group.contains(below.part));
     if together {
         StaffBoundary::SameGroup
     } else {

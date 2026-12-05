@@ -111,9 +111,13 @@ fn declared_groups(root: &Element) -> Vec<PartGroup> {
         group.end = part;
         groups[slot] = group;
     }
-    // A group of one part says nothing a brace or a bracket would not say
-    // better, and one of none says nothing at all.
-    groups.retain(|group| group.len() > 1);
+    // A group of one part draws nothing worth keeping unless it is named:
+    // Finale labels a staff holding two players ("1 / 2") that way. One of no
+    // parts says nothing at all.
+    groups.retain(|group| {
+        group.len() > 1
+            || (group.len() == 1 && (group.name.is_some() || group.abbreviation.is_some()))
+    });
     groups
 }
 
@@ -125,8 +129,12 @@ fn read_group(element: &Element) -> PartGroup {
             Some("line") | Some("square") => GroupSymbol::Line,
             _ => GroupSymbol::None,
         },
-        name: element.child_text("group-name").map(str::to_owned),
-        abbreviation: element.child_text("group-abbreviation").map(str::to_owned),
+        // The display form is what the source prints; the plain name is the
+        // fallback an exporter writes for readers that ignore the display.
+        name: read_display(element, "group-name-display")
+            .or_else(|| element.child_text("group-name").map(str::to_owned)),
+        abbreviation: read_display(element, "group-abbreviation-display")
+            .or_else(|| element.child_text("group-abbreviation").map(str::to_owned)),
         // MusicXML's default is that barlines stop at each part.
         barline: element.child_text("group-barline") == Some("yes"),
         ..PartGroup::default()
