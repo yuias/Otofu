@@ -2767,3 +2767,188 @@ fn an_insert_that_would_write_a_rest_off_the_beat_grid_is_refused() {
         EntryMode::Overwrite,
     );
 }
+
+/// A chord written into a bar with written beams has to stay in the group it
+/// stands in, or the group splits around it.
+mod written_beams {
+    use super::*;
+    use otofu_engrave::beam;
+
+    const B: Option<BeamAction> = Some(BeamAction::Begin);
+    const C: Option<BeamAction> = Some(BeamAction::Continue);
+    const E: Option<BeamAction> = Some(BeamAction::End);
+    const TWO_FOURS: [Option<BeamAction>; 8] = [B, C, C, E, B, C, C, E];
+
+    /// Eight beamed eighths in 4/4, or in free time when `free`.
+    fn bar(free: bool) -> Score {
+        let steps = [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B,
+            Step::C,
+        ];
+        let mut score = scored(vec![
+            steps
+                .iter()
+                .map(|step| note(*step, NoteValue::Eighth))
+                .collect(),
+            vec![whole_rest()],
+        ]);
+        let voice = &mut score.parts[0].staves[0].measures[0].voices[0];
+        for (event, mark) in voice.events.iter_mut().zip(TWO_FOURS) {
+            if let (Event::Chord(chord), Some(mark)) = (event, mark) {
+                chord.beams = vec![mark];
+            }
+        }
+        if free {
+            score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+            score.parts[0].staves[0].measures[1].attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        score
+    }
+
+    fn markers(session: &Session) -> Vec<Option<BeamAction>> {
+        events(session, 0)
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.beams.first().copied(),
+                Event::Rest(_) => None,
+            })
+            .collect()
+    }
+
+    fn drawn(session: &Session) -> Vec<Vec<usize>> {
+        let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+        beam::groups(voice, &TimeSignature::new(4, 4))
+            .into_iter()
+            .map(|group| group.events)
+            .collect()
+    }
+
+    fn toggle_all(session: &mut Session, indices: &[usize]) {
+        let ids: Vec<Id> = indices
+            .iter()
+            .map(|&index| events(session, 0)[index].id())
+            .collect();
+        let commands = session.rest_toggle(&ids).expect("toggles");
+        session.apply(commands).expect("applies");
+    }
+
+    fn overwrite(session: &mut Session, onset: Beats, value: NoteValue) {
+        let entry = session
+            .entry(
+                at(0, onset),
+                None,
+                note(Step::A, value),
+                EntryMode::Overwrite,
+            )
+            .expect("overwrite taken");
+        session.apply(entry.commands).expect("applies");
+    }
+
+    fn two_groups() -> Vec<Vec<usize>> {
+        vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]
+    }
+
+    #[test]
+    fn a_rest_made_a_chord_again_rejoins_the_group_it_was_in() {
+        let _ = font_or_skip!();
+        for index in 0..4 {
+            let mut session = opened(bar(false), font().unwrap());
+            toggle_all(&mut session, &[index]);
+            let as_rest = markers(&session);
+            toggle_all(&mut session, &[index]);
+
+            assert_eq!(markers(&session), TWO_FOURS, "index {index}");
+            assert_eq!(drawn(&session), two_groups(), "index {index}");
+
+            session.undo().expect("undoes the toggle back to a chord");
+            assert_eq!(markers(&session), as_rest, "index {index} undone");
+            session.redo().expect("redoes it");
+            assert_eq!(markers(&session), TWO_FOURS, "index {index} redone");
+            session.undo().expect("undoes it again");
+            session.undo().expect("undoes the toggle to a rest");
+            assert_eq!(markers(&session), TWO_FOURS, "index {index} undone fully");
+        }
+    }
+
+    #[test]
+    fn rests_made_chords_together_all_rejoin_the_group() {
+        let _ = font_or_skip!();
+        let mut session = opened(bar(false), font().unwrap());
+        toggle_all(&mut session, &[1, 2]);
+        toggle_all(&mut session, &[1, 2]);
+
+        assert_eq!(markers(&session), TWO_FOURS);
+        assert_eq!(drawn(&session), two_groups());
+    }
+
+    #[test]
+    fn overwriting_an_eighth_inside_a_written_group_keeps_the_group_whole() {
+        let _ = font_or_skip!();
+        for index in [0, 1, 2, 3, 4, 7] {
+            let mut session = opened(bar(false), font().unwrap());
+            overwrite(&mut session, beats(index, 8), NoteValue::Eighth);
+
+            assert_eq!(markers(&session), TWO_FOURS, "index {index}");
+            assert_eq!(drawn(&session), two_groups(), "index {index}");
+
+            session.undo().expect("undoes the entry");
+            assert_eq!(markers(&session), TWO_FOURS, "index {index} undone");
+        }
+    }
+
+    #[test]
+    fn a_rest_made_a_chord_by_overwriting_rejoins_the_group_too() {
+        let _ = font_or_skip!();
+        let mut session = opened(bar(false), font().unwrap());
+        toggle_all(&mut session, &[1]);
+        overwrite(&mut session, beats(1, 8), NoteValue::Eighth);
+
+        assert_eq!(markers(&session), TWO_FOURS);
+        assert_eq!(drawn(&session), two_groups());
+    }
+
+    #[test]
+    fn a_bar_in_free_time_keeps_the_split_a_chord_makes() {
+        let _ = font_or_skip!();
+        let mut session = opened(bar(true), font().unwrap());
+        toggle_all(&mut session, &[1]);
+        toggle_all(&mut session, &[1]);
+        assert_eq!(markers(&session)[1], None);
+
+        let mut session = opened(bar(true), font().unwrap());
+        overwrite(&mut session, beats(1, 8), NoteValue::Eighth);
+        assert_eq!(markers(&session)[1], None);
+    }
+
+    #[test]
+    fn a_value_with_no_flag_takes_no_marker() {
+        let _ = font_or_skip!();
+        let mut session = opened(bar(false), font().unwrap());
+        overwrite(&mut session, beats(2, 8), NoteValue::Quarter);
+
+        assert_eq!(markers(&session)[2], None);
+    }
+
+    #[test]
+    fn a_voice_with_no_written_beam_is_left_to_the_metre() {
+        let _ = font_or_skip!();
+        let mut score = bar(false);
+        for event in &mut score.parts[0].staves[0].measures[0].voices[0].events {
+            if let Event::Chord(chord) = event {
+                chord.beams.clear();
+            }
+        }
+        let mut session = opened(score, font().unwrap());
+        toggle_all(&mut session, &[1]);
+        toggle_all(&mut session, &[1]);
+        overwrite(&mut session, beats(3, 8), NoteValue::Eighth);
+
+        assert_eq!(markers(&session), [None; 8]);
+    }
+}

@@ -23,6 +23,7 @@
 
 use otofu_document::Document;
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
+use otofu_engrave::beam;
 use otofu_engrave::hit::{self, Target};
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
@@ -1295,6 +1296,9 @@ impl Session {
         let mut inserts = Vec::new();
         let mut removes = Vec::new();
         let mut pair_repairs = Vec::new();
+        // Each rest turned into a chord, with where its insertion sits in
+        // `inserts`, for the markers the chord is to carry.
+        let mut fresh: Vec<(EventAt, usize)> = Vec::new();
 
         for &at in &targets {
             let Some(event) = self.score.event(at) else {
@@ -1409,6 +1413,7 @@ impl Session {
                         cue: rest.cue,
                         cue_sounds: false,
                     };
+                    fresh.push((at, inserts.len()));
                     inserts.push(Command::InsertEvent {
                         voice,
                         after: Some(rest.id),
@@ -1419,10 +1424,66 @@ impl Session {
             }
         }
 
+        // A chord with no marker would split the written group it comes back
+        // into, so it takes the group's marker and the neighbours are mended.
+        // This reads the voice as the whole batch leaves it, since a chord
+        // turned into a rest beside it ends the group too.
+        let mut beam_sets = Vec::new();
+        let mut fresh_left = &fresh[..];
+        while let Some(&(first, _)) = fresh_left.first() {
+            let in_voice = fresh_left
+                .iter()
+                .take_while(|(at, _)| {
+                    (at.part, at.staff, at.measure, at.voice)
+                        == (first.part, first.staff, first.measure, first.voice)
+                })
+                .count();
+            let (group, rest) = fresh_left.split_at(in_voice);
+            fresh_left = rest;
+
+            let Some(force) = self.in_force(first.part, first.staff, first.measure) else {
+                continue;
+            };
+            let before = &self.score.parts[first.part].staves[first.staff].measures[first.measure]
+                .voices[first.voice]
+                .events;
+            let mut standing: Vec<Event> = before.clone();
+            for (index, event) in standing.iter_mut().enumerate() {
+                let here = EventAt {
+                    event: index,
+                    ..first
+                };
+                if let Some(&(_, place)) = group.iter().find(|(at, _)| *at == here)
+                    && let Command::InsertEvent { event: made, .. } = &inserts[place]
+                {
+                    *event = made.clone();
+                } else if let Event::Chord(chord) = event
+                    && targets.contains(&here)
+                {
+                    *event = Event::Rest(Rest::new(chord.duration));
+                }
+            }
+            let places: Vec<usize> = group.iter().map(|(at, _)| at.event).collect();
+            let changed = rejoined_beams(&force.time, before, &mut standing, &places);
+            for (&(_, place), &index) in group.iter().zip(&places) {
+                if let Command::InsertEvent { event: made, .. } = &mut inserts[place]
+                    && let Event::Chord(chord) = &mut standing[index]
+                    && let Event::Chord(made) = made
+                {
+                    made.beams = std::mem::take(&mut chord.beams);
+                }
+            }
+            beam_sets.extend(changed.into_iter().map(|(index, beams)| Command::SetBeams {
+                chord: before[index].id(),
+                beams,
+            }));
+        }
+
         let mut commands = spanner_removals;
         commands.extend(inserts);
         commands.extend(removes);
         commands.extend(pair_repairs);
+        commands.extend(beam_sets);
 
         (!commands.is_empty()).then_some(commands)
     }
@@ -2671,6 +2732,7 @@ impl Session {
             acc += replaced.whole_notes(time);
         }
 
+        let entered = standing.len();
         standing.push(event);
         let after = onset + length;
         if after < run.to {
@@ -2718,6 +2780,22 @@ impl Session {
             *first.clef_change_mut() = Some(clef);
         }
 
+        // The entered chord would split a written group it stands in, so it
+        // takes the group's marker and the markers around it are mended.
+        let entered_at = run.first + entered;
+        let mut voice_after: Vec<Event> = events[..run.first]
+            .iter()
+            .chain(&standing)
+            .chain(&events[run.last..])
+            .cloned()
+            .collect();
+        let mended = rejoined_beams(time, events, &mut voice_after, &[entered_at]);
+        if let (Event::Chord(entered), Event::Chord(rejoined)) =
+            (&mut standing[entered], &voice_after[entered_at])
+        {
+            entered.beams.clone_from(&rejoined.beams);
+        }
+
         // The replacements go in before the events they replace come out, so
         // the voice never empties and is never rebuilt around them. They share
         // one `after` and so go in backwards, each landing in front of the one
@@ -2740,6 +2818,10 @@ impl Session {
                 .iter()
                 .map(|event| Command::RemoveEvent { id: event.id() }),
         );
+        commands.extend(mended.into_iter().map(|(index, beams)| Command::SetBeams {
+            chord: voice_after[index].id(),
+            beams,
+        }));
         commands
     }
 
@@ -3107,6 +3189,89 @@ fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
     }
     restamp(events, &mut run, &mut mended);
     mended
+}
+
+/// Puts chords written into a metred bar back into the group they stand in.
+///
+/// A bar with written beams is grouped by them alone, so a chord written in
+/// with no marker splits the group it stands in. `standing` is the voice as it
+/// will stand and `fresh` the indices in it of the events just written, and
+/// `before` is the voice they replace. A fresh chord that can take a beam and
+/// stands next to a group that ran across its spot is given a marker, and
+/// every marker the bar then needs is mended: the fresh chords are rewritten in
+/// `standing`, and the markers of any other chord that change are returned.
+///
+/// Nothing changes, and nothing is returned, in a bar in free time (a split is
+/// what is written there), in a voice with no written beam, or when no fresh
+/// chord joins a group.
+fn rejoined_beams(
+    time: &TimeSignature,
+    before: &[Event],
+    standing: &mut [Event],
+    fresh: &[usize],
+) -> Vec<(usize, Vec<BeamAction>)> {
+    let written = |event: &Event| matches!(event, Event::Chord(chord) if !chord.beams.is_empty());
+    if matches!(time, TimeSignature::Free) || !before.iter().any(written) {
+        return Vec::new();
+    }
+
+    // The neighbour is read as it stands, so a run of fresh chords joins one
+    // after the other. A rest between a chord and the group ends the group.
+    let marker = |event: Option<&Event>| match event {
+        Some(Event::Chord(chord)) => chord.beams.first().copied(),
+        _ => None,
+    };
+    let mut joined = false;
+    for &index in fresh {
+        let Event::Chord(chord) = &standing[index] else {
+            continue;
+        };
+        if !chord.beams.is_empty() || beam::levels(&standing[index]) == 0 {
+            continue;
+        }
+        let behind = index
+            .checked_sub(1)
+            .and_then(|behind| marker(standing.get(behind)));
+        let ahead = marker(standing.get(index + 1));
+        if matches!(behind, Some(BeamAction::Begin | BeamAction::Continue))
+            || matches!(ahead, Some(BeamAction::Continue | BeamAction::End))
+        {
+            if let Event::Chord(chord) = &mut standing[index] {
+                chord.beams = vec![BeamAction::Continue];
+            }
+            joined = true;
+        }
+    }
+    if !joined {
+        return Vec::new();
+    }
+
+    let mut mended = mended_beams(&standing.iter().collect::<Vec<_>>());
+    // One written beam switches a metred bar to written grouping, so mending
+    // away the last would make the engraver beam by the metre what the source
+    // wrote flagged.
+    let keeps_written = standing
+        .iter()
+        .zip(&mended)
+        .any(|(event, beams)| match event {
+            Event::Chord(chord) => !beams.as_ref().unwrap_or(&chord.beams).is_empty(),
+            Event::Rest(_) => false,
+        });
+    if !keeps_written {
+        mended.fill(None);
+    }
+
+    let mut changed = Vec::new();
+    for (index, beams) in mended.into_iter().enumerate() {
+        let Some(beams) = beams else {
+            continue;
+        };
+        match &mut standing[index] {
+            Event::Chord(chord) if fresh.contains(&index) => chord.beams = beams,
+            _ => changed.push((index, beams)),
+        }
+    }
+    changed
 }
 
 /// Whether an event belongs to a tuplet, by either the ratio its duration
