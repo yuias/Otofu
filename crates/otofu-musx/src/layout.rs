@@ -401,6 +401,34 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         measure.source_break = breaks.get(&(measure.number as i32)).copied();
     }
 
+    // An optimised system lists only the staves it shows. The score's staves
+    // it leaves out are marked hidden over its measures; the engraver honours
+    // that only where the staff is empty, as Finale hides only empty staves.
+    // A system that lists no staff at all is not an optimised one.
+    for &(cmper, record) in &systems {
+        let listed: BTreeSet<i32> = enigma
+            .others
+            .get("instUsed")
+            .into_iter()
+            .flat_map(|records| records.range((cmper, i32::MIN)..=(cmper, i32::MAX)))
+            .filter_map(|(_, used)| used.small("inst"))
+            .collect();
+        if listed.is_empty() {
+            continue;
+        }
+        let measures = record.small("startMeas").unwrap_or(0)..record.small("endMeas").unwrap_or(0);
+        for (staff, addr) in &staff_map.staves {
+            if listed.contains(staff) {
+                continue;
+            }
+            for measure in &mut score.parts[addr.part].staves[addr.staff].measures {
+                if measures.contains(&(measure.number as i32)) {
+                    measure.hidden_in_source = true;
+                }
+            }
+        }
+    }
+
     SourceLayout {
         page,
         margins,

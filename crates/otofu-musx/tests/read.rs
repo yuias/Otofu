@@ -1762,6 +1762,22 @@ fn layout_system_and_page_starts_become_source_breaks() {
 }
 
 #[test]
+fn layout_an_optimised_system_hides_the_staves_it_leaves_out() {
+    let imported = read("optimised_systems");
+    let hidden = |part: usize| -> Vec<bool> {
+        imported.score.parts[part].staves[0]
+            .measures
+            .iter()
+            .map(|measure| measure.hidden_in_source)
+            .collect()
+    };
+    // Staff 1 is missing from system 1 (measures 1 and 2) only, and a system
+    // that lists no staff hides nothing.
+    assert_eq!(hidden(0), [true, true, false, false]);
+    assert_eq!(hidden(1), [false; 4]);
+}
+
+#[test]
 fn format_reads_musx_and_writes_nothing() {
     assert_eq!(FORMAT.id(), "musx");
     assert_eq!(FORMAT.reads(), ["musx"]);

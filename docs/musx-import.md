@@ -165,6 +165,14 @@ Finale's page and system layout comes in as `SourceLayout` and as
   the stated size.
 - A system break on the first measure of every system after the first, and a
   page break on the first measure of every page after the first.
+- Hidden ("optimised") staves. A system lists the staves it shows. A score
+  staff that a system's list leaves out is marked `Measure::hidden_in_source`
+  over that system's measures, and the engraver leaves the staff out of the
+  system when it is empty there (`HideEmptyStaves::AsSource`, the default).
+  A system that lists no staff hides nothing. A staff that Finale hides but
+  that holds notes in Otofu's reading stays shown, and so does one staff of a
+  part whose other staves show. The staff and part distances are still
+  medians over every system, so a system's own spacing is not kept.
 
 ## What is not read
 
@@ -190,9 +198,6 @@ These are not read yet, and are candidates for later work.
   arpeggio arrows, two-chord tremolos, and ornaments other than the trill and
   the turn.** Segno and coda signs, and text repeats (D.S., D.C.), are not read
   either.
-- **Hidden ("optimised") staves.** A system that Finale shortens by hiding
-  empty staves reads with all of its staves, so the layout differs from
-  Finale's there.
 - **Cross-staff notes and beams, percussion maps, tablature, slash and rhythmic
   notation.**
 - **Independent keys or metres per staff, staff styles, and a composite

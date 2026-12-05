@@ -1,0 +1,61 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <!-- System 1 shows staff 2 only; system 2 shows both; system 3 lists no
+         staff, which is not an optimised system. -->
+    <instUsed cmper="1" inci="0">
+      <inst>2</inst>
+      <distFromTop>0</distFromTop>
+    </instUsed>
+    <instUsed cmper="2" inci="0">
+      <inst>1</inst>
+      <distFromTop>0</distFromTop>
+    </instUsed>
+    <instUsed cmper="2" inci="1">
+      <inst>2</inst>
+      <distFromTop>-300</distFromTop>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSystemSpec cmper="1">
+      <startMeas>1</startMeas>
+      <endMeas>3</endMeas>
+    </staffSystemSpec>
+    <staffSystemSpec cmper="2">
+      <startMeas>3</startMeas>
+      <endMeas>4</endMeas>
+    </staffSystemSpec>
+    <staffSystemSpec cmper="3">
+      <startMeas>4</startMeas>
+      <endMeas>5</endMeas>
+    </staffSystemSpec>
+  </others>
+</finale>
