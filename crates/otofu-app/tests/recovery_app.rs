@@ -161,6 +161,8 @@ fn an_unsaved_edit_leaves_a_copy_after_a_pause() {
 fn a_copy_left_behind_is_offered_and_restored() {
     let scratch = Scratch::new("restore");
     leave_copy(&scratch.0, "Sonata.otofu");
+    let left_behind = scratch.copies();
+    assert_eq!(left_behind.len(), 1);
     let Some(mut harness) = harness(&scratch.0) else {
         return;
     };
@@ -182,8 +184,10 @@ fn a_copy_left_behind_is_offered_and_restored() {
     );
 
     // The restored document has a copy of this process's, and the one it came
-    // from is gone.
-    assert_eq!(scratch.copies().len(), 1);
+    // from is gone: a failed write would leave the old one in place.
+    let kept = scratch.copies();
+    assert_eq!(kept.len(), 1);
+    assert_ne!(kept, left_behind, "the old copy was not replaced");
 }
 
 #[test]
