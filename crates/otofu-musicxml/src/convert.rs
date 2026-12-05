@@ -117,11 +117,15 @@ fn declared_groups(root: &Element) -> Vec<PartGroup> {
     }
     // A group of one part draws nothing worth keeping unless it is named:
     // Finale labels a staff holding two players ("1 / 2") that way. One of no
-    // parts says nothing at all.
+    // parts says nothing at all. The symbol goes too: a brace or bracket
+    // around one part would be drawn beside the part's own brace.
     groups.retain(|group| {
         group.len() > 1
             || (group.len() == 1 && (group.name.is_some() || group.abbreviation.is_some()))
     });
+    for group in groups.iter_mut().filter(|group| group.len() == 1) {
+        group.symbol = GroupSymbol::None;
+    }
     groups
 }
 

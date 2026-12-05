@@ -853,6 +853,20 @@ fn keeps_a_named_group_of_one_part() {
     assert_eq!(group.name.as_deref(), Some("1 / 2"));
 }
 
+/// A brace around one part would be drawn beside the part's own brace, so the
+/// group keeps only its name.
+#[test]
+fn reads_a_named_group_of_one_part_with_no_symbol() {
+    let xml = include_str!("fixtures/one_part_group.musicxml").replace(
+        "<group-symbol>none</group-symbol>",
+        "<group-symbol>brace</group-symbol>",
+    );
+    let score = parse(&xml);
+    assert_eq!(score.groups.len(), 1);
+    assert_eq!(score.groups[0].symbol, GroupSymbol::None);
+    assert_eq!(score.groups[0].name.as_deref(), Some("1 / 2"));
+}
+
 #[test]
 fn drops_an_unnamed_group_of_one_part() {
     let xml = include_str!("fixtures/one_part_group.musicxml").replace(
