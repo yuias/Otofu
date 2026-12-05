@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use otofu_document::{Document, Opened, Origin, VERSION, apply_source_layout, source_layout_of};
+use otofu_document::{
+    Document, Opened, Origin, VERSION, apply_source_layout, part_options, source_layout_of,
+};
 use otofu_drawlist::PageSize;
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
@@ -12,7 +14,7 @@ use otofu_engrave::{
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_format::SourceLayout;
-use otofu_model::{Blank, Instrument, Key, Score, TimeSignature};
+use otofu_model::{Blank, Id, Instrument, Key, Score, TimeSignature};
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -71,6 +73,10 @@ struct RenderArgs {
     output: PathBuf,
     #[arg(short, long, value_enum)]
     format: Option<Format>,
+    /// Engrave one part on its own: the source id `otofu inspect` lists, such
+    /// as P2.
+    #[arg(long, value_name = "ID")]
+    part: Option<String>,
     #[command(flatten)]
     layout: LayoutArgs,
     #[command(flatten)]
@@ -96,6 +102,10 @@ struct InspectArgs {
     /// for comparing a layout against another program's.
     #[arg(long)]
     widths: bool,
+    /// Engrave one part on its own: the source id `otofu inspect` lists, such
+    /// as P2.
+    #[arg(long, value_name = "ID")]
+    part: Option<String>,
     #[command(flatten)]
     layout: LayoutArgs,
     /// Directory holding the font assets; defaults to the usual locations
@@ -527,7 +537,10 @@ fn render(args: RenderArgs) -> Result<()> {
         None => format_from_extension(&args.output)?,
     };
 
-    let (Document { score, options, .. }, _) = read_input(&args.input, &args.layout)?;
+    let (document, _) = read_input(&args.input, &args.layout)?;
+    let part = resolve_part(&document.score, args.part.as_deref(), &args.input)?;
+    let options = engraved_options(&document, part, &args.layout);
+    let score = &document.score;
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
 
@@ -538,7 +551,7 @@ fn render(args: RenderArgs) -> Result<()> {
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
-    let layout = engrave(&score, &font, &fonts, &options);
+    let layout = engrave(score, &font, &fonts, &options);
     let drawing = to_drawlist(&layout, &font);
     fonts.insert(font);
 
@@ -640,6 +653,46 @@ fn apply_layout_flags(options: &mut EngraveOptions, args: &LayoutArgs) {
     if let Some(clearance) = args.clearance {
         options.spacing.clearance = clearance.into();
     }
+}
+
+/// The id of the part whose source id is `source_id`, which is how the command
+/// line names a part. Fails naming every source id the score has.
+fn part_id(score: &Score, source_id: &str, path: &Path) -> Result<Id> {
+    match score.parts.iter().find(|part| part.source_id == source_id) {
+        Some(part) => Ok(part.id),
+        None => {
+            let known: Vec<&str> = score
+                .parts
+                .iter()
+                .map(|part| part.source_id.as_str())
+                .collect();
+            bail!(
+                "no part {source_id} in {}; its parts are: {}",
+                path.display(),
+                known.join(", ")
+            )
+        }
+    }
+}
+
+/// What `--part` names, if it was given.
+fn resolve_part(score: &Score, source_id: Option<&str>, path: &Path) -> Result<Option<Id>> {
+    source_id
+        .map(|source_id| part_id(score, source_id, path))
+        .transpose()
+}
+
+/// What a command engraves `document` with: the document's own settings, which
+/// already carry the layout flags, or for one part the settings it is engraved
+/// with on its own. The flags are applied again on top of those, so an explicit
+/// flag beats a derived or a saved part setting alike.
+fn engraved_options(document: &Document, part: Option<Id>, layout: &LayoutArgs) -> EngraveOptions {
+    let Some(part) = part else {
+        return document.options.clone();
+    };
+    let mut options = part_options(&document.options, &document.part_layouts, part);
+    apply_layout_flags(&mut options, layout);
+    options
 }
 
 /// Turns a page on its side, unless it already is one.
@@ -803,7 +856,9 @@ fn export(args: ExportArgs) -> Result<()> {
 }
 
 fn inspect(args: InspectArgs) -> Result<()> {
-    let (Document { score, options, .. }, source) = read_input(&args.input, &args.layout)?;
+    let (document, source) = read_input(&args.input, &args.layout)?;
+    let score = &document.score;
+    let part = resolve_part(score, args.part.as_deref(), &args.input)?;
     if let Some(title) = &score.info.title {
         println!("title    {title}");
     }
@@ -832,7 +887,8 @@ fn inspect(args: InspectArgs) -> Result<()> {
         println!("staff    {space_mm:.4} mm space");
     }
     if args.widths {
-        print_widths(&score, &options, &args)?;
+        let options = engraved_options(&document, part, &args.layout);
+        print_widths(score, &options, &args)?;
     }
     Ok(())
 }

@@ -42,6 +42,7 @@ under the SIL Open Font License, and its licence text is downloaded with it.
 ```sh
 cargo run -p otofu-cli -- render score.musicxml -o score.pdf
 cargo run -p otofu-cli -- render performance.mid -o performance.pdf
+cargo run -p otofu-cli -- render score.musicxml --part P2 -o violin.pdf
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
 ```
