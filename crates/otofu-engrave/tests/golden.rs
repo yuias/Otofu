@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use otofu_drawlist::{PageSize, Point, Rect};
+use otofu_drawlist::{PageSize, Point, Rect, TextAlign};
 use otofu_engrave::layout::{
     Attached, Column, Mark, MarkKind, MarkRole, PathCommand, Source, StaffLayout, SystemLayout,
 };
@@ -897,6 +897,60 @@ fn a_title_too_long_for_the_page_is_set_to_fit() {
     assert!(
         wide <= text_block + 1e-3,
         "the title ({wide} wide) should fit the text block ({text_block})"
+    );
+}
+
+/// A rights line, composer, lyricist or arranger too long for the text block is
+/// set smaller rather than running off the page, and the lyricist and composer
+/// who share a line do not run into each other.
+#[test]
+fn credits_and_a_rights_line_too_long_for_the_page_are_set_to_fit() {
+    let font = font_or_skip!();
+    let mut score = many_measure_score();
+    let long = |what: &str| format!("{what} with a name that runs on and on ").repeat(5);
+    score.info.copyright = Some(long("Copyright"));
+    score.info.composer = Some(long("Composer"));
+    score.info.lyricist = Some(long("Lyricist"));
+    score.info.arranger = Some(long("Arranger"));
+    let options = options();
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let page = &layout.pages[0];
+    let block_left = options.page.margins.left / page.staff_space_mm;
+    let block_right =
+        (options.page.size.width_mm - options.page.margins.right) / page.staff_space_mm;
+    let extent = |content: &str, nominal: f32| {
+        let text = page
+            .marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.content == content => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the line is drawn");
+        let wide = NominalText.width(&text.content, false, false) * text.size;
+        let (from, to) = match text.align {
+            TextAlign::Start => (text.position.x, text.position.x + wide),
+            TextAlign::Center => (text.position.x - 0.5 * wide, text.position.x + 0.5 * wide),
+            TextAlign::End => (text.position.x - wide, text.position.x),
+        };
+        assert!(
+            text.size < nominal,
+            "premise: {content:?} should have been set smaller"
+        );
+        assert!(
+            from >= block_left - 1e-3 && to <= block_right + 1e-3,
+            "{content:?} ({from} to {to}) should fit the text block ({block_left} to {block_right})"
+        );
+        (from, to)
+    };
+    let style = options.heading;
+    extent(score.info.copyright.as_ref().unwrap(), style.copyright_size);
+    extent(score.info.arranger.as_ref().unwrap(), style.credit_size);
+    let (_, lyricist_end) = extent(score.info.lyricist.as_ref().unwrap(), style.credit_size);
+    let (composer_start, _) = extent(score.info.composer.as_ref().unwrap(), style.credit_size);
+    assert!(
+        lyricist_end < composer_start,
+        "the lyricist (to {lyricist_end}) should end before the composer starts ({composer_start})"
     );
 }
 

@@ -1577,6 +1577,7 @@ fn engrave_pass(
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
     let heading = emit_headings(score, &mut page, options, text, left, right, top);
+    let copyright_size = copyright_size(score, options, text, left, right);
     // The rights line is drawn once page 0's systems stand (see `footer_baseline`).
     let paper_height = page_height;
 
@@ -1913,15 +1914,10 @@ fn engrave_pass(
             emit_copyright(
                 score,
                 &mut page,
-                options,
                 left,
                 right,
-                footer_baseline(
-                    bottom,
-                    lowest_ink,
-                    options.heading.copyright_size,
-                    paper_height,
-                ),
+                footer_baseline(bottom, lowest_ink, copyright_size, paper_height),
+                copyright_size,
             );
         }
     }
@@ -1929,15 +1925,10 @@ fn engrave_pass(
         emit_copyright(
             score,
             &mut page,
-            options,
             left,
             right,
-            footer_baseline(
-                bottom,
-                f32::NEG_INFINITY,
-                options.heading.copyright_size,
-                paper_height,
-            ),
+            footer_baseline(bottom, f32::NEG_INFINITY, copyright_size, paper_height),
+            copyright_size,
         );
     }
 
@@ -17208,6 +17199,16 @@ impl HeadingBlock {
     }
 }
 
+/// `size`, or smaller so that a line `width` wide at `size` is no wider than
+/// `room`; the line is scaled, never wrapped.
+fn fit_size(width: f32, size: f32, room: f32) -> f32 {
+    if width > room && width > 0.0 {
+        size * room / width
+    } else {
+        size
+    }
+}
+
 fn emit_headings(
     score: &Score,
     page: &mut PageLayout,
@@ -17219,15 +17220,10 @@ fn emit_headings(
 ) -> HeadingBlock {
     let style = options.heading;
     let info = &score.info;
-    // A centred line wider than the text block runs off both edges of the
-    // page, so a long title is set smaller instead, just small enough to fit.
+    // A line wider than the text block runs off the page, so a long one is
+    // set smaller instead, just small enough to fit.
     let fitted = |content: &str, size: f32| {
-        let wide = text.width(content, false, false) * size;
-        if wide > right - left && wide > 0.0 {
-            size * (right - left) / wide
-        } else {
-            size
-        }
+        fit_size(text.width(content, false, false) * size, size, right - left)
     };
     let block = info.id;
     let mut heading =
@@ -17279,13 +17275,31 @@ fn emit_headings(
     let credits = info.lyricist.is_some() || info.composer.is_some();
     if credits {
         let baseline = top + used + style.credit_size;
+        // The two share one line, so they are set at one size that leaves a
+        // gap between them, rather than each fitting the block alone and then
+        // running into the other.
+        let wide = |credit: &Option<String>| {
+            credit.as_deref().map_or(0.0, |content| {
+                text.width(content, false, false) * style.credit_size
+            })
+        };
+        let gap = if info.lyricist.is_some() && info.composer.is_some() {
+            style.credit_size
+        } else {
+            0.0
+        };
+        let size = fit_size(
+            wide(&info.lyricist) + wide(&info.composer) + gap,
+            style.credit_size,
+            right - left,
+        );
         if let Some(lyricist) = &info.lyricist {
             heading(
                 ScoreInfo::LYRICIST,
                 lyricist,
                 left,
                 baseline,
-                style.credit_size,
+                size,
                 TextAlign::Start,
             );
         }
@@ -17295,7 +17309,7 @@ fn emit_headings(
                 composer,
                 right,
                 baseline,
-                style.credit_size,
+                size,
                 TextAlign::End,
             );
         }
@@ -17308,7 +17322,7 @@ fn emit_headings(
             arranger,
             right,
             top + used + style.credit_size,
-            style.credit_size,
+            fitted(arranger, style.credit_size),
             TextAlign::End,
         );
         last_baseline = used + style.credit_size;
@@ -17320,6 +17334,21 @@ fn emit_headings(
     }
 }
 
+/// The size the rights line is set at: [`HeadingStyle::copyright_size`], or
+/// smaller for a line wider than the text block.
+fn copyright_size(
+    score: &Score,
+    options: &EngraveOptions,
+    text: &dyn TextMetrics,
+    left: f32,
+    right: f32,
+) -> f32 {
+    let size = options.heading.copyright_size;
+    score.info.copyright.as_deref().map_or(size, |content| {
+        fit_size(text.width(content, false, false) * size, size, right - left)
+    })
+}
+
 /// Writes the rights line at the foot of the first page, centred on `baseline`.
 ///
 /// Set below the music rather than with the other credits, which is where a
@@ -17329,12 +17358,11 @@ fn emit_headings(
 fn emit_copyright(
     score: &Score,
     page: &mut PageLayout,
-    options: &EngraveOptions,
     left: f32,
     right: f32,
     baseline: f32,
+    size: f32,
 ) {
-    let style = options.heading;
     let Some(copyright) = &score.info.copyright else {
         return;
     };
@@ -17344,7 +17372,7 @@ fn emit_copyright(
             role: MarkRole::Heading,
             content: copyright.clone(),
             position: Point::new(0.5 * (left + right), baseline),
-            size: style.copyright_size,
+            size,
             align: TextAlign::Center,
             style: FontStyle::REGULAR,
             family: None,
