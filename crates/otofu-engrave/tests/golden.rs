@@ -3845,10 +3845,10 @@ fn silence_is_gathered_only_where_nothing_has_to_be_shown() {
         .map(|measure| measure.number)
         .collect();
 
-    // 2-5 and 10-12 are gathered; 9 stands alone under its direction, 13
-    // opens a bar of its own rather than joining the one before it, and 16-17
-    // are gathered inside the ending that opens on 15.
-    assert_eq!(numbers, vec![1, 2, 6, 7, 9, 10, 13, 15, 16, 18]);
+    // 2-5 and 9-12 are gathered, the latter carrying its direction at the
+    // start; 13 opens a bar of its own rather than joining the one before it,
+    // and 16-17 are gathered inside the ending that opens on 15.
+    assert_eq!(numbers, vec![1, 2, 6, 7, 9, 13, 15, 16, 18]);
     assert_eq!(score.measure_count(), 18);
 
     // Turning it off leaves every measure standing on its own.
@@ -3863,6 +3863,106 @@ fn silence_is_gathered_only_where_nothing_has_to_be_shown() {
         .map(|staff| staff.measures.len())
         .sum();
     assert_eq!(count, 18);
+}
+
+/// Eight silent measures, each with the directions given for its index.
+fn silent_score(directions: &[(usize, DirectionKind)]) -> Score {
+    let mut measures: Vec<Measure> = (1..=8)
+        .map(|number| {
+            let mut measure = Measure::new(number);
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Rest(Rest {
+                directions: directions
+                    .iter()
+                    .filter(|(index, _)| *index + 1 == number as usize)
+                    .map(|(_, kind)| Direction {
+                        kind: kind.clone(),
+                        placement: None,
+                        source_height: None,
+                        offset: Beats::from_integer(0),
+                        shift: 0,
+                        align: None,
+                    })
+                    .collect(),
+                ..Rest::new(Duration::Measure)
+            }));
+            measure.voices.push(voice);
+            measure
+        })
+        .collect();
+    measures[0].attributes.clef = Some(Clef::TREBLE);
+    measures[0].attributes.key = Some(Key::C_MAJOR);
+    measures[0].attributes.time = Some(TimeSignature::new(4, 4));
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(measures)],
+        ..Score::default()
+    }
+}
+
+/// A direction on the first measure of a silent run keeps the multi-measure
+/// rest whole and is drawn at its start; on a later measure it ends the run
+/// before that measure, which opens the next one.
+#[test]
+fn a_direction_on_the_first_silent_measure_keeps_the_rest_whole() {
+    let font = font_or_skip!();
+    let layout_of =
+        |score: &Score, opts: &EngraveOptions| engrave(score, &font, &NominalText, opts);
+    let numbers = |layout: &otofu_engrave::layout::Layout| -> Vec<u32> {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.staves.iter())
+            .flat_map(|staff| staff.measures.iter())
+            .map(|measure| measure.number)
+            .collect()
+    };
+    let directions = |layout: &otofu_engrave::layout::Layout| -> usize {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.marks())
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .count()
+    };
+    let dynamic = DirectionKind::Dynamic("p".into());
+
+    let plain = layout_of(&silent_score(&[]), &options());
+    assert_eq!(numbers(&plain), vec![1]);
+    assert_eq!(directions(&plain), 0);
+
+    let first = layout_of(&silent_score(&[(0, dynamic.clone())]), &options());
+    assert_eq!(numbers(&first), vec![1], "the mark split the run");
+    assert!(
+        directions(&first) > 0,
+        "the mark on the opener was not drawn"
+    );
+
+    let inside = layout_of(&silent_score(&[(3, dynamic.clone())]), &options());
+    assert_eq!(numbers(&inside), vec![1, 4]);
+    assert!(
+        directions(&inside) > 0,
+        "the mark opening the run was not drawn"
+    );
+
+    // A line that opens on the rest has nowhere to run, so it is not gathered.
+    let hairpin = DirectionKind::HairpinStart {
+        number: 1,
+        shape: Hairpin::Crescendo,
+    };
+    let line = layout_of(&silent_score(&[(0, hairpin)]), &options());
+    assert_eq!(numbers(&line), vec![1, 2]);
+
+    // A forced break ends the run, whatever the source's rest says.
+    let mut score = silent_score(&[]);
+    score.parts[0].staves[0].measures[4].source_break = Some(SourceBreak::System);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let broken = layout_of(&score, &opts);
+    assert_eq!(numbers(&broken), vec![1, 5]);
+    assert_eq!(broken.pages[0].systems.len(), 2);
 }
 
 #[test]

@@ -3902,11 +3902,12 @@ fn plan_measures(
     options: &EngraveOptions,
 ) -> Vec<MeasurePlan> {
     let count = score.measure_count();
+    let forced = forced_breaks(score, options.system.breaks);
     let mut plans = Vec::with_capacity(count);
     let mut index = 0;
     while index < count {
         let span = if options.rests.consolidate {
-            silent_run(score, staves, index)
+            silent_run(score, staves, index, &forced)
         } else {
             1
         };
@@ -3930,11 +3931,17 @@ fn plan_measures(
 /// declared the length itself: a key change inside a declared run is a source
 /// contradicting itself, and the change is the half a reader cannot do without.
 ///
+/// The exception is the run's first measure, whose directions (tempo, a
+/// dynamic, a rehearsal mark) are drawn at the start of the gathered rest; a
+/// direction on a later measure stops the run before it, and that measure
+/// opens the next one. A forced system or page break also ends a run, since
+/// the rest cannot be drawn across it.
+///
 /// Both `index` and `index + span - 1` are real measure indices, which is what
 /// every barline lookup relies on: the run's opening is read from the first
 /// measure and its close from the last, and the repeat that a neighbouring
 /// measure absorbs is still found one measure to either side.
-fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
+fn silent_run(score: &Score, staves: &[StaffKey], index: usize, forced: &[bool]) -> usize {
     let count = score.measure_count();
     // A source that says how many measures its rest lasts is taken at its word
     // as far as it goes, which is the only way to gather measures an exporter
@@ -3970,7 +3977,9 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
                 measure_of(score, *key, at - 1)
                     .is_some_and(|measure| measure.right_barline == Barline::Regular)
             });
-        if !joins || !measure_is_silent(score, staves, at, declared.is_some()) {
+        let broken = span > 0 && forced.get(at).copied().unwrap_or(false);
+        if !joins || broken || !measure_is_silent(score, staves, at, declared.is_some(), span == 0)
+        {
             break;
         }
         span += 1;
@@ -3983,7 +3992,17 @@ fn silent_run(score: &Score, staves: &[StaffKey], index: usize) -> usize {
 /// A measure with nothing in it at all is silence only where the source
 /// declared the rest that covers it; on its own it says nothing, and gathering
 /// it would be reading meaning into an omission.
-fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_counts: bool) -> bool {
+///
+/// An `opener` may carry directions, except those that open a line: a hairpin,
+/// dashes, bracket or pedal line would run on from a rest that has no room
+/// for it.
+fn measure_is_silent(
+    score: &Score,
+    staves: &[StaffKey],
+    index: usize,
+    empty_counts: bool,
+    opener: bool,
+) -> bool {
     staves.iter().all(|key| {
         measure_of(score, *key, index).is_some_and(|measure| {
             if measure.ending_start.is_some() || measure.ending_stop.is_some() {
@@ -3996,7 +4015,11 @@ fn measure_is_silent(score: &Score, staves: &[StaffKey], index: usize, empty_cou
                 matches!(
                     voice.events.as_slice(),
                     [Event::Rest(rest)]
-                        if rest.directions.is_empty()
+                        if rest.directions.iter().all(|direction| {
+                            opener
+                                && line_end(&direction.kind).is_none()
+                                && !matches!(direction.kind, DirectionKind::PedalDown { line: true })
+                        })
                             && rest.clef_change.is_none()
                             && rest.fermata.is_none()
                             && rest_fills_measure(rest, voice, drawn_voices(measure))
@@ -6302,8 +6325,8 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
 
 /// Fills systems with measures, breaking early wherever `forced` marks a
 /// measure index: a multi-measure rest plan breaks before itself when its
-/// first index (`MeasurePlan::index`) is forced, and a forced index inside
-/// its span is ignored, since the rest already stands for it.
+/// first index (`MeasurePlan::index`) is forced. `silent_run` never gathers a
+/// rest across a forced index, so none falls inside a span.
 ///
 /// With no forced index at all — [`SystemBreaks::Own`], or a source that
 /// never broke its own systems — this packs greedily, one system at a time,
@@ -8839,6 +8862,32 @@ fn emit_measure(
     };
 
     if plan.span > 1 {
+        // Only the opening measure can carry directions (see `silent_run`);
+        // they stand at the start of the gathered rest.
+        let mut curves = SpanCollector {
+            staff: context.staff_index,
+            ends: context.ends,
+            spans,
+        };
+        for voice in measure_of(score, key, score_index)
+            .into_iter()
+            .flat_map(|measure| &measure.voices)
+        {
+            for event in &voice.events {
+                if let Event::Rest(rest) = event {
+                    collect_directions(
+                        &mut curves,
+                        rest.id,
+                        &rest.directions,
+                        content_start,
+                        content_start,
+                        music_right,
+                        Beats::from_integer(0),
+                        &columns_layout,
+                    );
+                }
+            }
+        }
         emit_multi_measure_rest(
             &mut Marks::of(&mut layout.marks, furniture),
             metrics,
