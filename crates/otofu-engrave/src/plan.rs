@@ -9041,13 +9041,59 @@ fn emit_measure(
             })
             .unzip();
 
+        // Beams have to be resolved before any stem is drawn, because a
+        // beamed stem ends at the beam rather than at its own length. Every
+        // voice's are settled before the first is drawn, so that a fingering
+        // can clear the beams of the voices drawn after its own.
+        let beam_plans: Vec<(Vec<beam::Group>, BTreeMap<usize, BeamTip>)> = measure
+            .voices
+            .iter()
+            .enumerate()
+            .map(|(voice_index, voice)| {
+                let (rank, voice_count) = voice_slot(measure, voice_index);
+                let groups = beam::groups(voice, &attributes.time);
+                let beams = BeamContext {
+                    voice,
+                    positions: &placements[voice_index],
+                    readings: &readings[voice_index],
+                    staff_top,
+                    voice_index: rank,
+                    voice_count,
+                };
+                let mut tips = plan_beams(metrics, &beams, &groups);
+                // A tremolo pair is never beamed (see `drawn_tremolo_pair`), so
+                // this can only add entries, not override a real beam's.
+                for (index, tip) in tremolo_pair_tips(metrics, &beams) {
+                    tips.entry(index).or_insert(tip);
+                }
+                (groups, tips)
+            })
+            .collect();
+        // A voice alone on its staff has no other voice's ink to clear.
+        let mut voice_ink: Vec<VoiceInk> = measure
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|_| measure.voices.len() > 1)
+            .flat_map(|(voice_index, voice)| {
+                let (rank, voice_count) = voice_slot(measure, voice_index);
+                let beams = BeamContext {
+                    voice,
+                    positions: &placements[voice_index],
+                    readings: &readings[voice_index],
+                    staff_top,
+                    voice_index: rank,
+                    voice_count,
+                };
+                let (groups, tips) = &beam_plans[voice_index];
+                collect_voice_ink(metrics, &beams, groups, tips, voice_index)
+            })
+            .collect();
+
         for (voice_index, voice) in measure.voices.iter().enumerate() {
             let positions = &placements[voice_index];
             let (rank, voice_count) = voice_slot(measure, voice_index);
-
-            // Beams have to be resolved before any stem is drawn, because a
-            // beamed stem ends at the beam rather than at its own length.
-            let groups = beam::groups(voice, &attributes.time);
+            let (groups, tips) = &beam_plans[voice_index];
             let beams = BeamContext {
                 voice,
                 positions,
@@ -9056,12 +9102,6 @@ fn emit_measure(
                 voice_index: rank,
                 voice_count,
             };
-            let mut tips = plan_beams(metrics, &beams, &groups);
-            // A tremolo pair is never beamed (see `drawn_tremolo_pair`), so
-            // this can only add entries, not override a real beam's.
-            for (index, tip) in tremolo_pair_tips(metrics, &beams) {
-                tips.entry(index).or_insert(tip);
-            }
 
             let mut onset = Beats::from_integer(0);
             for (index, event) in voice.events.iter().enumerate() {
@@ -9146,6 +9186,7 @@ fn emit_measure(
                         // while `curves` stays the real collector, so ties,
                         // slurs and trill/octave lines anchored on it are
                         // still drawn to its position, as the source asked.
+                        let marks_before = layout.marks.len();
                         let mut scratch = Vec::new();
                         let mut marks = if chord.is_hidden() {
                             Marks::new(&mut scratch)
@@ -9191,6 +9232,12 @@ fn emit_measure(
                                     .staff
                                     > 0,
                                 bowing_below: rank > 0 && voice_count > 1,
+                                voice_index,
+                                other_ink: if readings[voice_index][index].shift == 0 {
+                                    &voice_ink
+                                } else {
+                                    &[]
+                                },
                                 graces: &graces,
                                 columns: &columns_layout,
                             },
@@ -9203,6 +9250,23 @@ fn emit_measure(
                                 spans,
                             },
                         );
+                        // The voices drawn after this one stand clear of its
+                        // fingerings as well as of its notes.
+                        for mark in &layout.marks[marks_before..] {
+                            if let MarkKind::Glyph(glyph) = &mark.kind
+                                && glyph.role == MarkRole::Fingering
+                            {
+                                let (above, below) = metrics.vertical_extent(glyph.glyph);
+                                voice_ink.push(VoiceInk {
+                                    voice: voice_index,
+                                    left: glyph.position.x,
+                                    right: glyph.position.x
+                                        + metrics.width(glyph.glyph) * glyph.scale,
+                                    top: glyph.position.y + above * glyph.scale,
+                                    bottom: glyph.position.y + below * glyph.scale,
+                                });
+                            }
+                        }
                     }
                     Event::Rest(rest) => {
                         let fills = rest_fills_measure(rest, voice, voice_count);
@@ -9254,7 +9318,7 @@ fn emit_measure(
             // and the first of them is what a click on either should reach:
             // the group is reachable from any member, and the first is the one
             // that stays put while the rest are edited.
-            for group in &groups {
+            for group in groups {
                 let first = voice.events[group.events[0]].id();
                 emit_beams(
                     &mut Marks::of(&mut layout.marks, Source::new(first)),
@@ -9281,8 +9345,8 @@ fn emit_measure(
                     metrics,
                     &beams,
                     &group,
-                    &tips,
-                    &groups,
+                    tips,
+                    groups,
                 ) {
                     spans.tuplet_sides.push((first, above));
                 }
@@ -9307,7 +9371,7 @@ fn emit_measure(
                         &mut marks,
                         metrics,
                         &beams,
-                        &tips,
+                        tips,
                         tremolo.strokes,
                         index,
                         partner,
@@ -9586,6 +9650,181 @@ fn placed_rests_at(
     extents
 }
 
+/// A piece of one voice's ink, as a box in page coordinates (`y` down), that a
+/// fingering of another voice has to stand clear of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VoiceInk {
+    voice: usize,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// Width of the boxes a sloped beam is cut into, so that a long beam does not
+/// claim the whole of its height over its whole length.
+const BEAM_SLICE: f32 = 0.25;
+
+/// The noteheads, stems, flags and beams of one voice, as the boxes
+/// `emit_fingerings` clears.
+///
+/// Read from the same geometry `emit_chord` and `emit_beams` draw from rather
+/// than from the marks, which a voice drawn before this one has not yet
+/// pushed. A hidden chord and one drawn on another staff are left out, as is a
+/// beam with a chord on another staff, whose ink is not on this one.
+fn collect_voice_ink(
+    metrics: &Metrics,
+    context: &BeamContext,
+    groups: &[beam::Group],
+    tips: &BTreeMap<usize, BeamTip>,
+    voice_index: usize,
+) -> Vec<VoiceInk> {
+    let mut ink = Vec::new();
+    let mut push = |left: f32, right: f32, top: f32, bottom: f32| {
+        ink.push(VoiceInk {
+            voice: voice_index,
+            left,
+            right,
+            top,
+            bottom,
+        });
+    };
+    let drawn_here = |index: usize| match context.voice.events.get(index) {
+        Some(Event::Chord(chord)) => {
+            !chord.is_hidden() && !chord.notes.is_empty() && context.readings[index].shift == 0
+        }
+        _ => false,
+    };
+    for (index, event) in context.voice.events.iter().enumerate() {
+        let Event::Chord(chord) = event else {
+            continue;
+        };
+        if !drawn_here(index) {
+            continue;
+        }
+        let reading = context.readings[index];
+        let glyph = chord_head(metrics, chord);
+        let scale = chord_scale(metrics, chord);
+        let head_width = metrics.width(glyph) * scale;
+        let left = head_left(metrics, glyph, context.positions[index], scale);
+        let positions: Vec<i32> = chord
+            .notes
+            .iter()
+            .map(|note| reading.position(note))
+            .collect();
+        let highest = *positions.iter().max().unwrap_or(&0);
+        let lowest = *positions.iter().min().unwrap_or(&0);
+        let beam_tip = tips.get(&index).copied();
+        let stem = voice_stem(chord.stem, context.voice_index, context.voice_count);
+        let stem_up = match beam_tip {
+            Some(tip) => tip.stem_up,
+            None => chord_stem_up(stem, highest, lowest),
+        };
+        // The side a second's displaced head lands on, as `emit_chord` has it.
+        let displaced = second_displacements(&positions, stem_up);
+        let stem_thickness = metrics.stem * scale;
+        let across = if stem_up {
+            head_width - stem_thickness
+        } else {
+            stem_thickness - head_width
+        };
+        let (head_above, head_below) = metrics.vertical_extent(glyph);
+        for (note, displaced) in chord.notes.iter().zip(displaced) {
+            if !note.visible {
+                continue;
+            }
+            let head_x = if displaced { left + across } else { left };
+            let y = reading.y(note);
+            push(
+                head_x,
+                head_x + head_width,
+                y + head_above * scale,
+                y + head_below * scale,
+            );
+        }
+        if stem == StemDirection::None || !drawn_value(&chord.duration).has_stem() {
+            continue;
+        }
+        let Some(tip) = stem_end(
+            metrics,
+            glyph,
+            context.positions[index],
+            reading.staff_top,
+            highest,
+            lowest,
+            stem_up,
+            beam_tip,
+            scale,
+        ) else {
+            continue;
+        };
+        let half_stem = stem_thickness * 0.5;
+        let root = reading.staff_top + staffpos::offset(if stem_up { lowest } else { highest });
+        push(
+            tip.x - half_stem,
+            tip.x + half_stem,
+            tip.y.min(root),
+            tip.y.max(root),
+        );
+        if beam_tip.is_none()
+            && let Some(flag) = flag_glyph(drawn_value(&chord.duration), stem_up)
+        {
+            let flag_anchor = if stem_up { "stemUpNW" } else { "stemDownSW" };
+            if let Some((_, anchor_y)) = metrics.anchor(flag, flag_anchor) {
+                let flag_y = tip.y - anchor_y * scale;
+                let (flag_above, flag_below) = metrics.vertical_extent(flag);
+                push(
+                    tip.x - half_stem,
+                    tip.x + metrics.width(flag) * scale,
+                    flag_y + flag_above * scale,
+                    flag_y + flag_below * scale,
+                );
+            }
+        }
+    }
+    for group in groups {
+        if !group.events.iter().all(|&index| drawn_here(index)) {
+            continue;
+        }
+        let mut scratch = Vec::new();
+        emit_beams(&mut Marks::new(&mut scratch), metrics, context, group);
+        for mark in &scratch {
+            let MarkKind::Path(path) = &mark.kind else {
+                continue;
+            };
+            // A beam is a quadrilateral with vertical ends: its near edge from
+            // the first corner to the second, its far edge a fixed drop under.
+            let corners: Vec<Point> = path
+                .path
+                .commands
+                .iter()
+                .flat_map(hit::path_points)
+                .collect();
+            let [start, end, _, far] = corners[..] else {
+                continue;
+            };
+            if end.x <= start.x {
+                continue;
+            }
+            let drop = far.y - start.y;
+            let slices = (((end.x - start.x) / BEAM_SLICE).ceil() as usize).max(1);
+            let y_at = |x: f32| start.y + (end.y - start.y) * (x - start.x) / (end.x - start.x);
+            for slice in 0..slices {
+                let from = start.x + (end.x - start.x) * slice as f32 / slices as f32;
+                let to = start.x + (end.x - start.x) * (slice + 1) as f32 / slices as f32;
+                let (a, b) = (y_at(from), y_at(to));
+                push(
+                    from,
+                    to,
+                    a.min(b).min(a + drop).min(b + drop),
+                    a.max(b).max(a + drop).max(b + drop),
+                );
+            }
+        }
+    }
+    ink
+}
+
 /// Resolves an automatic stem direction.
 ///
 /// With more than one voice on a staff the direction is decided by the voice,
@@ -9653,6 +9892,12 @@ struct ChordPlacement<'a> {
     /// Whether the chord is in a lower voice of a staff that holds more than
     /// one, where its bowing goes below the notes.
     bowing_below: bool,
+    /// Index of the chord's voice within its measure, which tells its own ink
+    /// from the other voices' in `other_ink`.
+    voice_index: usize,
+    /// What the other voices of the staff draw, which a fingering clears.
+    /// Empty for a chord drawn on another staff, whose ink these do not share.
+    other_ink: &'a [VoiceInk],
     /// How each of the chord's graces is read: its own staff's clef and top
     /// where it is drawn on another staff than the chord, `reading` otherwise.
     graces: &'a [Reading],
@@ -10011,22 +10256,15 @@ fn emit_chord(
             articulation_ink,
             scale,
         );
-        let ink = with_reach(
+        let (ink, _) = with_reach(
             ink,
             emit_fingerings(
-                marks,
-                metrics,
-                chord,
-                &positions,
-                centre,
-                staff_top,
-                ink,
-                stem_up,
-                None,
-                placement.lower_staff,
+                marks, metrics, chord, &positions, centre, staff_top, ink, stem_up, None, placement,
             ),
+            stem_up,
+            None,
         );
-        let ink = with_reach(
+        let (ink, _) = with_reach(
             ink,
             emit_bowing(
                 marks,
@@ -10039,6 +10277,8 @@ fn emit_chord(
                 None,
                 placement.bowing_below,
             ),
+            stem_up,
+            None,
         );
         let ornament_ink = emit_ornament(
             marks,
@@ -10098,22 +10338,17 @@ fn emit_chord(
         articulation_ink,
         scale,
     );
-    let ink = with_reach(
+    // What stands outside the beam has cleared its thickness already, so the
+    // marks stacked after it must not count it again.
+    let (ink, clear_tip) = with_reach(
         ink,
         emit_fingerings(
-            marks,
-            metrics,
-            chord,
-            &positions,
-            centre,
-            staff_top,
-            ink,
-            stem_up,
-            beam_tip,
-            placement.lower_staff,
+            marks, metrics, chord, &positions, centre, staff_top, ink, stem_up, beam_tip, placement,
         ),
+        stem_up,
+        beam_tip,
     );
-    let ink = with_reach(
+    let (ink, clear_tip) = with_reach(
         ink,
         emit_bowing(
             marks,
@@ -10123,9 +10358,11 @@ fn emit_chord(
             staff_top,
             ink,
             stem_up,
-            beam_tip,
+            clear_tip,
             placement.bowing_below,
         ),
+        stem_up,
+        clear_tip,
     );
     let ornament_ink = emit_ornament(
         marks,
@@ -10135,7 +10372,7 @@ fn emit_chord(
         staff_top,
         ink,
         stem_up,
-        beam_tip,
+        clear_tip,
     );
     collect_trill_anchors(
         curves,
@@ -10145,7 +10382,7 @@ fn emit_chord(
         staff_top,
         ink,
         stem_up,
-        beam_tip,
+        clear_tip,
         ornament_ink,
         placement,
     );
@@ -10159,6 +10396,7 @@ fn emit_chord(
     };
     let following_edge = flag_edge.map_or(right_edge, |edge| edge.max(right_edge));
     emit_following_mark(marks, metrics, chord, following_edge, staff_top);
+    let (fermata_ink, fermata_tip) = with_reach(ink, ornament_ink.ink, stem_up, clear_tip);
     emit_fermata(
         marks,
         metrics,
@@ -10166,9 +10404,9 @@ fn emit_chord(
         chord.fermata,
         centre,
         staff_top,
-        (ink.0.min(ornament_ink.ink.0), ink.1.max(ornament_ink.ink.1)),
+        fermata_ink,
         stem_up,
-        beam_tip,
+        fermata_tip,
     );
     if !tremolo_pair {
         emit_tremolo(
@@ -10681,6 +10919,9 @@ const FINGERING_SCALE: f32 = 1.0;
 const FINGERING_GAP: f32 = ARTICULATION_GAP;
 /// Gap between two fingerings stacked on one side of a chord.
 const FINGERING_STACK_GAP: f32 = 0.15;
+/// How far a fingering's width is widened when it is tested against another
+/// voice's ink, so a stem a hair beside the digit still counts.
+const FINGERING_SIDE_GAP: f32 = 0.1;
 
 /// The SMuFL glyph of one character of a fingering, or `None` for a character
 /// the font has no fingering glyph for.
@@ -10733,8 +10974,14 @@ fn emit_fingerings(
     ink: (f32, f32),
     stem_up: bool,
     beam_tip: Option<BeamTip>,
-    lower_staff: bool,
+    placement: &ChordPlacement,
 ) -> (f32, f32) {
+    let ChordPlacement {
+        lower_staff,
+        voice_index,
+        other_ink,
+        ..
+    } = *placement;
     let mut reach = (f32::MAX, f32::MIN);
     for above in [true, false] {
         let mut stack: Vec<(i32, &Note, &Fingering)> = chord
@@ -10773,16 +11020,39 @@ fn emit_fingerings(
                             bottom.max(down * FINGERING_SCALE),
                         )
                     });
-            let y = if above {
-                limit - gap - glyph_below
-            } else {
-                limit + gap - glyph_above
-            };
             let width: f32 = glyphs
                 .iter()
                 .map(|glyph| metrics.width(glyph) * FINGERING_SCALE)
                 .sum();
             let mut x = centre - width * 0.5;
+            // Past whatever another voice has drawn where the digits stand,
+            // which the chord's own ink says nothing of: its notes, stems and
+            // beams, and the fingerings already placed for it.
+            let y = loop {
+                let y = if above {
+                    limit - gap - glyph_below
+                } else {
+                    limit + gap - glyph_above
+                };
+                let (top, bottom) = (y + glyph_above, y + glyph_below);
+                let blocking = other_ink.iter().filter(|ink| {
+                    ink.voice != voice_index
+                        && ink.right > x - FINGERING_SIDE_GAP
+                        && ink.left < x + width + FINGERING_SIDE_GAP
+                        && ink.bottom > top - FINGERING_STACK_GAP
+                        && ink.top < bottom + FINGERING_STACK_GAP
+                });
+                let outer = if above {
+                    blocking.map(|ink| ink.top).reduce(f32::min)
+                } else {
+                    blocking.map(|ink| ink.bottom).reduce(f32::max)
+                };
+                let Some(outer) = outer else {
+                    break y;
+                };
+                limit = outer;
+                gap = FINGERING_GAP;
+            };
             for glyph in glyphs {
                 marks
                     .on(Source::attached(note.id, Attached::Fingering, 0))
@@ -10806,8 +11076,25 @@ fn emit_fingerings(
 
 /// `ink` widened by the reach of what was drawn outside it (fingerings,
 /// bowing), which the marks stacked further out have to clear as well.
-fn with_reach(ink: (f32, f32), reach: (f32, f32)) -> (f32, f32) {
-    (ink.0.min(reach.0), ink.1.max(reach.1))
+///
+/// Also the beam those marks still have to clear: none once `reach` lies on
+/// the beamed side, because whatever drew it already stood clear of the beam's
+/// thickness and `ink` now holds the result.
+fn with_reach(
+    ink: (f32, f32),
+    reach: (f32, f32),
+    stem_up: bool,
+    beam_tip: Option<BeamTip>,
+) -> ((f32, f32), Option<BeamTip>) {
+    let on_beamed_side = if stem_up {
+        reach.0 != f32::MAX
+    } else {
+        reach.1 != f32::MIN
+    };
+    (
+        (ink.0.min(reach.0), ink.1.max(reach.1)),
+        beam_tip.filter(|_| !on_beamed_side),
+    )
 }
 
 /// Gap between the chord's outer ink, fingerings included, and a bowing mark.

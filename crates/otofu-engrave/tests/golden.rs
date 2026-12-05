@@ -4815,6 +4815,228 @@ fn a_fingering_on_a_pianos_lower_staff_goes_below() {
     );
 }
 
+/// A page-space box as `(left, right, top, bottom)`, `y` down.
+type InkBox = (f32, f32, f32, f32);
+
+fn boxes_overlap(a: InkBox, b: InkBox) -> bool {
+    a.0 < b.1 && b.0 < a.1 && a.2 < b.3 && b.2 < a.3
+}
+
+/// The box a glyph mark's ink covers.
+fn glyph_box(metrics: &Metrics, mark: &Mark) -> InkBox {
+    let MarkKind::Glyph(glyph) = &mark.kind else {
+        panic!("expected a glyph mark");
+    };
+    let (above, below) = metrics.vertical_extent(glyph.glyph);
+    let x = glyph.position.x;
+    (
+        x,
+        x + metrics.width(glyph.glyph) * glyph.scale,
+        glyph.position.y + above * glyph.scale,
+        glyph.position.y + below * glyph.scale,
+    )
+}
+
+/// Two voices of eight beamed eighths on one staff, every note fingered: the
+/// upper voice stands high with its stems up, the lower low with them down.
+/// `upper` and `lower` are the sides the voices' fingerings name.
+fn two_fingered_voices_score(upper: Option<Placement>, lower: Option<Placement>) -> Score {
+    let voice = |number: u8, notes: [(Step, i8); 8], side: Option<Placement>| {
+        let mut voice = Voice::new(number);
+        for (index, (step, octave)) in notes.into_iter().enumerate() {
+            let text = (index % 5 + 1).to_string();
+            let mut chord = fingered_chord(&[(step, octave, &text, side)]);
+            chord.duration = Duration::new(NoteValue::Eighth);
+            chord.beams = vec![match index % 4 {
+                0 => BeamAction::Begin,
+                3 => BeamAction::End,
+                _ => BeamAction::Continue,
+            }];
+            voice.events.push(Event::Chord(chord));
+        }
+        voice
+    };
+    let mut measure = treble_measure(TimeSignature::new(4, 4), Vec::new());
+    measure.voices = vec![
+        voice(
+            1,
+            [
+                (Step::C, 5),
+                (Step::E, 5),
+                (Step::D, 5),
+                (Step::F, 5),
+                (Step::G, 5),
+                (Step::E, 5),
+                (Step::C, 5),
+                (Step::D, 5),
+            ],
+            upper,
+        ),
+        voice(
+            2,
+            [
+                (Step::E, 4),
+                (Step::G, 4),
+                (Step::F, 4),
+                (Step::A, 4),
+                (Step::G, 4),
+                (Step::E, 4),
+                (Step::D, 4),
+                (Step::C, 4),
+            ],
+            lower,
+        ),
+    ];
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn fingerings_of_two_voices_stand_clear_of_each_others_ink() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let sides = [
+        (None, None),
+        (Some(Placement::Above), Some(Placement::Above)),
+        (Some(Placement::Below), Some(Placement::Below)),
+        (Some(Placement::Below), Some(Placement::Above)),
+    ];
+    for (upper, lower) in sides {
+        let mut score = two_fingered_voices_score(upper, lower);
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let marks: Vec<&Mark> = staff
+            .measures
+            .iter()
+            .flat_map(|measure| measure.marks.iter())
+            .collect();
+
+        let digits: Vec<InkBox> = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Fingering)
+            .map(|mark| glyph_box(&metrics, mark))
+            .collect();
+        assert_eq!(digits.len(), 16, "{upper:?} and {lower:?}");
+        for (index, &digit) in digits.iter().enumerate() {
+            for &other in &digits[index + 1..] {
+                assert!(
+                    !boxes_overlap(digit, other),
+                    "{upper:?} and {lower:?}: two fingerings overlap at {digit:?}"
+                );
+            }
+            for mark in &marks {
+                let ink: InkBox = match &mark.kind {
+                    MarkKind::Glyph(_) if mark.role() == MarkRole::Notehead => {
+                        glyph_box(&metrics, mark)
+                    }
+                    MarkKind::Line(line) if line.role == MarkRole::Stem => {
+                        let half = line.thickness * 0.5;
+                        (
+                            line.from.x - half,
+                            line.from.x + half,
+                            line.from.y.min(line.to.y),
+                            line.from.y.max(line.to.y),
+                        )
+                    }
+                    MarkKind::Path(path) if path.role == MarkRole::Beam => {
+                        // A parallelogram with vertical ends, so the ink over
+                        // the digit's width is read at its two edges.
+                        let corners: Vec<Point> = path
+                            .path
+                            .commands
+                            .iter()
+                            .filter_map(|command| match command {
+                                PathCommand::MoveTo(point) | PathCommand::LineTo(point) => {
+                                    Some(*point)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let (start, end, far) = (corners[0], corners[1], corners[3]);
+                        let drop = far.y - start.y;
+                        let (from, to) = (digit.0.max(start.x), digit.1.min(end.x));
+                        let y_at = |x: f32| {
+                            start.y + (end.y - start.y) * (x - start.x) / (end.x - start.x)
+                        };
+                        let (a, b) = (y_at(from), y_at(to));
+                        (
+                            from,
+                            to,
+                            a.min(b).min(a + drop).min(b + drop),
+                            a.max(b).max(a + drop).max(b + drop),
+                        )
+                    }
+                    _ => continue,
+                };
+                assert!(
+                    !boxes_overlap(digit, ink),
+                    "{upper:?} and {lower:?}: the fingering {digit:?} covers {:?} at {ink:?}",
+                    mark.role()
+                );
+            }
+        }
+    }
+}
+
+/// Two eighths beamed with their stems up, the first fingered above and given
+/// a fermata, the second fingered above and given a trill.
+fn beamed_fingerings_with_marks_score() -> Score {
+    let events = [(Step::E, 4), (Step::G, 4)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (step, octave))| {
+            let mut chord = fingered_chord(&[(step, octave, "3", Some(Placement::Above))]);
+            chord.duration = Duration::new(NoteValue::Eighth);
+            chord.stem = StemDirection::Up;
+            chord.beams = vec![if index == 0 {
+                BeamAction::Begin
+            } else {
+                BeamAction::End
+            }];
+            if index == 0 {
+                chord.fermata = Some(Fermata::default());
+            } else {
+                chord.ornament = Some(Ornament::new(OrnamentKind::Trill));
+            }
+            Event::Chord(chord)
+        })
+        .collect();
+    Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![treble_measure(TimeSignature::new(1, 4), events)])],
+        ..Score::default()
+    }
+}
+
+#[test]
+fn a_fermata_or_ornament_over_a_beamed_fingering_clears_the_beam_once() {
+    let font = font_or_skip!();
+    let metrics = Metrics::new(&font, &NominalText);
+    let mut score = beamed_fingerings_with_marks_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+
+    // The fingering already stands outside the beam, so the mark above it is
+    // the usual half space from the fingering, with no beam thickness added.
+    for (event, role) in [(0, MarkRole::Fermata), (1, MarkRole::Ornament)] {
+        let chord = chord_at(&score, 0, 0, 0, event);
+        let finger = marks_of(staff, MarkRole::Fingering, chord.notes[0].id);
+        let mark = marks_of(staff, role, chord.id);
+        let (finger_top, _) = glyph_ink(&metrics, finger[0]);
+        let (_, mark_bottom) = glyph_ink(&metrics, mark[0]);
+        assert!(
+            (finger_top - mark_bottom - 0.5).abs() < 1e-3,
+            "{role:?} stands {} above the fingering",
+            finger_top - mark_bottom
+        );
+    }
+}
+
 #[test]
 fn repeats_engrave_as_expected() {
     let font = font_or_skip!();
