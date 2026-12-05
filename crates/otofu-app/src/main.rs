@@ -1,7 +1,7 @@
 // A release build on Windows has no console window behind the app's own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use otofu_app::{App, assets::Fonts, prefs::Prefs, ui_font::UiFont};
+use otofu_app::{App, assets::Fonts, prefs::Prefs, recovery::Recovery, ui_font::UiFont};
 
 fn main() -> eframe::Result {
     let fonts = match Fonts::load() {
@@ -36,6 +36,9 @@ fn main() -> eframe::Result {
             {
                 eprintln!("otofu-app: {}: {error}", path.to_string_lossy());
                 std::process::exit(1);
+            }
+            if let Some(dir) = Recovery::app_dir() {
+                app.attach_recovery(&dir);
             }
             app.attach_menu(cc);
             Ok(Box::new(app))

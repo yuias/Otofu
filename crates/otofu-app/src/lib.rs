@@ -52,6 +52,8 @@ use menu::MenuModel;
 use otofu_session::NewDocument;
 use page::PageView;
 use prefs::Prefs;
+use recovery::{Orphan, Poll, Recovery, Schedule};
+use std::{path::Path, time::Duration};
 
 /// Whether Command, not Ctrl, is the primary modifier.
 const MAC: bool = cfg!(target_os = "macos");
@@ -72,6 +74,9 @@ enum Ask {
     },
     /// The document has edits that `Leave` would lose.
     Unsaved(Leave),
+    /// A copy of unsaved edits was left by an Otofu that did not close. It
+    /// stays locked by this process while it is offered.
+    Recover(Orphan),
     Failed(String),
 }
 
@@ -122,6 +127,12 @@ pub struct App {
     /// Set when the user has chosen to close with unsaved edits, so that the
     /// close request that follows is let through.
     closing: bool,
+    /// Where unsaved edits are kept in case the app goes down. Attached by
+    /// `main`, so a test's `App` keeps none.
+    recovery: Option<Recovery>,
+    schedule: Schedule,
+    /// Copies left behind, newest last, offered one at a time.
+    orphans: Vec<Orphan>,
     /// The title last sent to the window.
     title: String,
     /// Whether a menu was open when the last frame ended. egui forgets its open
@@ -139,6 +150,7 @@ pub struct App {
 impl App {
     pub fn new(fonts: Fonts, prefs: Prefs) -> Self {
         let editor = Editor::new(Doc::new_blank(&NewDocument::default(), &fonts));
+        let schedule = Schedule::new(editor.doc().session().revision());
         Self {
             fonts,
             prefs,
@@ -150,6 +162,9 @@ impl App {
             new_score: new_score::Wanted::default(),
             job: None,
             closing: false,
+            recovery: None,
+            schedule,
+            orphans: Vec::new(),
             title: String::new(),
             popup_open: false,
             #[cfg(any(target_os = "macos", windows))]
@@ -177,6 +192,25 @@ impl App {
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = cc;
+    }
+
+    /// Keeps recovery copies in `dir` and offers the ones left there by an
+    /// Otofu that did not close. Without a slot of its own the app keeps no
+    /// copies and offers none.
+    pub fn attach_recovery(&mut self, dir: &Path) {
+        match Recovery::claim(dir) {
+            Ok(recovery) => {
+                self.recovery = Some(recovery);
+                self.orphans = recovery::orphans(dir);
+                // Newest last, so that `pop` takes it.
+                self.orphans.reverse();
+                self.schedule = Schedule::new(self.editor.doc().session().revision());
+            }
+            Err(error) => eprintln!(
+                "otofu-app: no recovery copies in {}: {error}",
+                dir.display()
+            ),
+        }
     }
 
     /// Opens the file at `path` in place of the document held, and says so if
@@ -244,6 +278,50 @@ impl App {
         }
     }
 
+    /// Replaces the document with the one in `orphan`'s copy. The copy is
+    /// removed only once this process holds one of its own; if reading or
+    /// opening fails it stays on disk to be offered at the next start.
+    fn restore(&mut self, orphan: Orphan) {
+        // Restore ends the offers for this start, whatever happens.
+        self.orphans.clear();
+        let recovered = orphan
+            .bytes()
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                Doc::recovered(&bytes, orphan.name(), &self.fonts)
+                    .map_err(|error| error.to_string())
+            });
+        let doc = match recovered {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.ask = Some(Ask::Failed(format!("{}: {error}", orphan.name())));
+                return;
+            }
+        };
+        self.install(doc);
+        self.schedule = Schedule::new(self.editor.doc().session().revision());
+        if self.write_copy()
+            && let Err(error) = orphan.discard()
+        {
+            eprintln!("otofu-app: could not remove the recovered copy: {error}");
+        }
+    }
+
+    /// Writes this slot's copy of the document now. Whether it was written;
+    /// a failure is only reported on stderr, and the next edit tries again.
+    fn write_copy(&mut self) -> bool {
+        let Some(recovery) = &mut self.recovery else {
+            return false;
+        };
+        let doc = self.editor.doc();
+        let written = recovery.write(&doc.session().document().to_file(), doc.name());
+        self.schedule.wrote();
+        if let Err(error) = &written {
+            eprintln!("otofu-app: could not write the recovery copy: {error}");
+        }
+        written.is_ok()
+    }
+
     /// Writes the document, to a file picked first when `as_new` or when it
     /// has none, and then goes on to `then`. Declining the picker keeps
     /// everything as it was.
@@ -273,6 +351,13 @@ impl App {
         match job {
             Job::Leave(Leave::Close) => {
                 self.closing = true;
+                // Only Don't Save gets here with unsaved edits, and the user
+                // has just said to drop them.
+                if let Some(recovery) = &mut self.recovery
+                    && let Err(error) = recovery.clear()
+                {
+                    eprintln!("otofu-app: could not remove the recovery copy: {error}");
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Job::Leave(Leave::New) => self.form = Some(Form::NewScore),
@@ -450,6 +535,37 @@ impl eframe::App for App {
                 menu.sync(&model);
             }
         }
+        if self.ask.is_none()
+            && self.form.is_none()
+            && let Some(orphan) = self.orphans.pop()
+        {
+            self.ask = Some(Ask::Recover(orphan));
+        }
+        // Not once the user has chosen to close: a write still due must not
+        // bring back a copy that Don't Save has just removed.
+        if self.recovery.is_some() && !self.closing {
+            let doc = self.editor.doc();
+            let revision = doc.session().revision();
+            if !doc.unsaved() {
+                if let Some(recovery) = &mut self.recovery
+                    && recovery.holds_copy()
+                    && let Err(error) = recovery.clear()
+                {
+                    eprintln!("otofu-app: could not remove the recovery copy: {error}");
+                }
+                self.schedule = Schedule::new(revision);
+            } else {
+                match self.schedule.poll(revision, ctx.input(|input| input.time)) {
+                    Poll::Idle => {}
+                    Poll::Write => {
+                        self.write_copy();
+                    }
+                    Poll::Wait(seconds) => {
+                        ctx.request_repaint_after(Duration::from_secs_f64(seconds));
+                    }
+                }
+            }
+        }
         let title = self.editor.title();
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -583,6 +699,9 @@ impl eframe::App for App {
                 Ask::Newer => Notice::Newer,
                 Ask::Older { .. } => Notice::Older,
                 Ask::Unsaved(_) => Notice::Unsaved { name },
+                Ask::Recover(orphan) => Notice::Recover {
+                    name: orphan.name(),
+                },
                 Ask::Failed(message) => Notice::Failed(message),
             };
             notice::show(&ctx, notice)
@@ -601,6 +720,14 @@ impl eframe::App for App {
                 (Some(Ask::Unsaved(leave)), Answer::DontSave) => {
                     self.job = Some(Job::Leave(leave));
                 }
+                (Some(Ask::Recover(orphan)), Answer::Restore) => self.restore(orphan),
+                (Some(Ask::Recover(orphan)), Answer::Discard) => {
+                    if let Err(error) = orphan.discard() {
+                        eprintln!("otofu-app: could not remove the recovery copy: {error}");
+                    }
+                }
+                // Later: the copy stays for the next start.
+                (Some(Ask::Recover(_)), _) => self.orphans.clear(),
                 _ => {}
             }
         }
