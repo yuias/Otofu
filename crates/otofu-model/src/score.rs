@@ -2315,6 +2315,40 @@ mod identity_tests {
     }
 
     #[test]
+    fn part_alone_keeps_the_part_and_drops_the_groups() {
+        let mut score = Score {
+            parts: ["P1", "P2", "P3"]
+                .map(|source_id| Part {
+                    source_id: source_id.into(),
+                    staves: vec![Staff::new(vec![Measure::new(1)])],
+                    ..Part::default()
+                })
+                .into(),
+            groups: vec![PartGroup {
+                first: 0,
+                end: 2,
+                ..PartGroup::default()
+            }],
+            ..Score::default()
+        };
+        score.info.title = Some("Suite".into());
+        score.assign_ids();
+
+        let alone = score
+            .part_alone(score.parts[1].id)
+            .expect("the part is there");
+        assert_eq!(alone.parts.len(), 1);
+        assert_eq!(alone.parts[0], score.parts[1]);
+        assert_eq!(alone.parts[0].id, score.parts[1].id);
+        assert!(alone.groups.is_empty());
+        assert_eq!(alone.info, score.info);
+        assert_eq!(alone.info.id, score.info.id);
+        assert_eq!(alone.next_id, score.next_id);
+
+        assert!(score.part_alone(score.info.id).is_none());
+    }
+
+    #[test]
     fn everything_built_without_an_id_is_given_one() {
         let mut score = one_measure(&[Step::C, Step::D]);
         assert!(ids(&score).iter().all(|id| !id.is_assigned()));
@@ -2744,6 +2778,21 @@ impl Score {
     /// The largest id anything in the score answers to.
     fn largest_id(&self) -> u64 {
         self.ids().map(|id| id.0).max().unwrap_or(0)
+    }
+
+    /// This score with only the part `part`, for writing that part on its own.
+    ///
+    /// Groups are dropped: they name parts by position, and a group around one
+    /// part says nothing its own staves do not. `None` where no part has that
+    /// id.
+    pub fn part_alone(&self, part: Id) -> Option<Score> {
+        let part = self.parts.iter().find(|candidate| candidate.id == part)?;
+        Some(Score {
+            next_id: self.next_id,
+            info: self.info.clone(),
+            parts: vec![part.clone()],
+            groups: Vec::new(),
+        })
     }
 
     /// The largest measure count across parts, which is how many measures the
