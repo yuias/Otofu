@@ -1,6 +1,6 @@
 //! The notices and prompts that ask nothing beyond a button: the newer-file
 //! notice, the confirm before saving over an older file, the unsaved-changes
-//! prompt, and a failure to read or write a file.
+//! prompt, the offer of a recovery copy, and a failure to read or write a file.
 
 use eframe::egui::{self, Align, Id, Layout, Modal, RichText, Theme};
 
@@ -20,17 +20,22 @@ pub enum Notice<'a> {
     Older,
     /// The document has edits that closing or replacing it would lose.
     Unsaved { name: &'a str },
+    /// A copy of unsaved edits was left by an Otofu that did not close.
+    Recover { name: &'a str },
     /// A file could not be read or written.
     Failed(&'a str),
 }
 
 /// The button pressed. The scrim and Escape answer as the way out of the
-/// notice: `Ok` for a notice that has only that, `Cancel` otherwise.
+/// notice: `Ok` for a notice that has only that, `Cancel` otherwise, which for
+/// a recovery copy means "later".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Ok,
     Save,
     DontSave,
+    Restore,
+    Discard,
     Cancel,
 }
 
@@ -50,11 +55,15 @@ pub fn show(ctx: &egui::Context, notice: Notice<'_>) -> Option<Answer> {
             trf(Msg::AppUnsavedTitle, &[("name", name)]),
             Some(tr(Msg::AppUnsavedBody)),
         ),
+        Notice::Recover { name } => (
+            trf(Msg::RecoverTitle, &[("name", name)]),
+            Some(tr(Msg::RecoverBody)),
+        ),
         Notice::Failed(message) => (message.to_owned(), None),
     };
     let way_out = match notice {
         Notice::Newer | Notice::Failed(_) => Answer::Ok,
-        Notice::Older | Notice::Unsaved { .. } => Answer::Cancel,
+        Notice::Older | Notice::Unsaved { .. } | Notice::Recover { .. } => Answer::Cancel,
     };
 
     let mut answer = None;
@@ -99,6 +108,14 @@ pub fn show(ctx: &egui::Context, notice: Notice<'_>) -> Option<Answer> {
                         }
                         if text_button(ui, tr(Msg::AppUnsavedDontSave)).clicked() {
                             answer = Some(Answer::DontSave);
+                        }
+                    }
+                    Notice::Recover { .. } => {
+                        if primary_button(ui, tr(Msg::RecoverRestore), &[]).clicked() {
+                            answer = Some(Answer::Restore);
+                        }
+                        if text_button(ui, tr(Msg::RecoverDiscard)).clicked() {
+                            answer = Some(Answer::Discard);
                         }
                     }
                 }

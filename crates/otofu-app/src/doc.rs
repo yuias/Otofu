@@ -174,6 +174,15 @@ impl Doc {
         ))
     }
 
+    /// A document restored from a recovery copy: unsaved, named `name`, with no
+    /// file, so the first save asks where to write.
+    pub fn recovered(bytes: &[u8], name: &str, fonts: &Fonts) -> Result<Doc, OpenError> {
+        let opened = Document::open(&Document::file_text(bytes)?)?;
+        let mut doc = Doc::start(opened.document, opened.origin, None, name.to_owned(), fonts);
+        doc.unsaved = true;
+        Ok(doc)
+    }
+
     pub fn new_blank(settings: &NewDocument, fonts: &Fonts) -> Doc {
         Doc::start(
             settings.document(),

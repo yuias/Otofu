@@ -361,3 +361,25 @@ fn print_and_export_take_the_same_pdf() {
         "print and export differ"
     );
 }
+
+/// A copy read back is the edited document, unsaved and without a file.
+#[cfg(feature = "musicxml")]
+#[test]
+fn a_recovered_document_is_unsaved_and_has_no_file() {
+    let Some(fonts) = fonts() else { return };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/clarinet.musicxml");
+    let mut doc = ready(Doc::open_path(&path, &fonts).unwrap());
+    let commands = an_edit(&doc);
+    doc.session_mut().apply(commands).unwrap();
+    let bytes = doc.session().document().to_file();
+
+    let recovered = Doc::recovered(&bytes, "Sonata.otofu", &fonts).unwrap();
+    assert!(recovered.unsaved());
+    assert_eq!(recovered.name(), "Sonata.otofu");
+    assert!(recovered.save_target().is_none());
+    assert_eq!(recovered.origin(), Origin::Current);
+    assert!(recovered.session().document() == doc.session().document());
+
+    assert!(Doc::recovered(b"not a document", "Sonata.otofu", &fonts).is_err());
+}
