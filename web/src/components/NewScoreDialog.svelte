@@ -1,3 +1,15 @@
+<script lang="ts" module>
+  /// The papers worth offering, in millimetres upright. The Page Layout panel
+  /// offers the same list.
+  export const PAPERS: Record<string, [number, number]> = {
+    A4: [210, 297],
+    A5: [148, 210],
+    'JIS B4': [257, 364],
+    'JIS B5': [182, 257],
+    Letter: [215.9, 279.4],
+  };
+</script>
+
 <script lang="ts">
   import { Dialog, RadioGroup, Select, ToggleGroup } from 'bits-ui';
   import { m } from '../paraglide/messages.js';
@@ -14,15 +26,6 @@
     open?: boolean;
     oncreate: (settings: NewDocument) => void;
   } = $props();
-
-  /// The papers worth offering, in millimetres upright.
-  const PAPERS: Record<string, [number, number]> = {
-    A4: [210, 297],
-    A5: [148, 210],
-    'JIS B4': [257, 364],
-    'JIS B5': [182, 257],
-    Letter: [215.9, 279.4],
-  };
 
   const INSTRUMENTS: [NewDocument['instrument'], () => string, number][] = [
     ['Piano', m.instrument_piano, 2],

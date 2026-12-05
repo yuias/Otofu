@@ -361,6 +361,20 @@ export type View = 'Score' | { Part: number };
 /// the list.
 export type PartView = { id: number; name: string | null };
 
+/// The settings a view is engraved with, as `Otofu.options` answers. The
+/// layout panel edits the page and the staff and sends the rest back as it
+/// came.
+export type EngraveOptions = {
+  page: {
+    size: { width_mm: number; height_mm: number };
+    margins: { top: number; right: number; bottom: number; left: number };
+    even_left: number | null;
+    [key: string]: unknown;
+  };
+  staff: { space_mm: number };
+  [key: string]: unknown;
+};
+
 /// What an id turned out to be, as `Otofu.read` answers. The engine answers
 /// nothing at all for a kind it has no reading for, so this needs no variant
 /// standing for one.

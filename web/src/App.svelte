@@ -3,6 +3,7 @@
   import { ContextMenu, Tooltip } from 'bits-ui';
   import { m } from './paraglide/messages.js';
   import FileInfoDialog from './components/FileInfoDialog.svelte';
+  import LayoutDialog from './components/LayoutDialog.svelte';
   import MidiImportDialog from './components/MidiImportDialog.svelte';
   import NewScoreDialog from './components/NewScoreDialog.svelte';
   import PdfExportDialog from './components/PdfExportDialog.svelte';
@@ -56,6 +57,7 @@
     type Accidental,
     type Changed,
     type Command,
+    type EngraveOptions,
     type Entry,
     type EntryMode,
     type Erasure,
@@ -186,6 +188,10 @@
   let pendingMidi: File | null = $state(null);
   let midiOpen = $state(false);
   let pdfOpen = $state(false);
+  let layoutOpen = $state(false);
+  /// The settings `LayoutDialog` opens with, read fresh from the engine each
+  /// time it is asked to open, the same as `editingInfo`.
+  let editingLayout: EngraveOptions | null = $state(null);
   /// What `midiSummary` answered for the pending file, for the Track/Channel
   /// Mapping dialog's own summary list and its Reset. Null while the fetch
   /// failed or has not answered yet; the list layout still works then, since
@@ -1183,11 +1189,26 @@
     edit([{ SetInfo: { info } }]);
   }
 
+  /// Opens the Page Layout dialog on the settings of the view shown.
+  function openLayout() {
+    if (!engine) return;
+    editingLayout = JSON.parse(engine.options());
+    layoutOpen = true;
+  }
+
+  /// What the Page Layout dialog sends on OK. The engine answers nothing where
+  /// the settings are what the view already has, so an unchanged OK is no
+  /// undo step.
+  function applyLayout(next: EngraveOptions) {
+    const answer = engine?.setOptions(JSON.stringify(next));
+    if (answer) settle(JSON.parse(answer));
+  }
+
   function typed(event: KeyboardEvent) {
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || versionOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
+    if (creating || infoOpen || layoutOpen || versionOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
     if (!engine) return;
     // The window hears every key, including the ones meant for the controls:
     // a field and an open menu take all of them.
@@ -1481,6 +1502,7 @@
       onexportpdf={exportPdf}
       onsave={save}
       oninfo={openInfo}
+      onlayout={openLayout}
       onundo={undo}
       onredo={redo}
       onimportmidi={() => importingMidi?.click()}
@@ -1660,6 +1682,12 @@
   {#if editingInfo}
     <FileInfoDialog bind:open={infoOpen} info={editingInfo} oninfo={applyInfo} />
   {/if}
+  <LayoutDialog
+    bind:open={layoutOpen}
+    settings={editingLayout}
+    label={viewLabel(view)}
+    onapply={applyLayout}
+  />
   <VersionNoticeDialog
     bind:open={versionOpen}
     kind={versionKind}
