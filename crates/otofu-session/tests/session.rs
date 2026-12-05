@@ -5,7 +5,7 @@ use otofu_drawlist::{Point, Rect};
 use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
-use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
+use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, Parts, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
@@ -6056,4 +6056,89 @@ fn moving_over_a_gathered_rest_selects_what_is_drawn() {
     let middle = Point::new(0.5 * (bar.left + bar.right), staff.top + 2.0);
     let target = session.hit(0, middle, 0.0).expect("the rest is clickable");
     assert_eq!(target.source.id, rest);
+}
+
+#[test]
+fn a_settings_change_is_one_undoable_step() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    let before = session.view_options().clone();
+    assert_eq!(before.staff.space_mm, 1.75);
+
+    let mut changed = before.clone();
+    changed.staff.space_mm = 2.0;
+    assert!(session.set_options(changed.clone()).is_some());
+    assert_eq!(session.view_options().staff.space_mm, 2.0);
+    assert_eq!(session.document().options.staff.space_mm, 2.0);
+    assert!(session.can_undo());
+
+    assert!(session.undo().is_some());
+    assert_eq!(session.view_options(), &before);
+    assert_eq!(session.document().options, before);
+    assert!(session.redo().is_some());
+    assert_eq!(session.view_options().staff.space_mm, 2.0);
+
+    assert_eq!(session.set_options(changed.clone()), None);
+    assert!(session.undo().is_some());
+    assert!(!session.can_undo(), "the repeat pushed nothing");
+
+    changed.parts = Parts::Only(vec![cello]);
+    assert!(session.set_options(changed).is_some());
+    assert_eq!(session.options().parts, Parts::All);
+    assert_eq!(session.view_options().parts, Parts::All);
+}
+
+#[test]
+fn a_part_keeps_settings_changed_in_its_view() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (clarinet, cello) = (score.parts[0].id, score.parts[1].id);
+    let mut session = opened(score, font);
+    let score_options = session.options().clone();
+
+    session.set_view(View::Part(cello)).expect("a part");
+    let mut own = session.view_options().clone();
+    own.staff.space_mm = 2.5;
+    assert!(session.set_options(own).is_some());
+    assert_eq!(session.view_options().staff.space_mm, 2.5);
+    let document = session.document();
+    assert_eq!(document.part_layouts.len(), 1);
+    assert_eq!(document.part_layouts[0].parts, Parts::Only(vec![cello]));
+    assert_eq!(document.options, score_options);
+
+    session.set_view(View::Score).expect("the score");
+    let mut landscape = session.view_options().clone();
+    std::mem::swap(
+        &mut landscape.page.size.width_mm,
+        &mut landscape.page.size.height_mm,
+    );
+    assert!(session.set_options(landscape.clone()).is_some());
+    session.set_view(View::Part(clarinet)).expect("a part");
+    assert_eq!(session.view_options().page.size, landscape.page.size);
+    session.set_view(View::Part(cello)).expect("a part");
+    assert_eq!(session.view_options().page.size, score_options.page.size);
+    session.set_view(View::Score).expect("the score");
+
+    assert!(session.undo().is_some());
+    assert_eq!(session.options(), &score_options);
+    assert_eq!(session.document().part_layouts.len(), 1);
+    assert!(session.undo().is_some());
+    assert!(session.document().part_layouts.is_empty());
+    assert_eq!(session.view(), View::Score);
+}
+
+#[test]
+fn a_part_view_shows_the_part_alone_for_export() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    assert_eq!(session.shown_score().parts.len(), 2);
+
+    session.set_view(View::Part(cello)).expect("a part");
+    let shown = session.shown_score();
+    assert_eq!(shown.parts.len(), 1);
+    assert_eq!(shown.parts[0].source_id, "P2");
 }

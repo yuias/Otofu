@@ -29,7 +29,7 @@ use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::metrics::Metrics;
 use otofu_engrave::place::{self, Spot};
 use otofu_engrave::staffpos;
-use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
+use otofu_engrave::{EngraveOptions, Layout, PageStyle, Parts, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
@@ -39,6 +39,7 @@ use otofu_model::{
     TimeSignature, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod insert;
@@ -280,6 +281,19 @@ pub struct PartView {
     pub name: Option<String>,
 }
 
+/// One entry of the undo or redo stack.
+enum Record {
+    /// What would undo (or redo) a batch of commands.
+    Score(Vec<Command>),
+    /// A view's own settings before (on the undo stack) or after (on the redo
+    /// stack) a change. `None` for a part with no settings of its own, which
+    /// then follows the score's again.
+    Layout {
+        view: View,
+        options: Option<Box<EngraveOptions>>,
+    },
+}
+
 /// A score, its settings, and everything derived from them.
 pub struct Session {
     score: Score,
@@ -294,10 +308,10 @@ pub struct Session {
     text: Box<dyn TextMetrics>,
     layout: Layout,
     drawing: DrawList,
-    /// What would undo each batch already applied, latest last.
-    undo: Vec<Vec<Command>>,
-    /// What would put back each batch already undone, latest last.
-    redo: Vec<Vec<Command>>,
+    /// What would undo each edit already made, latest last.
+    undo: Vec<Record>,
+    /// What would put back each edit already undone, latest last.
+    redo: Vec<Record>,
 }
 
 impl Session {
@@ -2998,7 +3012,7 @@ impl Session {
     pub fn apply(&mut self, commands: Vec<Command>) -> Result<Changed, EditError> {
         let inverses = self.score.apply_all(commands)?;
         let added = self.brought_about(&inverses);
-        self.undo.push(inverses);
+        self.undo.push(Record::Score(inverses));
         // A new edit is a new branch: what was undone is no longer reachable.
         self.redo.clear();
         Ok(Changed {
@@ -3007,32 +3021,54 @@ impl Session {
         })
     }
 
-    /// Undoes the last batch, or answers `None` where there is nothing to undo.
+    /// Undoes the last edit, or answers `None` where there is nothing to undo.
     pub fn undo(&mut self) -> Option<Changed> {
-        let inverses = self.undo.pop()?;
-        // What goes on the redo stack is what applying the inverses just
-        // produced, not the commands that were originally applied. Only an
-        // inverse that came back from a successful apply is known to fit the
-        // score as it now stands.
-        let redo = self.score.apply_all(inverses).ok()?;
-        let added = self.brought_about(&redo);
-        self.redo.push(redo);
-        Some(Changed {
-            added,
-            ..self.reengrave()
-        })
+        match self.undo.pop()? {
+            Record::Score(inverses) => {
+                // What goes on the redo stack is what applying the inverses
+                // just produced, not the commands that were originally
+                // applied. Only an inverse that came back from a successful
+                // apply is known to fit the score as it now stands.
+                let redo = self.score.apply_all(inverses).ok()?;
+                let added = self.brought_about(&redo);
+                self.redo.push(Record::Score(redo));
+                Some(Changed {
+                    added,
+                    ..self.reengrave()
+                })
+            }
+            Record::Layout { view, options } => {
+                let swapped = self.swap_layout(view, options);
+                self.redo.push(Record::Layout {
+                    view,
+                    options: swapped,
+                });
+                Some(self.reengrave())
+            }
+        }
     }
 
-    /// Redoes the last undone batch.
+    /// Redoes the last undone edit.
     pub fn redo(&mut self) -> Option<Changed> {
-        let commands = self.redo.pop()?;
-        let inverses = self.score.apply_all(commands).ok()?;
-        let added = self.brought_about(&inverses);
-        self.undo.push(inverses);
-        Some(Changed {
-            added,
-            ..self.reengrave()
-        })
+        match self.redo.pop()? {
+            Record::Score(commands) => {
+                let inverses = self.score.apply_all(commands).ok()?;
+                let added = self.brought_about(&inverses);
+                self.undo.push(Record::Score(inverses));
+                Some(Changed {
+                    added,
+                    ..self.reengrave()
+                })
+            }
+            Record::Layout { view, options } => {
+                let swapped = self.swap_layout(view, options);
+                self.undo.push(Record::Layout {
+                    view,
+                    options: swapped,
+                });
+                Some(self.reengrave())
+            }
+        }
     }
 
     /// The ids an applied batch minted, read off the inverses it answered
@@ -3076,15 +3112,78 @@ impl Session {
         !self.redo.is_empty()
     }
 
-    /// Engraves the score again at new settings.
+    /// Sets the shown view's settings as one undoable edit: the score's in the
+    /// score view, the part's own in a part view. `None`, with nothing pushed,
+    /// where they equal what the view already has.
     ///
-    /// Not an edit: the music is untouched, so this takes no place on the undo
-    /// stack. A page size or a staff size changes nearly every page, which the
-    /// answer will say.
-    pub fn set_options(&mut self, options: EngraveOptions) -> Changed {
-        self.options = options;
+    /// The view's `parts` is not the caller's to change, so it is put back.
+    /// A page size or a staff size changes nearly every page, which the answer
+    /// will say.
+    pub fn set_options(&mut self, mut options: EngraveOptions) -> Option<Changed> {
+        options.parts = match self.view {
+            View::Score => self.options.parts.clone(),
+            View::Part(id) => Parts::Only(vec![id]),
+        };
+        if options == self.engraved {
+            return None;
+        }
+        let before = self.swap_layout(self.view, Some(Box::new(options)));
+        self.undo.push(Record::Layout {
+            view: self.view,
+            options: before,
+        });
+        // A new edit is a new branch: what was undone is no longer reachable.
+        self.redo.clear();
+        Some(self.reengrave())
+    }
+
+    /// Stores `options` as `view`'s own settings, with `None` removing a part's
+    /// entry, and answers what was stored before. The shown view is derived
+    /// again.
+    fn swap_layout(
+        &mut self,
+        view: View,
+        options: Option<Box<EngraveOptions>>,
+    ) -> Option<Box<EngraveOptions>> {
+        let before = match view {
+            View::Score => {
+                options.map(|options| Box::new(std::mem::replace(&mut self.options, *options)))
+            }
+            View::Part(id) => {
+                let own = Parts::Only(vec![id]);
+                let at = self
+                    .part_layouts
+                    .iter()
+                    .position(|entry| entry.parts == own);
+                match (at, options) {
+                    (Some(at), Some(options)) => Some(Box::new(std::mem::replace(
+                        &mut self.part_layouts[at],
+                        *options,
+                    ))),
+                    (Some(at), None) => Some(Box::new(self.part_layouts.remove(at))),
+                    (None, Some(options)) => {
+                        self.part_layouts.push(*options);
+                        None
+                    }
+                    (None, None) => None,
+                }
+            }
+        };
         self.engraved = self.engraved_for(self.view);
-        self.reengrave()
+        before
+    }
+
+    /// What the shown view writes out as MusicXML: the whole score, or the
+    /// shown part alone.
+    pub fn shown_score(&self) -> Cow<'_, Score> {
+        match self.view {
+            View::Score => Cow::Borrowed(&self.score),
+            View::Part(id) => Cow::Owned(
+                self.score
+                    .part_alone(id)
+                    .expect("a shown part is a part of the score"),
+            ),
+        }
     }
 
     /// Engraves again and says which pages came out different.
