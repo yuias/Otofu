@@ -79,10 +79,13 @@
   });
 
   /// A field left alone keeps its exact value; a changed one that is not a
-  /// number keeps it too.
+  /// decimal number keeps it too. `Number` alone would also take `0x10`, which
+  /// the desktop app does not.
   function typed(name: keyof typeof texts, previous: number, least: number, most: number): number {
     if (texts[name] === opened.texts[name] || texts[name].trim() === '') return previous;
-    const number = Number(texts[name]);
+    const text = texts[name].trim();
+    if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return previous;
+    const number = Number(text);
     return Number.isFinite(number) ? Math.min(most, Math.max(least, number)) : previous;
   }
 
