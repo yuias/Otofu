@@ -314,6 +314,8 @@ pub struct Session {
     undo: Vec<Record>,
     /// What would put back each edit already undone, latest last.
     redo: Vec<Record>,
+    /// Changes to the document since it was opened; see [`Session::revision`].
+    revision: u64,
 }
 
 impl Session {
@@ -331,10 +333,19 @@ impl Session {
             drawing: DrawList::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            revision: 0,
         };
         session.layout = session.engrave();
         session.drawing = to_drawlist(&session.layout, &session.font);
         session
+    }
+
+    /// How many changes the document has had since it was opened: each applied
+    /// batch, undo, redo and settings change counts one; a view switch or a
+    /// refused batch counts none. Front ends compare it with the value they
+    /// last saved or kept a recovery copy at.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The music font the session engraves with, for a front end that draws
@@ -3025,6 +3036,7 @@ impl Session {
         self.undo.push(Record::Score(inverses));
         // A new edit is a new branch: what was undone is no longer reachable.
         self.redo.clear();
+        self.revision += 1;
         Ok(Changed {
             added,
             ..self.reengrave()
@@ -3033,7 +3045,7 @@ impl Session {
 
     /// Undoes the last edit, or answers `None` where there is nothing to undo.
     pub fn undo(&mut self) -> Option<Changed> {
-        match self.undo.pop()? {
+        let changed = match self.undo.pop()? {
             Record::Score(inverses) => {
                 // What goes on the redo stack is what applying the inverses
                 // just produced, not the commands that were originally
@@ -3042,10 +3054,10 @@ impl Session {
                 let redo = self.score.apply_all(inverses).ok()?;
                 let added = self.brought_about(&redo);
                 self.redo.push(Record::Score(redo));
-                Some(Changed {
+                Changed {
                     added,
                     ..self.reengrave()
-                })
+                }
             }
             Record::Layout { view, options } => {
                 let swapped = self.swap_layout(view, options);
@@ -3053,22 +3065,24 @@ impl Session {
                     view,
                     options: swapped,
                 });
-                Some(self.reengrave())
+                self.reengrave()
             }
-        }
+        };
+        self.revision += 1;
+        Some(changed)
     }
 
     /// Redoes the last undone edit.
     pub fn redo(&mut self) -> Option<Changed> {
-        match self.redo.pop()? {
+        let changed = match self.redo.pop()? {
             Record::Score(commands) => {
                 let inverses = self.score.apply_all(commands).ok()?;
                 let added = self.brought_about(&inverses);
                 self.undo.push(Record::Score(inverses));
-                Some(Changed {
+                Changed {
                     added,
                     ..self.reengrave()
-                })
+                }
             }
             Record::Layout { view, options } => {
                 let swapped = self.swap_layout(view, options);
@@ -3076,9 +3090,11 @@ impl Session {
                     view,
                     options: swapped,
                 });
-                Some(self.reengrave())
+                self.reengrave()
             }
-        }
+        };
+        self.revision += 1;
+        Some(changed)
     }
 
     /// The ids an applied batch minted, read off the inverses it answered
@@ -3144,6 +3160,7 @@ impl Session {
         });
         // A new edit is a new branch: what was undone is no longer reachable.
         self.redo.clear();
+        self.revision += 1;
         Some(self.reengrave())
     }
 

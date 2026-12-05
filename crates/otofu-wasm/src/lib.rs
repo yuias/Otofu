@@ -233,6 +233,13 @@ impl Otofu {
         written(&changed)
     }
 
+    /// How many changes the document has had since it was opened, to compare
+    /// with the value at the last save. A `u64` would cross as a `bigint`;
+    /// `f64` is exact far past any session.
+    pub fn revision(&self) -> f64 {
+        self.session.revision() as f64
+    }
+
     /// Undoes the last batch, answering nothing where there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<String>, JsError> {
         self.session.undo().as_ref().map(written).transpose()

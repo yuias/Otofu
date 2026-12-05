@@ -6187,6 +6187,43 @@ fn a_settings_change_is_one_undoable_step() {
 }
 
 #[test]
+fn the_revision_counts_changes_to_the_document() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let note = first_note_of(&score, 0);
+    let mut session = opened(score, font);
+    assert_eq!(session.revision(), 0);
+
+    session
+        .apply(vec![flatten(note)])
+        .expect("an accepted edit");
+    assert_eq!(session.revision(), 1);
+    assert!(session.apply(vec![flatten(Id::UNASSIGNED)]).is_err());
+    assert_eq!(session.revision(), 1);
+
+    assert!(session.undo().is_some());
+    assert_eq!(session.revision(), 2);
+    assert!(session.redo().is_some());
+    assert_eq!(session.revision(), 3);
+
+    session.set_view(View::Part(cello)).expect("a part");
+    session.set_view(View::Score).expect("the score");
+    assert_eq!(session.revision(), 3);
+
+    assert!(
+        session
+            .set_options(session.view_options().clone())
+            .is_none()
+    );
+    assert_eq!(session.revision(), 3);
+    let mut larger = session.view_options().clone();
+    larger.staff.space_mm = 2.0;
+    assert!(session.set_options(larger).is_some());
+    assert_eq!(session.revision(), 4);
+}
+
+#[test]
 fn a_part_keeps_settings_changed_in_its_view() {
     let font = font_or_skip!();
     let score = two_parts();
