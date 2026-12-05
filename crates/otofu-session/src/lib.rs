@@ -619,7 +619,7 @@ impl Session {
         let mut at = at;
         loop {
             at = self.step_once(at, forward)?;
-            if !is_spacer(self.score.event(at)?) {
+            if !is_spacer(self.score.event(at)?) && !self.under_gathered_rest(at) {
                 return Some(at);
             }
         }
@@ -659,18 +659,45 @@ impl Session {
     /// The first event of the next or previous measure, on the same staff and
     /// voice.
     fn measure_start(&self, at: EventAt, forward: bool) -> Option<EventAt> {
-        let (measure, voice) = self.adjoining(at, forward)?;
-        let events =
-            &self.score.parts[at.part].staves[at.staff].measures[measure].voices[voice].events;
-        if events.is_empty() {
-            return None;
+        let mut at = at;
+        loop {
+            let (measure, voice) = self.adjoining(at, forward)?;
+            let events =
+                &self.score.parts[at.part].staves[at.staff].measures[measure].voices[voice].events;
+            if events.is_empty() {
+                return None;
+            }
+            at = EventAt {
+                measure,
+                voice,
+                event: 0,
+                ..at
+            };
+            if !self.under_gathered_rest(at) {
+                return Some(at);
+            }
         }
-        Some(EventAt {
-            measure,
-            voice,
-            event: 0,
-            ..at
-        })
+    }
+
+    /// Whether `at` lies in a measure the shown layout draws inside the
+    /// multi-measure rest of an earlier one. Nothing is drawn for it, so a
+    /// selection landing there would highlight nothing and an entry would go
+    /// into a bar nobody sees.
+    fn under_gathered_rest(&self, at: EventAt) -> bool {
+        // Read from the layout, not the score: what is gathered depends on the
+        // view shown.
+        let covering = self
+            .layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .flat_map(|system| &system.staves)
+            .filter(|staff| staff.part == at.part && staff.staff == at.staff)
+            .flat_map(|staff| &staff.measures)
+            .map(|measure| measure.index)
+            .filter(|index| *index <= at.measure)
+            .max();
+        covering.is_some_and(|index| index < at.measure)
     }
 
     /// The next or previous measure on the same staff, and which of its

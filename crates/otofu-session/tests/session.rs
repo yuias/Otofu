@@ -6011,3 +6011,49 @@ fn a_click_on_a_later_system_names_the_score_measure() {
     let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
     assert_eq!(spot.measure, first);
 }
+
+/// Moving by key over a gathered rest selects only what is drawn, and crosses
+/// the stretch in one move each way.
+#[test]
+fn moving_over_a_gathered_rest_selects_what_is_drawn() {
+    let font = font_or_skip!();
+    let score = cello_resting(6, 2..=5);
+    let cello = score.parts[1].id;
+    let notes = &score.parts[1].staves[0].measures;
+    let note_of = |measure: usize| match &notes[measure].voices[0].events[0] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => unreachable!("the cello plays this bar"),
+    };
+    let rest = match &notes[1].voices[0].events[0] {
+        Event::Rest(rest) => rest.id,
+        Event::Chord(_) => unreachable!("the cello rests in bar 2"),
+    };
+    let (opening, closing) = (note_of(0), note_of(5));
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    for (toward_end, toward_start) in [
+        (Toward::Next, Toward::Previous),
+        (Toward::NextMeasure, Toward::PreviousMeasure),
+    ] {
+        let mut path = vec![opening];
+        while let Some(next) = session.adjacent(*path.last().unwrap(), toward_end) {
+            assert!(
+                session.drawn_at(next).is_some(),
+                "moved onto {:?}, which nothing drawn answers to",
+                session.locate(next)
+            );
+            path.push(next);
+        }
+        assert_eq!(path, [opening, rest, closing]);
+        assert_eq!(session.adjacent(closing, toward_start), Some(rest));
+        assert_eq!(session.adjacent(rest, toward_start), Some(opening));
+    }
+
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[1];
+    assert_eq!(bar.index, 1, "bars 2 to 5 are one rest");
+    let middle = Point::new(0.5 * (bar.left + bar.right), staff.top + 2.0);
+    let target = session.hit(0, middle, 0.0).expect("the rest is clickable");
+    assert_eq!(target.source.id, rest);
+}

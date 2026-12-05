@@ -9275,8 +9275,19 @@ fn emit_measure(
                 }
             }
         }
+        // The bar answers to the rest of the opening measure, so that a click
+        // on it, and a selection of it, name a rest rather than a measure. A
+        // measure declared silent but left empty has no rest to name.
+        let first_rest = measure_of(score, key, score_index)
+            .into_iter()
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .find_map(|event| match event {
+                Event::Rest(rest) => Some(Source::new(rest.id)),
+                Event::Chord(_) => None,
+            });
         emit_multi_measure_rest(
-            &mut Marks::of(&mut layout.marks, furniture),
+            &mut Marks::of(&mut layout.marks, first_rest.unwrap_or(furniture)),
             metrics,
             &options.rests,
             plan.span,
