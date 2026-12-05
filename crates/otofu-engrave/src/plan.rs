@@ -13094,6 +13094,18 @@ fn direction_marks(
         Some(DirectionAlign::Center) | None => 0.5,
     };
     match &anchor.kind {
+        DirectionKind::Dynamic(text) if is_dynamic_text(text) => Some(vec![Mark::from(TextMark {
+            role: MarkRole::Direction,
+            content: text.clone(),
+            position: Point::new(reference, baseline),
+            size: WORDS_SIZE,
+            align: text_align(anchor.align),
+            style: FontStyle {
+                italic: true,
+                bold: false,
+            },
+            family: None,
+        })]),
         DirectionKind::Dynamic(text) => {
             let mut marks = Vec::new();
             let mut cursor = reference
@@ -15157,6 +15169,7 @@ impl Reach {
 /// How close one kind of direction stands to the ink beside its row.
 fn direction_clearance(kind: &DirectionKind) -> f32 {
     match kind {
+        DirectionKind::Dynamic(text) if is_dynamic_text(text) => DIRECTION_GAP,
         DirectionKind::Words { .. }
         | DirectionKind::Harmony(_)
         | DirectionKind::Metronome { .. }
@@ -15199,6 +15212,9 @@ fn row_extent(
         .filter(|anchor| anchor.below == below)
         .flat_map(|anchor| {
             let extents = match &anchor.kind {
+                DirectionKind::Dynamic(text) if is_dynamic_text(text) => {
+                    vec![if rising { WORDS_SIZE } else { 0.0 }]
+                }
                 DirectionKind::Dynamic(text) => text
                     .chars()
                     .filter_map(dynamic_glyph)
@@ -15583,6 +15599,14 @@ fn metronome_glyph(value: NoteValue) -> Option<&'static str> {
         NoteValue::HundredTwentyEighth => "metNote128thUp",
         NoteValue::TwoHundredFiftySixth => "metNote256thUp",
     })
+}
+
+/// Whether a dynamic's text holds anything the font has no dynamic letter
+/// for, such as "simile" or "cresc.". MusicXML carries these as
+/// `<other-dynamics>`; dropping the characters without a glyph would leave
+/// "sm" for "simile", so the whole text is set as italic words instead.
+fn is_dynamic_text(text: &str) -> bool {
+    text.chars().any(|letter| dynamic_glyph(letter).is_none())
 }
 
 fn dynamic_glyph(letter: char) -> Option<&'static str> {
@@ -29285,6 +29309,65 @@ mod tests {
         assert!(
             boxes[1].bottom < boxes[0].top + 1e-3,
             "the later words stand further out: {boxes:?}"
+        );
+    }
+
+    #[test]
+    fn a_dynamic_with_other_text_is_set_as_italic_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave(
+            &one_event_with(vec![
+                dynamic_at("simile", None, Placement::Below),
+                dynamic_at("cresc.", None, Placement::Below),
+                dynamic_at("sf", None, Placement::Below),
+            ]),
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let mut words = Vec::new();
+        let mut letters = Vec::new();
+        for mark in &marks {
+            match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::Direction => {
+                    assert!(text.style.italic && !text.style.bold, "{}", text.content);
+                    words.push(text.content.as_str());
+                }
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Direction => {
+                    letters.push(glyph.glyph);
+                }
+                _ => {}
+            }
+        }
+        words.sort_unstable();
+        assert_eq!(words, ["cresc.", "simile"]);
+        // Only the standard "sf" keeps its glyphs; the others do not leave
+        // the "sm" or "cs" their letters with a glyph would spell.
+        assert_eq!(letters, ["dynamicSforzando", "dynamicForte"]);
+
+        // The row measures the text the way it measures words.
+        let reach = |kind: DirectionKind| {
+            let mut anchor = words_anchor(true);
+            anchor.kind = kind;
+            row_extent(&metrics, &[anchor], true, false, false).extent
+        };
+        let words = DirectionKind::Words {
+            text: "simile".into(),
+            italic: true,
+            bold: false,
+        };
+        assert_eq!(
+            reach(DirectionKind::Dynamic("simile".into())),
+            reach(words.clone())
+        );
+        assert_eq!(
+            direction_clearance(&DirectionKind::Dynamic("simile".into())),
+            direction_clearance(&words)
         );
     }
 
