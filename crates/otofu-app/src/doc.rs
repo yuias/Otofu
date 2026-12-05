@@ -288,10 +288,52 @@ impl Doc {
 
     /// "<base>.otofu"
     pub fn suggested_name(&self) -> String {
-        let base = Path::new(&self.name).file_stem().map_or_else(
+        format!("{}.otofu", self.base_name())
+    }
+
+    /// The name an export of the shown view suggests: "<base>.<extension>" for
+    /// the full score, "<base> - <part name>.<extension>" for a part. The
+    /// part's name is the picker's label, so the file matches what is on
+    /// screen.
+    pub fn export_name(&self, extension: &str) -> String {
+        let base = self.base_name();
+        match self.session.view() {
+            View::Score => format!("{base}.{extension}"),
+            part => format!("{base} - {}.{extension}", file_safe(&self.view_label(part))),
+        }
+    }
+
+    fn base_name(&self) -> String {
+        Path::new(&self.name).file_stem().map_or_else(
             || self.name.clone(),
             |stem| stem.to_string_lossy().into_owned(),
-        );
-        format!("{base}.otofu")
+        )
+    }
+}
+
+/// `label` with every character a file name cannot hold on some platform
+/// replaced by `_`.
+fn file_safe(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_safe;
+
+    #[test]
+    fn an_export_name_has_no_path_characters() {
+        assert_eq!(file_safe("Flutes 1/2: \"a\""), "Flutes 1_2_ _a_");
+        assert_eq!(file_safe("a\\b*c?d<e>f|g\th\u{7f}"), "a_b_c_d_e_f_g_h_");
+        assert_eq!(file_safe("Flute"), "Flute");
     }
 }

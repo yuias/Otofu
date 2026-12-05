@@ -11,7 +11,7 @@ use otofu_engrave::{engrave, to_drawlist};
 use otofu_font::{DEFAULT_TEXT_FAMILIES, FontLibrary, SmuflFont, choose_text_faces, text_fonts_in};
 use otofu_model::Command;
 use otofu_render_pdf::{Colours, PdfOptions};
-use otofu_session::NewDocument;
+use otofu_session::{NewDocument, View};
 
 /// A directory of its own, removed when the test ends.
 struct Scratch(PathBuf);
@@ -265,6 +265,48 @@ fn pdf_export_matches_the_command_line_pipeline() {
     let bytes = fs::read(&written).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
     assert!(bytes == expected, "the export differs from the CLI's PDF");
+}
+
+/// A part's export is the part's own engraving, as `otofu render --part` makes
+/// it, and is named after the part.
+#[cfg(feature = "musicxml")]
+#[test]
+fn part_pdf_export_matches_the_command_line_pipeline() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("part-pdf");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/clarinet.musicxml");
+    let mut doc = ready(Doc::open_path(&path, &fonts).unwrap());
+    assert_eq!(doc.export_name("pdf"), "clarinet.pdf");
+    let cello = doc.session().part_views()[1].id;
+    assert!(doc.show_view(View::Part(cello)).is_some());
+    let written = dir.path("out.pdf");
+    doc.write_pdf(&written, PdfOptions::default()).unwrap();
+
+    let assets = otofu_font::assets_dir().unwrap();
+    let bravura = SmuflFont::load_bravura(&assets).unwrap();
+    let options = otofu_document::part_options(doc.session().options(), &[], cello);
+    let (faces, _missing) = choose_text_faces(
+        text_fonts_in(&assets),
+        &DEFAULT_TEXT_FAMILIES,
+        options.lyrics.family.as_deref(),
+    );
+    let mut library = FontLibrary::new();
+    for face in faces {
+        library.insert_text(face);
+    }
+    let layout = engrave(doc.session().score(), &bravura, &library, &options);
+    let drawing = to_drawlist(&layout, &bravura);
+    library.insert(bravura);
+    let expected = otofu_render_pdf::render(&drawing, &library).unwrap();
+
+    let bytes = fs::read(&written).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(
+        bytes == expected,
+        "the part's export differs from the CLI's PDF"
+    );
+    assert_eq!(doc.export_name("pdf"), "clarinet - Cello.pdf");
 }
 
 /// Print options reach the file: it is what `render_with` makes of the same

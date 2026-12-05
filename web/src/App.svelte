@@ -1165,12 +1165,21 @@
     pdfOpen = true;
   }
 
-  /// Hands the score as it now stands to the reader as a PDF, named like the
-  /// MusicXML export.
+  /// The name an export of the shown view suggests: the opened file's name
+  /// with the extension changed, and the part's picker label after it in a
+  /// part view. The label loses what a file name cannot hold on some platform.
+  function exportName(extension: string): string {
+    const dot = opened.lastIndexOf('.');
+    const base = dot > 0 ? opened.slice(0, dot) : opened;
+    if (view === 'Score') return `${base}.${extension}`;
+    const label = viewLabel(view).replace(/[/\\:*?"<>|\p{Cc}]/gu, '_');
+    return `${base} - ${label}.${extension}`;
+  }
+
+  /// Hands the view shown, as it now stands, to the reader as a PDF.
   function writePdf(choice: PdfChoice) {
     if (!engine) return;
-    const dot = opened.lastIndexOf('.');
-    const name = `${dot > 0 ? opened.slice(0, dot) : opened}.pdf`;
+    const name = exportName('pdf');
     const bytes = engine.pdf(choice.forScreen, choice.bleedMm, choice.cropMarks);
     download(new Blob([bytes.slice()], { type: 'application/pdf' }), name);
     status = m.status_exported({ name });

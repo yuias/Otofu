@@ -319,11 +319,7 @@ impl App {
                 let doc = self.editor.doc();
                 let picked = rfd::FileDialog::new()
                     .add_filter("PDF", &["pdf"])
-                    .set_file_name(
-                        std::path::Path::new(&doc.suggested_name())
-                            .with_extension("pdf")
-                            .to_string_lossy(),
-                    )
+                    .set_file_name(doc.export_name("pdf"))
                     .save_file();
                 let Some(path) = picked else { return };
                 if let Err(error) = doc.write_pdf(&path, self.prefs.pdf.options()) {
