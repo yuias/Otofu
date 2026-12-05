@@ -13,7 +13,7 @@ use otofu_model::{
     Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
     Score, Step,
 };
-use otofu_session::{Changed, Entry, Held, NewDocument, Reading, Session};
+use otofu_session::{Changed, Entry, Held, NewDocument, PartView, Reading, Session, View};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -330,4 +330,39 @@ fn how_large_a_page_of_drawing_is() {
         );
     }
     eprintln!("{} pages, {total} bytes in all", session.page_count());
+}
+
+#[test]
+fn a_view_crosses_as_the_model_names_it() {
+    let mut score = Score::new();
+    let (first, second) = (score.mint(), score.mint());
+    let (first_number, second_number) = (first.number(), second.number());
+
+    assert_eq!(serde_json::to_string(&View::Score).unwrap(), r#""Score""#);
+    let part = serde_json::to_string(&View::Part(first)).expect("a view is writable");
+    assert_eq!(part, format!(r#"{{"Part":{first_number}}}"#));
+    assert_eq!(
+        serde_json::from_str::<View>(&part).expect("and readable"),
+        View::Part(first)
+    );
+
+    let parts = vec![
+        PartView {
+            id: first,
+            name: Some("Flute".into()),
+        },
+        PartView {
+            id: second,
+            name: None,
+        },
+    ];
+    let json = serde_json::to_string(&parts).expect("the parts are writable");
+    assert_eq!(
+        json,
+        format!(r#"[{{"id":{first_number},"name":"Flute"}},{{"id":{second_number},"name":null}}]"#)
+    );
+    assert_eq!(
+        serde_json::from_str::<Vec<PartView>>(&json).expect("and readable"),
+        parts
+    );
 }

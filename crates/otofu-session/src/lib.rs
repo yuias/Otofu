@@ -21,7 +21,7 @@
 //! pages: it is which page numbers now differ, so that the front end redraws
 //! those and leaves the rest alone.
 
-use otofu_document::Document;
+use otofu_document::{Document, part_options};
 use otofu_drawlist::{DrawList, Page, PageSize, Point, Rect};
 use otofu_engrave::beam;
 use otofu_engrave::hit::{self, Target};
@@ -262,10 +262,34 @@ pub struct Erasure {
     pub owners: Vec<Id>,
 }
 
+/// Which engraving of the document a session shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum View {
+    #[default]
+    Score,
+    /// One part on its own, named by the part's id.
+    Part(Id),
+}
+
+/// A part the front end can offer to show on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartView {
+    pub id: Id,
+    /// `Part::name`. `None` for a part the source left unnamed, which the
+    /// front end labels by its number in this list, counting from 1.
+    pub name: Option<String>,
+}
+
 /// A score, its settings, and everything derived from them.
 pub struct Session {
     score: Score,
+    /// The score's own settings, whichever view is shown.
     options: EngraveOptions,
+    part_layouts: Vec<EngraveOptions>,
+    view: View,
+    /// What the shown view is engraved with: `options` for the score,
+    /// [`part_options`] for a part.
+    engraved: EngraveOptions,
     font: SmuflFont,
     text: Box<dyn TextMetrics>,
     layout: Layout,
@@ -281,7 +305,10 @@ impl Session {
     pub fn open(document: Document, font: SmuflFont, text: Box<dyn TextMetrics>) -> Self {
         let mut session = Self {
             score: document.score,
+            engraved: document.options.clone(),
             options: document.options,
+            part_layouts: document.part_layouts,
+            view: View::Score,
             font,
             text,
             layout: Layout::default(),
@@ -301,8 +328,13 @@ impl Session {
     }
 
     /// The document as it would be saved.
+    ///
+    /// The document's own settings in every view: showing a part does not
+    /// change what is saved.
     pub fn document(&self) -> Document {
-        Document::new(self.score.clone(), self.options.clone())
+        let mut document = Document::new(self.score.clone(), self.options.clone());
+        document.part_layouts = self.part_layouts.clone();
+        document
     }
 
     /// The score, for reading. Editing goes through [`Session::apply`], so that
@@ -318,8 +350,52 @@ impl Session {
         &self.score.info
     }
 
+    /// The score's own settings, whichever view is shown. What the shown view
+    /// is engraved with is [`Session::view_options`].
     pub fn options(&self) -> &EngraveOptions {
         &self.options
+    }
+
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Every part, in score order.
+    pub fn part_views(&self) -> Vec<PartView> {
+        self.score
+            .parts
+            .iter()
+            .map(|part| PartView {
+                id: part.id,
+                name: part.name.clone(),
+            })
+            .collect()
+    }
+
+    /// Shows `view`, engraving it again. Not an edit: nothing goes on the undo
+    /// stack and [`Session::document`] is unchanged. `None`, with nothing
+    /// changed, where `view` names an id that is no part of the score.
+    pub fn set_view(&mut self, view: View) -> Option<Changed> {
+        if let View::Part(id) = view
+            && !self.score.parts.iter().any(|part| part.id == id)
+        {
+            return None;
+        }
+        self.view = view;
+        self.engraved = self.engraved_for(view);
+        Some(self.reengrave())
+    }
+
+    /// The settings the shown view is engraved with.
+    pub fn view_options(&self) -> &EngraveOptions {
+        &self.engraved
+    }
+
+    fn engraved_for(&self, view: View) -> EngraveOptions {
+        match view {
+            View::Score => self.options.clone(),
+            View::Part(id) => part_options(&self.options, &self.part_layouts, id),
+        }
     }
 
     pub fn page_count(&self) -> usize {
@@ -361,7 +437,7 @@ impl Session {
     /// space wide and no mouse reaches one unaided.
     pub fn hit(&self, page: usize, point: Point, slack: f32) -> Option<Target> {
         let page = self.layout.pages.get(page)?;
-        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
         let mut targets = hit::targets(page, &metrics);
         for target in &mut targets {
             target.rect.left -= slack;
@@ -384,7 +460,7 @@ impl Session {
         let Some(page) = self.layout.pages.get(page) else {
             return Vec::new();
         };
-        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
         hit::targets(page, &metrics)
             .into_iter()
             .filter(|target| {
@@ -696,14 +772,15 @@ impl Session {
     }
 
     /// The staff above or below `staff` of `part`, in score order across
-    /// parts: every staff of the first part, then every staff of the next,
-    /// and so on.
+    /// the parts shown: every staff of the first part, then every staff of the
+    /// next, and so on.
     fn adjacent_staff(&self, part: usize, staff: usize, up: bool) -> Option<(usize, usize)> {
         let order: Vec<(usize, usize)> = self
             .score
             .parts
             .iter()
             .enumerate()
+            .filter(|(_, held)| self.engraved.parts.covers(held.id))
             .flat_map(|(index, held)| (0..held.staves.len()).map(move |inner| (index, inner)))
             .collect();
         let position = order.iter().position(|&entry| entry == (part, staff))?;
@@ -2450,7 +2527,7 @@ impl Session {
         let (index, page) = self.layout.pages.iter().enumerate().find(|(_, page)| {
             Layout::page_marks(page).any(|mark| mark.source.is_some_and(|source| source.id == id))
         })?;
-        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.options.lines);
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
         hit::targets(page, &metrics)
             .into_iter()
             .filter(|target| target.source.id == id)
@@ -2979,6 +3056,7 @@ impl Session {
     /// answer will say.
     pub fn set_options(&mut self, options: EngraveOptions) -> Changed {
         self.options = options;
+        self.engraved = self.engraved_for(self.view);
         self.reengrave()
     }
 
@@ -3000,7 +3078,7 @@ impl Session {
     }
 
     fn engrave(&self) -> Layout {
-        engrave(&self.score, &self.font, self.text.as_ref(), &self.options)
+        engrave(&self.score, &self.font, self.text.as_ref(), &self.engraved)
     }
 }
 

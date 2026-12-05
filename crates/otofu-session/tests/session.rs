@@ -2,7 +2,7 @@
 
 use otofu_document::Document;
 use otofu_drawlist::{Point, Rect};
-use otofu_engrave::layout::{Attached, MarkRole, Source};
+use otofu_engrave::layout::{Attached, MarkKind, MarkRole, Source};
 use otofu_engrave::place::Spot;
 use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
@@ -16,7 +16,7 @@ use otofu_model::{
     StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
     VoiceRef,
 };
-use otofu_session::{Entry, EntryMode, Erasure, Marked, Reading, Session, Toward};
+use otofu_session::{Entry, EntryMode, Erasure, Marked, PartView, Reading, Session, Toward, View};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -5691,4 +5691,199 @@ fn marked_reports_what_the_menu_ticks() {
         },
         "a rest alone has no breath mark to tick"
     );
+}
+
+/// A clarinet in B flat and a cello, one bar each.
+fn two_parts() -> Score {
+    let mut score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/clarinet.musicxml"
+    ));
+    score.assign_ids();
+    score
+}
+
+fn first_note_of(score: &Score, part: usize) -> Id {
+    match &score.parts[part].staves[0].measures[0].voices[0].events[0] {
+        Event::Chord(chord) => chord.notes[0].id,
+        Event::Rest(_) => panic!("the fixture should open on a chord"),
+    }
+}
+
+#[test]
+fn a_part_view_engraves_the_part_alone() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let (clarinet, cello) = (score.parts[0].id, score.parts[1].id);
+    let info = score.info.id;
+    let mut session = opened(score, font);
+    assert_eq!(
+        session.part_views(),
+        vec![
+            PartView {
+                id: clarinet,
+                name: Some("Clarinet in B flat".into())
+            },
+            PartView {
+                id: cello,
+                name: Some("Cello".into())
+            },
+        ]
+    );
+    assert_eq!(session.view(), View::Score);
+    assert!(
+        session
+            .layout()
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .all(|system| system.staves.len() == 2)
+    );
+
+    let document = session.document();
+    let options = session.options().clone();
+    assert!(session.set_view(View::Part(cello)).is_some());
+    assert_eq!(session.view(), View::Part(cello));
+    assert!(
+        session
+            .layout()
+            .pages
+            .iter()
+            .flat_map(|page| &page.systems)
+            .all(|system| system.staves.len() == 1)
+    );
+    assert_eq!(session.document(), document);
+    assert_eq!(session.options(), &options);
+    assert!(!session.can_undo());
+
+    assert!(session.set_view(View::Part(info)).is_none());
+    assert_eq!(session.view(), View::Part(cello));
+
+    assert!(session.set_view(View::Score).is_some());
+    assert!(
+        session.layout().pages[0].systems[0].staves.len() == 2,
+        "the full score brings back both staves"
+    );
+    assert_eq!(session.document(), document);
+}
+
+#[test]
+fn an_edit_in_a_part_view_changes_the_one_score() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let note = first_note_of(&score, 1);
+    let mut session = opened(score, font);
+    let accidental =
+        |session: &Session| match session.score().event(match session.score().locate(note) {
+            Some(Located::Note { event, .. }) => event,
+            other => panic!("the note should be found, got {other:?}"),
+        }) {
+            Some(Event::Chord(chord)) => chord.notes[0].accidental,
+            _ => panic!("the note should be in a chord"),
+        };
+
+    session.set_view(View::Part(cello)).expect("a part");
+    session.apply(vec![flatten(note)]).expect("settable");
+    assert_eq!(accidental(&session), Some(Accidental::Flat));
+
+    session.set_view(View::Score).expect("the score");
+    assert_eq!(accidental(&session), Some(Accidental::Flat));
+    session.undo().expect("undoable");
+    assert_eq!(accidental(&session), None);
+}
+
+#[test]
+fn moving_across_staves_stays_in_the_part_shown() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let note = first_note_of(&score, 1);
+    let mut session = opened(score, font);
+
+    assert!(session.adjacent(note, Toward::Up).is_some());
+    session.set_view(View::Part(cello)).expect("a part");
+    assert_eq!(session.adjacent(note, Toward::Up), None);
+    session.set_view(View::Score).expect("the score");
+    assert!(session.adjacent(note, Toward::Up).is_some());
+}
+
+#[test]
+fn a_click_in_a_part_view_enters_into_that_part() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[0];
+    let (start, end) = (bar.columns[0].x, bar.columns[1].x);
+    let spot = spot_of(&session, 0.5 * (start + end), staff.top + 2.0);
+    assert_eq!(spot.part, 1);
+
+    let entry = session
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
+        .expect("the point is on the staff");
+    let entered = entry.entered[0];
+    session.apply(entry.commands).expect("the bar takes it");
+    assert!(matches!(
+        session.score().locate(entered),
+        Some(Located::Note { event, .. }) if event.part == 1
+    ));
+}
+
+#[test]
+fn the_part_name_at_the_head_of_a_part_is_editable_text() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    let mark = session.layout().pages[0]
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::PartName => Some((mark, text)),
+            _ => None,
+        })
+        .expect("the part's name heads the page");
+    assert_eq!(mark.0.source, Some(Source::nth(cello, Part::NAME)));
+    // The baseline is the text's own position, so a point just above it is
+    // inside the glyphs.
+    let inside = Point::new(mark.1.position.x + 0.5, mark.1.position.y - 0.5);
+    let target = session.hit(0, inside, 1.0).expect("the name is clickable");
+    assert_eq!(target.source, Source::nth(cello, Part::NAME));
+    assert_eq!(target.role, MarkRole::PartName);
+
+    assert_eq!(
+        session.wording(cello, Part::NAME, MarkRole::PartName),
+        Some("Cello")
+    );
+    let commands = session
+        .rewording(cello, Part::NAME, MarkRole::PartName, "Violoncello")
+        .expect("a name is text");
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::SetPartNames { part, name: Some(name), .. }]
+            if *part == cello && name == "Violoncello"
+    ));
+}
+
+#[test]
+fn a_part_with_settings_of_its_own_is_engraved_with_them() {
+    let font = font_or_skip!();
+    let score = two_parts();
+    let cello = score.parts[1].id;
+    let mut own = EngraveOptions::default().for_part(cello);
+    own.staff.space_mm = 2.5;
+    let mut document = Document::new(score, EngraveOptions::default());
+    document.part_layouts.push(own);
+    let mut session = Session::open(document, font, Box::new(NominalText));
+
+    session.set_view(View::Part(cello)).expect("a part");
+    assert_eq!(session.view_options().staff.space_mm, 2.5);
+    assert!(session.layout().pages[0].staff_space_mm > 2.0);
+    assert_eq!(session.document().part_layouts.len(), 1);
+    assert_eq!(session.document().part_layouts[0].staff.space_mm, 2.5);
 }
