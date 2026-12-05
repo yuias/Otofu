@@ -18,7 +18,12 @@ pub fn print(pdf: &[u8], file_name: &str) -> Result<(), Box<dyn std::error::Erro
     // SAFETY: `data` is a live NSData; PDFKit answers nil for bytes it cannot read.
     let document = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }
         .ok_or("the PDF could not be read")?;
-    // SAFETY: a getter on a live document; a missing page 0 answers nil.
+    // SAFETY: getters on a live document; page 0 is asked for only once the
+    // count says it exists, since PDFKit may raise rather than answer nil for
+    // an index out of range.
+    if unsafe { document.pageCount() } == 0 {
+        return Err("the PDF has no pages".into());
+    }
     let page = unsafe { document.pageAtIndex(0) }.ok_or("the PDF has no pages")?;
     // SAFETY: a getter on a live page.
     let media = unsafe { page.boundsForBox(PDFDisplayBox::MediaBox) };
