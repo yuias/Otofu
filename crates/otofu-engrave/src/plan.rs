@@ -12648,6 +12648,7 @@ fn emit_rows(
         &mut marks,
         metrics,
         staff_anchors,
+        top + offsets[index],
         under,
         over,
         raised_over,
@@ -14559,10 +14560,17 @@ fn emit_dashes(
 /// edge of the head its stop is written on, or to `right` where the stop is on
 /// another system. Each end turns up or down as its source wrote it, and the
 /// end of a line that goes on across a system break has nothing to turn.
+///
+/// Where both ends carry a source height, each stands at its own height above
+/// `staff_top` instead, so the line may slope as the source drew it. The
+/// source's position is trusted over the row: a source that slants a bracket
+/// (Finale's ligature brackets) puts it by the notes, not on a row of its own.
+#[allow(clippy::too_many_arguments)]
 fn emit_brackets(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
+    staff_top: f32,
     under: f32,
     over: f32,
     raised_over: f32,
@@ -14579,22 +14587,32 @@ fn emit_brackets(
         if to <= from {
             continue;
         }
-        let baseline = undodged_baseline(start, under, over, raised_over);
+        let row = undodged_baseline(start, under, over, raised_over);
+        let (from_y, to_y) = match (
+            start.source_height,
+            stop.and_then(|s| anchors[s].source_height),
+        ) {
+            (Some(from), Some(to)) => {
+                (staff_top - from as f32 / 10.0, staff_top - to as f32 / 10.0)
+            }
+            _ => (row, row),
+        };
         let mut marks = marks.on(start.source);
         marks.push(LineMark {
             role: MarkRole::Direction,
-            from: Point::new(from, baseline),
-            to: Point::new(to, baseline),
+            from: Point::new(from, from_y),
+            to: Point::new(to, to_y),
             thickness: metrics.line_bracket,
         });
         let ends = [
-            (from, hook_of(&start.kind)),
+            (from, from_y, hook_of(&start.kind)),
             (
                 to,
+                to_y,
                 stop.map_or(LineEnd::None, |stop| hook_of(&anchors[stop].kind)),
             ),
         ];
-        for (x, end) in ends {
+        for (x, y, end) in ends {
             let reach = match end {
                 LineEnd::Up => -BRACKET_HOOK,
                 LineEnd::Down => BRACKET_HOOK,
@@ -14602,8 +14620,8 @@ fn emit_brackets(
             };
             marks.push(LineMark {
                 role: MarkRole::Direction,
-                from: Point::new(x, baseline),
-                to: Point::new(x, baseline + reach),
+                from: Point::new(x, y),
+                to: Point::new(x, y + reach),
                 thickness: metrics.line_bracket,
             });
         }

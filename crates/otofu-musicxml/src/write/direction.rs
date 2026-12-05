@@ -39,8 +39,9 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
         return self::harmony(xml, harmony, placement, staff, offset);
     }
 
-    // The reader takes the height and the alignment from these kinds alone,
-    // and the sideways shift from `relative-x` on all of them.
+    // The reader takes the height from these kinds and line brackets, the
+    // alignment from these kinds alone, and the sideways shift from
+    // `relative-x` on all of them.
     let height = source_height.map(|height| height.to_string());
     let shift = (*shift != 0).then(|| shift.to_string());
     let align = align.map(|align| match align {
@@ -131,7 +132,7 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
                     },
                 ),
             ];
-            attributes.extend(position(false));
+            attributes.extend(position(true));
             xml.empty("bracket", &attributes);
         }
         DirectionKind::PedalDown { line } => {

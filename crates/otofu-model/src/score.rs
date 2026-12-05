@@ -842,8 +842,9 @@ pub struct Direction {
     /// Where the source drew this direction's baseline, in tenths of a staff
     /// space above the top line of its staff (MusicXML `default-y`; negative
     /// below the top line). `None` where the source did not say. The engraver
-    /// reads it as the order directions at one spot stack in, and places
-    /// words by it only where it lies inside the staff.
+    /// reads it as the order directions at one spot stack in, places words
+    /// by it only where it lies inside the staff, and draws a line bracket
+    /// between the heights of its two ends where both have one.
     #[serde(default)]
     pub source_height: Option<i32>,
     /// Where the direction falls, in whole notes from the onset of the event

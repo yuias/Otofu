@@ -13153,6 +13153,65 @@ fn a_line_bracket_runs_from_its_start_to_its_stop() {
     assert!(bracket_lines(system, below)[0].0.y > staff.top + 4.0);
 }
 
+/// Sets the heights the source gave the two ends of the bracket above the
+/// staff in [`line_brackets_score`], bar one's first note and bar two's third.
+fn set_bracket_heights(score: &mut Score, start: Option<i32>, stop: Option<i32>) {
+    for (measure, event, height) in [(0, 0, start), (1, 2, stop)] {
+        let Event::Chord(chord) =
+            &mut score.parts[0].staves[0].measures[measure].voices[0].events[event]
+        else {
+            panic!("expected a chord");
+        };
+        chord.directions[0].source_height = height;
+    }
+}
+
+#[test]
+fn a_line_bracket_with_source_heights_slopes_between_them() {
+    let font = font_or_skip!();
+    let mut score = line_brackets_score();
+    set_bracket_heights(&mut score, Some(20), Some(35));
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let system = &layout.pages[0].systems[0];
+    let top = system.staves[0].top;
+    let (above, _) = bracket_starts(&score);
+
+    // Tenths above the top line, one end at 2.0 staff spaces and the other at
+    // 3.5, each hook turning down from its own end.
+    let lines = bracket_lines(system, above);
+    assert_eq!(lines.len(), 3);
+    let (from, to) = lines[0];
+    assert!((from.y - (top - 2.0)).abs() < 1e-3, "starts at {}", from.y);
+    assert!((to.y - (top - 3.5)).abs() < 1e-3, "stops at {}", to.y);
+    for (hook, end) in lines[1..].iter().zip([from, to]) {
+        assert!((hook.0.x - end.x).abs() < 1e-3 && (hook.0.y - end.y).abs() < 1e-3);
+        assert!((hook.1.y - end.y - BRACKET_HOOK).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn a_line_bracket_with_one_source_height_stays_on_its_row() {
+    let font = font_or_skip!();
+    let mut level = line_brackets_score();
+    level.assign_ids();
+    let level_layout = engrave(&level, &font, &NominalText, &options());
+    let (above, _) = bracket_starts(&level);
+    let level_lines = bracket_lines(&level_layout.pages[0].systems[0], above);
+
+    // A slope needs both ends; a lone height says nothing about the other.
+    for (start, stop) in [(Some(20), None), (None, Some(35))] {
+        let mut score = line_brackets_score();
+        set_bracket_heights(&mut score, start, stop);
+        score.assign_ids();
+        let layout = engrave(&score, &font, &NominalText, &options());
+        let lines = bracket_lines(&layout.pages[0].systems[0], above);
+        let (from, to) = lines[0];
+        assert!((from.y - to.y).abs() < 1e-3, "the line slopes");
+        assert!((from.y - level_lines[0].0.y).abs() < 1e-3);
+    }
+}
+
 #[test]
 fn a_line_bracket_across_a_system_break_hooks_only_its_true_ends() {
     let font = font_or_skip!();

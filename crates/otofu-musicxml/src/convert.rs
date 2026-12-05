@@ -3136,7 +3136,9 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         Direction {
                             kind,
                             placement,
-                            source_height: None,
+                            // Each end's own height: a source that slants the
+                            // line writes a different one on its stop.
+                            source_height: read_source_height(item),
                             offset: Beats::from_integer(0),
                             shift,
                             align: None,

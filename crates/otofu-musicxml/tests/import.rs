@@ -4267,6 +4267,26 @@ fn line_brackets_are_read_as_directions() {
 }
 
 #[test]
+fn line_bracket_ends_keep_their_own_source_heights() {
+    let score = parse(include_str!("fixtures/line_brackets_slanted.musicxml"));
+    let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+    let heights = |event: usize| {
+        chord(&events[event])
+            .directions
+            .iter()
+            .map(|direction| direction.source_height)
+            .collect::<Vec<_>>()
+    };
+
+    // Each end has its own `default-y`, which is what slants the line; an end
+    // without one reads as none.
+    assert_eq!(heights(0), vec![Some(20)]);
+    assert_eq!(heights(1), vec![None]);
+    assert_eq!(heights(2), vec![Some(35)]);
+    assert_eq!(heights(3), vec![None]);
+}
+
+#[test]
 fn segno_and_coda_are_read_as_directions() {
     let score = parse(include_str!("fixtures/segno_coda.musicxml"));
     let staff = &score.parts[0].staves[0];
