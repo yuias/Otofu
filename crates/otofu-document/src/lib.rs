@@ -13,8 +13,8 @@
 //! let mut score = otofu_model::Score::new();
 //! score.assign_ids();
 //! let document = Document::new(score, Default::default());
-//! let saved = document.to_json();
-//! let read = Document::from_json(&saved)?;
+//! let saved = document.to_file();
+//! let read = Document::from_json(&Document::file_text(&saved)?)?;
 //! assert_eq!(read.score, document.score);
 //! # Ok(())
 //! # }
@@ -140,8 +140,9 @@ impl Document {
         Self::new(imported.score, options)
     }
 
-    /// Writes the document as indented JSON, the text [`to_file`](Self::to_file)
-    /// compresses and the front ends pass to [`open`](Self::open).
+    /// Writes the document as indented JSON, the text the front ends pass to
+    /// [`open`](Self::open). [`to_file`](Self::to_file) writes the same fields
+    /// without the indentation, compressed.
     ///
     /// Serialising cannot fail: every type in the document is a plain tree of
     /// data with no map keyed by anything but a string.

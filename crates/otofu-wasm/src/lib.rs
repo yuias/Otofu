@@ -94,7 +94,7 @@ impl TextFace {
 impl Otofu {
     /// Opens a saved document with the fonts it will be set in.
     ///
-    /// `document` is the JSON a save produced. The three font arguments are the
+    /// `document` is a saved file's text, as [`document_text`] gives it. The three font arguments are the
     /// bytes of the music font and the text of its two metadata files, fetched
     /// by the front end. `text_fonts` is the faces anything written rather than
     /// engraved is set in, in the order they should be fallen back through; a

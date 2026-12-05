@@ -46,7 +46,8 @@ fn every_older_fixture_opens_as_migrated() {
         else {
             continue;
         };
-        let json = fs::read_to_string(&path).expect("a readable fixture");
+        let json = Document::file_text(&fs::read(&path).expect("a readable fixture"))
+            .expect("a fixture `otofu save` wrote");
         let read = Document::open(&json).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(read.origin, Origin::Older { version }, "{name}");
         assert_eq!(read.document.version, VERSION, "{name}");
@@ -57,9 +58,10 @@ fn every_older_fixture_opens_as_migrated() {
 
 #[test]
 fn the_first_step_moves_a_chord_name_offset_to_its_direction() {
-    let json =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.otofu"))
-            .expect("the version 1 fixture");
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.otofu")).unwrap(),
+    )
+    .expect("the version 1 fixture");
     let read = Document::open(&json).expect("the version 1 fixture should open");
 
     // The fixture's second chord name on the first chord is the one written
@@ -74,9 +76,10 @@ fn the_first_step_moves_a_chord_name_offset_to_its_direction() {
 
 #[test]
 fn the_ninth_step_turns_a_rehearsal_mark_s_box_flag_into_an_enclosure() {
-    let json =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8.otofu"))
-            .expect("the version 8 fixture");
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8.otofu")).unwrap(),
+    )
+    .expect("the version 8 fixture");
     assert!(json.contains(r#""boxed":true"#) && json.contains(r#""boxed":false"#));
     let read = Document::open(&json).expect("the version 8 fixture should open");
 

@@ -1081,7 +1081,7 @@
       versionOpen = true;
       return;
     }
-    download(new Blob([engine.save().slice()],{ type: 'application/octet-stream' }), opened);
+    download(new Blob([engine.save().slice()], { type: 'application/octet-stream' }), opened);
     status = m.status_saved({ name: opened });
   }
 
