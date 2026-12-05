@@ -1297,7 +1297,33 @@ struct MeasurePlan {
     /// Room in front of the right barline for a clef closing the staff's last
     /// measure (see [`closing_clef`]), or zero.
     closing_clef: f32,
+    /// The measure's chord names in the order they sound, which
+    /// [`place_columns`] keeps apart from each other and from the barline.
+    names: Vec<NameRoom>,
 }
+
+/// A chord name's claim on its measure's width.
+///
+/// A name is drawn from the x of its moment (see [`column_x_at`]), usually
+/// between columns, so its room cannot be an [`Extent`] of a column without a
+/// new column at every name, which would change the measure's spacing where
+/// the names need no room.
+#[derive(Debug, Clone, PartialEq)]
+struct NameRoom {
+    /// The part and staff whose row the name is set on.
+    part: usize,
+    staff: usize,
+    moment: Beats,
+    width: f32,
+}
+
+/// Room kept between two chord names on one row.
+const NAME_GAP: f32 = 1.0;
+/// Room kept between a chord name and the barline that closes its measure.
+const NAME_END_GAP: f32 = 0.5;
+/// How far into the measure's last step a chord name may be written and
+/// still be kept short of the barline.
+const NAME_LATE_SHARE: f32 = 0.5;
 
 /// Engraves `score` into page geometry.
 /// How many times the engraver will re-draw a score to make it fit.
@@ -4853,7 +4879,55 @@ fn plan_measure(
             })
             .map(|clef| end_clef_reserve(metrics, &clef))
             .fold(0.0, f32::max),
+        names: if span > 1 {
+            Vec::new()
+        } else {
+            name_rooms(score, staves, attributes, index, metrics)
+        },
     }
+}
+
+/// Every chord name of the measure at `index`, in the order they sound.
+fn name_rooms(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+    index: usize,
+    metrics: &Metrics,
+) -> Vec<NameRoom> {
+    let mut names = Vec::new();
+    for (staff_index, key) in staves.iter().enumerate() {
+        let Some(measure) = measure_of(score, *key, index) else {
+            continue;
+        };
+        let time = &attributes[staff_index][index].time;
+        for voice in &measure.voices {
+            let mut onset = Beats::from_integer(0);
+            for event in &voice.events {
+                let directions = match event {
+                    Event::Chord(chord) => &chord.directions,
+                    Event::Rest(rest) => &rest.directions,
+                };
+                for direction in directions {
+                    if let DirectionKind::Harmony(harmony) = &direction.kind {
+                        names.push(NameRoom {
+                            part: key.part,
+                            staff: key.staff,
+                            moment: (onset + direction.offset).max(Beats::from_integer(0)),
+                            width: label_line_width(
+                                metrics,
+                                &crate::harmony::spell(harmony),
+                                HARMONY_SIZE,
+                            ),
+                        });
+                    }
+                }
+                onset += event.whole_notes(time);
+            }
+        }
+    }
+    names.sort_by_key(|name| name.moment);
+    names
 }
 
 /// The column at `onset`, creating an empty one (no extents) if none exists
@@ -6061,9 +6135,11 @@ fn place_columns(
     // track). Pooled clearance's one track has an extent on every column,
     // so this is always the immediately preceding column.
     let mut last: HashMap<Track, (f32, f32, Option<FloorSource>)> = HashMap::new();
+    let mut names = NameRows::default();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
             x = column.first_lead();
+            names.start(x, column.onset, &plan.names);
         } else {
             let previous = &plan.columns[index - 1];
             let duration = column.onset - previous.onset;
@@ -6122,7 +6198,22 @@ fn place_columns(
             // space and the graces' own room comes on top of it.
             let wanted = ideal + column.grace_room;
             x += wanted.max(required);
-            let floor_excess = (required - wanted).max(0.0);
+            // The last column stands for the barline, where drawing puts a
+            // moment after the one before it; the names there are settled
+            // against the measure's width below.
+            if index + 1 < plan.columns.len() {
+                let start = positions[index - 1];
+                x = start
+                    + names.place(
+                        start,
+                        x - start,
+                        previous.onset,
+                        column.onset,
+                        &plan.names,
+                        false,
+                    );
+            }
+            let floor_excess = (x - (positions[index - 1] + ideal + column.grace_room)).max(0.0);
             steps.push(StepReport {
                 duration,
                 ideal,
@@ -6146,7 +6237,111 @@ fn place_columns(
         .zip(&plan.columns)
         .map(|(x, column)| x + column.body())
         .fold(0.0f32, f32::max);
-    (positions, width + MEASURE_END_PADDING, steps)
+    let mut width = width + MEASURE_END_PADDING;
+    if let [.., before, end] = plan.columns.as_slice() {
+        let start = positions[positions.len() - 2];
+        width = start
+            + names.place(
+                start,
+                width - start,
+                before.onset,
+                end.onset,
+                &plan.names,
+                true,
+            );
+    }
+    (positions, width.max(names.end_reach()), steps)
+}
+
+/// Where each row's chord names have reached so far in a measure, as
+/// [`place_columns`] sets its columns left to right.
+#[derive(Default)]
+struct NameRows {
+    /// Per row, the x the next name must not start before: the last name's
+    /// right edge plus [`NAME_GAP`].
+    ends: HashMap<(usize, usize), f32>,
+    /// The same for the names that must end short of the closing barline:
+    /// all but those [`NAME_LATE_SHARE`] lets run over it.
+    settled: HashMap<(usize, usize), f32>,
+}
+
+impl NameRows {
+    /// Records the names at or before the measure's first column, at `x`.
+    fn start(&mut self, x: f32, onset: Beats, names: &[NameRoom]) {
+        for name in names.iter().filter(|name| name.moment <= onset) {
+            let end = x + name.width + NAME_GAP;
+            self.ends.insert((name.part, name.staff), end);
+            self.settled.insert((name.part, name.staff), end);
+        }
+    }
+
+    /// The least distance from the column at `start` (onset `from`) to the
+    /// next one (onset `to`) that keeps every name sounding between them
+    /// clear of the name before it on its row, given at least `span`. Each
+    /// name is drawn at its moment's share of that distance. With `closing`
+    /// the next column is the barline, which each name must also end short
+    /// of.
+    fn place(
+        &mut self,
+        start: f32,
+        span: f32,
+        from: Beats,
+        to: Beats,
+        names: &[NameRoom],
+        closing: bool,
+    ) -> f32 {
+        let length = beats_to_f32(to - from);
+        if length <= 0.0 {
+            return span;
+        }
+        // A row's reach while this step is open: `base + share * distance`.
+        let mut open: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
+        let mut settle: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
+        let mut distance = span;
+        for name in names
+            .iter()
+            .filter(|name| from < name.moment && (name.moment <= to || closing))
+        {
+            let row = (name.part, name.staff);
+            let share = (beats_to_f32(name.moment - from) / length).min(1.0);
+            let (base, slope) = open
+                .get(&row)
+                .copied()
+                .or_else(|| self.ends.get(&row).map(|&end| (end, 0.0)))
+                .unwrap_or((f32::NEG_INFINITY, 0.0));
+            // Two names at one moment of one row cannot be parted by spacing.
+            if share > slope {
+                distance = distance.max((base - start) / (share - slope));
+            }
+            // A name written late in the step may run over the barline: it
+            // stands for the harmony arriving with the next bar, and keeping
+            // it inside would widen the measure without limit as it nears the
+            // barline.
+            if closing && share <= NAME_LATE_SHARE {
+                distance = distance.max((name.width + NAME_END_GAP) / (1.0 - share));
+            }
+            open.insert(row, (start + name.width + NAME_GAP, share));
+            if !closing || share <= NAME_LATE_SHARE {
+                settle.insert(row, (start + name.width + NAME_GAP, share));
+            }
+        }
+        for (row, (base, share)) in open {
+            self.ends.insert(row, base + share * distance);
+        }
+        for (row, (base, share)) in settle {
+            self.settled.insert(row, base + share * distance);
+        }
+        distance
+    }
+
+    /// How far the measure must reach for every name to end short of its
+    /// closing barline.
+    fn end_reach(&self) -> f32 {
+        self.settled
+            .values()
+            .map(|end| end - NAME_GAP + NAME_END_GAP)
+            .fold(0.0, f32::max)
+    }
 }
 
 /// The width one measure takes at a given stretch, barlines included.
@@ -18797,6 +18992,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            names: Vec::new(),
         }
     }
 
@@ -18823,6 +19019,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            names: Vec::new(),
         }
     }
 
@@ -18983,6 +19180,46 @@ mod tests {
         );
     }
 
+    fn name(moment: Beats, width: f32) -> NameRoom {
+        NameRoom {
+            part: 0,
+            staff: 0,
+            moment,
+            width,
+        }
+    }
+
+    #[test]
+    fn chord_names_part_the_columns_they_fall_between() {
+        let spacing = Spacing::default();
+        // Columns at beats 0, 1, 2 and the bar's end; names at beats 0 and
+        // 1.5, so the second is drawn halfway between the columns of beats 1
+        // and 2 and must start clear of the first.
+        let mut plan = quarter_notes_plan(0, 4);
+        plan.columns[3].onset = Beats::new(1, 1);
+        let (plain, _) = column_positions(&plan, &spacing, 1.0);
+        plan.names = vec![name(Beats::new(0, 1), 20.0), name(Beats::new(3, 8), 4.0)];
+        let (positions, width) = column_positions(&plan, &spacing, 1.0);
+        let second = positions[1] + (positions[2] - positions[1]) * 0.5;
+        assert!(
+            second >= positions[0] + 20.0 + NAME_GAP - 1e-3,
+            "{positions:?}"
+        );
+        assert_eq!(positions[1], plain[1], "a column before the name stays put");
+        assert!(width >= second + 4.0 + NAME_END_GAP - 1e-3, "{width}");
+    }
+
+    #[test]
+    fn a_chord_name_written_just_before_the_barline_runs_over_it() {
+        let spacing = Spacing::default();
+        let mut plan = quarter_notes_plan(0, 2);
+        plan.columns[1].onset = Beats::new(1, 1);
+        let (_, plain) = column_positions(&plan, &spacing, 1.0);
+        plan.names = vec![name(Beats::new(1119, 1120), 6.0)];
+        let (_, width) = column_positions(&plan, &spacing, 1.0);
+        assert_eq!(width, plain);
+    }
+
     #[test]
     fn compression_never_pulls_a_floor_bound_column_closer() {
         let spacing = Spacing::default();
@@ -19029,6 +19266,7 @@ mod tests {
             suffix: 0.0,
             end_clef: 0.0,
             closing_clef: 0.0,
+            names: Vec::new(),
         };
         let (natural, _) = column_positions(&plan, &spacing, 1.0);
         let (compressed, _) = column_positions(&plan, &spacing, 0.5);
