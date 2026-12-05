@@ -555,9 +555,19 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
         for (staff, now) in &hidden_changes {
             hidden[*staff] = *now;
         }
+        // Staves that agree share one element; where they differ (a signature
+        // hidden on some staves only), each states its own with a `number`.
+        let keys: Vec<(usize, &Key, bool)> = bars
+            .iter()
+            .filter_map(|bar| Some((bar.staff, bar.key?, bar.key_hidden)))
+            .collect();
+        let times: Vec<(usize, &TimeSignature, bool)> = bars
+            .iter()
+            .filter_map(|bar| Some((bar.staff, bar.time?, bar.time_hidden)))
+            .collect();
         if first
-            || lead.key.is_some()
-            || lead.time.is_some()
+            || !keys.is_empty()
+            || !times.is_empty()
             || !clefs.is_empty()
             || !hidden_changes.is_empty()
             || lead.multiple_rest.is_some()
@@ -566,11 +576,29 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             if first {
                 xml.text("divisions", &[], &divisions.to_string());
             }
-            if let Some(key) = lead.key {
-                write_key(xml, key, lead.key_hidden);
+            if let Some(&(_, key, hidden)) = keys.first() {
+                if keys
+                    .iter()
+                    .all(|&(_, other, h)| other == key && h == hidden)
+                {
+                    write_key(xml, key, hidden, None);
+                } else {
+                    for &(staff, key, hidden) in &keys {
+                        write_key(xml, key, hidden, Some(staff));
+                    }
+                }
             }
-            if let Some(time) = lead.time {
-                write_time(xml, time, lead.time_hidden);
+            if let Some(&(_, time, hidden)) = times.first() {
+                if times
+                    .iter()
+                    .all(|&(_, other, h)| other == time && h == hidden)
+                {
+                    write_time(xml, time, hidden, None);
+                } else {
+                    for &(staff, time, hidden) in &times {
+                        write_time(xml, time, hidden, Some(staff));
+                    }
+                }
             }
             if first && staves.len() > 1 {
                 xml.text("staves", &[], &staves.len().to_string());
@@ -813,15 +841,17 @@ fn write_right_barline(xml: &mut Xml, bar: &Bar, closes: Option<(EndingStop, Str
     xml.close("barline");
 }
 
-fn write_key(xml: &mut Xml, key: &Key, hidden: bool) {
-    xml.open(
-        "key",
-        if hidden {
-            &[("print-object", "no")]
-        } else {
-            &[]
-        },
-    );
+/// `staff` numbers the element when only that staff states it.
+fn write_key(xml: &mut Xml, key: &Key, hidden: bool, staff: Option<usize>) {
+    let number = staff.map(|staff| (staff + 1).to_string());
+    let mut attributes: Vec<(&str, &str)> = number
+        .iter()
+        .map(|number| ("number", number.as_str()))
+        .collect();
+    if hidden {
+        attributes.push(("print-object", "no"));
+    }
+    xml.open("key", &attributes);
     match key {
         Key::Fifths(fifths) => xml.text("fifths", &[], &fifths.to_string()),
         Key::Custom(accidentals) => {
@@ -835,7 +865,10 @@ fn write_key(xml: &mut Xml, key: &Key, hidden: bool) {
     xml.close("key");
 }
 
-fn write_time(xml: &mut Xml, time: &TimeSignature, hidden: bool) {
+/// `staff` numbers the element when only that staff states it.
+fn write_time(xml: &mut Xml, time: &TimeSignature, hidden: bool, staff: Option<usize>) {
+    let number = staff.map(|staff| (staff + 1).to_string());
+    let number = number.as_deref();
     match time {
         TimeSignature::Measured {
             groups,
@@ -847,9 +880,10 @@ fn write_time(xml: &mut Xml, time: &TimeSignature, hidden: bool) {
                 TimeSymbol::Common => Some("common"),
                 TimeSymbol::Cut => Some("cut"),
             };
-            let mut attributes: Vec<(&str, &str)> = symbol
+            let mut attributes: Vec<(&str, &str)> = number
+                .map(|number| ("number", number))
                 .into_iter()
-                .map(|symbol| ("symbol", symbol))
+                .chain(symbol.map(|symbol| ("symbol", symbol)))
                 .collect();
             if hidden {
                 attributes.push(("print-object", "no"));
@@ -860,14 +894,14 @@ fn write_time(xml: &mut Xml, time: &TimeSignature, hidden: bool) {
             xml.text("beat-type", &[], &beat_type.to_string());
         }
         TimeSignature::Free => {
-            xml.open(
-                "time",
-                if hidden {
-                    &[("print-object", "no")]
-                } else {
-                    &[]
-                },
-            );
+            let mut attributes: Vec<(&str, &str)> = number
+                .map(|number| ("number", number))
+                .into_iter()
+                .collect();
+            if hidden {
+                attributes.push(("print-object", "no"));
+            }
+            xml.open("time", &attributes);
             xml.empty("senza-misura", &[]);
         }
     }

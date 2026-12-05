@@ -1100,22 +1100,25 @@ impl<'a> PartReader<'a> {
         if self.transpose.is_none() {
             self.transpose = read_transpose(element);
         }
-        if let Some(key) = read_key(element) {
-            let hidden = element
-                .child("key")
-                .and_then(|key| key.attribute("print-object"))
-                == Some("no");
-            for measure in measures.iter_mut() {
+        // A `<key>` or `<time>` with a `number` is that staff's own, which is
+        // how a signature hidden on some staves only is written; without one
+        // it answers for every staff of the part.
+        for declaration in element.children("key") {
+            let Some(key) = read_key(declaration) else {
+                continue;
+            };
+            let hidden = declaration.attribute("print-object") == Some("no");
+            for measure in staves_named(measures, declaration.attribute("number")) {
                 measure.attributes.key = Some(key.clone());
                 measure.attributes.key_hidden = hidden;
             }
         }
-        if let Some(time) = read_time(element) {
-            let hidden = element
-                .child("time")
-                .and_then(|time| time.attribute("print-object"))
-                == Some("no");
-            for measure in measures.iter_mut() {
+        for declaration in element.children("time") {
+            let Some(time) = read_time(declaration) else {
+                continue;
+            };
+            let hidden = declaration.attribute("print-object") == Some("no");
+            for measure in staves_named(measures, declaration.attribute("number")) {
                 measure.attributes.time = Some(time.clone());
                 measure.attributes.time_hidden = hidden;
             }
@@ -2234,6 +2237,22 @@ fn ensure_staves(measures: &mut Vec<StaffMeasure>, count: usize) {
     }
 }
 
+/// The staves a `number` attribute names, or every staff when it is absent.
+fn staves_named<'a>(
+    measures: &'a mut Vec<StaffMeasure>,
+    number: Option<&str>,
+) -> impl Iterator<Item = &'a mut StaffMeasure> {
+    let (skip, take) = match number {
+        Some(_) => {
+            let staff = staff_index(number);
+            ensure_staves(measures, staff + 1);
+            (staff, 1)
+        }
+        None => (0, usize::MAX),
+    };
+    measures.iter_mut().skip(skip).take(take)
+}
+
 /// Converts a MusicXML tick count into whole notes.
 ///
 /// `divisions` counts ticks per quarter note, so a whole note is four of
@@ -2271,8 +2290,7 @@ fn undotted(sounding: Beats, dots: u8, tuplet: Option<TupletRatio>) -> Beats {
     base
 }
 
-fn read_key(attributes: &Element) -> Option<Key> {
-    let key = attributes.child("key")?;
+fn read_key(key: &Element) -> Option<Key> {
     if let Some(fifths) = key
         .child_text("fifths")
         .and_then(|text| text.parse::<i8>().ok())
@@ -2327,8 +2345,7 @@ fn read_key(attributes: &Element) -> Option<Key> {
     (!drawn.is_empty()).then_some(Key::Custom(drawn))
 }
 
-fn read_time(attributes: &Element) -> Option<TimeSignature> {
-    let time = attributes.child("time")?;
+fn read_time(time: &Element) -> Option<TimeSignature> {
     if time.child("senza-misura").is_some() {
         return Some(TimeSignature::Free);
     }

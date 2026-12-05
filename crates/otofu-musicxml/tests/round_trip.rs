@@ -699,6 +699,52 @@ fn measure_hidden_key_and_time_round_trip() {
 }
 
 #[test]
+fn measure_key_and_time_hidden_on_one_staff_round_trip() {
+    let staff = |hidden: [bool; 3]| {
+        let measures = (1..=3)
+            .map(|number| {
+                let mut measure = measure_of(
+                    number,
+                    (number == 1).then_some(Clef::TREBLE),
+                    vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+                );
+                let hidden = hidden[number as usize - 1];
+                measure.attributes.key = Some(Key::Fifths(2));
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.attributes.key_hidden = hidden;
+                measure.attributes.time_hidden = hidden;
+                measure
+            })
+            .collect();
+        Staff::new(measures)
+    };
+    // Bar 1 hides the second staff's signatures only, bar 2 the first
+    // staff's only, and bar 3 both, which needs no per-staff element.
+    let score = score_of(vec![staff([false, true, true]), staff([true, false, true])]);
+
+    let xml = assert_round_trips(
+        "measure_key_and_time_hidden_on_one_staff_round_trip",
+        &score,
+    );
+    assert_eq!(xml.matches("<key number=").count(), 4, "{xml}");
+    assert_eq!(xml.matches("<time number=").count(), 4, "{xml}");
+    assert_eq!(xml.matches("<key print-object=\"no\">").count(), 1, "{xml}");
+    assert_eq!(
+        xml.matches("<time print-object=\"no\">").count(),
+        1,
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<key number=\"2\" print-object=\"no\">"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<time number=\"2\" print-object=\"no\">"),
+        "{xml}"
+    );
+}
+
+#[test]
 fn measure_every_barline_and_ending_round_trips() {
     let mut measures: Vec<Measure> = (1..=5)
         .map(|number| {
