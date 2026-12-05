@@ -1776,8 +1776,22 @@ impl Session {
         // without its other half. The refill rests only follow the survivors,
         // so the survivors' own ids are all that can need a command.
         let standing: Vec<&Event> = result.iter().collect();
+        let mut mended = mended_beams(&standing);
+        // One written beam switches a metred bar to written grouping, so
+        // mending away the last would make the engraver beam by the metre
+        // what the source wrote flagged. A leftover marker is the lesser harm.
+        let keeps_written = result
+            .iter()
+            .zip(&mended)
+            .any(|(event, beams)| match event {
+                Event::Chord(chord) => !beams.as_ref().unwrap_or(&chord.beams).is_empty(),
+                Event::Rest(_) => false,
+            });
+        if !free && !keeps_written {
+            mended.fill(None);
+        }
         direction_sets.extend(
-            mended_beams(&standing)
+            mended
                 .into_iter()
                 .zip(&survivors)
                 .filter_map(|(beams, &idx)| {

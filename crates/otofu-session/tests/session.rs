@@ -2210,6 +2210,45 @@ fn deleting_a_note_leaves_no_beam_marker_without_its_group() {
 }
 
 #[test]
+fn deleting_a_note_keeps_the_last_written_beam_of_a_bar_with_a_metre() {
+    let _ = font_or_skip!();
+    use otofu_model::BeamAction::{Begin, End};
+    // A vocal line: one syllable pair beamed, the rest written flagged.
+    let time = TimeSignature::new(2, 4);
+    let eighth = |step: Step, beams: Vec<BeamAction>| {
+        let mut chord = Chord::single(Pitch::new(step, 0, 4), Duration::new(NoteValue::Eighth));
+        chord.beams = beams;
+        Event::Chord(chord)
+    };
+    let score = scored_full(
+        vec![Clef::TREBLE],
+        Key::Fifths(0),
+        time.clone(),
+        vec![vec![
+            eighth(Step::C, vec![Begin]),
+            eighth(Step::D, vec![End]),
+            eighth(Step::E, Vec::new()),
+            eighth(Step::F, Vec::new()),
+        ]],
+    );
+    let first = event_id(&score, 0, 0, 0);
+    let mut session = opened(score, font().expect("checked above"));
+    let commands = session.deletion(&[first]).expect("the chord is deletable");
+    session.apply(commands).expect("the batch applies");
+
+    // The leftover End is what keeps the bar in written grouping; mending it
+    // away would have the engraver beam the flagged eighths by the metre.
+    let voice = &session.score().parts[0].staves[0].measures[0].voices[0];
+    assert!(
+        voice
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Chord(chord) if !chord.beams.is_empty()))
+    );
+    assert!(otofu_engrave::beam::groups(voice, &time).is_empty());
+}
+
+#[test]
 fn deleting_one_note_of_a_chord_removes_only_that_note() {
     let font = font_or_skip!();
     let mut chord = Chord::single(Pitch::new(Step::C, 0, 4), Duration::new(NoteValue::Quarter));
