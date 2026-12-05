@@ -2372,10 +2372,24 @@ mod identity_tests {
             ],
             ..Score::default()
         };
-        assert_eq!(score.group_name_of(1).as_deref(), Some("Horns in F"));
-        assert_eq!(score.group_name_of(2).as_deref(), Some("Horns in F"));
-        assert_eq!(score.group_name_of(0), None, "a family's name is not taken");
-        assert_eq!(score.group_name_of(3), None);
+        let shown = |index: usize| score.parts[index].name.clone().unwrap_or_default();
+        assert_eq!(
+            score.group_name_of(1, &shown(1)).as_deref(),
+            Some("Horns in F")
+        );
+        assert_eq!(
+            score.group_name_of(2, &shown(2)).as_deref(),
+            Some("Horns in F")
+        );
+        assert_eq!(
+            score.group_name_of(0, &shown(0)),
+            None,
+            "a family's name is not taken"
+        );
+        assert_eq!(score.group_name_of(3, &shown(3)), None);
+        // The text shown decides, not the name: a display name with letters
+        // stands on its own over numbers in the name.
+        assert_eq!(score.group_name_of(1, "Horn 1"), None);
     }
 
     #[test]
@@ -2811,13 +2825,15 @@ impl Score {
     }
 
     /// The name of the innermost group of several parts that holds the part at
-    /// `index`, on one line, where that part is named only by its players'
-    /// numbers ("1 2" under "Horns in F"): taken out on its own, such a part
-    /// needs the group's name to say whose it is. A part with a name of its own
-    /// answers `None`, so a family's name ("Woodwinds") is never put before it.
-    pub fn group_name_of(&self, index: usize) -> Option<String> {
-        let own = self.parts.get(index)?.name.as_deref().unwrap_or_default();
-        if own.chars().any(char::is_alphabetic) {
+    /// `index`, on one line, where the part is shown as `shown` and that text is
+    /// only its players' numbers ("1 2" under "Horns in F"): taken out on its
+    /// own, such a part needs the group's name to say whose it is. `shown` is
+    /// the text the caller sets for the part (its name, or its display name),
+    /// since that is what the group's name would be put before. Text with a
+    /// name of its own answers `None`, so a family's name ("Woodwinds") is never
+    /// put before it, and so does a part with no text at all.
+    pub fn group_name_of(&self, index: usize, shown: &str) -> Option<String> {
+        if shown.chars().any(char::is_alphabetic) {
             return None;
         }
         self.groups

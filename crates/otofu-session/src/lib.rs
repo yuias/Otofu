@@ -276,8 +276,10 @@ pub enum View {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartView {
     pub id: Id,
-    /// `Part::name`. `None` for a part the source left unnamed, which the
-    /// front end labels by its number in this list, counting from 1.
+    /// `Part::name`, with the name of the part's group first where the part is
+    /// named only by its players' numbers ("Horns in F 1 2"). `None` for a
+    /// part the source left unnamed, whatever group it is in, which the front
+    /// end labels by its number in this list, counting from 1.
     pub name: Option<String>,
 }
 
@@ -382,10 +384,13 @@ impl Session {
             .enumerate()
             .map(|(index, part)| PartView {
                 id: part.id,
-                name: match (self.score.group_name_of(index), &part.name) {
-                    (Some(group), Some(name)) => Some(format!("{group} {name}")),
-                    (group, name) => name.clone().or(group),
-                },
+                name: part
+                    .name
+                    .as_ref()
+                    .map(|name| match self.score.group_name_of(index, name) {
+                        Some(group) => format!("{group} {name}"),
+                        None => name.clone(),
+                    }),
             })
             .collect()
     }

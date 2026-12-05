@@ -357,8 +357,9 @@ export type Changed = { pages: number; redraw: number[]; added: number[] };
 export type View = 'Score' | { Part: number };
 
 /// A part the picker can show on its own, as `Otofu.partViews` lists it. A
-/// part the source left unnamed has no name and is labelled by its place in
-/// the list.
+/// part named only by its players' numbers carries its group's name first. A
+/// part the source left unnamed has no name, whatever group it is in, and is
+/// labelled by its place in the list.
 export type PartView = { id: number; name: string | null };
 
 /// The settings a view is engraved with, as `Otofu.options` answers. The

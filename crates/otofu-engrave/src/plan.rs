@@ -18243,7 +18243,7 @@ fn emit_headings(
                 let part = &score.parts[index];
                 let name = part.name_display.as_ref().or(part.name.as_ref())?;
                 let name = name.replace('\n', " ");
-                let name = match score.group_name_of(index) {
+                let name = match score.group_name_of(index, &name) {
                     Some(group) => format!("{group} {name}"),
                     None => name,
                 };

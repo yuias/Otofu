@@ -5824,6 +5824,44 @@ fn a_part_view_engraves_the_part_alone() {
     assert_eq!(session.document(), document);
 }
 
+/// A part taken out on its own is named for the picker and the export file. A
+/// part with no name stays unnamed whatever group it is in, so the front ends
+/// label it by its place; one named only by its players' numbers takes its
+/// group's name first.
+#[test]
+fn a_part_view_is_named_after_the_group_only_for_numbers() {
+    let font = font_or_skip!();
+    let mut score = fixture(include_str!(
+        "../../otofu-musicxml/tests/fixtures/clarinet.musicxml"
+    ));
+    score.parts.push(score.parts[0].clone());
+    score.parts.push(score.parts[0].clone());
+    for part in &mut score.parts {
+        part.id = Id::default();
+    }
+    score.assign_ids();
+    score.parts[0].name = None;
+    score.parts[1].name = None;
+    score.parts[2].name = Some("1 2".into());
+    score.parts[3].name = Some("Violin".into());
+    score.groups = vec![PartGroup {
+        first: 0,
+        end: 4,
+        name: Some("Piano".into()),
+        ..PartGroup::default()
+    }];
+    let session = opened(score, font);
+    let names: Vec<_> = session
+        .part_views()
+        .into_iter()
+        .map(|part| part.name)
+        .collect();
+    assert_eq!(
+        names,
+        [None, None, Some("Piano 1 2".into()), Some("Violin".into())]
+    );
+}
+
 #[test]
 fn an_edit_in_a_part_view_changes_the_one_score() {
     let font = font_or_skip!();

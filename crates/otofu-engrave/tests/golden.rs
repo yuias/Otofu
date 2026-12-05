@@ -6260,6 +6260,49 @@ fn an_extracted_part_is_headed_with_its_name() {
     assert!((flat.position.y - texts[0].position.y).abs() < 1e-3);
 }
 
+/// Taken out of a named group, a part is headed by what it is shown as: a
+/// part named only by its players' numbers has the group's name first, while
+/// one whose display name has letters stands on its own even where its plain
+/// name is missing.
+#[test]
+fn an_extracted_part_is_headed_by_what_it_is_shown_as() {
+    let font = font_or_skip!();
+    let mut score = grouped_score();
+    score.parts[2].name = None;
+    score.parts[2].name_display = Some("Violin I".into());
+    score.parts[3].name = Some("1 2".into());
+    score.groups = vec![PartGroup {
+        first: 2,
+        end: 4,
+        name: Some("Strings".into()),
+        ..PartGroup::default()
+    }];
+    score.assign_ids();
+    let heading = |part: usize| -> String {
+        let layout = engrave(
+            &score,
+            &font,
+            &NominalText,
+            &EngraveOptions {
+                parts: Parts::Only(vec![score.parts[part].id]),
+                ..options()
+            },
+        );
+        layout.pages[0]
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.role == MarkRole::PartName => {
+                    Some(text.content.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(heading(2), "Violin I");
+    assert_eq!(heading(3), "Strings 1 2");
+}
+
 /// A part name wider than the text block does not push the title out of
 /// shape: the name is set smaller, and the title keeps what room is left.
 #[test]
