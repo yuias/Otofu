@@ -20,8 +20,8 @@ use otofu_model::{
     DirectionAlign, DirectionKind, Duration, EndingStop, Event, EventAt, Fermata, Fingering,
     GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign, Measure,
     MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
-    RollDirection, Score, ScoreInfo, Spanner, SpannerKind, StemDirection, Syllabic, TimeSignature,
-    TimeSymbol, TupletBracket, TupletNumber, Voice,
+    RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Syllabic,
+    TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -169,8 +169,9 @@ pub enum SystemBreaks {
     /// Otofu fills each system with as many measures as fit.
     #[default]
     Own,
-    /// A system starts wherever the source file started one. A source
-    /// system too wide for the line is still split where it overflows.
+    /// A system starts wherever the source file started one, and a page
+    /// wherever it started a page. A source system too wide for the line is
+    /// still split where it overflows.
     AsSource,
 }
 
@@ -1769,6 +1770,16 @@ fn engrave_pass(
         (systems, spans, shown_staves, needs_by_system) = settle_all(&indents, &breaks);
     }
 
+    // A source page break starts a system (it is in `forced`) and, with it, a
+    // page. Read off the final `breaks`, which the brace pass above may have
+    // redrawn.
+    let forced_pages = forced_page_breaks(score, options.system.breaks);
+    let page_starts: Vec<bool> = breaks
+        .iter()
+        .enumerate()
+        .map(|(index, range)| index > 0 && forced_pages[plans[range.start].index])
+        .collect();
+
     let mut extents: Vec<(f32, f32)> = systems
         .iter()
         .map(|system| system_extent(system, &metrics))
@@ -1794,6 +1805,7 @@ fn engrave_pass(
             &extents,
             &spans,
             &clear,
+            &page_starts,
             first_page_height,
             page_height,
             &lead,
@@ -1827,6 +1839,7 @@ fn engrave_pass(
         let room = PageRoom {
             first_page_height,
             page_height,
+            page_starts: &page_starts,
             lead: &lead,
             ink_budget,
         };
@@ -1977,12 +1990,15 @@ fn engrave_pass(
 /// [`skyline_clearances`] of the systems. `lead` gives the distance a later
 /// page's first staff line stands below its top margin for a first system
 /// whose topmost ink is the argument; that distance is not available to the
-/// systems.
+/// systems. `page_starts[i]` marks a system the source started a page with:
+/// the page before it closes there however much room it has left, so a page
+/// break shortens pages and never merges them.
 #[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
     spans: &[f32],
     clear: &[f32],
+    page_starts: &[bool],
     first_page_height: f32,
     page_height: f32,
     lead: &dyn Fn(f32) -> f32,
@@ -1997,7 +2013,16 @@ fn assign_pages(
         } else {
             page_height - lead(extents[start].0)
         };
-        let end = page_end(extents, spans, clear, start, available, ink_budget, options);
+        let end = page_end(
+            extents,
+            spans,
+            clear,
+            page_starts,
+            start,
+            available,
+            ink_budget,
+            options,
+        );
         pages.push(start..end);
         start = end;
     }
@@ -2010,11 +2035,13 @@ fn assign_pages(
 /// Where a page that starts at system `start` ends when no gap is closed: the
 /// systems are stacked at the score's own gaps until the next one no longer
 /// fits `available`. `start` must be a system; a page always takes at least
-/// one, however tall it is.
+/// one, however tall it is. It also ends before a system in `page_starts`.
+#[allow(clippy::too_many_arguments)]
 fn page_end(
     extents: &[(f32, f32)],
     spans: &[f32],
     clear: &[f32],
+    page_starts: &[bool],
     start: usize,
     available: f32,
     ink_budget: f32,
@@ -2027,7 +2054,8 @@ fn page_end(
     while end < extents.len() {
         let top = next_top(previous, end, &|pair| clear[pair], options.system.gap);
         if end > start
-            && (top + spans[end] > available
+            && (starts_page(page_starts, end)
+                || top + spans[end] > available
                 || top + extents[end].1 > available + ink_budget
                 || at_system_limit(end - start, options))
         {
@@ -2039,12 +2067,20 @@ fn page_end(
     end
 }
 
+/// Whether system `index` opens a page the source forced. A slice shorter than
+/// the systems (empty, where nothing is forced) reads as no break.
+fn starts_page(page_starts: &[bool], index: usize) -> bool {
+    page_starts.get(index).copied().unwrap_or(false)
+}
+
 /// The page shape `pack_pages` lays systems out against.
 struct PageRoom<'a> {
     /// Printable height below the title block, on the first page.
     first_page_height: f32,
     /// Printable height on every other page, before `lead`.
     page_height: f32,
+    /// The systems a source page break opens a page with; see `assign_pages`.
+    page_starts: &'a [bool],
     /// See `assign_pages`.
     lead: &'a dyn Fn(f32) -> f32,
     /// How far a system's ink may reach past `available`; see `assign_pages`.
@@ -2179,6 +2215,7 @@ fn pack_pages(
         extents,
         spans,
         clear,
+        room.page_starts,
         room.first_page_height,
         room.page_height,
         room.lead,
@@ -2206,12 +2243,14 @@ fn pack_pages(
             extents,
             spans,
             clear,
+            room.page_starts,
             start,
             available,
             room.ink_budget,
             options,
         );
         while end < count
+            && !starts_page(room.page_starts, end)
             && !at_system_limit(end - start, options)
             && page_fits(
                 start..end + 1,
@@ -2251,6 +2290,7 @@ fn pack_pages(
             extents,
             spans,
             clear,
+            room.page_starts,
             start,
             available,
             room.ink_budget,
@@ -6342,23 +6382,37 @@ fn plan_indents(
 /// by `visible_staves`, after `break_systems` has already run once for the
 /// whole score.
 fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
+    marked_measures(score, mode, |_| true)
+}
+
+/// The subset of [`forced_breaks`] where the source started a new page, which
+/// starts a page as well as a system.
+fn forced_page_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
+    marked_measures(score, mode, |kind| kind == SourceBreak::Page)
+}
+
+fn marked_measures(
+    score: &Score,
+    mode: SystemBreaks,
+    wanted: impl Fn(SourceBreak) -> bool,
+) -> Vec<bool> {
     let count = score.measure_count();
-    let mut forced = vec![false; count];
+    let mut marked = vec![false; count];
     if mode != SystemBreaks::AsSource {
-        return forced;
+        return marked;
     }
     for part in &score.parts {
         for staff in &part.staves {
             for (index, measure) in staff.measures.iter().enumerate() {
-                if measure.source_break.is_some()
-                    && let Some(forced_here) = forced.get_mut(index)
+                if measure.source_break.is_some_and(&wanted)
+                    && let Some(marked_here) = marked.get_mut(index)
                 {
-                    *forced_here = true;
+                    *marked_here = true;
                 }
             }
         }
     }
-    forced
+    marked
 }
 
 /// Fills systems with measures, breaking early wherever `forced` marks a
@@ -17598,7 +17652,7 @@ mod tests {
     use super::*;
     use otofu_model::{
         BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, LyricAlign, NoteheadShape,
-        Pitch, SourceBreak, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
+        Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
     /// A page lead of nothing: the paging tests set their pages by height alone.
@@ -20155,6 +20209,7 @@ mod tests {
                 extents,
                 spans,
                 &ink_clearances(extents),
+                &[],
                 room.first_page_height,
                 room.page_height,
                 room.lead,
@@ -20189,6 +20244,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 100.0,
                 page_height: 100.0,
+                page_starts: &[],
                 lead: &no_lead,
                 ink_budget: 0.0,
             };
@@ -20206,6 +20262,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 70.0,
                 page_height: 70.0,
+                page_starts: &[],
                 lead: &no_lead,
                 ink_budget: 0.0,
             };
@@ -20223,6 +20280,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 30.0,
                 page_height: 30.0,
+                page_starts: &[],
                 lead: &no_lead,
                 ink_budget: 0.0,
             };
@@ -20243,6 +20301,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 100.0,
             page_height: 100.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20294,6 +20353,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20321,6 +20381,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 64.5,
             page_height: 64.5,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 10.0,
         };
@@ -20351,6 +20412,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 1000.0,
             page_height: 1000.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 1000.0,
         };
@@ -20378,6 +20440,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 50.0,
             page_height: 50.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20411,6 +20474,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20418,6 +20482,7 @@ mod tests {
             &extents,
             &spans,
             &ink_clearances(&extents),
+            &[],
             room.first_page_height,
             room.page_height,
             room.lead,
@@ -20448,6 +20513,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20490,6 +20556,69 @@ mod tests {
     }
 
     #[test]
+    fn a_forced_page_start_is_a_boundary_the_packing_never_crosses() {
+        let (spans, extents) = closable_systems(10);
+        let span_at = |_: usize, f: f32| 10.0 + 10.0 * f.max(0.5);
+        let options = pack_test_options(5.0, SystemsPerPage::Fit);
+        let mut page_starts = vec![false; 10];
+        page_starts[4] = true;
+        let room = PageRoom {
+            first_page_height: 80.0,
+            page_height: 80.0,
+            page_starts: &page_starts,
+            lead: &no_lead,
+            ink_budget: 0.0,
+        };
+        let clear = ink_clearances(&extents);
+        // Three systems fill a page at factor 1 and four at the floor. Without
+        // the start, ten systems pack into three pages; with it, system 4 opens
+        // a page, so unpacked they take four (3 + 1 + 3 + 3).
+        let unpacked = assign_pages(
+            &extents,
+            &spans,
+            &clear,
+            &page_starts,
+            room.first_page_height,
+            room.page_height,
+            room.lead,
+            &options,
+            room.ink_budget,
+        );
+        assert_eq!(unpacked, vec![0..3, 3..4, 4..7, 7..10]);
+        // Closing up still saves one page by taking system 3 onto the first,
+        // but no page reaches over the start at 4.
+        let packed = pack_pages(&extents, &spans, &clear, &span_at, &room, &options);
+        let ranges: Vec<_> = packed.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(ranges, vec![0..4, 4..7, 7..10], "{packed:?}");
+        assert!(packed[0].1 < 1.0, "{packed:?}");
+    }
+
+    #[test]
+    fn a_forced_page_start_alone_never_merges_pages() {
+        let (spans, extents) = closable_systems(4);
+        let span_at = |_: usize, f: f32| 10.0 + 10.0 * f.max(0.5);
+        let options = pack_test_options(5.0, SystemsPerPage::Fit);
+        let page_starts = [false, true, false, true];
+        let room = PageRoom {
+            first_page_height: 1000.0,
+            page_height: 1000.0,
+            page_starts: &page_starts,
+            lead: &no_lead,
+            ink_budget: 0.0,
+        };
+        let packed = pack_pages(
+            &extents,
+            &spans,
+            &ink_clearances(&extents),
+            &span_at,
+            &room,
+            &options,
+        );
+        let ranges: Vec<_> = packed.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(ranges, vec![0..1, 1..3, 3..4]);
+    }
+
+    #[test]
     fn a_page_closes_its_system_gap_too() {
         let (spans, extents) = closable_systems(2);
         let span_at = |_: usize, f: f32| 10.0 + 10.0 * f.max(0.5);
@@ -20497,6 +20626,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 41.0,
             page_height: 41.0,
+            page_starts: &[],
             lead: &no_lead,
             ink_budget: 0.0,
         };
@@ -20741,7 +20871,17 @@ mod tests {
         let clear = ink_clearances(&extents);
         let options = EngraveOptions::default();
         let pages = |lead: &dyn Fn(f32) -> f32| {
-            assign_pages(&extents, &spans, &clear, 40.0, 100.0, lead, &options, 0.0)
+            assign_pages(
+                &extents,
+                &spans,
+                &clear,
+                &[],
+                40.0,
+                100.0,
+                lead,
+                &options,
+                0.0,
+            )
         };
         // Two systems fit a later page of 100 (gap 13: 53 + 40 = 93).
         assert_eq!(pages(&no_lead), vec![0..1, 1..3, 3..4]);

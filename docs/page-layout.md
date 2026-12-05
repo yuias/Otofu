@@ -66,8 +66,11 @@ Flags that restore the older behaviour:
 ## Layout read from the source file
 
 A MusicXML file that breaks its own systems keeps those breaks; a source system
-too wide for the line is split into even lines. The following are also read
-from the source:
+too wide for the line is split into even lines. A source page break starts a
+system and a page: the page before it ends there, however much room it has
+left, and the packing and shrinking above never move a system across it.
+`--system-breaks own` ignores page breaks together with system breaks. The
+following are also read from the source:
 
 - page size, margins, staff size, lyric size and font
 - staff and system distances, first-system indent, verse positions, line widths

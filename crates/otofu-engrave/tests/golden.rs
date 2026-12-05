@@ -21,7 +21,7 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{
     BrokenWordHyphen, EndingStyle, EngraveOptions, GapFloors, HideEmptyStaves, Layout,
     LeftOpenEnding, LyricStyle, Margins, MeasureWidthMode, PageStyle, PartNames, Parts, StaffStyle,
-    SystemBreaks, SystemStyle, engrave, to_drawlist,
+    SystemBreaks, SystemStyle, SystemsPerPage, engrave, to_drawlist,
 };
 use otofu_engrave::{Overflow, at, bounds, targets};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextMetrics};
@@ -3579,6 +3579,146 @@ fn own_breaks_ignore_a_source_mark() {
         layout.pages[0].systems.len(),
         1,
         "the mark should have no effect under the default"
+    );
+}
+
+/// The numbers of the measures each system of each page draws on its first
+/// staff.
+fn measure_numbers_by_page(layout: &Layout) -> Vec<Vec<Vec<u32>>> {
+    layout
+        .pages
+        .iter()
+        .map(|page| {
+            page.systems
+                .iter()
+                .map(|system| {
+                    system.staves[0]
+                        .measures
+                        .iter()
+                        .map(|measure| measure.number)
+                        .collect()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A source page break starts a page, not only a system: bar 4 opens page 2
+/// although all six bars would otherwise share one page.
+#[test]
+fn a_source_page_break_starts_a_new_page() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(6);
+    score.parts[0].staves[0].measures[3].source_break = Some(SourceBreak::Page);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        measure_numbers_by_page(&layout),
+        vec![vec![vec![1, 2, 3]], vec![vec![4, 5, 6]]]
+    );
+}
+
+/// A page break outranks neither the other breaks nor the packing: system
+/// breaks before it still hold, and a page the break closes early stays short
+/// rather than taking the system after it.
+#[test]
+fn a_source_page_break_follows_system_breaks_before_it() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(6);
+    score.parts[0].staves[0].measures[2].source_break = Some(SourceBreak::System);
+    score.parts[0].staves[0].measures[4].source_break = Some(SourceBreak::Page);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        measure_numbers_by_page(&layout),
+        vec![vec![vec![1, 2], vec![3, 4]], vec![vec![5, 6]]]
+    );
+}
+
+/// Only `AsSource` honours source breaks, page breaks included.
+#[test]
+fn own_breaks_ignore_a_source_page_break() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(6);
+    score.parts[0].staves[0].measures[3].source_break = Some(SourceBreak::Page);
+    let opts = options();
+    assert_eq!(opts.system.breaks, SystemBreaks::Own);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(layout.pages.len(), 1);
+    assert_eq!(layout.pages[0].systems.len(), 1);
+}
+
+/// A page break shortens a page under a systems-per-page limit instead of
+/// merging pages: with at most two systems a page, a break after the first
+/// system leaves page 1 with one.
+#[test]
+fn a_source_page_break_shortens_a_page_under_a_systems_per_page_limit() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(6);
+    for measure in score.parts[0].staves[0].measures.iter_mut().skip(1) {
+        measure.source_break = Some(SourceBreak::System);
+    }
+    score.parts[0].staves[0].measures[1].source_break = Some(SourceBreak::Page);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    opts.system.per_page = SystemsPerPage::AtMost(2);
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        measure_numbers_by_page(&layout),
+        vec![
+            vec![vec![1]],
+            vec![vec![2], vec![3]],
+            vec![vec![4], vec![5]],
+            vec![vec![6]],
+        ]
+    );
+}
+
+/// A page break in a score of many pages holds wherever the packing and the
+/// shrinking land: the bar after it still opens a page, and no bar is lost.
+#[test]
+fn a_source_page_break_holds_in_a_score_of_many_pages() {
+    let font = font_or_skip!();
+    let mut score = narrow_measure_score(60);
+    for measure in score.parts[0].staves[0].measures.iter_mut().skip(1) {
+        measure.source_break = Some(SourceBreak::System);
+    }
+    score.parts[0].staves[0].measures[30].source_break = Some(SourceBreak::Page);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    let pages = measure_numbers_by_page(&layout);
+    assert!(pages.len() >= 3, "{pages:?}");
+    assert!(
+        pages.iter().any(|page| page[0] == vec![31]),
+        "bar 31 should open a page: {pages:?}"
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        (1..=60).collect::<Vec<_>>()
+    );
+}
+
+/// A multi-measure rest stops at a source page break: two rests of four bars
+/// on two pages, rather than one of eight or two on one page.
+#[test]
+fn a_source_page_break_ends_a_multi_measure_rest_and_starts_a_page() {
+    let font = font_or_skip!();
+    let mut score = silent_score(&[]);
+    score.parts[0].staves[0].measures[4].source_break = Some(SourceBreak::Page);
+    let mut opts = options();
+    opts.system.breaks = SystemBreaks::AsSource;
+    let layout = engrave(&score, &font, &NominalText, &opts);
+    assert_eq!(
+        measure_numbers_by_page(&layout),
+        vec![vec![vec![1]], vec![vec![5]]]
     );
 }
 

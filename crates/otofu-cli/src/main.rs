@@ -257,8 +257,9 @@ struct LayoutArgs {
     #[arg(long, value_enum)]
     clearance: Option<ClearanceArg>,
     /// Where systems break: `own` fills each system with as many measures as
-    /// fit; `as-source` starts a system wherever the input file did,
-    /// splitting a source system further if it does not fit the line. The
+    /// fit; `as-source` starts a system (and a page, for a page break)
+    /// wherever the input file did, splitting a source system further if it
+    /// does not fit the line. The
     /// default is `as-source` when the input file carries breaks of its own
     /// (unless `--no-source-layout` is given), otherwise `own`.
     #[arg(long, value_enum)]
