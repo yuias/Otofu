@@ -2349,6 +2349,36 @@ mod identity_tests {
     }
 
     #[test]
+    fn a_part_named_by_its_players_takes_its_group_name() {
+        let part = |name: &str| Part {
+            name: Some(name.into()),
+            ..Part::default()
+        };
+        let score = Score {
+            parts: vec![part("Flute"), part("1 2"), part("3 4"), part("Tuba")],
+            groups: vec![
+                PartGroup {
+                    first: 0,
+                    end: 4,
+                    name: Some("Winds".into()),
+                    ..PartGroup::default()
+                },
+                PartGroup {
+                    first: 1,
+                    end: 3,
+                    name: Some("Horns\nin F".into()),
+                    ..PartGroup::default()
+                },
+            ],
+            ..Score::default()
+        };
+        assert_eq!(score.group_name_of(1).as_deref(), Some("Horns in F"));
+        assert_eq!(score.group_name_of(2).as_deref(), Some("Horns in F"));
+        assert_eq!(score.group_name_of(0), None, "a family's name is not taken");
+        assert_eq!(score.group_name_of(3), None);
+    }
+
+    #[test]
     fn everything_built_without_an_id_is_given_one() {
         let mut score = one_measure(&[Step::C, Step::D]);
         assert!(ids(&score).iter().all(|id| !id.is_assigned()));
@@ -2778,6 +2808,24 @@ impl Score {
     /// The largest id anything in the score answers to.
     fn largest_id(&self) -> u64 {
         self.ids().map(|id| id.0).max().unwrap_or(0)
+    }
+
+    /// The name of the innermost group of several parts that holds the part at
+    /// `index`, on one line, where that part is named only by its players'
+    /// numbers ("1 2" under "Horns in F"): taken out on its own, such a part
+    /// needs the group's name to say whose it is. A part with a name of its own
+    /// answers `None`, so a family's name ("Woodwinds") is never put before it.
+    pub fn group_name_of(&self, index: usize) -> Option<String> {
+        let own = self.parts.get(index)?.name.as_deref().unwrap_or_default();
+        if own.chars().any(char::is_alphabetic) {
+            return None;
+        }
+        self.groups
+            .iter()
+            .filter(|group| group.len() > 1 && group.contains(index))
+            .min_by_key(|group| group.len())
+            .and_then(|group| group.name.as_ref())
+            .map(|name| name.replace('\n', " "))
     }
 
     /// This score with only the part `part`, for writing that part on its own.

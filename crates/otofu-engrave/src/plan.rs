@@ -18232,15 +18232,22 @@ fn emit_headings(
     // first system, so the sheet says whose it is. The name is set whatever
     // `print_name` says: that flag is about the label. It is the display name
     // where the source gives one, as beside the staves, on one line since a
-    // heading has no room for the label's stacked lines.
+    // heading has no room for the label's stacked lines. A part named only by
+    // its players' numbers is headed with its group's name first.
     let part_name = match &options.parts {
         Parts::Only(ids) if ids.len() == 1 => score
             .parts
             .iter()
-            .find(|part| part.id == ids[0])
-            .and_then(|part| {
+            .position(|part| part.id == ids[0])
+            .and_then(|index| {
+                let part = &score.parts[index];
                 let name = part.name_display.as_ref().or(part.name.as_ref())?;
-                let runs = label_lines(&name.replace('\n', " ")).into_iter().next()?;
+                let name = name.replace('\n', " ");
+                let name = match score.group_name_of(index) {
+                    Some(group) => format!("{group} {name}"),
+                    None => name,
+                };
+                let runs = label_lines(&name).into_iter().next()?;
                 Some((part.id, runs))
             }),
         _ => None,

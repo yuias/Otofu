@@ -379,9 +379,13 @@ impl Session {
         self.score
             .parts
             .iter()
-            .map(|part| PartView {
+            .enumerate()
+            .map(|(index, part)| PartView {
                 id: part.id,
-                name: part.name.clone(),
+                name: match (self.score.group_name_of(index), &part.name) {
+                    (Some(group), Some(name)) => Some(format!("{group} {name}")),
+                    (group, name) => name.clone().or(group),
+                },
             })
             .collect()
     }
