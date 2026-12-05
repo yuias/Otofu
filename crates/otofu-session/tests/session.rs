@@ -8,12 +8,13 @@ use otofu_engrave::staffpos::MIDDLE_POSITION;
 use otofu_engrave::{Clearance, EngraveOptions, HideEmptyStaves, Layout, SystemBreaks};
 use otofu_font::{FontLibrary, NominalText, SmuflFont, TextFont};
 use otofu_model::{
-    Accidental, Arpeggio, Articulation, Barline, Beats, Blank, BreathShape, CaesuraShape, Chord,
-    ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event, Fermata, Fingering, Grace,
-    GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Located, Lyric, LyricAlign, Measure, Note,
-    NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind, Part, PartGroup, Pitch,
-    Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff, StemDirection, Step, Syllabic,
-    TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice, VoiceRef,
+    Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, Blank, BreathShape,
+    CaesuraShape, Chord, ChordKind, Clef, Command, Direction, DirectionKind, Duration, Event,
+    Fermata, Fingering, Grace, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Located, Lyric,
+    LyricAlign, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
+    Part, PartGroup, Pitch, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind, Staff,
+    StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
+    VoiceRef,
 };
 use otofu_session::{Entry, EntryMode, Erasure, Marked, Reading, Session, Toward};
 use std::collections::BTreeSet;
@@ -2105,6 +2106,107 @@ fn deleting_a_middle_quarter_slides_later_notes_left() {
 
     session.undo().expect("undoable");
     assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_a_note_leaves_no_beam_marker_without_its_group() {
+    let _ = font_or_skip!();
+    use otofu_model::BeamAction::{Begin, Continue, End};
+    // C D E F, beamed as one group by hand, in free time and in four-four.
+    let beamed = |free: bool, marks: [Option<BeamAction>; 4]| {
+        let mut score = scored(vec![
+            [Step::C, Step::D, Step::E, Step::F]
+                .map(quarter_at)
+                .into_iter()
+                .zip(marks)
+                .map(|(mut event, mark)| {
+                    if let (Event::Chord(chord), Some(mark)) = (&mut event, mark) {
+                        chord.beams = vec![mark];
+                    }
+                    event
+                })
+                .collect(),
+        ]);
+        if free {
+            score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+        }
+        score
+    };
+    let deleting = |score: Score, indices: &[usize]| {
+        let before = score.clone();
+        let targets: Vec<Id> = indices
+            .iter()
+            .map(|&index| event_id(&score, 0, 0, index))
+            .collect();
+        let mut session = opened(score, font().expect("checked above"));
+        let commands = session
+            .deletion(&targets)
+            .expect("the chords are deletable");
+        session.apply(commands).expect("the batch applies");
+        let marks: Vec<Option<BeamAction>> = voice_events(&session, 0, 0)
+            .iter()
+            .map(|event| match event {
+                Event::Chord(chord) => chord.beams.first().copied(),
+                Event::Rest(_) => None,
+            })
+            .collect();
+        session.undo().expect("undoable");
+        assert_restored(session.score(), &before);
+        marks
+    };
+    let whole = [Some(Begin), Some(Continue), Some(Continue), Some(End)];
+
+    // The end of a group goes: the one before it closes it.
+    assert_eq!(
+        deleting(beamed(true, whole), &[3]),
+        [Some(Begin), Some(Continue), Some(End)]
+    );
+    // The start goes: the next one opens it.
+    assert_eq!(
+        deleting(beamed(true, whole), &[0]),
+        [Some(Begin), Some(Continue), Some(End)]
+    );
+    // All but the last go: a note alone is no group.
+    assert_eq!(deleting(beamed(true, whole), &[0, 1, 2]), [None]);
+    // Taking out the middle leaves the group whole, and so changes nothing.
+    assert_eq!(
+        deleting(beamed(true, whole), &[1, 2]),
+        [Some(Begin), Some(End)]
+    );
+    // Written beams are repaired in a bar with a metre too, where the rest
+    // that refills the bar follows the notes.
+    let pairs = [Some(Begin), Some(End), Some(Begin), Some(End)];
+    assert_eq!(
+        deleting(beamed(false, pairs), &[1]),
+        [None, Some(Begin), Some(End), None]
+    );
+
+    // A note whose marker changes keeps no deeper beam level, which would
+    // pair it with a neighbour it no longer has; one left alone has no beams.
+    let mut score = beamed(true, whole);
+    for (event, beams) in score.parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter_mut()
+        .zip([[Begin, Begin], [Continue, End], [End, End], [End, End]])
+    {
+        if let Event::Chord(chord) = event {
+            chord.beams = beams.to_vec();
+        }
+    }
+    let targets = [event_id(&score, 0, 0, 2), event_id(&score, 0, 0, 3)];
+    let mut session = opened(score, font().expect("checked above"));
+    let commands = session
+        .deletion(&targets)
+        .expect("the chords are deletable");
+    session.apply(commands).expect("the batch applies");
+    let beams: Vec<Vec<BeamAction>> = voice_events(&session, 0, 0)
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.clone(),
+            Event::Rest(_) => Vec::new(),
+        })
+        .collect();
+    assert_eq!(beams, [vec![Begin, Begin], vec![End]]);
 }
 
 #[test]

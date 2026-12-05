@@ -121,7 +121,8 @@ same staff later by its length:
   now stands there. A tie that would jump over the entered note is removed.
 - Written beams in the bars the move touches are cleared, and the notes are
   beamed by the time signature. A bar in free time keeps its written beams,
-  since nothing beams it otherwise.
+  since nothing beams it otherwise; a group the move splits or leaves with
+  one note is rewritten so that every group still has a start and an end.
 - A tuplet or a two-chord tremolo moves whole. An entry inside one, or a move
   that would carry one across a barline, is refused.
 - A bar in free time takes what reaches it as extra length, and the move stops

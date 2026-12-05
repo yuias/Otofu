@@ -31,8 +31,8 @@ use otofu_engrave::staffpos;
 use otofu_engrave::{EngraveOptions, Layout, PageStyle, RestStyle, engrave, to_drawlist};
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
-    Accidental, Articulation, Beats, Blank, BreathShape, Chord, Clef, ClefShape, Command,
-    Direction, DirectionKind, Duration, EditError, Event, EventAt, Fingering, Grace, Id,
+    Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
+    Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fingering, Grace, Id,
     Instrument, Key, Located, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part,
     Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
     TimeSignature, TupletRatio, VoiceRef,
@@ -1772,6 +1772,22 @@ impl Session {
             return VoicePlan::default();
         }
 
+        // What a removed chord left of a written group is a start or an end
+        // without its other half. The refill rests only follow the survivors,
+        // so the survivors' own ids are all that can need a command.
+        let standing: Vec<&Event> = result.iter().collect();
+        direction_sets.extend(
+            mended_beams(&standing)
+                .into_iter()
+                .zip(&survivors)
+                .filter_map(|(beams, &idx)| {
+                    beams.map(|beams| Command::SetBeams {
+                        chord: events[idx].id(),
+                        beams,
+                    })
+                }),
+        );
+
         let anchor = events.last().map(|event| event.id());
         let refill_commands = refill_events
             .into_iter()
@@ -3015,6 +3031,68 @@ struct InForce {
     clef: Clef,
     key: Key,
     time: TimeSignature,
+}
+
+/// The written beam markers a voice needs so that every group is whole, for
+/// the voice as it will stand. A bar in free time keeps its written beams
+/// instead of having them recomputed, so a move or a removal in it leaves
+/// markers whose partner went elsewhere.
+///
+/// Groups are read the way the engraver reads them: a Begin opens one, a
+/// Continue joins the run, an End closes it, and a rest, a hidden chord or a
+/// chord with no marker (or only a hook) ends the run. A run of one chord is
+/// no group and loses its beams; a longer run is written Begin, Continue.., End.
+/// A chord whose outermost marker changes keeps no deeper levels, since those
+/// pair it with the neighbours it no longer has. Returns the new beams of each
+/// event that has to change, and `None` for the others.
+fn mended_beams(events: &[&Event]) -> Vec<Option<Vec<BeamAction>>> {
+    // Writes a finished run as one group, or as nothing when it is a lone chord.
+    fn restamp(events: &[&Event], run: &mut Vec<usize>, mended: &mut [Option<Vec<BeamAction>>]) {
+        let count = run.len();
+        for (place, at) in run.drain(..).enumerate() {
+            let wanted = match place {
+                _ if count == 1 => None,
+                0 => Some(BeamAction::Begin),
+                place if place + 1 == count => Some(BeamAction::End),
+                _ => Some(BeamAction::Continue),
+            };
+            if let Event::Chord(chord) = events[at]
+                && chord.beams.first().copied() != wanted
+            {
+                mended[at] = Some(wanted.into_iter().collect());
+            }
+        }
+    }
+
+    let mut mended = vec![None; events.len()];
+    let mut run: Vec<usize> = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let marker = match event {
+            Event::Chord(chord) if !chord.is_hidden() => {
+                chord.beams.first().copied().filter(|marker| {
+                    matches!(
+                        marker,
+                        BeamAction::Begin | BeamAction::Continue | BeamAction::End
+                    )
+                })
+            }
+            _ => None,
+        };
+        match marker {
+            Some(BeamAction::Begin) => {
+                restamp(events, &mut run, &mut mended);
+                run.push(index);
+            }
+            Some(BeamAction::Continue) => run.push(index),
+            Some(BeamAction::End) => {
+                run.push(index);
+                restamp(events, &mut run, &mut mended);
+            }
+            _ => restamp(events, &mut run, &mut mended),
+        }
+    }
+    restamp(events, &mut run, &mut mended);
+    mended
 }
 
 /// Whether an event belongs to a tuplet, by either the ratio its duration

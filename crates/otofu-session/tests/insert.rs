@@ -2205,12 +2205,13 @@ fn a_bar_in_free_time_grows_instead_of_pushing() {
     assert_eq!(
         beams,
         vec![
-            vec![BeamAction::Begin],
             vec![],
-            vec![BeamAction::Continue],
+            vec![],
+            vec![BeamAction::Begin],
             vec![BeamAction::End]
         ],
-        "nothing beams a free bar by the metre, so its beams stay"
+        "nothing beams a free bar by the metre, so its beams stay, but the \
+         entry splits the group: C is left alone and D E is a group of its own"
     );
     assert_eq!(session.score().parts[0].staves[0].measures[1], next_bar);
     assert_ids_unique(session.score());
@@ -2324,6 +2325,85 @@ fn a_bar_in_free_time_grows_instead_of_pushing() {
     assert_ids_unique(session.score());
     session.undo().expect("one undo");
     assert_restored(session.score(), &before);
+}
+
+/// The outermost beam marker of each event, which is what the engraver reads
+/// to group a voice that was beamed by hand.
+fn marks(events: &[Event]) -> Vec<Option<BeamAction>> {
+    events
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => chord.beams.first().copied(),
+            Event::Rest(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_chord_pushed_into_a_free_bar_leaves_no_beam_marker_without_its_group() {
+    let _ = font_or_skip!();
+    let (begin, end) = (Some(BeamAction::Begin), Some(BeamAction::End));
+    // C D E F in four-four, then a free bar holding the beamed pair G A.
+    let build = |first: [Option<BeamAction>; 4]| {
+        let steps = [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A];
+        let mut score = scored(vec![
+            steps[..4].iter().map(|step| quarter_at(*step)).collect(),
+            steps[4..].iter().map(|step| quarter_at(*step)).collect(),
+            vec![whole_rest()],
+        ]);
+        let marked = first.into_iter().chain([begin, end]);
+        for (event, mark) in score.parts[0].staves[0].measures[..2]
+            .iter_mut()
+            .flat_map(|measure| &mut measure.voices[0].events)
+            .zip(marked)
+        {
+            if let (Event::Chord(chord), Some(mark)) = (event, mark) {
+                chord.beams = vec![mark];
+            }
+        }
+        score.parts[0].staves[0].measures[1].attributes.time = Some(TimeSignature::Free);
+        score.parts[0].staves[0].measures[2].attributes.time = Some(TimeSignature::new(4, 4));
+        score
+    };
+    let pushed = |score: Score, value: NoteValue| {
+        let before = score.clone();
+        let mut session = opened(score, font().expect("checked above"));
+        let entry = entering(
+            &session,
+            at(0, beats(0, 1)),
+            note(Step::B, value),
+            EntryMode::Insert,
+        );
+        session.apply(entry.commands).expect("the batch applies");
+        let free = marks(events(&session, 1));
+        session.undo().expect("one undo");
+        assert_restored(session.score(), &before);
+        free
+    };
+
+    // F leaves the pair E F behind, so its End has nothing to close.
+    assert_eq!(
+        pushed(build([None, None, begin, end]), NoteValue::Quarter),
+        [None, begin, end]
+    );
+    // F opens a group whose other notes stay behind.
+    assert_eq!(
+        pushed(build([None, None, None, begin]), NoteValue::Quarter),
+        [None, begin, end]
+    );
+    // E and F move together, which keeps their pair.
+    assert_eq!(
+        pushed(build([None, None, begin, end]), NoteValue::Half),
+        [begin, end, begin, end]
+    );
+    // The end of a longer group moves, and starts the group it is now.
+    assert_eq!(
+        pushed(
+            build([None, begin, Some(BeamAction::Continue), end]),
+            NoteValue::Half
+        ),
+        [begin, end, begin, end]
+    );
 }
 
 #[test]

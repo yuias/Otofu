@@ -24,7 +24,7 @@
 
 use super::{
     Entry, Landing, Mint, Session, as_length, filled_value, is_plain_rest, is_spacer,
-    is_tuplet_member, rehomed, silence_rest,
+    is_tuplet_member, mended_beams, rehomed, silence_rest,
 };
 use otofu_engrave::place::Spot;
 use otofu_model::{
@@ -339,9 +339,8 @@ impl Session {
         // A free bar has no length to fill, so nothing is pushed: the event
         // stands at the onset and the bar is that much longer. Nothing beams
         // by the metre there, so explicit beams stay; a group the event falls
-        // in is closed at it by the engraver. Its rests
-        // absorb nothing, so one holding the onset is cut there and both
-        // halves stay. Silence cannot be written past the end of the voice to
+        // in is split at it. Its rests absorb nothing, so one holding the
+        // onset is cut there and both halves stay. Silence cannot be written past the end of the voice to
         // hold a place, so the event goes where the voice ends when the onset
         // is past it.
         if matches!(landing.time, TimeSignature::Free) {
@@ -426,6 +425,37 @@ impl Session {
                 BTreeSet::new()
             };
             commands.extend(respell_whole_bar_rests(landing.events, &cut_away));
+            // The bar keeps its written beams, so a group the event stands in
+            // is split by it: what follows is a group of its own, and a part
+            // left alone is no group.
+            let tail = index + usize::from(cut);
+            let standing: Vec<&Event> = landing.events[..index]
+                .iter()
+                .chain(&placed)
+                .chain(&landing.events[tail..])
+                .collect();
+            let mut mended = mended_beams(&standing).into_iter();
+            for (held, beams) in landing.events[..index].iter().zip(mended.by_ref()) {
+                if let Some(beams) = beams {
+                    commands.push(Command::SetBeams {
+                        chord: held.id(),
+                        beams,
+                    });
+                }
+            }
+            for (held, beams) in placed.iter_mut().zip(mended.by_ref()) {
+                if let (Some(beams), Event::Chord(chord)) = (beams, held) {
+                    chord.beams = beams;
+                }
+            }
+            for (held, beams) in landing.events[tail..].iter().zip(mended) {
+                if let Some(beams) = beams {
+                    commands.push(Command::SetBeams {
+                        chord: held.id(),
+                        beams,
+                    });
+                }
+            }
             commands.extend(
                 self.score
                     .parts
@@ -794,6 +824,29 @@ impl Session {
                 }
             }
             respelled = respell_whole_bar_rests(bars[last].events, &BTreeSet::new());
+
+            // The bar keeps its written beams, so a pushed chord arrives with
+            // the marker of the group it left, and the bar's own first group
+            // may now follow one that has no start.
+            let standing: Vec<&Event> = laid[last]
+                .iter()
+                .map(|(_, held)| held)
+                .chain(bars[last].events)
+                .collect();
+            let mut mended = mended_beams(&standing).into_iter();
+            for ((_, held), beams) in laid[last].iter_mut().zip(mended.by_ref()) {
+                if let (Some(beams), Event::Chord(chord)) = (beams, held) {
+                    chord.beams = beams;
+                }
+            }
+            for (held, beams) in bars[last].events.iter().zip(mended) {
+                if let Some(beams) = beams {
+                    respelled.push(Command::SetBeams {
+                        chord: held.id(),
+                        beams,
+                    });
+                }
+            }
         }
 
         // A curve with an end on an event that is taken out has to go before
@@ -827,6 +880,7 @@ impl Session {
             .collect();
         // A free bar that ends the push keeps its beams: its own events do not
         // move relative to each other, and nothing beams by the metre there.
+        // Only the markers the pushed chords break are mended, above.
         commands.extend(bars.iter().filter(|bar| !bar.free).flat_map(|bar| {
             bar.events[..bar.first]
                 .iter()
