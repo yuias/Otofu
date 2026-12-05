@@ -67,10 +67,10 @@ storage, else the browser's, else English.
   would write it, with the PDF options last chosen there. Where the browser
   will not print the PDF from the page, it opens in a new tab.
 - **Recovery:** while the document has unsaved changes, a copy is kept in the
-  browser's storage, written 2 s after editing pauses and at most every 30 s.
-  When the editor next opens with a copy no other tab holds, it offers to
-  restore it. Save a copy, opening another document, or Discard removes it.
-  The undo history is not kept.
+  browser's storage, written 2 s after editing pauses, and at least every 30 s
+  while editing continues. When the editor next opens with a copy no other tab
+  holds, it offers to restore it. Save a copy, opening another document, or
+  Discard removes it. The undo history is not kept.
 
 The same from a terminal:
 
