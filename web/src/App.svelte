@@ -1143,12 +1143,11 @@
     URL.revokeObjectURL(url);
   }
 
-  /// Hands the document to the reader as a MusicXML file, named after the one
-  /// that was opened.
+  /// Hands the view shown to the reader as a MusicXML file: the whole score,
+  /// or the one part alone in a part view.
   function exportMusicXml() {
     if (!engine) return;
-    const dot = opened.lastIndexOf('.');
-    const name = `${dot > 0 ? opened.slice(0, dot) : opened}.musicxml`;
+    const name = exportName('musicxml');
     // `slice` copies into a plain `ArrayBuffer`, which is what `BlobPart` accepts.
     download(
       new Blob([engine.export('musicxml').slice()], {
