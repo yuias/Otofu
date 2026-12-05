@@ -13164,12 +13164,18 @@ fn a_placed_rest_in_a_second_voice_takes_no_voice_shift() {
 /// Two voices rest together: the second states its position, the first may
 /// not. The voice shift alone would put the first rest one space from the
 /// second, and two eighth rests that close read as one sixteenth rest.
-fn paired_rests_score(first: Option<(Step, i8)>, second: Option<(Step, i8)>) -> Score {
-    let eighth = Duration::new(NoteValue::Eighth);
-    let rest = |position| {
+///
+/// The first rest is an eighth and the second `second_value`; two of one value
+/// are drawn once, so a test of the voices' own places needs them to differ.
+fn paired_rests_score(
+    first: Option<(Step, i8)>,
+    second: Option<(Step, i8)>,
+    second_value: NoteValue,
+) -> Score {
+    let rest = |position, value| {
         Event::Rest(Rest {
             position,
-            ..Rest::new(eighth)
+            ..Rest::new(Duration::new(value))
         })
     };
     let mut measure = Measure::new(1);
@@ -13177,10 +13183,10 @@ fn paired_rests_score(first: Option<(Step, i8)>, second: Option<(Step, i8)>) -> 
     measure.attributes.time = Some(TimeSignature::new(3, 8));
     let mut upper = Voice::new(1);
     upper.events.push(note(Step::A, 5, NoteValue::Quarter));
-    upper.events.push(rest(first));
+    upper.events.push(rest(first, NoteValue::Eighth));
     let mut lower = Voice::new(2);
     lower.events.push(note(Step::A, 3, NoteValue::Quarter));
-    lower.events.push(rest(second));
+    lower.events.push(rest(second, second_value));
     measure.voices = vec![upper, lower];
     Score {
         info: ScoreInfo::default(),
@@ -13192,9 +13198,10 @@ fn paired_rests_score(first: Option<(Step, i8)>, second: Option<(Step, i8)>) -> 
 #[test]
 fn an_unplaced_rest_clears_a_placed_rest_of_another_voice() {
     let font = font_or_skip!();
+    let sixteenth = NoteValue::Sixteenth;
     // B4 is the middle line, where the unplaced rest's shift alone would put
     // it one space away.
-    let mut score = paired_rests_score(None, Some((Step::B, 4)));
+    let mut score = paired_rests_score(None, Some((Step::B, 4)), sixteenth);
     let upper = rest_depth(&mut score, &font, 0, 0, 1);
     let lower = rest_depth(&mut score, &font, 0, 1, 1);
     assert!((lower - 2.0).abs() < 1e-3, "the placed rest is at {lower}");
@@ -13205,14 +13212,14 @@ fn an_unplaced_rest_clears_a_placed_rest_of_another_voice() {
     );
 
     // Neither placed: each keeps its own voice's shift, as before.
-    let mut score = paired_rests_score(None, None);
+    let mut score = paired_rests_score(None, None, sixteenth);
     let upper = rest_depth(&mut score, &font, 0, 0, 1);
     let lower = rest_depth(&mut score, &font, 0, 1, 1);
     assert!((upper - 1.0).abs() < 1e-3, "the upper rest is at {upper}");
     assert!((lower - 3.0).abs() < 1e-3, "the lower rest is at {lower}");
 
     // Both placed: the source decides, even a step apart.
-    let mut score = paired_rests_score(Some((Step::B, 4)), Some((Step::A, 4)));
+    let mut score = paired_rests_score(Some((Step::B, 4)), Some((Step::A, 4)), sixteenth);
     let upper = rest_depth(&mut score, &font, 0, 0, 1);
     let lower = rest_depth(&mut score, &font, 0, 1, 1);
     assert!((lower - upper - 0.5).abs() < 1e-3, "{upper}, {lower}");
@@ -13276,6 +13283,38 @@ fn a_voice_shifted_rest_takes_its_dots_along() {
         (lower_dot - 2.5).abs() < 1e-3,
         "the lower dot is at {lower_dot}"
     );
+}
+
+/// How many rest marks each voice's rest at event 1 of the first measure has.
+fn rest_mark_counts(score: &mut Score, font: &SmuflFont) -> [usize; 2] {
+    score.assign_ids();
+    let layout = engrave(score, font, &NominalText, &options());
+    let staff = &layout.pages[0].systems[0].staves[0];
+    [0, 1].map(|voice| marks_of(staff, MarkRole::Rest, rest_at(score, 0, 0, voice, 1).id).len())
+}
+
+#[test]
+fn two_voices_resting_together_draw_one_rest() {
+    let font = font_or_skip!();
+
+    // Neither placed: one rest on the middle line rather than one per voice
+    // shift. It belongs to the first voice's rest.
+    let mut score = paired_rests_score(None, None, NoteValue::Eighth);
+    assert_eq!(rest_mark_counts(&mut score, &font), [1, 0]);
+    let depth = rest_depth(&mut score, &font, 0, 0, 1);
+    assert!((depth - 2.0).abs() < 1e-3, "the rest is at {depth}");
+
+    // Either one placed: the source's position wins, whichever voice has it.
+    for (first, second) in [(None, Some((Step::A, 4))), (Some((Step::A, 4)), None)] {
+        let mut score = paired_rests_score(first, second, NoteValue::Eighth);
+        assert_eq!(rest_mark_counts(&mut score, &font), [1, 0]);
+        let depth = rest_depth(&mut score, &font, 0, 0, 1);
+        assert!((depth - 2.5).abs() < 1e-3, "the rest is at {depth}");
+    }
+
+    // Different values: each voice keeps its rest.
+    let mut score = paired_rests_score(None, None, NoteValue::Sixteenth);
+    assert_eq!(rest_mark_counts(&mut score, &font), [1, 1]);
 }
 
 /// A quarter or half chord on one pitch with the marks given.

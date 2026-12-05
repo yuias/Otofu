@@ -20,8 +20,8 @@ use otofu_model::{
     DirectionAlign, DirectionKind, Duration, Enclosure, EndingStop, Event, EventAt, Fermata,
     Fingering, GlissandoLine, Grace, GroupSymbol, Hairpin, Id, Key, LineEnd, Located, LyricAlign,
     Measure, MeasureAttributes, Note, NoteValue, OrnamentKind, Part, PartGroup, Placement, Rest,
-    RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Syllabic,
-    TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
+    RollDirection, Score, ScoreInfo, SourceBreak, Spanner, SpannerKind, StemDirection, Step,
+    Syllabic, TimeSignature, TimeSymbol, TupletBracket, TupletNumber, Voice,
 };
 
 use crate::beam;
@@ -9361,27 +9361,48 @@ fn emit_measure(
                             onset,
                             &columns_layout,
                         );
-                        emit_rest(
-                            &mut Marks::of(&mut layout.marks, Source::new(rest.id)),
-                            metrics,
-                            rest,
-                            positions[index],
-                            staff_top,
-                            content_start,
-                            music_right,
-                            fills,
-                            &readings[voice_index][index].clef,
-                            rest_shift(rank, voice_count),
-                            &placed_rests_at(
+                        let shared = shared_rest_at(measure, &attributes.time, onset);
+                        // The voices' rests are one mark, kept by the first
+                        // voice's rest. Spacing, directions and the other
+                        // rest's id are unaffected.
+                        if shared.is_none_or(|shared| shared.first == voice_index) {
+                            let merged;
+                            let (drawn, voice_shift, placed_peers) = match shared {
+                                Some(shared) => {
+                                    merged = Rest {
+                                        position: shared.position,
+                                        ..rest.clone()
+                                    };
+                                    (&merged, 0.0, Vec::new())
+                                }
+                                None => (
+                                    rest,
+                                    rest_shift(rank, voice_count),
+                                    placed_rests_at(
+                                        metrics,
+                                        measure,
+                                        &attributes.time,
+                                        &readings,
+                                        voice_index,
+                                        onset,
+                                        staff_top,
+                                    ),
+                                ),
+                            };
+                            emit_rest(
+                                &mut Marks::of(&mut layout.marks, Source::new(rest.id)),
                                 metrics,
-                                measure,
-                                &attributes.time,
-                                &readings,
-                                voice_index,
-                                onset,
+                                drawn,
+                                positions[index],
                                 staff_top,
-                            ),
-                        );
+                                content_start,
+                                music_right,
+                                fills,
+                                &readings[voice_index][index].clef,
+                                voice_shift,
+                                &placed_peers,
+                            );
+                        }
                     }
                 }
                 onset += event.whole_notes(&attributes.time);
@@ -9681,6 +9702,46 @@ fn rest_shift(voice_index: usize, voice_count: usize) -> f32 {
     } else {
         1.0
     }
+}
+
+/// A rest that two or more voices of the staff set at one onset, drawn once.
+#[derive(Clone, Copy)]
+struct SharedRest {
+    /// The voice whose rest carries the mark.
+    first: usize,
+    /// The source's position for it, if any of the voices' rests states one.
+    position: Option<(Step, i8)>,
+}
+
+/// The rest the voices of the staff share at `onset`, when every visible rest
+/// there has the same duration (a shared rest serves both voices, so drawing
+/// one per voice only crowds the staff). `None` when they differ, or when
+/// fewer than two voices rest there.
+fn shared_rest_at(measure: &Measure, time: &TimeSignature, onset: Beats) -> Option<SharedRest> {
+    let mut rests = Vec::new();
+    for (voice_index, voice) in measure.voices.iter().enumerate() {
+        if !voice_is_drawn(voice) {
+            continue;
+        }
+        let mut voice_onset = Beats::from_integer(0);
+        for event in &voice.events {
+            if let Event::Rest(rest) = event
+                && voice_onset == onset
+                && rest.visible
+            {
+                rests.push((voice_index, rest));
+            }
+            voice_onset += event.whole_notes(time);
+        }
+    }
+    let &(first, lead) = rests.first()?;
+    if rests.len() < 2 || rests.iter().any(|(_, rest)| rest.duration != lead.duration) {
+        return None;
+    }
+    Some(SharedRest {
+        first,
+        position: rests.iter().find_map(|(_, rest)| rest.position),
+    })
 }
 
 /// The vertical extents, as `(top, bottom)` in page `y`, of the rests other
