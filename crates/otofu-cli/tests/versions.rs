@@ -33,7 +33,8 @@ fn lint_warns_about_a_newer_document() {
     assert!(out.status.success(), "save refused the fixture");
 
     let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+        serde_json::from_str(&Document::file_text(&std::fs::read(&saved).unwrap()).unwrap())
+            .unwrap();
     value["version"] = (VERSION + 1).into();
     std::fs::write(&newer, value.to_string()).unwrap();
 
@@ -64,7 +65,8 @@ fn export_warns_about_a_newer_document() {
     assert!(out.status.success(), "save refused the fixture");
 
     let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+        serde_json::from_str(&Document::file_text(&std::fs::read(&saved).unwrap()).unwrap())
+            .unwrap();
     value["version"] = (VERSION + 1).into();
     std::fs::write(&newer, value.to_string()).unwrap();
 
@@ -101,7 +103,7 @@ fn fix_warns_when_it_writes_a_migrated_document() {
         "no warning in stderr: {stderr}"
     );
 
-    let opened = Document::open(&std::fs::read_to_string(&output).unwrap())
+    let opened = Document::open(&Document::file_text(&std::fs::read(&output).unwrap()).unwrap())
         .expect("the written file must open");
     assert_eq!(opened.origin, Origin::Current);
     let _ = std::fs::remove_file(&input);

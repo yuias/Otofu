@@ -10,6 +10,16 @@ All version handling lives in `crates/otofu-document/src/lib.rs`. Nothing
 downstream looks at the number: it gets a `Document` whose `version` is always
 this build's `VERSION`, plus an `Origin` that says which version the file was.
 
+## The file around the JSON
+
+`Document::to_file` writes compact JSON inside a zstd frame; `zstd -d -c
+score.otofu` gives the JSON back. `Document::file_text` undoes it, and reads a
+file that does not start with zstd's magic number as plain JSON, which is how
+files saved before compression open. The compression is a layer around the
+document, not part of its format, so changing it needs no new version.
+Decompressed text over 256 MiB is refused (`Undecodable`), as is a file that is
+neither (`NotText`).
+
 ## What reading does
 
 | The file is | Origin | What happens |

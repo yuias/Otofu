@@ -444,9 +444,9 @@ fn main() -> Result<()> {
 /// purpose is to look at what is wrong. `Document::read` migrates the file to
 /// the current version without that check.
 fn read_document(path: &Path) -> Result<Opened> {
-    let json = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let opened = Document::read(&json)?;
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let opened = Document::read(&Document::file_text(&bytes)?)?;
     warn_if_newer(path, opened.origin);
     Ok(opened)
 }
@@ -503,7 +503,7 @@ fn fix(args: FixArgs) -> Result<()> {
     for repair in &done {
         println!("{repair}");
     }
-    std::fs::write(&output, document.to_json())
+    std::fs::write(&output, document.to_file())
         .with_context(|| format!("failed to write {}", output.display()))?;
     if matches!(origin, Origin::Older { .. }) {
         eprintln!(
@@ -668,7 +668,7 @@ fn new(args: NewArgs) -> Result<()> {
     // count over it and no measures to put a note into.
     options.rests.consolidate = false;
     let document = Document::new(score, options);
-    std::fs::write(&args.output, document.to_json())
+    std::fs::write(&args.output, document.to_file())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
         "{} ({} measures)",
@@ -731,10 +731,11 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("otofu"));
     if is_document {
-        let json = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let opened =
-            Document::open(&json).with_context(|| format!("failed to open {}", path.display()))?;
+        let bytes =
+            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let opened = Document::file_text(&bytes)
+            .and_then(|json| Document::open(&json))
+            .with_context(|| format!("failed to open {}", path.display()))?;
         warn_if_newer(path, opened.origin);
         let mut document = opened.document;
         // Taken before the flags, as a file's declared layout is, so that
@@ -753,7 +754,7 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
 
 fn save(args: SaveArgs) -> Result<()> {
     let (document, _) = read_input(&args.input, &args.layout)?;
-    std::fs::write(&args.output, document.to_json())
+    std::fs::write(&args.output, document.to_file())
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
         "{} ({} measures)",

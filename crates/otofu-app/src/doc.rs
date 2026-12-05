@@ -115,7 +115,8 @@ impl Doc {
         };
 
         if matches!(extension.as_str(), "otofu" | "json") {
-            let opened = Document::open(&fs::read_to_string(path).map_err(read)?)?;
+            let text = Document::file_text(&fs::read(path).map_err(read)?)?;
+            let opened = Document::open(&text)?;
             let doc = Doc::start(
                 opened.document,
                 opened.origin,
@@ -223,7 +224,7 @@ impl Doc {
 
     /// Writes the file, sets the path, and clears the unsaved flag.
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        fs::write(path, self.session.document().to_json())?;
+        fs::write(path, self.session.document().to_file())?;
         self.path = Some(path.to_owned());
         self.name = path.file_name().map_or_else(
             || self.name.clone(),

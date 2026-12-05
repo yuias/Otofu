@@ -150,7 +150,8 @@ fn save_writes_where_it_was_opened() {
     let target = doc.save_target().unwrap().to_owned();
     doc.save_to(&target).unwrap();
 
-    let written = Document::from_json(&fs::read_to_string(&path).unwrap()).unwrap();
+    let written =
+        Document::from_json(&Document::file_text(&fs::read(&path).unwrap()).unwrap()).unwrap();
     assert_eq!(written, doc.session().document());
 
     // Save As moves the target.

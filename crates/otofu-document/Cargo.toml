@@ -10,6 +10,7 @@ otofu-drawlist.workspace = true
 otofu-engrave.workspace = true
 otofu-format.workspace = true
 otofu-model.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

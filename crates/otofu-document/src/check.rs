@@ -20,6 +20,10 @@ use otofu_model::{Event, EventAt, Id, Located, Score, SpannerKind};
 pub enum DocumentError {
     #[error("the document is not valid JSON: {0}")]
     Malformed(#[from] serde_json::Error),
+    #[error("the file is compressed but could not be decompressed: {0}")]
+    Undecodable(String),
+    #[error("the file is not text")]
+    NotText,
     #[error("the file is not an Otofu document: it carries no format version")]
     NotADocument,
     /// `at` is a JSON Pointer into the document.

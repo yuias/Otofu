@@ -154,9 +154,9 @@ impl Otofu {
         written(self.origin)
     }
 
-    /// The document as it would be saved.
-    pub fn save(&self) -> String {
-        self.session.document().to_json()
+    /// The document as it would be saved: the bytes of a `.otofu` file.
+    pub fn save(&self) -> Vec<u8> {
+        self.session.document().to_file()
     }
 
     /// The score written as a file of `extension`, with the page settings the
@@ -721,6 +721,15 @@ struct DrawnAt {
 pub fn blank_document(settings: &str) -> Result<String, JsError> {
     let settings: NewDocument = serde_json::from_str(settings).map_err(refused)?;
     Ok(settings.document().to_json())
+}
+
+/// The text of a `.otofu` file's bytes, for the [`Otofu`] constructor.
+///
+/// A file saved by this build is compressed and one from an older build is
+/// plain JSON; this tells them apart so the front end does not have to.
+#[wasm_bindgen(js_name = documentText)]
+pub fn document_text(bytes: &[u8]) -> Result<String, JsError> {
+    Document::file_text(bytes).map_err(refused)
 }
 
 /// A format in this build, as the front end lists it.

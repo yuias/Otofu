@@ -5,6 +5,7 @@
 import init, {
   Otofu,
   blankDocument,
+  documentText as documentTextBinding,
   defaultMapping as defaultMappingBinding,
   formats as formatsBinding,
   importFile as importFileBinding,
@@ -103,6 +104,12 @@ export type Opened = {
 export async function blank(settings: NewDocument): Promise<string> {
   await ready();
   return blankDocument(JSON.stringify(settings));
+}
+
+/// The text of a `.otofu` file, which may be compressed, for `open`.
+export async function documentText(bytes: Uint8Array): Promise<string> {
+  await ready();
+  return documentTextBinding(bytes);
 }
 
 /// The formats this build of the engine reads and writes.

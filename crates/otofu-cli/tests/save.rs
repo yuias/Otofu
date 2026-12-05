@@ -21,7 +21,9 @@ fn a_saved_import_opens_again() {
         .expect("the binary must run");
     assert!(status.success(), "save refused the fixture");
 
-    let json = std::fs::read_to_string(&out).expect("save wrote nothing");
+    let json =
+        otofu_document::Document::file_text(&std::fs::read(&out).expect("save wrote nothing"))
+            .expect("a document file");
     let document = otofu_document::Document::from_json(&json).expect("the document must open");
     assert!(document.score.measure_count() > 0);
     let _ = std::fs::remove_file(&out);
@@ -70,7 +72,9 @@ fn a_saved_import_keeps_the_source_layout() {
         .expect("the binary must run");
     assert!(status.success(), "save refused the fixture");
 
-    let json = std::fs::read_to_string(&out).expect("save wrote nothing");
+    let json =
+        otofu_document::Document::file_text(&std::fs::read(&out).expect("save wrote nothing"))
+            .expect("a document file");
     let document = otofu_document::Document::from_json(&json).expect("the document must open");
     assert_eq!(document.options.page.size, PageSize::LETTER);
     assert!((document.options.staff.space_mm - 1.5875).abs() < 0.0001);

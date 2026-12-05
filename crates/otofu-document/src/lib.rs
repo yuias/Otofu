@@ -148,6 +148,46 @@ impl Document {
         serde_json::to_string_pretty(self).expect("a score is plain data")
     }
 
+    /// Writes the document as a `.otofu` file: compact JSON in a zstd frame.
+    ///
+    /// Indented JSON runs to megabytes for a long piece, and indentation is
+    /// most of that; `zstd -d` gives back JSON a person can read. The encoder
+    /// is pure Rust so that every build, wasm included, writes the same bytes.
+    pub fn to_file(&self) -> Vec<u8> {
+        let json = serde_json::to_vec(self).expect("a score is plain data");
+        ruzstd::encoding::compress_to_vec(
+            json.as_slice(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        )
+    }
+
+    /// The JSON text of a `.otofu` file, decompressed if [`to_file`](Self::to_file)
+    /// wrote it, as is if it is a plain JSON file from an older build.
+    pub fn file_text(bytes: &[u8]) -> Result<String, DocumentError> {
+        // zstd's frame magic, 0xFD2FB528 little-endian. JSON cannot start with
+        // it, so a plain file is never mistaken for a compressed one.
+        const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+        // Far above any score (a 200-bar piano sonata is 3 MB), and low
+        // enough that a hostile frame cannot exhaust a browser tab's memory.
+        const MAX_TEXT: u64 = 256 << 20;
+        let bytes = if bytes.starts_with(&ZSTD_MAGIC) {
+            let undecodable =
+                |error: &dyn std::fmt::Display| DocumentError::Undecodable(error.to_string());
+            let decoder =
+                ruzstd::decoding::StreamingDecoder::new(bytes).map_err(|e| undecodable(&e))?;
+            let mut text = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(decoder, MAX_TEXT + 1), &mut text)
+                .map_err(|e| undecodable(&e))?;
+            if text.len() as u64 > MAX_TEXT {
+                return Err(undecodable(&"the document is larger than 256 MiB"));
+            }
+            text
+        } else {
+            bytes.to_vec()
+        };
+        String::from_utf8(bytes).map_err(|_| DocumentError::NotText)
+    }
+
     /// Parses a document, migrates it to this build's version and
     /// deserialises it. Does not check the score.
     ///

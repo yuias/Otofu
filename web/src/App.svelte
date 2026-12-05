@@ -20,6 +20,7 @@
   import { focusPage } from './lib/focus';
   import {
     blank,
+    documentText,
     formats,
     importFile,
     importMidi,
@@ -352,7 +353,7 @@
       await importScore(file, extension);
     } else {
       status = m.status_opening({ name: file.name });
-      await began(await file.text(), file.name);
+      await began(await documentText(new Uint8Array(await file.arrayBuffer())), file.name);
     }
   }
 
@@ -1080,7 +1081,7 @@
       versionOpen = true;
       return;
     }
-    download(new Blob([engine.save()], { type: 'application/json' }), opened);
+    download(new Blob([engine.save().slice()],{ type: 'application/octet-stream' }), opened);
     status = m.status_saved({ name: opened });
   }
 

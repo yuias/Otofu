@@ -49,7 +49,10 @@ fn export_writes_a_document_as_musicxml_that_reads_back() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("measures)"));
 
     let saved = otofu_document::Document::from_json(
-        &std::fs::read_to_string(&document).expect("save wrote the document"),
+        &otofu_document::Document::file_text(
+            &std::fs::read(&document).expect("save wrote the document"),
+        )
+        .expect("a document file"),
     )
     .expect("the document must open");
     let read = read_score(&exported);
@@ -68,7 +71,10 @@ fn export_writes_mxl() {
     let bytes = std::fs::read(&exported).expect("export wrote nothing");
     assert!(bytes.starts_with(b"PK\x03\x04"), "not a zip archive");
     let saved = otofu_document::Document::from_json(
-        &std::fs::read_to_string(&document).expect("save wrote the document"),
+        &otofu_document::Document::file_text(
+            &std::fs::read(&document).expect("save wrote the document"),
+        )
+        .expect("a document file"),
     )
     .expect("the document must open");
     let read = read_score(&exported);

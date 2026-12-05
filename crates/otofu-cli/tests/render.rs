@@ -122,8 +122,10 @@ fn render_warns_about_a_newer_document() {
     let (score, document) = score_and_document("newer");
     let newer = scratch("newer-doc.otofu");
     let pdf = scratch("newer.pdf");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&document).unwrap()).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(
+        &otofu_document::Document::file_text(&std::fs::read(&document).unwrap()).unwrap(),
+    )
+    .unwrap();
     value["version"] = (VERSION + 1).into();
     std::fs::write(&newer, value.to_string()).unwrap();
 

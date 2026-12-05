@@ -50,8 +50,10 @@ const CMD: Modifiers = Modifiers {
 #[test]
 fn every_binding_in_the_shared_table_is_an_action() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/shortcuts.json");
-    let shared: BTreeMap<String, serde_json::Value> =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let shared: BTreeMap<String, serde_json::Value> = serde_json::from_str(
+        &otofu_document::Document::file_text(&std::fs::read(path).unwrap()).unwrap(),
+    )
+    .unwrap();
     assert!(!shared.is_empty());
     for name in shared.keys() {
         assert!(

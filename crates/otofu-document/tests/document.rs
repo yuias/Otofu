@@ -949,3 +949,37 @@ fn an_import_keeps_the_page_its_file_declares() {
     });
     assert_eq!(plain.options, EngraveOptions::default());
 }
+
+#[test]
+fn a_saved_file_is_compressed_and_reads_back() {
+    let before = imported();
+    let file = Document::new(before.clone(), EngraveOptions::default()).to_file();
+    assert_eq!(&file[..4], &[0x28, 0xb5, 0x2f, 0xfd], "a zstd frame");
+    let text = Document::file_text(&file).expect("the file should decompress");
+    assert_eq!(
+        Document::from_json(&text).expect("the document").score,
+        before
+    );
+}
+
+#[test]
+fn a_plain_json_file_from_an_older_build_still_reads() {
+    let json = saved(imported());
+    assert_eq!(
+        Document::file_text(json.as_bytes()).expect("plain text"),
+        json
+    );
+}
+
+#[test]
+fn a_damaged_compressed_file_is_refused() {
+    let file = Document::new(imported(), EngraveOptions::default()).to_file();
+    assert!(matches!(
+        Document::file_text(&file[..file.len() / 2]),
+        Err(DocumentError::Undecodable(_))
+    ));
+    assert!(matches!(
+        Document::file_text(&[0xff, 0xfe, 0x00]),
+        Err(DocumentError::NotText)
+    ));
+}

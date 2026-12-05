@@ -70,7 +70,7 @@ fn saved_as_version(version: u32) -> String {
 
 fn version_on_disk(path: &Path) -> u64 {
     let value: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        serde_json::from_str(&Document::file_text(&fs::read(path).unwrap()).unwrap()).unwrap();
     value["version"].as_u64().unwrap()
 }
 
@@ -246,7 +246,8 @@ fn saving_an_older_document_asks_first() {
         harness.run();
         assert!(!harness.state().asking());
         assert_eq!(version_on_disk(&path), u64::from(VERSION));
-        let written = Document::open(&fs::read_to_string(&path).unwrap()).unwrap();
+        let written =
+            Document::open(&Document::file_text(&fs::read(&path).unwrap()).unwrap()).unwrap();
         assert_eq!(written.origin, Origin::Current);
 
         harness.state_mut().perform(&ctx, Action::Save);
