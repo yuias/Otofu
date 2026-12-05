@@ -934,6 +934,68 @@ fn a_direction_written_between_notes_keeps_its_moment() {
     );
 }
 
+/// Voice 1 sounds four quarters of a 4/4 bar; `rest` is the voiceless
+/// content written after the backup to the bar's start.
+fn after_a_backup(rest: &str) -> Vec<otofu_model::Voice> {
+    let quarter = |step: &str| {
+        format!(
+            "<note><pitch><step>{step}</step><octave>5</octave></pitch>\
+            <duration>1</duration><voice>1</voice><type>quarter</type></note>"
+        )
+    };
+    let score = parse(&format!(
+        "<score-partwise><part id=\"P1\"><measure number=\"1\">\
+        <attributes><divisions>1</divisions></attributes>{}{}{}{}\
+        <backup><duration>4</duration></backup>{rest}\
+        </measure></part></score-partwise>",
+        quarter("C"),
+        quarter("D"),
+        quarter("E"),
+        quarter("F"),
+    ));
+    score.parts[0].staves[0].measures[0].voices.clone()
+}
+
+#[test]
+fn a_voiceless_direction_after_a_backup_goes_to_the_event_at_its_moment() {
+    // Voice 2 only starts sounding at the half, so the crescendo written at
+    // the bar's start would otherwise hang on that later note.
+    let voices = after_a_backup(
+        "<direction><direction-type><wedge type=\"crescendo\"/></direction-type></direction>\
+        <forward><duration>2</duration></forward>\
+        <note><pitch><step>C</step><octave>4</octave></pitch>\
+        <duration>2</duration><voice>2</voice><type>half</type></note>",
+    );
+    let [first, second] = &voices[..] else {
+        panic!("two voices")
+    };
+
+    let [start] = first.events[0].directions() else {
+        panic!("the crescendo is on voice 1's first note")
+    };
+    assert!(matches!(start.kind, DirectionKind::HairpinStart { .. }));
+    assert_eq!(start.offset, Beats::from_integer(0));
+    assert!(second.events[0].directions().is_empty());
+}
+
+#[test]
+fn a_voiceless_direction_after_a_voice_ends_goes_to_the_event_at_its_moment() {
+    // Voice 2's half note ends at the half, where nothing of voice 2 follows,
+    // so the stop would otherwise fall back on the staff's latest event.
+    let voices = after_a_backup(
+        "<note><pitch><step>C</step><octave>4</octave></pitch>\
+        <duration>2</duration><voice>2</voice><type>half</type></note>\
+        <direction><direction-type><wedge type=\"stop\"/></direction-type></direction>",
+    );
+
+    let [stop] = voices[0].events[2].directions() else {
+        panic!("the stop is on voice 1's third note, which starts at the half")
+    };
+    assert!(matches!(stop.kind, DirectionKind::HairpinStop { .. }));
+    assert_eq!(stop.offset, Beats::from_integer(0));
+    assert!(voices[0].events[3].directions().is_empty());
+}
+
 #[test]
 fn a_relative_x_is_a_shift() {
     let score = parse(&bar(&format!(

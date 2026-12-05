@@ -946,7 +946,13 @@ impl<'a> PartReader<'a> {
         self.pending = carried
             .into_iter()
             .filter_map(|mut entry| match bar.latest.get(&entry.staff) {
-                Some(&(voice, event, _)) => {
+                Some(&(latest_voice, latest_event, _)) => {
+                    // An event of the staff that starts at the direction's
+                    // moment is a better home than the latest one: a
+                    // direction written after a later voice's last note
+                    // stands where the cursor was, not at the staff's end.
+                    let (voice, event) = event_starting_at(&bar, entry.staff, entry.at, None)
+                        .unwrap_or((latest_voice, latest_event));
                     if let Some(events) = measures
                         .get_mut(entry.staff)
                         .and_then(|measure| {
@@ -1557,7 +1563,7 @@ impl<'a> PartReader<'a> {
                 // A rest never joins a chord, so it is built and pushed here
                 // rather than through `push_chord`, which only ever creates
                 // `Event::Chord`.
-                let directions = self.take_pending(staff, onset);
+                let directions = self.take_pending(measures, bar, staff, voice, onset);
                 let landed = directions.len();
                 let clef_change = self.take_pending_clef(staff, onset);
                 let duration = self.read_duration(element, ticks)?;
@@ -1661,7 +1667,7 @@ impl<'a> PartReader<'a> {
         shift: i8,
     ) -> Result<(), MusicXmlError> {
         let measure = self.numbers.len();
-        let mut directions = self.take_pending(staff, onset);
+        let mut directions = self.take_pending(measures, bar, staff, voice, onset);
         let landed = directions.len();
         directions.extend(read_notation_dynamics(element));
         let clef_change = self.take_pending_clef(staff, onset);
@@ -1902,17 +1908,48 @@ impl<'a> PartReader<'a> {
     }
 
     /// Removes and returns the directions pending on `staff` that a note or
-    /// rest starting at `onset` is far enough along to take, in the order
-    /// they were read; the rest keep waiting.
-    fn take_pending(&mut self, staff: usize, onset: Beats) -> Vec<Direction> {
+    /// rest starting at `onset` in `voice` is far enough along to take, in the
+    /// order they were read; the rest keep waiting.
+    ///
+    /// A voiceless direction read after a `<backup>` stands at the moment the
+    /// cursor was moved back to, which an earlier voice may already sound. One
+    /// that falls before this event's onset goes to that earlier voice's event
+    /// instead, so it is not hung on a later event of whichever voice is read
+    /// next.
+    fn take_pending(
+        &mut self,
+        measures: &mut [StaffMeasure],
+        bar: &BarState,
+        staff: usize,
+        voice: u8,
+        onset: Beats,
+    ) -> Vec<Direction> {
+        let time = self
+            .time
+            .clone()
+            .unwrap_or_else(|| TimeSignature::new(4, 4));
         let mut taken = Vec::new();
         let mut waiting = Vec::with_capacity(self.pending.len());
         for mut entry in std::mem::take(&mut self.pending) {
-            if entry.staff == staff && entry.at <= onset {
-                land(&mut entry.direction, entry.at, onset);
-                taken.push(entry.direction);
-            } else {
+            if entry.staff != staff || entry.at > onset {
                 waiting.push(entry);
+                continue;
+            }
+            let earlier = if entry.at < onset {
+                event_starting_at(bar, staff, entry.at, Some(voice))
+            } else {
+                None
+            };
+            match earlier {
+                Some((other, event)) => {
+                    let events = &mut measures[staff].voice_mut(other).events;
+                    entry.direction.offset = entry.at - model_onset(&events[..event], &time);
+                    event_directions_mut(&mut events[event]).push(entry.direction);
+                }
+                None => {
+                    land(&mut entry.direction, entry.at, onset);
+                    taken.push(entry.direction);
+                }
             }
         }
         self.pending = waiting;
@@ -2719,6 +2756,25 @@ fn duration_in_whole_notes(element: &Element, divisions: Option<Beats>) -> Beats
 /// a `<type>` was read as a written value.
 fn model_onset(earlier: &[Event], time: &TimeSignature) -> Beats {
     earlier.iter().map(|event| event.whole_notes(time)).sum()
+}
+
+/// The first event of `staff` pushed this bar that starts at `at`, by voice
+/// number and index, skipping `except` where given.
+fn event_starting_at(
+    bar: &BarState,
+    staff: usize,
+    at: Beats,
+    except: Option<u8>,
+) -> Option<(u8, usize)> {
+    bar.starts
+        .range((staff, u8::MIN)..=(staff, u8::MAX))
+        .filter(|((_, voice), _)| Some(*voice) != except)
+        .find_map(|(&(_, voice), starts)| {
+            starts
+                .iter()
+                .find(|&&(onset, _, _)| onset == at)
+                .map(|&(_, _, event)| (voice, event))
+        })
 }
 
 /// Moves every direction standing after its event onto the event it would be
