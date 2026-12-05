@@ -127,7 +127,21 @@ pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
         None => push_default_quality(&mut runs, &mut buf, harmony.kind),
     }
 
-    let printed: Vec<&Degree> = harmony.degrees.iter().filter(|d| d.printed).collect();
+    // A source that spells the quality itself often writes its degrees into
+    // that text as well ("add9" over an added ninth), so a degree whose number
+    // the text already shows is not printed twice.
+    let spelled: Vec<u8> = harmony
+        .text
+        .as_deref()
+        .unwrap_or_default()
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect();
+    let printed: Vec<&Degree> = harmony
+        .degrees
+        .iter()
+        .filter(|d| d.printed && !spelled.contains(&d.value))
+        .collect();
     if !printed.is_empty() {
         buf.push('(');
         for (i, degree) in printed.into_iter().enumerate() {
@@ -166,6 +180,24 @@ mod tests {
             bass: None,
             degrees: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_degree_the_source_text_already_shows_is_not_repeated() {
+        let mut h = harmony(note(Step::B, 0), ChordKind::SuspendedFourth);
+        h.text = Some("7sus4".to_string());
+        for (value, alter) in [(7, -1), (13, 0)] {
+            h.degrees.push(Degree {
+                value,
+                alter,
+                kind: DegreeKind::Add,
+                printed: true,
+            });
+        }
+        assert_eq!(
+            spell(&h),
+            vec![SymbolRun::Text("B7sus4(add13)".to_string())]
+        );
     }
 
     #[test]
