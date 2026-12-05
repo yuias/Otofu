@@ -159,6 +159,9 @@ pub struct SourceDistances {
     pub staff: Option<f32>,
     /// Between the last staff of one part and the first of the next.
     pub part: Option<f32>,
+    /// From the top margin to the first staff line of every page after the
+    /// first: one score-wide number, though a file can state it per page.
+    pub top_system: Option<f32>,
 }
 
 /// The line widths a source states, in staff spaces, `None` where it does not

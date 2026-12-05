@@ -401,6 +401,7 @@ fn distances_are_the_median_of_the_systems_prints() {
             system: Some(10.0),
             staff: Some(4.8),
             part: Some(6.5),
+            top_system: None,
         }
     );
 }
@@ -424,11 +425,85 @@ fn defaults_stand_in_where_no_print_gives_a_distance() {
             system: Some(12.7),
             staff: Some(8.0),
             part: Some(8.0),
+            top_system: None,
         }
     );
     // Read without a `<scaling>`: distances are in tenths of a staff space
     // already, so nothing else in the record is needed to use them.
     assert_eq!(layout.staff_space_mm, None);
+}
+
+/// One part of three measures, each opening with the `<print>` attributes and
+/// inner XML given.
+fn score_with_prints(defaults: &str, prints: [(&str, &str); 3]) -> String {
+    let measures: String = prints
+        .iter()
+        .enumerate()
+        .map(|(index, (attributes, inner))| {
+            let setup = if index == 0 {
+                "<attributes><divisions>1</divisions></attributes>"
+            } else {
+                ""
+            };
+            format!(
+                r#"<measure number="{}"><print {attributes}>{inner}</print>{setup}
+    <note><rest/><duration>4</duration></note></measure>"#,
+                index + 1
+            )
+        })
+        .collect();
+    format!(
+        r#"<score-partwise version="4.0">
+  {defaults}
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">{measures}</part>
+</score-partwise>"#
+    )
+}
+
+fn top_system_distance(tenths: &str) -> String {
+    format!("<system-layout><top-system-distance>{tenths}</top-system-distance></system-layout>")
+}
+
+#[test]
+fn a_later_pages_top_system_distance_is_read_but_not_the_first_prints() {
+    // The first measure's print is the distance under page one's title.
+    let xml = score_with_prints(
+        "",
+        [
+            ("", &top_system_distance("240")),
+            ("new-system=\"yes\"", &top_system_distance("90")),
+            ("new-page=\"yes\"", &top_system_distance("70.00")),
+        ],
+    );
+    assert_eq!(layout_of(&xml).distances.top_system, Some(7.0));
+}
+
+#[test]
+fn the_defaults_top_system_distance_wins_over_a_later_pages() {
+    let defaults = format!("<defaults>{}</defaults>", top_system_distance("55"));
+    let xml = score_with_prints(
+        &defaults,
+        [
+            ("", ""),
+            ("", ""),
+            ("new-page=\"yes\"", &top_system_distance("70")),
+        ],
+    );
+    assert_eq!(layout_of(&xml).distances.top_system, Some(5.5));
+}
+
+#[test]
+fn an_unusable_top_system_distance_is_left_unset() {
+    let xml = score_with_prints(
+        "",
+        [
+            ("", ""),
+            ("", ""),
+            ("new-page=\"yes\"", &top_system_distance("-3")),
+        ],
+    );
+    assert_eq!(layout_of(&xml).distances.top_system, None);
 }
 
 #[test]

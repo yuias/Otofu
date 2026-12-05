@@ -410,6 +410,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             system: median(system_gaps).map(|gap| gap as f32),
             staff: median(staff_gaps).map(|gap| gap as f32),
             part: median(part_gaps).map(|gap| gap as f32),
+            top_system: None,
         },
         system_breaks: systems.len() > 1,
         first_system_indent,

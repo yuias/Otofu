@@ -140,6 +140,7 @@ fn layout_numbers(layout: &SourceLayout) -> Vec<(&'static str, Option<f32>)> {
         system,
         staff,
         part,
+        top_system,
     } = distances;
     let SourceLineWidths {
         staff_line,
@@ -175,6 +176,7 @@ fn layout_numbers(layout: &SourceLayout) -> Vec<(&'static str, Option<f32>)> {
         ("distances.system", *system),
         ("distances.staff", *staff),
         ("distances.part", *part),
+        ("distances.top_system", *top_system),
         ("first_system_indent", *first_system_indent),
         ("lyric_baseline", *lyric_baseline),
         ("lyric_verse_gap", *lyric_verse_gap),
@@ -1228,6 +1230,7 @@ fn full_layout() -> SourceLayout {
             system: Some(9.0),
             staff: Some(6.5),
             part: Some(8.0),
+            top_system: Some(6.5),
         },
         system_breaks: false,
         first_system_indent: Some(4.5),

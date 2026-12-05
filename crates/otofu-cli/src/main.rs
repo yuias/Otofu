@@ -992,6 +992,7 @@ mod tests {
                 system: Some(10.0),
                 staff: Some(7.0),
                 part: Some(8.0),
+                top_system: None,
             },
             system_breaks: false,
             first_system_indent: None,

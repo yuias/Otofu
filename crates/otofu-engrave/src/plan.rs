@@ -196,6 +196,10 @@ pub struct SystemStyle {
     /// it. Keeping a ceiling stops a page holding one or two systems from
     /// pulling them to opposite edges.
     pub max_gap: f32,
+    /// From the top margin to the first staff line of every page after the
+    /// first, where the source states it. A page lowers its first staff line
+    /// further where that keeps the system's ink on the paper.
+    pub top_gap: Option<f32>,
     pub per_page: SystemsPerPage,
     /// Whether the final system is always stretched to the full width like the
     /// others, however little of the line it holds.
@@ -257,6 +261,7 @@ impl Default for SystemStyle {
             group_gap: 15.0,
             gap: 13.0,
             max_gap: 22.0,
+            top_gap: None,
             per_page: SystemsPerPage::Fit,
             // A short final system stretched across the page reads as a
             // mistake, so it is left at its natural width unless it is the
@@ -1774,6 +1779,7 @@ fn engrave_pass(
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
     let first_page_height = bottom - top - heading_height;
     let page_height = bottom - top;
+    let lead = |top_ink: f32| page_lead(options, top, top_ink);
 
     // `Allow` is the opt-out from every automatic fit, packing included.
     let pack = matches!(options.page.overflow, Overflow::Shrink { .. });
@@ -1784,6 +1790,7 @@ fn engrave_pass(
             &clear,
             first_page_height,
             page_height,
+            &lead,
             options,
             ink_budget,
         )
@@ -1814,6 +1821,7 @@ fn engrave_pass(
         let room = PageRoom {
             first_page_height,
             page_height,
+            lead: &lead,
             ink_budget,
         };
         let mut packed = pack_pages(&extents, &spans, &clear, &span_at, &room, options);
@@ -1821,11 +1829,6 @@ fn engrave_pass(
             if *factor >= 1.0 {
                 continue;
             }
-            let available = if range.start == 0 {
-                first_page_height
-            } else {
-                page_height
-            };
             let mut drawn_at = *factor;
             loop {
                 let packed_options = with_gap_factor(options, drawn_at);
@@ -1845,6 +1848,12 @@ fn engrave_pass(
                     needs_by_system[index] = settled.floor;
                 }
                 clear = skyline_clearances(&skylines);
+                // The lead follows the redrawn first system's ink.
+                let available = if range.start == 0 {
+                    first_page_height
+                } else {
+                    page_height - lead(extents[range.start].0)
+                };
                 // `pack_pages` predicted this page from the factor-1 extents.
                 // That misses ink that hangs from a staff other than the
                 // last, so the page is measured as drawn; if it overflows, one
@@ -1876,10 +1885,12 @@ fn engrave_pass(
                 .pages
                 .push(std::mem::replace(&mut page, new_page(options, space_mm)));
         }
+        let first = page_systems.start;
         let (page_top, available) = if page_index == 0 {
             (top + heading_height, first_page_height)
         } else {
-            (top, page_height)
+            let lead = lead(extents[first].0);
+            (top + lead, page_height - lead)
         };
         // A closed page stacks its systems at its own, narrower system gap;
         // the spacing may spread from there but never below it, or the page
@@ -1897,6 +1908,8 @@ fn engrave_pass(
         // The margin fixes where the first staff line goes, not where the
         // topmost ink lands: aligning ink to the margin would make the staff
         // shift from page to page depending on what happened to stick up.
+        // Only ink that would leave the paper, or the source's own top
+        // distance, lowers it (see `page_lead`).
         let mut previous: Option<(usize, f32, f32)> = None;
         let mut lowest_ink = f32::NEG_INFINITY;
         for index in page_systems.clone() {
@@ -1955,7 +1968,10 @@ fn engrave_pass(
 /// `ink_budget` is how far a system's ink may reach past the bottom of the
 /// text block. Infinite lets a stray high note or a tuplet bracket hang into
 /// the margin rather than cost a whole system; zero refuses. `clear` is
-/// [`skyline_clearances`] of the systems.
+/// [`skyline_clearances`] of the systems. `lead` gives the distance a later
+/// page's first staff line stands below its top margin for a first system
+/// whose topmost ink is the argument; that distance is not available to the
+/// systems.
 #[allow(clippy::too_many_arguments)]
 fn assign_pages(
     extents: &[(f32, f32)],
@@ -1963,6 +1979,7 @@ fn assign_pages(
     clear: &[f32],
     first_page_height: f32,
     page_height: f32,
+    lead: &dyn Fn(f32) -> f32,
     options: &EngraveOptions,
     ink_budget: f32,
 ) -> Vec<std::ops::Range<usize>> {
@@ -1972,7 +1989,7 @@ fn assign_pages(
         let available = if pages.is_empty() {
             first_page_height
         } else {
-            page_height
+            page_height - lead(extents[start].0)
         };
         let end = page_end(extents, spans, clear, start, available, ink_budget, options);
         pages.push(start..end);
@@ -2017,11 +2034,13 @@ fn page_end(
 }
 
 /// The page shape `pack_pages` lays systems out against.
-struct PageRoom {
+struct PageRoom<'a> {
     /// Printable height below the title block, on the first page.
     first_page_height: f32,
-    /// Printable height on every other page.
+    /// Printable height on every other page, before `lead`.
     page_height: f32,
+    /// See `assign_pages`.
+    lead: &'a dyn Fn(f32) -> f32,
     /// How far a system's ink may reach past `available`; see `assign_pages`.
     ink_budget: f32,
 }
@@ -2148,6 +2167,7 @@ fn pack_pages(
     room: &PageRoom,
     options: &EngraveOptions,
 ) -> Vec<(std::ops::Range<usize>, f32)> {
+    let later_page_height = |start: usize| room.page_height - (room.lead)(extents[start].0);
     let count = extents.len();
     let unpacked = assign_pages(
         extents,
@@ -2155,6 +2175,7 @@ fn pack_pages(
         clear,
         room.first_page_height,
         room.page_height,
+        room.lead,
         options,
         room.ink_budget,
     );
@@ -2204,7 +2225,7 @@ fn pack_pages(
     // page of `page_height`.
     let mut rest = vec![0usize; count + 1];
     for start in (0..count).rev() {
-        rest[start] = 1 + rest[reach(start, room.page_height)];
+        rest[start] = 1 + rest[reach(start, later_page_height(start))];
     }
     let packed = 1 + rest[reach(0, room.first_page_height)];
     if packed >= unpacked.len() {
@@ -2218,7 +2239,7 @@ fn pack_pages(
         let available = if pages.is_empty() {
             room.first_page_height
         } else {
-            room.page_height
+            later_page_height(start)
         };
         let mut end = page_end(
             extents,
@@ -2267,6 +2288,20 @@ fn pack_pages(
         start = end;
     }
     pages
+}
+
+/// How far below the top margin a page after the first sets its first staff
+/// line: what the source states, and at least what keeps the system's topmost
+/// ink (`top_ink`, negative above the staff) on the paper. `top` is the top
+/// margin. The margin itself may be crossed by ink; the paper edge may not,
+/// since a tall row of directions over the first staff would be cut off.
+fn page_lead(options: &EngraveOptions, top: f32, top_ink: f32) -> f32 {
+    options
+        .system
+        .top_gap
+        .unwrap_or(0.0)
+        .max(-top_ink - top)
+        .max(0.0)
 }
 
 /// Whether a page already holds as many systems as the style allows.
@@ -3051,9 +3086,8 @@ fn fit_with_floors(
 /// The title block is measured as if nothing stood above the first staff
 /// line, which a tempo mark or a tuplet bracket can still make taller once
 /// the system is actually drawn; `engrave`'s correction pass covers that.
-/// The title block is non-negative, so the room this gives is always the
-/// tightest page's — the first, under the heading — without comparing it
-/// against a page with no heading at all.
+/// The tightest page is the first, under the heading, or a later one that
+/// opens with the source's top distance where that is taller.
 fn staff_room(
     score: &Score,
     options: &EngraveOptions,
@@ -3072,7 +3106,9 @@ fn staff_room(
     let heading = emit_headings(score, &mut scratch, options, text, 0.0, width, 0.0);
     let heading_height = heading.height_above(0.0, options);
 
-    body - heading_height
+    // A later page opens with the source's top distance, which a score with a
+    // short or no title block can make taller than the first page's heading.
+    body - heading_height.max(options.system.top_gap.unwrap_or(0.0))
 }
 
 /// The largest amount, in staff spaces, that a page's last staff line falls
@@ -17401,6 +17437,11 @@ mod tests {
         Pitch, SourceBreak, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
 
+    /// A page lead of nothing: the paging tests set their pages by height alone.
+    fn no_lead(_top_ink: f32) -> f32 {
+        0.0
+    }
+
     #[test]
     fn a_chord_without_seconds_keeps_every_note_on_one_side() {
         assert_eq!(second_displacements(&[0, 2, 4], true), vec![false; 3]);
@@ -19952,6 +19993,7 @@ mod tests {
                 &ink_clearances(extents),
                 room.first_page_height,
                 room.page_height,
+                room.lead,
                 options,
                 room.ink_budget,
             );
@@ -19983,6 +20025,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 100.0,
                 page_height: 100.0,
+                lead: &no_lead,
                 ink_budget: 0.0,
             };
             assert_matches(&extents, &spans, &span_at, &options, &room);
@@ -19999,6 +20042,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 70.0,
                 page_height: 70.0,
+                lead: &no_lead,
                 ink_budget: 0.0,
             };
             assert_matches(&extents, &spans, &span_at, &options, &room);
@@ -20015,6 +20059,7 @@ mod tests {
             let room = PageRoom {
                 first_page_height: 30.0,
                 page_height: 30.0,
+                lead: &no_lead,
                 ink_budget: 0.0,
             };
             assert_matches(&extents, &spans, &span_at, &options, &room);
@@ -20034,6 +20079,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 100.0,
             page_height: 100.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         // At factor 1 the pair overruns a 100 sp page (span 60 + top 65 =
@@ -20084,6 +20130,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         // The same pair as above on a page too short for even the floored
@@ -20110,6 +20157,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 64.5,
             page_height: 64.5,
+            lead: &no_lead,
             ink_budget: 10.0,
         };
         // Only the first system fits at factor 1 (top + span already 65 for
@@ -20139,6 +20187,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 1000.0,
             page_height: 1000.0,
+            lead: &no_lead,
             ink_budget: 1000.0,
         };
         // Room enough to pack every system onto one page, but the per-page
@@ -20165,6 +20214,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 50.0,
             page_height: 50.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         // The first system alone is four times the page height; it still
@@ -20197,6 +20247,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         let expected = assign_pages(
@@ -20205,6 +20256,7 @@ mod tests {
             &ink_clearances(&extents),
             room.first_page_height,
             room.page_height,
+            room.lead,
             &options,
             room.ink_budget,
         );
@@ -20232,6 +20284,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 80.0,
             page_height: 80.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         let packed = pack_pages(
@@ -20280,6 +20333,7 @@ mod tests {
         let room = PageRoom {
             first_page_height: 41.0,
             page_height: 41.0,
+            lead: &no_lead,
             ink_budget: 0.0,
         };
         // The pair at the staff floors is 15 + 13 + 15 = 43 sp, 2 sp too
@@ -20451,6 +20505,99 @@ mod tests {
                 rect.bottom < system.staves[0].top || rect.top > system.staves[0].top + STAFF_SPAN
             })
             .collect()
+    }
+
+    /// `skyline_pair_score` with one system to a page, so the high note of
+    /// its second system opens page 2.
+    fn two_pages_with_a_high_note(top_margin_mm: f32, top_gap: Option<f32>) -> EngraveOptions {
+        let mut options = skyline_pair_options(6.0);
+        options.system.per_page = SystemsPerPage::AtMost(1);
+        options.system.top_gap = top_gap;
+        options.page.margins.top = top_margin_mm;
+        options
+    }
+
+    #[test]
+    fn ink_over_a_later_pages_first_staff_stays_on_the_paper() {
+        with_test_font(|font| {
+            // The margin is narrower than the ledger lines and notehead over
+            // the second system's staff stand tall.
+            let options = two_pages_with_a_high_note(1.0, None);
+            let layout = engrave(
+                &skyline_pair_score(0, 2),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 2, "premise: one system to a page");
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let margin = options.page.margins.top / options.staff.space_mm;
+            assert!(
+                (layout.pages[0].systems[0].staves[0].top - margin).abs() < 1e-3,
+                "the first page keeps its staff at the margin"
+            );
+            let page = &layout.pages[1];
+            let highest = page
+                .systems
+                .iter()
+                .flat_map(|system| system.marks())
+                .map(|mark| hit::bounds(mark, &metrics).top)
+                .fold(f32::INFINITY, f32::min);
+            assert!(highest >= -1e-3, "ink above the paper edge: {highest}");
+            assert!(
+                page.systems[0].staves[0].top > margin + 1.0,
+                "the staff was lowered to bring the ink in"
+            );
+        });
+    }
+
+    #[test]
+    fn a_source_top_distance_sets_a_later_pages_first_staff_below_the_margin() {
+        with_test_font(|font| {
+            let options = two_pages_with_a_high_note(20.0, Some(7.0));
+            let layout = engrave(
+                &skyline_pair_score(0, 2),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 2, "premise: one system to a page");
+            let margin = options.page.margins.top / options.staff.space_mm;
+            let first = layout.pages[0].systems[0].staves[0].top;
+            let later = layout.pages[1].systems[0].staves[0].top;
+            assert!((first - margin).abs() < 1e-3, "page 1 is under no distance");
+            assert!((later - (margin + 7.0)).abs() < 1e-3, "page 2 at {later}");
+        });
+    }
+
+    #[test]
+    fn a_later_pages_lead_comes_off_the_height_its_systems_may_fill() {
+        let extents = vec![(0.0, 5.0); 4];
+        let spans = vec![40.0; 4];
+        let clear = ink_clearances(&extents);
+        let options = EngraveOptions::default();
+        let pages = |lead: &dyn Fn(f32) -> f32| {
+            assign_pages(&extents, &spans, &clear, 40.0, 100.0, lead, &options, 0.0)
+        };
+        // Two systems fit a later page of 100 (gap 13: 53 + 40 = 93).
+        assert_eq!(pages(&no_lead), vec![0..1, 1..3, 3..4]);
+        // With 10 taken off, 93 no longer fits in 90.
+        assert_eq!(pages(&|_| 10.0), vec![0..1, 1..2, 2..3, 3..4]);
+    }
+
+    #[test]
+    fn a_lead_is_the_larger_of_the_source_distance_and_what_ink_needs() {
+        let mut options = EngraveOptions::default();
+        assert_eq!(
+            page_lead(&options, 4.0, 0.0),
+            0.0,
+            "nothing above the staff"
+        );
+        assert_eq!(page_lead(&options, 4.0, -3.0), 0.0, "the margin has room");
+        assert_eq!(page_lead(&options, 1.0, -3.0), 2.0, "ink to the paper edge");
+        options.system.top_gap = Some(7.0);
+        assert_eq!(page_lead(&options, 1.0, -3.0), 7.0);
+        assert_eq!(page_lead(&options, 1.0, -9.0), 8.0);
     }
 
     #[test]

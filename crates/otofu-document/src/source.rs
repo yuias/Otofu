@@ -103,6 +103,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
         // must not fall below it.
         system.max_gap = system.max_gap.max(system.gap);
     }
+    system.top_gap = layout.distances.top_system.or(system.top_gap);
     if let Some(distance) = layout.distances.staff {
         system.staff_gap = distance;
     }
@@ -203,6 +204,7 @@ pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
             system: Some(system.gap),
             staff: Some(system.staff_gap),
             part: Some(system.part_gap),
+            top_system: system.top_gap,
         },
         system_breaks: false,
         first_system_indent: Some(part_names.first_indent),
@@ -464,6 +466,7 @@ mod tests {
                 system: Some(10.0),
                 staff: Some(7.0),
                 part: Some(8.0),
+                top_system: None,
             },
             first_system_indent: Some(5.0),
             lyric_baseline: Some(8.0),
@@ -648,6 +651,7 @@ mod tests {
                 system: Some(10.0),
                 staff: Some(7.0),
                 part: Some(8.0),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -667,6 +671,7 @@ mod tests {
                 system: Some(6.0),
                 staff: Some(4.5),
                 part: Some(6.5),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -728,6 +733,25 @@ mod tests {
     }
 
     #[test]
+    fn a_source_top_distance_sets_the_top_gap_only_where_stated() {
+        let mut options = EngraveOptions::default();
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.system.top_gap, None);
+        let layout = SourceLayout {
+            distances: SourceDistances {
+                top_system: Some(7.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_source_layout(&mut options, &layout);
+        assert_eq!(options.system.top_gap, Some(7.0));
+        // A source that is silent leaves the setting as it was.
+        apply_source_layout(&mut options, &SourceLayout::default());
+        assert_eq!(options.system.top_gap, Some(7.0));
+    }
+
+    #[test]
     fn source_layout_of_inverts_apply_source_layout() {
         let full = SourceLayout {
             page: Some(SourcePage {
@@ -746,6 +770,7 @@ mod tests {
                 system: Some(9.0),
                 staff: Some(6.5),
                 part: Some(8.0),
+                top_system: Some(7.0),
             },
             system_breaks: true,
             first_system_indent: Some(4.5),
@@ -795,6 +820,7 @@ mod tests {
         assert!(close(a.gap, b.gap) && close(a.max_gap, b.max_gap));
         assert!(close(a.staff_gap, b.staff_gap) && close(a.part_gap, b.part_gap));
         assert!(close(a.group_gap, b.group_gap));
+        assert_eq!(a.top_gap, Some(7.0));
         assert!(close(
             back.part_names.first_indent,
             options.part_names.first_indent

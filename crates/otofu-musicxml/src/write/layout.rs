@@ -86,6 +86,7 @@ pub(super) fn defaults(xml: &mut Xml, layout: &SourceLayout) {
         || distances.system.is_some()
         || distances.staff.is_some()
         || distances.part.is_some()
+        || distances.top_system.is_some()
         || appearance
         || lyric_font)
     {
@@ -132,9 +133,18 @@ pub(super) fn defaults(xml: &mut Xml, layout: &SourceLayout) {
         }
         xml.close("page-layout");
     }
-    if let Some(distance) = distances.system {
+    if distances.system.is_some() || distances.top_system.is_some() {
         xml.open("system-layout", &[]);
-        xml.text("system-distance", &[], &decimal(f64::from(distance) * 10.0));
+        if let Some(distance) = distances.system {
+            xml.text("system-distance", &[], &decimal(f64::from(distance) * 10.0));
+        }
+        if let Some(distance) = distances.top_system {
+            xml.text(
+                "top-system-distance",
+                &[],
+                &decimal(f64::from(distance) * 10.0),
+            );
+        }
         xml.close("system-layout");
     }
     // The reader reads a numbered layout above 1 as the staves inside a part,

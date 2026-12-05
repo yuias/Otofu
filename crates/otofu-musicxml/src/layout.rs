@@ -293,6 +293,9 @@ fn read_distances(root: &Element) -> SourceDistances {
     let default_system = defaults
         .and_then(|defaults| defaults.child("system-layout"))
         .and_then(|layout| read_distance(layout, "system-distance"));
+    let default_top_system = defaults
+        .and_then(|defaults| defaults.child("system-layout"))
+        .and_then(|layout| read_distance(layout, "top-system-distance"));
     // A `<staff-layout>` in `<defaults>` with no `number` applies to every
     // staff, so it stands for both kinds of staff boundary; one numbered
     // above 1 only for the staves inside a part.
@@ -314,6 +317,7 @@ fn read_distances(root: &Element) -> SourceDistances {
     // Every part may restate a system's `<print>`; the first part that gives
     // a measure a system distance is the one counted.
     let mut systems_seen = HashSet::new();
+    let mut page_top = None;
     for (part_index, source_part) in root.children("part").enumerate() {
         for (measure_index, measure) in source_part.children("measure").enumerate() {
             let Some(print) = measure.child("print") else {
@@ -325,6 +329,15 @@ fn read_distances(root: &Element) -> SourceDistances {
                 && systems_seen.insert(measure_index)
             {
                 system.push(distance);
+            }
+            // The first measure's `<print>` states the distance under the
+            // title of page one, which Otofu's heading already places; only
+            // a print that opens a later page gives the distance this means.
+            if page_top.is_none() && measure_index > 0 && print.attribute("new-page") == Some("yes")
+            {
+                page_top = print
+                    .child("system-layout")
+                    .and_then(|layout| read_distance(layout, "top-system-distance"));
             }
             for layout in print.children("staff-layout") {
                 let Some(distance) = read_distance(layout, "staff-distance") else {
@@ -344,6 +357,9 @@ fn read_distances(root: &Element) -> SourceDistances {
         system: median(system).or(default_system),
         staff: median(staff).or_else(|| default_staff(true)),
         part: median(part).or_else(|| default_staff(false)),
+        // One score-wide value: the `<defaults>` one where there is one, else
+        // the first later page's own, since Otofu keeps a single setting.
+        top_system: default_top_system.or(page_top),
     }
 }
 
