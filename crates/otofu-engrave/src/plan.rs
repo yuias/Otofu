@@ -927,16 +927,18 @@ const TIME_PLUS: &str = "timeSigPlus";
 struct StaffAttributes {
     clef: Clef,
     key: Key,
-    /// The key in force before this measure, which is what a key change has to
-    /// cancel.
+    /// The key last drawn on this staff before this measure, which is what a key
+    /// change has to cancel. A hidden key is in force but never drawn, so it is
+    /// not what the reader has to see cancelled.
     previous_key: Key,
     time: TimeSignature,
     clef_changed: bool,
     key_changed: bool,
     time_changed: bool,
-    /// This measure draws no key signature: `key_changed` is already cleared,
-    /// and a system opening on it does not restate the key either. Not
-    /// inherited.
+    /// No key signature is drawn here: `key_changed` is already cleared, and a
+    /// system opening on this measure does not restate the key either. Set by
+    /// the measure's own flag, and while the key in force is one the source
+    /// hid, until a shown key change draws a key again.
     key_hidden: bool,
     /// Clef changes inside the measure, by onset, ascending; the measure's own
     /// `clef` is what stands before the first of them.
@@ -3148,6 +3150,9 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
     staves
         .iter()
         .map(|key| {
+            // The key last drawn, which the key in force differs from after a
+            // hidden change.
+            let mut drawn = Key::C_MAJOR;
             let mut current = StaffAttributes {
                 clef: Clef::TREBLE,
                 key: Key::C_MAJOR,
@@ -3180,12 +3185,15 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                             next.clef = clef;
                             next.clef_changed = true;
                         }
-                        if let Some(key) = &attributes.key
-                            && *key != current.key
-                        {
-                            next.previous_key = current.key.clone();
+                        if let Some(key) = &attributes.key {
+                            // Against the drawn key rather than the key in
+                            // force: restating a hidden key in a shown measure
+                            // has to draw it.
+                            if !attributes.key_hidden && *key != drawn {
+                                next.previous_key = drawn.clone();
+                                next.key_changed = true;
+                            }
                             next.key = key.clone();
-                            next.key_changed = true;
                         }
                         if let Some(time) = &attributes.time
                             && *time != current.time
@@ -3196,9 +3204,14 @@ fn resolve_attributes(score: &Score, staves: &[StaffKey]) -> Vec<Vec<StaffAttrib
                         // After the changes are settled: the key and metre
                         // stay in force, only their drawing is dropped.
                         next.key_hidden = attributes.key_hidden;
-                        next.key_changed &= !attributes.key_hidden;
                         next.time_changed &= !attributes.time_hidden;
                     }
+                    if next.key_changed {
+                        drawn = next.key.clone();
+                    }
+                    // Still hidden at a later system start until a shown key
+                    // change draws it.
+                    next.key_hidden |= next.key != drawn;
                     if let Some(measure) = measure {
                         next.changes = measure.clef_changes(&next.time);
                     }
@@ -30925,5 +30938,137 @@ mod tests {
             let same = draw(Some(EngraveOptions::default().page.margins.left));
             assert_eq!(same, alike);
         });
+    }
+
+    /// One staff, 4/4, a whole rest in each bar; `bars` gives each bar's stated
+    /// key, whether the source hides it, and whether a new system starts there.
+    fn key_bars_score(bars: &[(Option<Key>, bool, bool)]) -> Score {
+        let measures = bars
+            .iter()
+            .enumerate()
+            .map(|(index, (key, hidden, breaks))| {
+                let mut measure = Measure::new(index as u32 + 1);
+                measure.attributes.clef = Some(Clef::TREBLE);
+                measure.attributes.key = key.clone();
+                measure.attributes.key_hidden = *hidden;
+                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                measure.source_break = breaks.then_some(SourceBreak::System);
+                let mut voice = Voice::new(1);
+                voice
+                    .events
+                    .push(Event::Rest(Rest::new(Duration::new(NoteValue::Whole))));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        let mut score = Score {
+            info: ScoreInfo::default(),
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    /// The key signature glyphs each bar draws, bar by bar across all systems.
+    /// `None` when the font assets are missing.
+    fn key_glyphs_by_bar(score: &Score) -> Option<Vec<Vec<&'static str>>> {
+        let assets = otofu_font::assets_dir()?;
+        let font = otofu_font::SmuflFont::load_bravura(&assets).expect("the font should load");
+        let layout = engrave(
+            score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let mut bars = Vec::new();
+        for system in layout.pages.iter().flat_map(|page| &page.systems) {
+            for measure in &system.staves[0].measures {
+                bars.push(
+                    measure
+                        .marks
+                        .iter()
+                        .filter_map(|mark| match &mark.kind {
+                            MarkKind::Glyph(glyph) if glyph.role == MarkRole::KeySignature => {
+                                Some(glyph.glyph)
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
+        }
+        Some(bars)
+    }
+
+    #[test]
+    fn a_hidden_key_stays_hidden_at_the_next_system_start() {
+        let sharp = Accidental::Sharp.glyph_name();
+        let score = key_bars_score(&[
+            (Some(Key::C_MAJOR), false, false),
+            (None, false, false),
+            (Some(Key::Fifths(2)), true, false),
+            (None, false, false),
+            (None, false, true),
+            (None, false, false),
+        ]);
+        let Some(bars) = key_glyphs_by_bar(&score) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        assert_eq!(bars.len(), 6);
+        assert!(
+            bars.iter().all(|glyphs| glyphs.is_empty()),
+            "no bar draws a key, not even the system that opens after the hidden change: \
+             {bars:?}"
+        );
+
+        // A shown change later draws the key again, with nothing to cancel.
+        let mut shown = score.clone();
+        shown.parts[0].staves[0].measures[5].attributes.key = Some(Key::Fifths(2));
+        let bars = key_glyphs_by_bar(&shown).expect("the assets were found above");
+        assert_eq!(bars[5], vec![sharp; 2]);
+    }
+
+    #[test]
+    fn a_shown_key_after_a_hidden_one_cancels_only_what_was_drawn() {
+        let natural = Accidental::Natural.glyph_name();
+        let sharp = Accidental::Sharp.glyph_name();
+        let score = key_bars_score(&[
+            (Some(Key::Fifths(-3)), true, false),
+            (None, false, false),
+            (Some(Key::Fifths(1)), false, false),
+        ]);
+        let Some(bars) = key_glyphs_by_bar(&score) else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        assert_eq!(
+            bars[2],
+            vec![sharp],
+            "bar 3 draws its sharp and no naturals"
+        );
+        assert!(!bars.iter().flatten().any(|glyph| *glyph == natural));
+    }
+
+    #[test]
+    fn a_key_change_cancels_the_last_key_drawn_not_the_hidden_one() {
+        let score = key_bars_score(&[
+            (Some(Key::Fifths(2)), false, false),
+            (Some(Key::Fifths(-3)), true, false),
+            (Some(Key::C_MAJOR), false, false),
+        ]);
+        let staves = staff_keys(&score, &EngraveOptions::default().parts);
+        let attributes = &resolve_attributes(&score, &staves)[0];
+        assert!(attributes[2].key_changed);
+        assert_eq!(
+            attributes[2].previous_key,
+            Key::Fifths(2),
+            "the two sharps were the last key drawn"
+        );
     }
 }
