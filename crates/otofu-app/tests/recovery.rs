@@ -137,3 +137,64 @@ fn a_copy_without_a_name_is_untitled() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name(), "untitled.otofu");
 }
+
+#[test]
+fn a_claim_in_progress_is_not_taken_for_an_orphan() {
+    let scratch = Scratch::new("pending");
+    // What a claim holds between creating its file and locking it.
+    fs::write(scratch.path().join("1-2.lock.tmp"), b"").unwrap();
+    assert!(orphans(scratch.path()).is_empty());
+    assert!(scratch.path().join("1-2.lock.tmp").exists());
+
+    // A finished claim leaves only its lock file.
+    let slot = Recovery::claim(scratch.path()).unwrap();
+    assert_eq!(scratch.files(), 2);
+    assert!(fs::read_dir(scratch.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|e| e == "lock")
+    }));
+    assert!(orphans(scratch.path()).is_empty());
+    drop(slot);
+}
+
+/// The slot name of the one lock file in the scratch directory.
+fn only_slot(scratch: &Scratch) -> String {
+    let mut slots: Vec<String> = fs::read_dir(scratch.path())
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.extension()? != "lock" {
+                return None;
+            }
+            Some(path.file_stem()?.to_str()?.to_owned())
+        })
+        .collect();
+    assert_eq!(slots.len(), 1);
+    slots.pop().unwrap()
+}
+
+#[test]
+fn crash_leftovers_of_a_free_slot_are_removed() {
+    let scratch = Scratch::new("leftovers");
+    let mut slot = Recovery::claim(scratch.path()).unwrap();
+    slot.write(b"abc", "Sonata.otofu").unwrap();
+    drop(slot);
+    // What a crash in the middle of a write leaves.
+    let stem = only_slot(&scratch);
+    fs::write(scratch.path().join(format!("{stem}.otofu.tmp")), b"x").unwrap();
+    fs::write(scratch.path().join(format!("{stem}.name.tmp")), b"x").unwrap();
+    assert_eq!(scratch.files(), 5);
+
+    let found = orphans(scratch.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(scratch.files(), 3, "the tmp files stayed");
+    drop(found);
+
+    // A name with no copy, as a crash between the two writes leaves.
+    fs::remove_file(scratch.path().join(format!("{stem}.otofu"))).unwrap();
+    assert!(orphans(scratch.path()).is_empty());
+    assert_eq!(scratch.files(), 0);
+}

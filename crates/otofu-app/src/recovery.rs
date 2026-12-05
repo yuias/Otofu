@@ -126,17 +126,26 @@ impl Recovery {
             .unwrap_or(Duration::ZERO)
             .as_millis();
         let slot = format!("{}-{millis}", std::process::id());
+        // Locked under a `.lock.tmp` name and renamed, so the lock is already
+        // held when `<slot>.lock` appears; `orphans` would otherwise find the
+        // new file unlocked and remove it.
+        let pending = dir.join(format!("{slot}.lock.tmp"));
         let lock = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(format!("{slot}.lock")))?;
-        let locked = lock.try_lock().map_err(|error| match error {
-            TryLockError::Error(error) => error,
-            TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "slot is locked"),
-        });
-        if let Err(error) = locked {
+            .open(&pending)?;
+        let claimed = lock
+            .try_lock()
+            .map_err(|error| match error {
+                TryLockError::Error(error) => error,
+                TryLockError::WouldBlock => {
+                    io::Error::new(io::ErrorKind::WouldBlock, "slot is locked")
+                }
+            })
+            .and_then(|()| fs::rename(&pending, dir.join(format!("{slot}.lock"))));
+        if let Err(error) = claimed {
             drop(lock);
-            let _ = remove(&dir.join(format!("{slot}.lock")));
+            let _ = remove(&pending);
             return Err(error);
         }
         Ok(Recovery {
@@ -241,6 +250,9 @@ pub fn orphans(dir: &Path) -> Vec<Orphan> {
         }
         let copy = dir.join(format!("{slot}.otofu"));
         let name_file = dir.join(format!("{slot}.name"));
+        // A write cut short by a crash leaves its `.tmp` file behind.
+        let _ = remove(&dir.join(format!("{slot}.otofu.tmp")));
+        let _ = remove(&dir.join(format!("{slot}.name.tmp")));
         let Ok(modified) = fs::metadata(&copy).and_then(|meta| meta.modified()) else {
             // A process that exited or crashed with nothing unsaved.
             if !copy.exists() {
