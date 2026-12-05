@@ -2,7 +2,7 @@
 
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Panel, Popup, RectAlign, Response, Sense, Ui,
-    WidgetInfo, accesskit::Role, vec2,
+    WidgetInfo, accesskit::Role, text::LayoutJob, vec2,
 };
 
 use otofu_session::View;
@@ -22,6 +22,9 @@ use crate::{
 const PERCENTS: [u32; 5] = [50, 75, 100, 150, 200];
 /// The narrowest a number is, so that the controls do not move as it changes.
 const NUMBER_WIDTH: f32 = 48.0;
+/// The widest the view's label is, so that a long part name does not push the
+/// controls off the bar. The label is cut short with an ellipsis beyond it.
+const VIEW_WIDTH: f32 = 200.0;
 /// Space either side of a divider's rule, besides the bar's own gap.
 const DIVIDER_MARGIN: f32 = 6.0;
 /// `--radius-md`.
@@ -70,7 +73,7 @@ pub fn show(ui: &mut Ui, editor: &Editor) -> Option<Action> {
                         ("count", &pages.to_string()),
                     ],
                 );
-                number(ui, &position, &name, Sense::hover());
+                number(ui, &position, &name, Sense::hover(), f32::INFINITY);
                 if button(ui, Icon::Left, Msg::BarPreviousPage, index > 0) {
                     asked = Some(Action::PreviousPage);
                 }
@@ -107,14 +110,15 @@ fn divider(ui: &mut Ui) {
     );
 }
 
-/// A number of the bar, in a box at least `NUMBER_WIDTH` wide, with `name` as
-/// what a screen reader says. With `Sense::click` it is a button that fills
-/// while it is hovered or its menu is open.
-fn number(ui: &mut Ui, text: &str, name: &str, sense: Sense) -> Response {
+/// A number of the bar, in a box at least `NUMBER_WIDTH` and at most
+/// `max_width` wide, with `name` as what a screen reader says. With
+/// `Sense::click` it is a button that fills while it is hovered or its menu is
+/// open.
+fn number(ui: &mut Ui, text: &str, name: &str, sense: Sense, max_width: f32) -> Response {
     let p = palette_of(ui);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), style::regular(13.0), p.text);
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), style::regular(13.0), p.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    let galley = ui.painter().layout_job(job);
     let (rect, response) = ui.allocate_exact_size(
         vec2(galley.size().x.max(NUMBER_WIDTH), CONTROL_HEIGHT),
         sense,
@@ -145,7 +149,13 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
     }
     divider(ui);
     let shown = session.view();
-    let response = number(ui, &doc.view_label(shown), tr(Msg::BarView), Sense::click());
+    let response = number(
+        ui,
+        &doc.view_label(shown),
+        tr(Msg::BarView),
+        Sense::click(),
+        VIEW_WIDTH,
+    );
 
     let mut asked = None;
     Popup::menu(&response)
@@ -173,7 +183,7 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
 /// The zoom as a percentage, which opens the menu of fits and percentages.
 fn zoom_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
     let text = format!("{}%", editor.percent());
-    let response = number(ui, &text, tr(Msg::BarZoom), Sense::click());
+    let response = number(ui, &text, tr(Msg::BarZoom), Sense::click(), f32::INFINITY);
 
     let mut asked = None;
     Popup::menu(&response)
