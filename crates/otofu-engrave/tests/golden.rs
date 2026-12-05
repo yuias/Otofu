@@ -6260,6 +6260,68 @@ fn an_extracted_part_is_headed_with_its_name() {
     assert!((flat.position.y - texts[0].position.y).abs() < 1e-3);
 }
 
+/// A part name wider than the text block does not push the title out of
+/// shape: the name is set smaller, and the title keeps what room is left.
+#[test]
+fn a_long_part_name_is_fitted_and_leaves_the_title_room() {
+    let font = font_or_skip!();
+    let mut score = grouped_score();
+    score.assign_ids();
+    score.info.title = Some("Serenade".into());
+    let cello = score.parts[4].id;
+    score.parts[4].name_display = Some("Clarinet in B\u{266d} 1 (doubling Bass Clarinet)".into());
+    let defaults = EngraveOptions::default();
+    let options = EngraveOptions {
+        page: PageStyle {
+            size: PageSize::A5,
+            ..defaults.page
+        },
+        parts: Parts::Only(vec![cello]),
+        ..options()
+    };
+    let layout = engrave(&score, &font, &NominalText, &options);
+    let page = &layout.pages[0];
+    let left = options.page.margins.left / page.staff_space_mm;
+    let right = (options.page.size.width_mm - options.page.margins.right) / page.staff_space_mm;
+    let top = options.page.margins.top / page.staff_space_mm;
+
+    let mut title = None;
+    let mut name_end = f32::MIN;
+    for mark in &page.marks {
+        match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::Heading => {
+                assert!(text.size > 0.0, "heading size {}", text.size);
+                assert!(text.position.y >= top - 1e-3, "{text:?} above the margin");
+                title = Some(text.clone());
+            }
+            MarkKind::Text(text) if text.role == MarkRole::PartName => {
+                assert!(text.size > 0.0, "name size {}", text.size);
+                assert!(text.position.y >= top - 1e-3, "{text:?} above the margin");
+                let wide = NominalText.width(&text.content, false, false) * text.size;
+                name_end = name_end.max(text.position.x + wide);
+            }
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::PartName => {
+                assert!(glyph.scale > 0.0, "name glyph scale {}", glyph.scale);
+                assert!(glyph.position.y >= top - 1e-3, "{glyph:?} above the margin");
+            }
+            _ => {}
+        }
+    }
+    let title = title.expect("the title is drawn");
+    let wide = NominalText.width(&title.content, false, false) * title.size;
+    let box_left = title.position.x - 0.5 * wide;
+    let box_right = title.position.x + 0.5 * wide;
+    assert!(
+        box_left >= left - 1e-3 && box_right <= right + 1e-3,
+        "the title ({box_left}..{box_right}) lies within {left}..{right}"
+    );
+    assert!(name_end > left, "premise: the name is drawn");
+    assert!(
+        name_end <= box_left + 1e-3,
+        "the name ends at {name_end}, left of the title's box at {box_left}"
+    );
+}
+
 /// A part that rests while the rest of the score plays gathers those bars once
 /// it is on its own.
 ///

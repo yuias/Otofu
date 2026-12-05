@@ -18245,9 +18245,19 @@ fn emit_headings(
             }),
         _ => None,
     };
-    let name_width = part_name.as_ref().map_or(0.0, |(_, runs)| {
+    // The name is capped at a third of the text block beside a title, so a long
+    // name cannot take the room the title is fitted to, and at the whole block
+    // without one.
+    let name_room = if info.title.is_some() {
+        (right - left) / 3.0
+    } else {
+        right - left
+    };
+    let name_natural = part_name.as_ref().map_or(0.0, |(_, runs)| {
         label_line_width(metrics, runs, style.credit_size)
     });
+    let name_size = fit_size(name_natural, style.credit_size, name_room);
+    let name_width = name_natural * name_size / style.credit_size;
     let mut name_baseline = None;
 
     let mut used = 0.0;
@@ -18350,7 +18360,7 @@ fn emit_headings(
         used += style.credit_size * 2.0;
     }
     if let (Some((id, runs)), Some(baseline)) = (part_name, name_baseline) {
-        let size = style.credit_size;
+        let size = name_size;
         let mut marks = Marks::of(&mut page.marks, Source::nth(id, Part::NAME));
         let mut cursor = left;
         for run in &runs {
