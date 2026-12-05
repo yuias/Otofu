@@ -36,8 +36,12 @@ pub(crate) fn score_from_root(
     let from_moment = root
         .child("identification")
         .and_then(|identification| identification.child("encoding"))
-        .and_then(|encoding| encoding.child_text("software"))
-        .is_some_and(|software| software.trim_start().starts_with("MuseScore"));
+        .is_some_and(|encoding| {
+            encoding
+                .children("software")
+                .filter_map(Element::text)
+                .any(|software| software.trim_start().starts_with("MuseScore"))
+        });
 
     let mut parts = declared_parts(root);
     let mut ends: Vec<Vec<SpannerEnd>> = vec![Vec::new(); parts.len()];
