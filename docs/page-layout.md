@@ -97,6 +97,44 @@ share a column. Names are written in full on the first system and abbreviated
 after it. The system indent is measured from the names, so a long name widens
 the indent.
 
+## A part on its own
+
+One part can be engraved by itself: the editor's part view, `otofu render
+--part`, and a part's PDF and MusicXML. It is a view of the same score, laid
+out on its own page settings. Unless the part has settings of its own, they
+are the score's, changed only where a full score sets something for its own
+sake:
+
+- the part alone is engraved, and silent stretches gather into multi-measure
+  rests;
+- the part's name is printed at the top left of the first page, set like the
+  names beside the staves (flats and sharps as music glyphs) and fitted to at
+  most a third of the text block beside a title, instead of beside the first
+  system;
+- the source's system breaks and hidden staves are not followed, so a piano
+  part keeps both its staves;
+- the staff is not smaller than the default 1.75 mm.
+
+Paper, orientation, margins, fonts, lyric and line styles, spacing and
+measure numbers are the score's. A part named only by its players' numbers is
+headed with its group's name first ("Horns in F 1 2").
+
+Changing a part's page layout in the editor saves a settings entry for that
+part in the document. From then on the part no longer follows changes to the
+score's settings; only undoing that change makes it follow them again. A
+part with no entry follows the score as the score changes.
+
+`otofu render`, `otofu inspect --widths` and `otofu export` take
+`--part ID`, the source id that `otofu inspect` lists, such as `P2`. On a
+`.otofu` document they use the part's saved settings, else the derived ones.
+A layout flag such as `--paper` or `--staff-size` is applied on top of either,
+so an explicit flag wins. `otofu export --part` writes the part alone, with
+its source id and without the score's groups.
+
+```sh
+cargo run -p otofu-cli -- render score.musicxml --part P2 -o violin.pdf
+```
+
 ## Text fonts
 
 A score whose text is plain ASCII renders without any text font, in one of the

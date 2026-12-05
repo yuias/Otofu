@@ -6,7 +6,8 @@ the music. See [architecture.md](architecture.md).
 
 ## Window
 
-- A bar across the top: menus, undo and redo, the page, and the zoom.
+- A bar across the top: menus, a view picker, undo and redo, the page, and the
+  zoom.
 - The page, with a tool palette floating at its left.
 - A status line along the bottom: what is selected and which keys act on it.
 
@@ -14,6 +15,18 @@ A document opens fitted to the window's width, at most twice its printed size,
 and follows the window until the zoom is set by hand. The zoom percentage opens
 a menu of fits and fixed sizes; 100% is the printed size at the CSS reference
 density.
+
+The picker beside the file name chooses what the editor shows: the full score
+or one part on its own. It appears only when the score has two or more parts.
+A part is a view of the score, not a copy: a note entered or changed in a part
+changes the one score, so every other view follows. A part on its own gathers
+its silent bars into multi-measure rests and is headed with its name, which
+can be edited like any other text. A part named only by its players' numbers
+("1 2" in a group "Horns in F") is listed and headed as "Horns in F 1 2".
+Switching view is not an edit: it takes no undo step, and a document always
+opens on the full score. A click on a gathered rest enters into its first bar;
+to edit a later bar of it, switch to the full score. See "A part on its own"
+in [page-layout.md](page-layout.md).
 
 **View › Paper colour** shows the page on a light grey (default), off-white or
 white. It changes the screen only; a PDF is always written on paper white. The
@@ -36,6 +49,20 @@ storage, else the browser's, else English.
 - **File › Open** opens a `.otofu` document.
 - **File › Save a copy** downloads the document under the name it was opened
   with.
+- **File › Page Layout…** edits the paper, its orientation, the four margins
+  and the staff space (in millimetres) of the view shown. In the full score it
+  edits the score's settings; in a part it edits that part's own settings,
+  which are saved in the document and stop following the score's. A margin is
+  limited to 0 to 50 mm and the staff space to 0.5 to 4.0 mm; text that is not a
+  number leaves the field as it was. Changing the left or right margin ends
+  mirrored margins for even pages. Each OK is one undo step, and an OK that
+  changes nothing is not an edit.
+- **File › Export › PDF…** and **File › Export › MusicXML…** write the view
+  shown: the PDF of the full score or of the part, and for MusicXML the whole
+  score or the part alone, with the page settings of that view. In a part the
+  suggested file name is `<name> - <part>.<extension>`, with the part's name
+  in the picker and each of `/ \ : * ? " < > |` and every control character in
+  it replaced by `_`; in the full score it is `<name>.<extension>`.
 
 The same from a terminal:
 

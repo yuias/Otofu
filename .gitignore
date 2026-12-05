@@ -32,3 +32,4 @@ CLAUDE.local.md
 
 # Snapshot references are made on each machine, not kept in git.
 crates/otofu-app/tests/snapshots/
+.DS_Store
