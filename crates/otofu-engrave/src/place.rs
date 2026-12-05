@@ -42,7 +42,8 @@ pub struct Spot {
     /// score still names each staff by where it sits in the score itself.
     pub part: usize,
     pub staff: usize,
-    /// Index of the measure within that staff.
+    /// Index of the measure within the score. Over a gathered multi-measure rest
+    /// it is the first measure the rest stands for.
     pub measure: usize,
     /// Diatonic steps up from the bottom staff line. Reading it as a pitch
     /// needs the clef in force, which is a fact about the score.
@@ -68,16 +69,15 @@ pub fn spot(page: &PageLayout, point: Point) -> Option<Spot> {
         .flat_map(|system| system.staves.iter())
         .filter(|staff| within(staff, point.y))
         .min_by(|a, b| nearness(a, point.y).total_cmp(&nearness(b, point.y)))?;
-    let (index, measure) = staff
+    let measure = staff
         .measures
         .iter()
-        .enumerate()
-        .find(|(_, measure)| (measure.left..measure.right).contains(&point.x))?;
+        .find(|measure| (measure.left..measure.right).contains(&point.x))?;
     let (before, after, across) = moment(measure, point.x);
     Some(Spot {
         part: staff.part,
         staff: staff.staff,
-        measure: index,
+        measure: measure.index,
         position: position(staff, point.y),
         before,
         after,

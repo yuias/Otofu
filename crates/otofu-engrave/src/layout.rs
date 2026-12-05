@@ -316,6 +316,11 @@ pub struct Column {
 pub struct MeasureLayout {
     /// Measure number as printed in the score.
     pub number: u32,
+    /// Index within the score of the first measure this layout stands for. It
+    /// differs from the position among the staff's layouts once an earlier
+    /// run of silent measures is gathered into one, or the staff continues on
+    /// a later system, and it is what an edit has to address.
+    pub index: usize,
     /// Left and right edges, the right edge being where the barline is drawn.
     pub left: f32,
     pub right: f32,

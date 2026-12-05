@@ -5887,3 +5887,127 @@ fn a_part_with_settings_of_its_own_is_engraved_with_them() {
     assert_eq!(session.document().part_layouts.len(), 1);
     assert_eq!(session.document().part_layouts[0].staff.space_mm, 2.5);
 }
+
+/// A flute playing a whole note in each of `bars` bars over a cello that rests
+/// through the bars numbered in `rests` and plays a whole note in the others.
+fn cello_resting(bars: u32, rests: std::ops::RangeInclusive<u32>) -> Score {
+    let bar = |number: u32, event: Event| {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(event);
+        measure.voices.push(voice);
+        measure
+    };
+    let whole = |step: Step, octave: i8| {
+        Event::Chord(Chord::single(
+            Pitch::new(step, 0, octave),
+            Duration::new(NoteValue::Whole),
+        ))
+    };
+    let mut flute: Vec<Measure> = (1..=bars).map(|n| bar(n, whole(Step::G, 4))).collect();
+    flute[0].attributes.clef = Some(Clef::TREBLE);
+    flute[0].attributes.key = Some(Key::C_MAJOR);
+    flute[0].attributes.time = Some(TimeSignature::new(4, 4));
+    let mut cello: Vec<Measure> = (1..=bars)
+        .map(|n| match rests.contains(&n) {
+            true => bar(n, Event::Rest(Rest::new(Duration::Measure))),
+            false => bar(n, whole(Step::C, 3)),
+        })
+        .collect();
+    cello[0].attributes.clef = Some(Clef::BASS);
+    cello[0].attributes.key = Some(Key::C_MAJOR);
+    cello[0].attributes.time = Some(TimeSignature::new(4, 4));
+    let mut score = Score {
+        parts: vec![
+            Part {
+                name: Some("Flute".into()),
+                source_id: "P1".into(),
+                staves: vec![Staff::new(flute)],
+                ..Part::default()
+            },
+            Part {
+                name: Some("Violoncello".into()),
+                source_id: "P2".into(),
+                staves: vec![Staff::new(cello)],
+                ..Part::default()
+            },
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// The spec's own case: every cello bar rests, so the part is one gathered
+/// rest, and an entry on it goes into its first bar. Passes today.
+#[test]
+fn an_entry_on_a_gathered_rest_goes_into_its_first_bar() {
+    let font = font_or_skip!();
+    let score = cello_resting(4, 1..=4);
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    assert_eq!(staff.measures.len(), 1, "the four bars are one rest");
+    let bar = &staff.measures[0];
+    let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
+    for mode in [EntryMode::Overwrite, EntryMode::Insert] {
+        let entry = session
+            .entry(spot, None, quarter(), mode)
+            .expect("on the staff");
+        let entered = entry.entered[0];
+        session.apply(entry.commands).expect("the bar takes it");
+        assert!(matches!(
+            session.score().locate(entered),
+            Some(Located::Note { event, .. })
+                if session.score().parts[event.part].id == cello && event.measure == 0
+        ));
+        assert_eq!(session.score().measure_count(), 4);
+        session.undo();
+    }
+}
+
+/// A bar after a gathered rest is drawn at a smaller index than it has in the
+/// score, so the click has to name the score's measure.
+#[test]
+fn an_entry_after_a_gathered_rest_lands_in_the_bar_clicked() {
+    let font = font_or_skip!();
+    let score = cello_resting(6, 1..=4);
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let numbers: Vec<u32> = staff.measures.iter().map(|m| m.number).collect();
+    assert_eq!(numbers, [1, 5, 6], "bars 1 to 4 are one rest");
+    let bar = &staff.measures[1];
+    let spot = spot_of(&session, bar.columns[0].x, staff.top + 2.0);
+    assert_eq!(spot.measure, 4, "the bar printed 5 is the score's fifth");
+
+    let entry = session
+        .entry(spot, None, quarter(), EntryMode::Overwrite)
+        .expect("on the staff");
+    let entered = entry.entered[0];
+    session.apply(entry.commands).expect("the bar takes it");
+    assert!(matches!(
+        session.score().locate(entered),
+        Some(Located::Note { event, .. })
+            if session.score().parts[event.part].id == cello && event.measure == 4
+    ));
+}
+
+/// The same fault without any gathering: the second system's first bar is
+/// read as the score's first.
+#[test]
+fn a_click_on_a_later_system_names_the_score_measure() {
+    let font = font_or_skip!();
+    let session = opened(cello_resting(24, 0..=0), font);
+    let system = &session.layout().pages[0].systems[1];
+    let staff = &system.staves[0];
+    let bar = &staff.measures[0];
+    let first = (bar.number - 1) as usize;
+    assert!(first > 0, "the second system starts later than bar 1");
+    let spot = spot_of(&session, 0.5 * (bar.left + bar.right), staff.top + 2.0);
+    assert_eq!(spot.measure, first);
+}

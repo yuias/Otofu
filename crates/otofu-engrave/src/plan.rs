@@ -9060,6 +9060,7 @@ fn emit_measure(
 
     let mut layout = MeasureLayout {
         number: plan.number,
+        index: plan.index,
         left,
         right,
         columns: Vec::new(),
