@@ -6222,6 +6222,42 @@ fn an_extracted_part_is_headed_with_its_name() {
         "the name ({}) should stand above the first staff ({first_staff})",
         found[0].1.position.y
     );
+
+    // The display name wins over the plain one, and its flat is the music
+    // glyph rather than a character the text face may lack.
+    score.parts[4].name_display = Some("Cello in B\u{266d}\nsolo".into());
+    let layout = engrave(&score, &font, &NominalText, &alone);
+    let marks = &layout.pages[0].marks;
+    let texts: Vec<_> = marks
+        .iter()
+        .filter_map(|mark| match &mark.kind {
+            MarkKind::Text(text) if text.role == MarkRole::PartName => Some(text),
+            _ => None,
+        })
+        .collect();
+    let contents: Vec<_> = texts.iter().map(|text| text.content.as_str()).collect();
+    assert_eq!(
+        contents,
+        ["Cello in B", " solo"],
+        "the plain name is not set"
+    );
+    let flats: Vec<_> = marks
+        .iter()
+        .filter(|mark| {
+            mark.role() == MarkRole::PartName
+                && matches!(&mark.kind, MarkKind::Glyph(glyph) if glyph.glyph == "csymAccidentalFlat")
+        })
+        .collect();
+    assert_eq!(flats.len(), 1, "the flat is a glyph in the heading");
+    assert_eq!(flats[0].source, Some(Source::nth(cello, Part::NAME)));
+    let MarkKind::Glyph(flat) = &flats[0].kind else {
+        unreachable!()
+    };
+    assert!(
+        flat.position.x > texts[0].position.x && flat.position.x < texts[1].position.x,
+        "the flat stands between the two runs of the name"
+    );
+    assert!((flat.position.y - texts[0].position.y).abs() < 1e-3);
 }
 
 /// A part that rests while the rest of the score plays gathers those bars once

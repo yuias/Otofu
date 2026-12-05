@@ -1393,7 +1393,7 @@ pub fn engrave(
     let staves = staff_keys(score, &options.parts);
     let offsets = staff_offsets(score, &staves, options);
     let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
-    let room = staff_room(score, options, text, nominal);
+    let room = staff_room(score, options, font, text, nominal);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
     // A row of directions, a staff's own ink or its lyrics can widen a
@@ -1489,7 +1489,7 @@ pub fn engrave(
         // title block leaves is enough, the ink and lyric floors above
         // included, since they do not move between passes either.
         if let Some(overrun) = tall_overrun(&fitted, &layout) {
-            let room = staff_room(score, options, text, f.space_mm) - overrun;
+            let room = staff_room(score, options, font, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
             layout = shrink_to_fit(score, font, text, &fitted, least_scale, None);
@@ -1659,7 +1659,7 @@ fn engrave_pass(
 
     let mut layout = Layout::default();
     let mut page = new_page(options, space_mm);
-    let heading = emit_headings(score, &mut page, options, text, left, right, top);
+    let heading = emit_headings(score, &mut page, options, &metrics, left, right, top);
     let copyright_size = copyright_size(score, options, text, left, right);
     // The rights line is drawn once page 0's systems stand (see `footer_baseline`).
     let paper_height = page_height;
@@ -3208,6 +3208,7 @@ fn fit_with_floors(
 fn staff_room(
     score: &Score,
     options: &EngraveOptions,
+    font: &otofu_font::SmuflFont,
     text: &dyn TextMetrics,
     space_mm: f32,
 ) -> f32 {
@@ -3220,7 +3221,9 @@ fn staff_room(
             / space_mm;
 
     let mut scratch = new_page(options, space_mm);
-    let heading = emit_headings(score, &mut scratch, options, text, 0.0, width, 0.0);
+    // Only glyph widths are read from these metrics, for a name's accidentals.
+    let metrics = Metrics::new(font, text);
+    let heading = emit_headings(score, &mut scratch, options, &metrics, 0.0, width, 0.0);
     let heading_height = heading.height_above(0.0, options);
 
     // A later page opens with the source's top distance, which a score with a
@@ -18184,11 +18187,12 @@ fn emit_headings(
     score: &Score,
     page: &mut PageLayout,
     options: &EngraveOptions,
-    text: &dyn TextMetrics,
+    metrics: &Metrics,
     left: f32,
     right: f32,
     top: f32,
 ) -> HeadingBlock {
+    let text = metrics.text;
     let style = options.heading;
     let info = &score.info;
     // A line wider than the text block runs off the page, so a long one is
@@ -18213,18 +18217,24 @@ fn emit_headings(
         };
 
     // On its own, a part is headed by its name rather than labelled beside the
-    // first system, so the sheet says whose it is. The plain name is set
-    // whatever `print_name` says: that flag is about the label.
+    // first system, so the sheet says whose it is. The name is set whatever
+    // `print_name` says: that flag is about the label. It is the display name
+    // where the source gives one, as beside the staves, on one line since a
+    // heading has no room for the label's stacked lines.
     let part_name = match &options.parts {
         Parts::Only(ids) if ids.len() == 1 => score
             .parts
             .iter()
             .find(|part| part.id == ids[0])
-            .and_then(|part| Some((part.id, part.name.as_ref()?))),
+            .and_then(|part| {
+                let name = part.name_display.as_ref().or(part.name.as_ref())?;
+                let runs = label_lines(&name.replace('\n', " ")).into_iter().next()?;
+                Some((part.id, runs))
+            }),
         _ => None,
     };
-    let name_width = part_name.map_or(0.0, |(_, name)| {
-        text.width(name, false, false) * style.credit_size
+    let name_width = part_name.as_ref().map_or(0.0, |(_, runs)| {
+        label_line_width(metrics, runs, style.credit_size)
     });
     let mut name_baseline = None;
 
@@ -18327,18 +18337,37 @@ fn emit_headings(
         last_baseline = used + style.credit_size;
         used += style.credit_size * 2.0;
     }
-    if let (Some((id, name)), Some(baseline)) = (part_name, name_baseline) {
-        Marks::new(&mut page.marks)
-            .on(Source::nth(id, Part::NAME))
-            .push(TextMark {
-                role: MarkRole::PartName,
-                content: name.clone(),
-                position: Point::new(left, baseline),
-                size: style.credit_size,
-                align: TextAlign::Start,
-                style: FontStyle::REGULAR,
-                family: None,
-            });
+    if let (Some((id, runs)), Some(baseline)) = (part_name, name_baseline) {
+        let size = style.credit_size;
+        let mut marks = Marks::of(&mut page.marks, Source::nth(id, Part::NAME));
+        let mut cursor = left;
+        for run in &runs {
+            match run {
+                SymbolRun::Text(content) => {
+                    marks.push(TextMark {
+                        role: MarkRole::PartName,
+                        content: content.clone(),
+                        position: Point::new(cursor, baseline),
+                        size,
+                        align: TextAlign::Start,
+                        style: FontStyle::REGULAR,
+                        family: None,
+                    });
+                    cursor += text.width(content, false, false) * size;
+                }
+                SymbolRun::Glyph(glyph) => {
+                    let scale = size / HARMONY_SIZE;
+                    marks.push(GlyphMark {
+                        role: MarkRole::PartName,
+                        glyph,
+                        position: Point::new(cursor, baseline),
+                        scale,
+                        rotation: 0,
+                    });
+                    cursor += metrics.width(glyph) * scale;
+                }
+            }
+        }
     }
     HeadingBlock {
         used,
@@ -22372,6 +22401,7 @@ mod tests {
             - staff_room(
                 &score,
                 &options,
+                &font,
                 &otofu_font::NominalText,
                 options.staff.space_mm,
             );
@@ -22389,6 +22419,7 @@ mod tests {
         let room = staff_room(
             &score,
             &options,
+            &font,
             &otofu_font::NominalText,
             options.staff.space_mm,
         );
@@ -23099,7 +23130,7 @@ mod tests {
         let staves = staff_keys(&score, &options.parts);
         let offsets = staff_offsets(&score, &staves, &options);
         let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
-        let room = staff_room(&score, &options, &text, options.staff.space_mm);
+        let room = staff_room(&score, &options, &font, &text, options.staff.space_mm);
         assert!(
             span > room,
             "premise: span {span} should exceed room {room}"
@@ -23195,6 +23226,7 @@ mod tests {
             - staff_room(
                 &score,
                 &options,
+                &font,
                 &otofu_font::NominalText,
                 options.staff.space_mm,
             );
@@ -23207,6 +23239,7 @@ mod tests {
         let room = staff_room(
             &score,
             &options,
+            &font,
             &otofu_font::NominalText,
             options.staff.space_mm,
         );
@@ -23314,6 +23347,7 @@ mod tests {
             if staff_room(
                 &score,
                 &probe_options,
+                &font,
                 &otofu_font::NominalText,
                 probe_options.staff.space_mm,
             ) < target_room
