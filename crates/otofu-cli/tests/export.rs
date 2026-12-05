@@ -149,3 +149,48 @@ fn export_applies_a_layout_flag_to_a_document() {
     let _ = std::fs::remove_file(&document);
     let _ = std::fs::remove_file(&exported);
 }
+
+#[test]
+fn export_writes_one_part_alone() {
+    let source = Path::new("../otofu-musicxml/tests/fixtures/part_groups.musicxml");
+    let exported = scratch("part.musicxml");
+    let output = otofu(&[
+        Path::new("export"),
+        source,
+        Path::new("--part"),
+        Path::new("P3"),
+        Path::new("-o"),
+        &exported,
+    ]);
+    assert!(output.status.success(), "{output:?}");
+
+    let inspected = otofu(&[Path::new("inspect"), &exported]);
+    let stdout = String::from_utf8_lossy(&inspected.stdout);
+    let parts: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("part "))
+        .collect();
+    assert_eq!(parts.len(), 1, "{stdout}");
+    assert!(
+        parts[0].contains("P3") && parts[0].contains("Harp"),
+        "{stdout}"
+    );
+
+    let refused = scratch("refused-part.musicxml");
+    let output = otofu(&[
+        Path::new("export"),
+        source,
+        Path::new("--part"),
+        Path::new("P9"),
+        Path::new("-o"),
+        &refused,
+    ]);
+    assert!(
+        !output.status.success(),
+        "export took a part that is not there"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("P1, P2, P3, P4, P5"), "stderr: {stderr}");
+    assert!(!refused.exists(), "a refused export left a file");
+    let _ = std::fs::remove_file(&exported);
+}

@@ -177,6 +177,10 @@ struct ExportArgs {
     /// Where to write the file; its extension names the format.
     #[arg(short, long)]
     output: PathBuf,
+    /// Write one part on its own: the source id `otofu inspect` lists, such
+    /// as P2.
+    #[arg(long, value_name = "ID")]
+    part: Option<String>,
     #[command(flatten)]
     layout: LayoutArgs,
 }
@@ -838,19 +842,24 @@ fn export(args: ExportArgs) -> Result<()> {
     };
 
     let (document, _) = read_input(&args.input, &args.layout)?;
+    let part = resolve_part(&document.score, args.part.as_deref(), &args.input)?;
+    let score = match part {
+        Some(part) => document
+            .score
+            .part_alone(part)
+            .expect("the id was resolved from this score"),
+        None => document.score.clone(),
+    };
+    let options = engraved_options(&document, part, &args.layout);
     let bytes = format
-        .write(
-            &document.score,
-            &source_layout_of(&document.options),
-            extension,
-        )
+        .write(&score, &source_layout_of(&options), extension)
         .map_err(anyhow::Error::from_boxed)?;
     std::fs::write(&args.output, bytes)
         .with_context(|| format!("failed to write {}", args.output.display()))?;
     println!(
         "{} ({} measures)",
         args.output.display(),
-        document.score.measure_count()
+        score.measure_count()
     );
     Ok(())
 }

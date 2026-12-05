@@ -45,6 +45,7 @@ cargo run -p otofu-cli -- render performance.mid -o performance.pdf
 cargo run -p otofu-cli -- render score.musicxml --part P2 -o violin.pdf
 cargo run -p otofu-cli -- save score.musicxml -o score.otofu
 cargo run -p otofu-cli -- export score.otofu -o score.musicxml
+cargo run -p otofu-cli -- export score.otofu --part P2 -o violin.musicxml
 ```
 
 Commands: `render`, `inspect`, `new`, `save`, `export`, `lint`, `fix`. Run
