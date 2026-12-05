@@ -67,10 +67,12 @@
     type NewDocument,
     type Origin,
     type NoteheadShape,
+    type PartView,
     type QuantiseSettings,
     type Reading,
     type ScoreInfo,
     type StaffMapping,
+    type View,
   } from './lib/commands';
 
   /// One thing the selection holds: the ink it colours, the id it was read
@@ -82,6 +84,8 @@
 
   let engine: Otofu | null = $state(null);
   let fonts: FontSpec[] = $state([]);
+  let partViews: PartView[] = $state([]);
+  let view = $state<View>('Score');
   let family = $state('serif');
   let capHeight = $state(0.7);
   let page: Page | null = $state(null);
@@ -449,6 +453,8 @@
       capHeight = started.capHeight;
       opened = name;
       fonts = JSON.parse(engine.fonts());
+      partViews = JSON.parse(engine.partViews());
+      view = 'Score';
       pages = engine.pageCount();
       picks = [];
       index = 0;
@@ -938,6 +944,12 @@
   }
 
   function settle(changed: Changed) {
+    // A re-engraving can reorder the text fonts, and a part can be renamed
+    // through its header or by an undo, so both lists are read again.
+    if (engine) {
+      fonts = JSON.parse(engine.fonts());
+      partViews = JSON.parse(engine.partViews());
+    }
     pages = changed.pages;
     if (index >= pages) {
       index = pages - 1;
@@ -1058,6 +1070,37 @@
         .querySelector(`[data-source="${found.key}"]`)
         ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
+  }
+
+  /// The picker's name for a view: the full score, or the part's name.
+  function viewLabel(of: View): string {
+    if (of === 'Score') return m.view_score();
+    const at = partViews.findIndex((part) => part.id === of.Part);
+    return partViews[at].name ?? m.view_part_unnamed({ number: at + 1 });
+  }
+
+  const views = $derived([
+    { key: 'score', label: viewLabel('Score') },
+    ...partViews.map((part) => ({ key: `${part.id}`, label: viewLabel({ Part: part.id }) })),
+  ]);
+  const viewKey = $derived(view === 'Score' ? 'score' : `${view.Part}`);
+
+  /// Shows the score or one part. A switch is not an edit, so nothing is
+  /// added to the undo history; the selection is dropped because it names ink
+  /// of the view just left.
+  function chooseView(key: string) {
+    if (!engine) return;
+    const next: View = key === 'score' ? 'Score' : { Part: Number(key) };
+    const answer = engine.setView(JSON.stringify(next));
+    if (answer === undefined) return;
+    const changed: Changed = JSON.parse(answer);
+    view = next;
+    picks = [];
+    hovered = undefined;
+    typing = null;
+    pages = changed.pages;
+    show(0);
+    settle(changed);
   }
 
   function undo() {
@@ -1445,6 +1488,9 @@
       onpage={show}
       onzoom={zoomBy}
       onzoomto={zoomTo}
+      {views}
+      {viewKey}
+      onview={chooseView}
       {paper}
       onpaper={(chosen) => {
         paper = chosen;

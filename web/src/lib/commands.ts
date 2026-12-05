@@ -352,6 +352,15 @@ export type MidiImportOptions = MidiImportChoice & { quantisation?: QuantiseSett
 /// so an insertion is the only way to learn them.
 export type Changed = { pages: number; redraw: number[]; added: number[] };
 
+/// Which engraving of the document is shown, as `Otofu.view` answers: the full
+/// score, or one part by its id.
+export type View = 'Score' | { Part: number };
+
+/// A part the picker can show on its own, as `Otofu.partViews` lists it. A
+/// part the source left unnamed has no name and is labelled by its place in
+/// the list.
+export type PartView = { id: number; name: string | null };
+
 /// What an id turned out to be, as `Otofu.read` answers. The engine answers
 /// nothing at all for a kind it has no reading for, so this needs no variant
 /// standing for one.

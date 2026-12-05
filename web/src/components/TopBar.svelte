@@ -37,6 +37,9 @@
     onpage,
     onzoom,
     onzoomto,
+    views,
+    viewKey,
+    onview,
     paper,
     onpaper,
   }: {
@@ -77,6 +80,11 @@
     onzoom: (direction: -1 | 1) => void;
     /// Sets the zoom to a fit, or to a percentage of the printed size.
     onzoomto: (to: Fit | number) => void;
+    /// The full score and each part, as the picker offers them. A key is
+    /// `'score'` or the part's id.
+    views: { key: string; label: string }[];
+    viewKey: string;
+    onview: (key: string) => void;
     /// The colour the page is shown on.
     paper: Paper;
     onpaper: (paper: Paper) => void;
@@ -203,6 +211,36 @@
 
   <span class="opened">{opened ?? ''}</span>
 
+  <!-- A one-part score has nothing to pick between: its part view would only
+       gather every bar into one rest. -->
+  {#if ready && views.length > 2}
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger class="number zoom view" aria-label={m.bar_view()}>
+        {views.find((each) => each.key === viewKey)?.label}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content class="menu" align="end" sideOffset={6} onCloseAutoFocus={focusPage}>
+          <DropdownMenu.RadioGroup
+            value={viewKey}
+            onValueChange={(value: string) => {
+              if (value) onview(value);
+            }}
+          >
+            {#each views as each (each.key)}
+              <DropdownMenu.RadioItem value={each.key} class="menu-item">
+                {#snippet children({ checked })}
+                  <span>{each.label}</span>
+                  {#if checked}<Icon name="check" size={14} />{/if}
+                {/snippet}
+              </DropdownMenu.RadioItem>
+            {/each}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+    <div class="divider"></div>
+  {/if}
+
   {@render action('undo', m.bar_undo(), !undoable, onundo, keysFor('undo'))}
   {@render action('redo', m.bar_redo(), !redoable, onredo, keysFor('redo'))}
 
@@ -319,6 +357,14 @@
 
   .icon {
     width: var(--control-height);
+  }
+
+  .bar :global(.view) {
+    max-width: 220px;
+    padding: 0 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .icon:hover:enabled,
