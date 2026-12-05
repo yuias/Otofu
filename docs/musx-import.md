@@ -88,7 +88,11 @@ skipped, and the rest of the score is read.
   endings, and multi-measure rests.
 - **Hidden signatures.** A time or key signature that Finale does not show is
   read as hidden, so the measure keeps its metre and key and the engraver does
-  not print them.
+  not print them. A measure that shows its metre only when it changes
+  (`deltaTime`) hides it where it equals the previous measure's, and shows it
+  where it differs or where no measure comes before. That meaning of
+  `deltaTime` is inferred from the name and was not checked against a
+  document or a file. Its key counterpart is not read.
 - **Transposition.** A transposing staff keeps its sounding interval as the
   part's transposition. See *Pitch* below.
 - **Empty bars.** A measure with no music is one full-measure rest. On a staff

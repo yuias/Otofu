@@ -114,7 +114,8 @@ struct MeasureFacts {
     /// The concert key's place on the circle of fifths.
     fifths: i32,
     minor: bool,
-    /// `showKey` and `showTime` say `ignoreKey` / `ignoreTime`.
+    /// `showKey` says `ignoreKey`; `showTime` says `ignoreTime`, or `deltaTime`
+    /// on a metre that is the one already in force.
     key_hidden: bool,
     time_hidden: bool,
     left_barline: Option<Barline>,
@@ -150,6 +151,13 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             .or_else(|| facts.last().map(|previous| previous.time.clone()))
             .unwrap_or_else(|| TimeSignature::new(4, 4));
         let (fifths, minor) = concert_key(spec);
+        // `deltaTime` shows the metre only where it changes. Taken from the
+        // reading of the name, not from a document or a file.
+        let time_hidden = match spec.text_of("showTime") {
+            Some("ignoreTime") => true,
+            Some("deltaTime") => facts.last().is_some_and(|previous| previous.time == time),
+            _ => false,
+        };
         let backward_repeat = spec.flag("bacRepBar");
         facts.push(MeasureFacts {
             number: cmper as u32,
@@ -157,7 +165,7 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             fifths,
             minor,
             key_hidden: spec.text_of("showKey") == Some("ignoreKey"),
-            time_hidden: spec.text_of("showTime") == Some("ignoreTime"),
+            time_hidden,
             left_barline: spec.flag("forRepBar").then_some(Barline::RepeatStart),
             // A measure without a barline has none drawn, as Finale's enum defaults.
             right_barline: if backward_repeat {

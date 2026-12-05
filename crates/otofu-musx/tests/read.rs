@@ -87,6 +87,23 @@ fn score_ignore_time_hides_the_signature() {
 }
 
 #[test]
+fn score_delta_time_hides_a_metre_that_has_not_changed() {
+    let score = read("time_delta").score;
+    let measures = &score.parts[0].staves[0].measures;
+
+    // The first bar has nothing before it to equal, so it shows its metre;
+    // 4/4 again is hidden, 3/4 is a change and is shown, 3/4 again is hidden.
+    assert_eq!(
+        measures
+            .iter()
+            .map(|m| m.attributes.time_hidden)
+            .collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(measures[2].attributes.time, Some(TimeSignature::new(3, 4)));
+}
+
+#[test]
 fn skeleton_a_composite_metre_keeps_its_groups() {
     let score = read("grand_staff").score;
     let measures = &score.parts[0].staves[0].measures;

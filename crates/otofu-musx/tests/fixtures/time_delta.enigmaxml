@@ -1,0 +1,39 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <others>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <showTime>deltaTime</showTime>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+      <showTime>deltaTime</showTime>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>3</beats>
+      <divbeat>1024</divbeat>
+      <showTime>deltaTime</showTime>
+      <barline>normal</barline>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>3</beats>
+      <divbeat>1024</divbeat>
+      <showTime>deltaTime</showTime>
+      <barline>final</barline>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+  </others>
+  <details/>
+  <entries/>
+  <texts/>
+</finale>
