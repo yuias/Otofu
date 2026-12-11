@@ -485,7 +485,12 @@ fn dynamic(chunks: &[Chunk]) -> Option<(String, bool)> {
 /// way to its text is missing, when it is hidden or for a part only, when it
 /// hangs on a grace, when no event can take it, when its text is empty, and
 /// when it is a rehearsal mark, which is not read from Finale for now.
-pub(crate) fn expressions(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) {
+pub(crate) fn expressions(
+    enigma: &Enigma,
+    staff_map: &StaffMap,
+    scale: Option<f64>,
+    score: &mut Score,
+) {
     // The score's first and last staves, which a staff number of -1 and -2
     // name.
     let listed: Vec<i32> = enigma
@@ -537,15 +542,15 @@ pub(crate) fn expressions(enigma: &Enigma, staff_map: &StaffMap, score: &mut Sco
             Some("rehearsalMarks") => continue,
             Some("dynamics") => dynamic(&runs)
                 .map(|(letters, _)| DirectionKind::Dynamic(letters))
-                .or_else(|| text::words(&runs, false)),
+                .or_else(|| text::words(&runs, false, scale)),
             // A caesura glyph, or letters in a music font, with no category
             // to say which.
             Some("misc") => dynamic(&runs)
                 .filter(|(_, only_glyphs)| *only_glyphs)
                 .map(|(letters, _)| DirectionKind::Dynamic(letters))
-                .or_else(|| text::words(&runs, false)),
-            Some("tempoMarks" | "tempoAlts") => text::words(&runs, true),
-            _ => text::words(&runs, false),
+                .or_else(|| text::words(&runs, false, scale)),
+            Some("tempoMarks" | "tempoAlts") => text::words(&runs, true, scale),
+            _ => text::words(&runs, false, scale),
         };
         let Some(kind) = kind else {
             continue;

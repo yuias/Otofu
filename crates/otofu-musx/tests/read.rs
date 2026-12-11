@@ -924,6 +924,78 @@ fn expressions_the_text_is_found_through_its_text_block() {
     assert_eq!(kinds(on_second), [&words("dolce", true, false)]);
 }
 
+/// The expressions fixture with a page and a system that set the scale to
+/// 0.75, and each `(from, to)` replaced, read.
+fn expressions_scaled(replacements: &[(&str, &str)]) -> Imported {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/expressions.enigmaxml");
+    let mut xml = fs::read_to_string(path).unwrap().replace(
+        "</others>",
+        "<pageSpec cmper=\"1\"><percent>100</percent><firstSystem>1</firstSystem></pageSpec>\
+         <staffSystemSpec cmper=\"1\"><staffHeight>4608</staffHeight>\
+         <ssysPercent>100</ssysPercent></staffSystemSpec></others>",
+    );
+    for (from, to) in replacements {
+        assert!(xml.contains(from), "the fixture has no {from}");
+        xml = xml.replace(from, to);
+    }
+    read_enigma(&xml).unwrap()
+}
+
+fn words_size(direction: &Direction) -> Option<u16> {
+    match direction.kind {
+        DirectionKind::Words { size, .. } => size,
+        ref other => panic!("not words: {other:?}"),
+    }
+}
+
+#[test]
+fn expressions_a_scaled_size_prints_at_the_staff_scale() {
+    let imported = expressions_scaled(&[]);
+    // 12 pt at a scale of 0.75, and 14 pt, in hundredths of a point.
+    assert_eq!(words_size(&directions(&imported, 0, 0, 0, 1)[0]), Some(900));
+    assert_eq!(
+        words_size(&directions(&imported, 1, 0, 0, 0)[0]),
+        Some(1050)
+    );
+    // The digit states no size.
+    let on_first = directions(&imported, 0, 0, 0, 0);
+    let digit = on_first
+        .iter()
+        .find(|d| d.kind == words("1", false, false))
+        .unwrap();
+    assert_eq!(words_size(digit), None);
+}
+
+#[test]
+fn expressions_a_fixed_size_prints_as_stated() {
+    let imported = expressions_scaled(&[("^size(12)^nfx(2)dolce", "^size(12)^nfx(66)dolce")]);
+    assert_eq!(
+        directions(&imported, 0, 0, 0, 1)[0].kind,
+        DirectionKind::Words {
+            text: "dolce".to_owned(),
+            italic: true,
+            bold: false,
+            size: Some(1200),
+        }
+    );
+}
+
+#[test]
+fn expressions_a_size_outside_one_to_a_hundred_points_is_dropped() {
+    let imported = expressions_scaled(&[("^size(12)^nfx(2)dolce", "^size(150)^nfx(66)dolce")]);
+    assert_eq!(
+        directions(&imported, 0, 0, 0, 1)[0].kind,
+        words("dolce", true, false)
+    );
+}
+
+#[test]
+fn expressions_without_a_scale_state_no_size() {
+    // The fixture has no page or system, so a scaled size is unknown.
+    let imported = read("expressions");
+    assert_eq!(words_size(&directions(&imported, 0, 0, 0, 1)[0]), None);
+}
+
 #[test]
 fn expressions_a_music_font_dynamic_reads_as_its_letters() {
     let imported = read("expressions");

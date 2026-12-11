@@ -19,11 +19,11 @@ use otofu_model::{Event, Score, SourceBreak};
 use crate::enigma::{Element, Enigma};
 use crate::score::{StaffAddr, StaffMap};
 
-const EVPU_PER_SPACE: f64 = 24.0;
+pub(crate) const EVPU_PER_SPACE: f64 = 24.0;
 const MM_PER_EVPU: f64 = 25.4 / 288.0;
 const EFIX_PER_SPACE: f64 = 1536.0;
 /// The `^nfx` bit for a size that does not scale with the staff.
-const NFX_FIXED_SIZE: u32 = 0x40;
+pub(crate) const NFX_FIXED_SIZE: u32 = 0x40;
 
 /// A page that holds systems.
 struct Page {
@@ -54,14 +54,15 @@ struct Placed<'a> {
     bottom: f64,
 }
 
-/// Reads the layout, and sets `Measure::source_break` where a system or page
-/// starts.
-pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> SourceLayout {
-    let positive =
-        |record: &Element, name: &str| record.small(name).filter(|value| *value > 0).map(f64::from);
+/// A record's field when it is a positive number.
+fn positive(record: &Element, name: &str) -> Option<f64> {
+    record.small(name).filter(|value| *value > 0).map(f64::from)
+}
 
+/// The pages that hold systems.
+fn pages(enigma: &Enigma) -> Vec<Page> {
     // A blank page states `firstSystem` -1 and holds no system.
-    let pages: Vec<Page> = enigma
+    enigma
         .others_of("pageSpec")
         .filter_map(|(&(cmper, _), record)| {
             Some(Page {
@@ -70,14 +71,20 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                 percent: positive(record, "percent"),
             })
         })
-        .collect();
-    let systems: Vec<(i32, &Element)> = enigma
+        .collect()
+}
+
+fn systems(enigma: &Enigma) -> Vec<(i32, &Element)> {
+    enigma
         .others_of("staffSystemSpec")
         .map(|(&(cmper, _), record)| (cmper, record))
-        .collect();
-    // A system with no usable scale takes no part in anything measured in
-    // spaces of the page.
-    let scales: Vec<Option<Scale>> = systems
+        .collect()
+}
+
+/// Each system's scale. A system with no usable scale takes no part in
+/// anything measured in spaces of the page.
+fn scales(systems: &[(i32, &Element)], pages: &[Page]) -> Vec<Option<Scale>> {
+    systems
         .iter()
         .map(|&(cmper, record)| {
             let page = pages.iter().rev().find(|page| page.first_system <= cmper)?;
@@ -90,11 +97,15 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                 page: page.cmper,
             })
         })
-        .collect();
+        .collect()
+}
 
-    // One space of the system drawn most often, in page EVPU, ties to the
-    // lowest-numbered system: every field the front end multiplies by its one
-    // staff space is divided by it.
+/// One space of the system drawn most often, in page EVPU, ties to the
+/// lowest-numbered system: every field the front end multiplies by its one
+/// staff space is divided by it. The scale `s` that sets it is the space over
+/// [`EVPU_PER_SPACE`].
+pub(crate) fn staff_space(enigma: &Enigma) -> Option<f64> {
+    let scales = scales(&systems(enigma), &pages(enigma));
     let mut tally: Vec<((i32, i32), usize, f64)> = Vec::new();
     for scale in scales.iter().flatten() {
         match tally.iter_mut().find(|(size, _, _)| *size == scale.size) {
@@ -102,7 +113,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             None => tally.push((scale.size, 1, scale.s)),
         }
     }
-    let space = tally
+    tally
         .iter()
         .fold(None, |best: Option<&((i32, i32), usize, f64)>, entry| {
             if best.is_none_or(|best| entry.1 > best.1) {
@@ -111,7 +122,27 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                 best
             }
         })
-        .map(|(_, _, s)| EVPU_PER_SPACE * s);
+        .map(|(_, _, s)| EVPU_PER_SPACE * s)
+}
+
+/// The size in points that a text states, as it prints. A size scales with
+/// the staff by the scale `s` unless it is fixed; with no usable scale a
+/// scaled size is unknown.
+pub(crate) fn printed_points(stated: f64, fixed: bool, scale: Option<f64>) -> Option<f64> {
+    if fixed {
+        Some(stated)
+    } else {
+        scale.map(|s| stated * s)
+    }
+}
+
+/// Reads the layout, and sets `Measure::source_break` where a system or page
+/// starts.
+pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> SourceLayout {
+    let pages = pages(enigma);
+    let systems = systems(enigma);
+    let scales = scales(&systems, &pages);
+    let space = staff_space(enigma);
 
     // Page size and margins are page 1's: the first page is the only one the
     // front end can apply them to.
@@ -324,11 +355,12 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             .is_some_and(|efx| efx.flag("absolute"));
     // The scale is the one that sets the staff space, as 24 system EVPU.
     let lyric_size_pt = stated_pt.and_then(|stated| {
-        if fixed_size {
-            Some(stated as f32)
-        } else {
-            space.map(|space| (stated * space / EVPU_PER_SPACE) as f32)
-        }
+        printed_points(
+            stated,
+            fixed_size,
+            space.map(|space| space / EVPU_PER_SPACE),
+        )
+        .map(|points| points as f32)
     });
 
     let width = |block: &str, name: &str| {

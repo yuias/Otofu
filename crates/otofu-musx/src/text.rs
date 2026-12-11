@@ -9,6 +9,7 @@ use otofu_model::{DirectionKind, Event, Lyric, LyricAlign, Score, Syllabic};
 
 use crate::enigma::Enigma;
 use crate::entries::EntryMap;
+use crate::layout::{NFX_FIXED_SIZE, printed_points};
 use crate::marks::SMUFL_FONTS;
 use crate::shapes::end_entry;
 
@@ -33,6 +34,9 @@ pub(crate) struct Chunk {
     pub(crate) font: String,
     /// The `^nfx` bit mask in force: 0x01 bold, 0x02 italic.
     pub(crate) nfx: u32,
+    /// The `^size` in force, in points as the text states it, before the
+    /// staff's scale applies.
+    pub(crate) size: Option<f64>,
     pub(crate) text: String,
 }
 
@@ -52,11 +56,12 @@ pub(crate) fn is_music_font(font: &str) -> bool {
 /// they are characters of text even inside a music-font passage; every other
 /// insert is left out, as there is no value for it to show.
 pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
-    fn flush(chunks: &mut Vec<Chunk>, text: &mut String, font: &str, nfx: u32) {
+    fn flush(chunks: &mut Vec<Chunk>, text: &mut String, font: &str, nfx: u32, size: Option<f64>) {
         if !text.is_empty() {
             chunks.push(Chunk {
                 font: font.to_owned(),
                 nfx,
+                size,
                 text: std::mem::take(text),
             });
         }
@@ -65,6 +70,7 @@ pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     let mut font = String::new();
     let mut nfx = 0;
+    let mut size = None;
     let mut text = String::new();
     let mut rest = raw;
     while let Some(caret) = rest.find('^') {
@@ -90,7 +96,7 @@ pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
         rest = after_args;
         match name {
             "font" | "Font" | "fontid" | "fontMus" | "fontTxt" | "fontNum" => {
-                flush(&mut chunks, &mut text, &font, nfx);
+                flush(&mut chunks, &mut text, &font, nfx, size);
                 // The second argument is a character-set code.
                 let first = args
                     .rsplit_once(',')
@@ -116,11 +122,15 @@ pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
                 };
             }
             "nfx" => {
-                flush(&mut chunks, &mut text, &font, nfx);
+                flush(&mut chunks, &mut text, &font, nfx, size);
                 nfx = args.trim().parse().unwrap_or(0);
             }
+            "size" => {
+                flush(&mut chunks, &mut text, &font, nfx, size);
+                size = args.trim().parse().ok().filter(|size: &f64| *size > 0.0);
+            }
             "flat" | "natural" | "sharp" | "dbflat" | "dbsharp" | "cprsym" => {
-                flush(&mut chunks, &mut text, &font, nfx);
+                flush(&mut chunks, &mut text, &font, nfx, size);
                 let symbol = match name {
                     "flat" => "\u{266D}",
                     "natural" => "\u{266E}",
@@ -132,6 +142,7 @@ pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
                 chunks.push(Chunk {
                     font: String::new(),
                     nfx,
+                    size,
                     text: symbol.to_owned(),
                 });
             }
@@ -139,15 +150,16 @@ pub(crate) fn chunks(raw: &str, enigma: &Enigma) -> Vec<Chunk> {
         }
     }
     text.push_str(rest);
-    flush(&mut chunks, &mut text, &font, nfx);
+    flush(&mut chunks, &mut text, &font, nfx, size);
     chunks
 }
 
-/// The text-font part of the runs as `Words`, in the style of its first
-/// visible character, or `None` when no visible text is left. In a tempo
+/// The text-font part of the runs as `Words`, in the style and size of its
+/// first visible character, or `None` when no visible text is left. In a tempo
 /// mark, the note glyphs of a metronome go with the `= 96` that follows them,
-/// and so does the pair of parentheses left empty.
-pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
+/// and so does the pair of parentheses left empty. `scale` is the one that
+/// sets the staff space, for [`printed_points`].
+pub(crate) fn words(chunks: &[Chunk], tempo: bool, scale: Option<f64>) -> Option<DirectionKind> {
     let mut text = String::new();
     let mut style = None;
     let mut after_music = false;
@@ -175,7 +187,7 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
         }
         after_music = false;
         if style.is_none() && !piece.trim().is_empty() {
-            style = Some(chunk.nfx);
+            style = Some((chunk.nfx, chunk.size));
         }
         text.push_str(piece);
     }
@@ -184,12 +196,18 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
     }
     let text = line_breaks_as_spaces(&text);
     let text = text.trim();
-    let nfx = style?;
+    let (nfx, stated) = style?;
+    // Outside 1 to 100 pt a size is more likely a unit mistake than one to
+    // reproduce; this is the MusicXML reader's rule too.
+    let size = stated
+        .and_then(|stated| printed_points(stated, nfx & NFX_FIXED_SIZE != 0, scale))
+        .filter(|points| points.is_finite() && (1.0..=100.0).contains(points))
+        .map(|points| (points * 100.0).round() as u16);
     (!text.is_empty()).then(|| DirectionKind::Words {
         text: text.to_owned(),
         italic: nfx & 0x02 != 0,
         bold: nfx & 0x01 != 0,
-        size: None,
+        size,
     })
 }
 
@@ -421,6 +439,43 @@ mod tests {
     }
 
     #[test]
+    fn text_size_stays_in_force_until_the_next_size() {
+        let enigma = Enigma::default();
+        let runs = chunks("^size(12)^nfx(2)do^nfx(0)lce ^size(9)a ^flat()", &enigma);
+        let sizes: Vec<_> = runs.iter().map(|run| run.size).collect();
+        assert_eq!(
+            sizes,
+            [Some(12.0), Some(12.0), Some(9.0), Some(9.0)],
+            "{runs:?}"
+        );
+        // A text that states no size, or a size that is not a number, has none.
+        assert_eq!(chunks("a", &enigma)[0].size, None);
+        assert_eq!(chunks("^size(12)a^size(x)b", &enigma)[1].size, None);
+    }
+
+    #[test]
+    fn text_words_take_the_size_of_the_first_visible_run() {
+        let enigma = Enigma::default();
+        // The leading space is not visible, so its size is not the words'.
+        let runs = chunks("^size(20) ^size(12)^nfx(2)dolce ^size(30)molto", &enigma);
+        let size = |kind: Option<DirectionKind>| match kind {
+            Some(DirectionKind::Words { size, .. }) => size,
+            other => panic!("not words: {other:?}"),
+        };
+        // 12 pt at a scale of 0.75 prints at 9 pt; a fixed size is as stated.
+        assert_eq!(size(words(&runs, false, Some(0.75))), Some(900));
+        let fixed = chunks("^size(12)^nfx(66)dolce", &enigma);
+        assert_eq!(size(words(&fixed, false, Some(0.75))), Some(1200));
+        // A scaled size with no scale, and a size outside 1 to 100 pt, are
+        // unknown.
+        assert_eq!(size(words(&runs, false, None)), None);
+        let large = chunks("^size(150)^nfx(66)dolce", &enigma);
+        assert_eq!(size(words(&large, false, Some(1.0))), None);
+        let small = chunks("^size(0.5)^nfx(66)dolce", &enigma);
+        assert_eq!(size(words(&small, false, Some(1.0))), None);
+    }
+
+    #[test]
     fn text_fonts_are_found_by_name_or_number() {
         let enigma = Enigma::parse(
             r#"<finale xmlns="http://www.makemusic.com/2012/finale"><others>
@@ -459,7 +514,7 @@ mod tests {
         let enigma = Enigma::default();
         let runs = chunks("^nfx(1) ^nfx(2)^fontTxt(Arial)rit.^nfx(1) a tempo", &enigma);
         assert_eq!(
-            words(&runs, false),
+            words(&runs, false, None),
             Some(DirectionKind::Words {
                 text: "rit. a tempo".to_owned(),
                 italic: true,
@@ -477,7 +532,7 @@ mod tests {
             &enigma,
         );
         assert_eq!(
-            words(&runs, true),
+            words(&runs, true, None),
             Some(DirectionKind::Words {
                 text: "Commodo".to_owned(),
                 italic: false,
@@ -487,7 +542,7 @@ mod tests {
         );
         // Outside a tempo mark the number is only text.
         assert!(matches!(
-            words(&runs, false),
+            words(&runs, false, None),
             Some(DirectionKind::Words { text, .. }) if text == "Commodo ( = 96)"
         ));
     }
@@ -500,7 +555,7 @@ mod tests {
             &enigma,
         );
         assert_eq!(
-            words(&runs, true),
+            words(&runs, true, None),
             Some(DirectionKind::Words {
                 text: "Commodo".to_owned(),
                 italic: false,
@@ -515,7 +570,7 @@ mod tests {
         let enigma = Enigma::default();
         let runs = chunks("^fontTxt(Arial)poco\r\n\nrit.\n", &enigma);
         assert!(matches!(
-            words(&runs, false),
+            words(&runs, false, None),
             Some(DirectionKind::Words { text, .. }) if text == "poco rit."
         ));
     }
