@@ -136,9 +136,10 @@ feature on.
 `score-partwise`. The extension of the output picks the form: `.musicxml` is
 plain text and can be diffed; `.mxl` is the compressed container. The input may
 be a saved document or any file the build reads. `--part <ID>` writes one part
-on its own, named by the source id `otofu inspect` lists. The editor's File ›
-Export › MusicXML… writes `.musicxml`, of the view shown: the whole score, or
-the one part when a part view is shown.
+on its own, named by the source id `otofu inspect` lists. The editors' File ›
+Export › MusicXML… writes `.musicxml`, and Compressed MusicXML… on the web (or
+an `.mxl` name in the desktop save panel) writes `.mxl`, of the view shown: the
+whole score, or the one part when a part view is shown.
 
 `.xml` is read but not written. Writing `.otofu` is `otofu save`, not `export`.
 

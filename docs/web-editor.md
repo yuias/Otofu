@@ -57,7 +57,8 @@ storage, else the browser's, else English.
   number leaves the field as it was. Changing the left or right margin ends
   mirrored margins for even pages. Each OK is one undo step, and an OK that
   changes nothing is not an edit.
-- **File › Export › PDF…** and **File › Export › MusicXML…** write the view
+- **File › Export › PDF…**, **File › Export › MusicXML…** and **File › Export ›
+  Compressed MusicXML…** (`.mxl`) write the view
   shown: the PDF of the full score or of the part, and for MusicXML the whole
   score or the part alone, with the page settings of that view. In a part the
   suggested file name is `<name> - <part>.<extension>`, with the part's name
