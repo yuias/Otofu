@@ -335,7 +335,7 @@ impl App {
                     .set_file_name(doc.suggested_name())
                     .save_file();
                 let Some(path) = picked else { return };
-                path
+                with_extension(path, "otofu")
             }
         };
         if let Err(error) = self.editor.doc_mut().save_to(&target) {
@@ -410,6 +410,7 @@ impl App {
                     .set_file_name(doc.export_name("pdf"))
                     .save_file();
                 let Some(path) = picked else { return };
+                let path = with_extension(path, "pdf");
                 if let Err(error) = doc.write_pdf(&path, self.prefs.pdf.options()) {
                     self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
                 }
@@ -741,5 +742,36 @@ impl eframe::App for App {
             self.run(&ctx, job);
         }
         self.popup_open = ctx.any_popup_open();
+    }
+}
+
+/// `path` ending in `.extension`, which a save panel that does not add it
+/// (GTK's) leaves to the caller. Without it a saved document would not open
+/// again as one, since opening goes by the extension.
+fn with_extension(path: std::path::PathBuf, extension: &str) -> std::path::PathBuf {
+    let has = path
+        .extension()
+        .is_some_and(|held| held.eq_ignore_ascii_case(extension));
+    if has {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(extension);
+    name.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_extension;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_saved_name_gets_its_extension_once() {
+        let given = |name: &str| with_extension(PathBuf::from(name), "otofu");
+        assert_eq!(given("dir/Score"), PathBuf::from("dir/Score.otofu"));
+        assert_eq!(given("dir/Score.otofu"), PathBuf::from("dir/Score.otofu"));
+        assert_eq!(given("dir/Score.OTOFU"), PathBuf::from("dir/Score.OTOFU"));
+        assert_eq!(given("dir/Op. 2"), PathBuf::from("dir/Op. 2.otofu"));
     }
 }
