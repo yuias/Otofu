@@ -50,7 +50,7 @@
 //! * A file whose durations were captured from a performance, not notated,
 //!   imports with visibly wrong note values: a value recovered from an
 //!   unquantised tick count is only as good as that tick count, and
-//!   quantisation does not exist yet.
+//!   quantisation (`otofu-quantise`) is applied to MIDI import only.
 //! * A chord whose heads are split across two staves — a voicing that crosses
 //!   a piano's hands — is read as one chord per staff rather than as a single
 //!   chord with a stem on each staff; the model has no notion of a chord that
