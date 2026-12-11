@@ -67,6 +67,29 @@
   }
 
   let root: HTMLElement | null = $state(null);
+
+  /// The furthest the palette can stand from the workspace's top left and still
+  /// be whole. Shown positions are clamped to it rather than `placement`
+  /// changed, so a window shrunk and grown again gives the palette back where
+  /// it was.
+  let room = $state({ x: Infinity, y: Infinity });
+  $effect(() => {
+    const parent = root?.offsetParent as HTMLElement | null;
+    if (!root || !parent) return;
+    const palette = root;
+    const measure = () => {
+      room = {
+        x: Math.max(0, parent.clientWidth - palette.offsetWidth),
+        y: Math.max(0, parent.clientHeight - palette.offsetHeight),
+      };
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    observer.observe(palette);
+    return () => observer.disconnect();
+  });
+  const shownX = $derived(Math.max(0, Math.min(placement.x, room.x)));
+  const shownY = $derived(Math.max(0, Math.min(placement.y, room.y)));
   /// `was` is the side the palette was docked to, given back if the press on
   /// the grip turns out not to move it.
   let dragging: { dx: number; dy: number; moved: boolean; was: Placement['dock'] } | null = null;
@@ -139,9 +162,9 @@
   bind:this={root}
   class="palette"
   data-dock={placement.dock ?? undefined}
-  style:left={placement.dock === 'left' ? '0' : placement.dock === 'right' ? undefined : `${placement.x}px`}
+  style:left={placement.dock === 'left' ? '0' : placement.dock === 'right' ? undefined : `${shownX}px`}
   style:right={placement.dock === 'right' ? '0' : undefined}
-  style:top="{placement.y}px"
+  style:top="{shownY}px"
   role="presentation"
   onmousedown={(event) => {
     // Blur what has focus first: preventing the default leaves focus where it
