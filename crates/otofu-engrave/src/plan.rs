@@ -555,6 +555,26 @@ pub struct CueStyle {
     pub size: Option<f32>,
 }
 
+/// One typographic point, in millimetres.
+const MM_PER_POINT: f32 = 25.4 / 72.0;
+
+/// A text face's cap height as a fraction of its point size. Otofu sizes
+/// text by cap height and a source by point size; the face the source asked
+/// for is not one Otofu can measure, so this is a typical serif's (Times is
+/// 0.662), which is what the sources seen so far use.
+const CAP_HEIGHT_PER_EM: f32 = 0.66;
+
+/// Cap height, in staff spaces of `space_mm`, of text set at `points`.
+pub fn points_to_cap_height(points: f32, space_mm: f32) -> f32 {
+    points * MM_PER_POINT * CAP_HEIGHT_PER_EM / space_mm
+}
+
+/// The point size of text whose cap height is `size` staff spaces of
+/// `space_mm`: the inverse of [`points_to_cap_height`].
+pub fn cap_height_to_points(size: f32, space_mm: f32) -> f32 {
+    size * space_mm / (MM_PER_POINT * CAP_HEIGHT_PER_EM)
+}
+
 /// The words sung under a staff.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricStyle {
@@ -18631,6 +18651,13 @@ mod tests {
         BeamAction, ChordKind, Duration, Harmony, HarmonyNote, Lyric, LyricAlign, NoteheadShape,
         Pitch, Staff, Step, TREMOLO_PAIR_RATIO, Tremolo, TupletRatio,
     };
+
+    #[test]
+    fn points_to_cap_height_of_ten_points_on_a_1_75_mm_staff() {
+        let size = points_to_cap_height(10.0, 1.75);
+        assert!((size - 1.3305).abs() < 1e-3, "{size}");
+        assert!((cap_height_to_points(size, 1.75) - 10.0).abs() < 1e-4);
+    }
 
     /// A page lead of nothing: the paging tests set their pages by height alone.
     fn no_lead(_top_ink: f32) -> f32 {

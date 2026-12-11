@@ -6,7 +6,9 @@
 //! `otofu-document` is already "the settings a score is engraved with".
 
 use otofu_drawlist::PageSize;
-use otofu_engrave::{EngraveOptions, MeasureNumbers, SystemBreaks};
+use otofu_engrave::{
+    EngraveOptions, MeasureNumbers, SystemBreaks, cap_height_to_points, points_to_cap_height,
+};
 use otofu_format::{
     SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
     SourcePage,
@@ -24,15 +26,6 @@ const NAMED_SIZES: &[PageSize] = &[
     PageSize::LEGAL,
     PageSize::TABLOID,
 ];
-
-/// One typographic point, in millimetres.
-const MM_PER_POINT: f32 = 25.4 / 72.0;
-
-/// A text face's cap height as a fraction of its point size. Otofu sizes
-/// lyrics by cap height and a source by point size; the face the source
-/// asked for is not one Otofu can measure, so this is a typical serif's
-/// (Times is 0.662), which is what the sources seen so far use.
-const CAP_HEIGHT_PER_EM: f32 = 0.66;
 
 /// How close a source page's dimensions must be to a named size, in each of
 /// width and height, to be treated as that size rather than its own.
@@ -85,7 +78,7 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     // After the staff space, which the conversion depends on: the source's
     // point size is kept at the same printed size whatever staff it sits on.
     if let Some(points) = layout.lyric_size_pt {
-        options.lyrics.size = points * MM_PER_POINT * CAP_HEIGHT_PER_EM / options.staff.space_mm;
+        options.lyrics.size = points_to_cap_height(points, options.staff.space_mm);
     }
     // Only a name: whether the asset directory holds the family is the
     // engraver's question, so a document keeps the source's choice either way.
@@ -199,7 +192,7 @@ pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
         }),
         margins: Some(margins),
         staff_space_mm: Some(staff.space_mm),
-        lyric_size_pt: Some(lyrics.size * staff.space_mm / (MM_PER_POINT * CAP_HEIGHT_PER_EM)),
+        lyric_size_pt: Some(cap_height_to_points(lyrics.size, staff.space_mm)),
         distances: SourceDistances {
             system: Some(system.gap),
             staff: Some(system.staff_gap),
@@ -449,7 +442,7 @@ mod tests {
         apply_source_layout(&mut options, &layout);
         // 10 pt at a 0.66 cap height is 2.328 mm, which is 2.156 spaces of a
         // 1.08 mm staff: the lyrics keep their printed size.
-        let expected = 10.0 * MM_PER_POINT * CAP_HEIGHT_PER_EM / 1.08;
+        let expected = points_to_cap_height(10.0, 1.08);
         assert!(
             (options.lyrics.size - expected).abs() < 1e-4,
             "{}",

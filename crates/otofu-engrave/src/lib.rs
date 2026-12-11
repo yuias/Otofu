@@ -70,6 +70,7 @@ pub use plan::{
     HeadingStyle, HideEmptyStaves, LeftOpenEnding, LineStyle, LyricStyle, Margins,
     MeasureNumberStyle, MeasureNumbers, MeasureReport, MeasureWidthMode, Overflow, PageStyle,
     PartNameStyle, PartNames, Parts, RestStyle, SpacingReport, StaffStyle, StepReport,
-    SystemBreaks, SystemReport, SystemStyle, SystemsPerPage, engrave, spacing_report,
+    SystemBreaks, SystemReport, SystemStyle, SystemsPerPage, cap_height_to_points, engrave,
+    points_to_cap_height, spacing_report,
 };
 pub use spacing::{Clearance, Spacing, SpacingRule};
