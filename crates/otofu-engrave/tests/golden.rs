@@ -3898,6 +3898,83 @@ fn a_broken_word_is_hyphenated_at_both_ends_where_the_settings_ask() {
     );
 }
 
+/// A held syllable's line stops under the last note it is held over, not at the
+/// edge of the system: the barline at the end of the piece, or a rest.
+#[test]
+fn a_held_line_stops_at_the_end_of_its_melisma() {
+    let font = font_or_skip!();
+    let lyric_lines = |layout: &Layout| -> Vec<(f32, f32)> {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| page.systems.iter())
+            .flat_map(|system| system.marks())
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Lyric => {
+                    Some((line.from.x, line.to.x))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Held on the last note of the piece, over nothing after it: no line, where
+    // one used to run on to the final barline.
+    let mut score = song_score();
+    score.assign_ids();
+    let layout = engrave(&score, &font, &NominalText, &options());
+    assert_eq!(lyric_lines(&layout), []);
+
+    // Held over the two notes after it, then a rest: the line ends with the
+    // last of them, short of the rest and the barline.
+    let mut measure = Measure::new(1);
+    measure.attributes.clef = Some(Clef::TREBLE);
+    measure.attributes.key = Some(Key::C_MAJOR);
+    measure.attributes.time = Some(TimeSignature::new(4, 4));
+    measure.right_barline = Barline::Final;
+    let mut voice = Voice::new(1);
+    let mut held = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    held.lyrics.push(Lyric {
+        number: 1,
+        text: "Ah".into(),
+        syllabic: Syllabic::Single,
+        extend: true,
+        align: LyricAlign::Center,
+    });
+    voice.events.push(Event::Chord(held));
+    voice.events.push(note(Step::D, 5, NoteValue::Quarter));
+    voice.events.push(note(Step::E, 5, NoteValue::Quarter));
+    voice
+        .events
+        .push(Event::Rest(Rest::new(Duration::new(NoteValue::Quarter))));
+    measure.voices.push(voice);
+    let mut score = Score {
+        info: ScoreInfo::default(),
+        parts: vec![part(vec![measure])],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let last = chord_at(&score, 0, 0, 0, 2).notes[0].id;
+    let layout = engrave(&score, &font, &NominalText, &options());
+    let metrics = Metrics::new(&font, &NominalText);
+    let head = layout.pages[0].systems[0].staves[0].measures[0]
+        .marks
+        .iter()
+        .find(|mark| {
+            mark.role() == MarkRole::Notehead && mark.source.is_some_and(|source| source.id == last)
+        })
+        .map(|mark| bounds(mark, &metrics))
+        .expect("the last note of the melisma is drawn");
+    let lines = lyric_lines(&layout);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        (lines[0].1 - head.right).abs() < 0.01,
+        "the line ends at {}, the last note's head at {}",
+        lines[0].1,
+        head.right
+    );
+}
+
 /// The golden pins where the spanners land; this pins what they mean, since a
 /// break moving one measure would otherwise quietly change which case is under
 /// test.

@@ -7284,9 +7284,25 @@ fn emit_system(
         // (see `lyrics_by_staff` below), since `staff_ink` has to measure the
         // staff as it will actually be drawn.
         let carried = carried_lyrics(score, *key, plans.first().map_or(0, |plan| plan.index));
+        let anchors = std::mem::take(&mut spans.lyrics);
+        let chord_ends = std::mem::take(&mut spans.chord_ends);
+        let held = anchors
+            .iter()
+            .filter(|anchor| anchor.extend)
+            .map(|anchor| (anchor.source, anchor.verse))
+            .chain(carried.iter().filter_map(|(verse, carried, source)| {
+                (*carried == Carried::Held).then_some((*source, *verse))
+            }));
+        let held_to = held
+            .filter_map(|(source, verse)| {
+                let last = melisma_end(score, *key, source.id, verse)?;
+                Some((source, *chord_ends.get(&last)?))
+            })
+            .collect();
         lyrics_by_staff.push(PendingLyrics {
-            anchors: std::mem::take(&mut spans.lyrics),
+            anchors,
             carried,
+            held_to,
         });
         ties.push(std::mem::take(&mut spans.ties));
         glissandi.push(std::mem::take(&mut spans.glissandi));
@@ -7376,6 +7392,7 @@ fn emit_system(
                     options,
                     &pending.anchors,
                     &pending.carried,
+                    &pending.held_to,
                     VerseRows::Stacked { first },
                     music_left,
                     right,
@@ -7394,6 +7411,7 @@ fn emit_system(
                     options,
                     &pending.anchors,
                     &pending.carried,
+                    &pending.held_to,
                     depth,
                     left,
                     music_left,
@@ -7972,6 +7990,7 @@ fn staff_id(score: &Score, key: StaffKey) -> Id {
 struct PendingLyrics {
     anchors: Vec<LyricAnchor>,
     carried: Vec<(u8, Carried, Source)>,
+    held_to: HashMap<Source, f32>,
 }
 
 /// What a verse carries into a system from the one before.
@@ -8040,6 +8059,38 @@ fn carried_lyrics(score: &Score, key: StaffKey, from: usize) -> Vec<(u8, Carried
         .collect();
     held.sort_unstable_by_key(|(verse, _, _)| *verse);
     held
+}
+
+/// The last chord a held syllable is sung over: the chords after `chord` in
+/// its voice, up to a rest, the next syllable of `verse` or the end of the
+/// score. `None` where `chord` is not a chord of this staff.
+fn melisma_end(score: &Score, key: StaffKey, chord: Id, verse: u8) -> Option<Id> {
+    let Some(Located::Chord(at)) = score.locate(chord) else {
+        return None;
+    };
+    if (at.part, at.staff) != (key.part, key.staff) {
+        return None;
+    }
+    let staff = score.parts.get(key.part)?.staves.get(key.staff)?;
+    let number = staff.measures.get(at.measure)?.voices.get(at.voice)?.number;
+    let mut last = chord;
+    let mut skip = at.event + 1;
+    for measure in &staff.measures[at.measure..] {
+        let Some(voice) = measure.voices.iter().find(|voice| voice.number == number) else {
+            // A bar the voice has no part in is silence for it.
+            return Some(last);
+        };
+        for event in voice.events.iter().skip(skip) {
+            match event {
+                Event::Chord(next) if next.lyrics.iter().all(|lyric| lyric.number != verse) => {
+                    last = next.id;
+                }
+                _ => return Some(last),
+            }
+        }
+        skip = 0;
+    }
+    Some(last)
 }
 
 /// Whether anything is sung on a staff, which decides where its dynamics go.
@@ -8130,6 +8181,7 @@ fn emit_fixed_lyrics(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
+    held_to: &HashMap<Source, f32>,
     depth: f32,
     left: f32,
     music_left: f32,
@@ -8173,6 +8225,7 @@ fn emit_fixed_lyrics(
             options,
             anchors,
             carried,
+            held_to,
             verse,
             baseline,
             music_left,
@@ -8217,6 +8270,7 @@ fn emit_lyrics(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
+    held_to: &HashMap<Source, f32>,
     rows: VerseRows,
     music_left: f32,
     right: f32,
@@ -8224,7 +8278,8 @@ fn emit_lyrics(
     for (row, verse) in verses_present(anchors, carried).into_iter().enumerate() {
         let baseline = rows.baseline(row, verse, options.lyrics.verse_gap);
         emit_verse(
-            marks, metrics, options, anchors, carried, verse, baseline, music_left, right, None,
+            marks, metrics, options, anchors, carried, held_to, verse, baseline, music_left, right,
+            None,
         );
     }
 }
@@ -8241,6 +8296,7 @@ fn emit_verse(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
+    held_to: &HashMap<Source, f32>,
     verse: u8,
     baseline: f32,
     music_left: f32,
@@ -8279,6 +8335,7 @@ fn emit_verse(
                     Some(first) => start(first) - style.separation,
                     None => right,
                 };
+                let to = held_to.get(source).map_or(to, |end| to.min(*end));
                 if to > music_left {
                     marks.on(*source).push(LineMark {
                         role: MarkRole::Lyric,
@@ -8364,6 +8421,7 @@ fn emit_verse(
                 Some(next) => start(next) - style.separation,
                 None => right,
             };
+            let to = held_to.get(&anchor.source).map_or(to, |end| to.min(*end));
             if to > from {
                 marks.push(LineMark {
                     role: MarkRole::Lyric,
@@ -10442,6 +10500,7 @@ fn emit_chord(
         onset,
         columns,
     );
+    curves.spans.chord_ends.insert(chord.id, x + head);
     for (index, lyric) in chord.lyrics.iter().enumerate() {
         curves.spans.lyrics.push(LyricAnchor {
             source: Source::attached(chord.id, Attached::Lyric, index),
@@ -12553,6 +12612,9 @@ struct Spans {
     /// dynamics take: the words have the space below.
     sung: bool,
     lyrics: Vec<LyricAnchor>,
+    /// The right edge of every chord's noteheads, where a line held over a
+    /// melisma ending on that chord stops.
+    chord_ends: HashMap<Id, f32>,
     ties: Vec<TieAnchor>,
     glissandi: Vec<GlissandoAnchor>,
     slurs: Vec<SlurAnchor>,
