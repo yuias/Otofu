@@ -1240,6 +1240,29 @@ fn direction_an_offset_after_the_last_note_round_trips() {
     );
 }
 
+#[test]
+fn words_font_size_is_written() {
+    let mut chord = note(Step::C, 5, NoteValue::Quarter);
+    chord.directions = vec![direction_of(
+        DirectionKind::Words {
+            text: "dolce".to_owned(),
+            italic: false,
+            bold: false,
+            size: Some(999),
+        },
+        Beats::from_integer(0),
+        0,
+    )];
+    let score = score_of(vec![Staff::new(vec![measure_of(
+        1,
+        Some(Clef::TREBLE),
+        vec![Event::Chord(chord)],
+    )])]);
+
+    let xml = assert_round_trips("words_font_size_is_written", &score);
+    assert!(xml.contains("font-size=\"9.99\""), "{xml}");
+}
+
 fn lyric(number: u8, text: &str, syllabic: Syllabic, extend: bool, align: LyricAlign) -> Lyric {
     Lyric {
         number,

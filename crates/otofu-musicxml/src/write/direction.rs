@@ -79,9 +79,14 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
             text,
             italic,
             bold,
-            size: _,
+            size,
         } => {
             let mut attributes = position(true);
+            // The shortest decimal reads back to the same hundredths.
+            let size = size.map(|size| (f64::from(size) / 100.0).to_string());
+            if let Some(size) = size.as_deref() {
+                attributes.push(("font-size", size));
+            }
             if *italic {
                 attributes.push(("font-style", "italic"));
             }

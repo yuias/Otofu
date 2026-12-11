@@ -3277,7 +3277,7 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         italic: styled
                             .is_some_and(|item| item.attribute("font-style") == Some("italic")),
                         bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
-                        size: None,
+                        size: styled.and_then(|item| read_words_size(item)),
                     },
                     placement,
                     source_height: styled.and_then(|item| read_source_height(item)),
@@ -3290,6 +3290,15 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
         }
     }
     directions
+}
+
+/// The point size a `<words>` run was set at, in hundredths of a point.
+///
+/// A keyword size (`large`) has no number to keep. A number outside 1-100 pt
+/// is more likely a unit mistake than a size to reproduce.
+fn read_words_size(element: &Element) -> Option<u16> {
+    let points: f64 = element.attribute("font-size")?.trim().parse().ok()?;
+    (points.is_finite() && (1.0..=100.0).contains(&points)).then(|| (points * 100.0).round() as u16)
 }
 
 /// A `<metronome>` of the form `beat-unit`, any `beat-unit-dot`s, `per-minute`.

@@ -3142,6 +3142,29 @@ fn joins_text_runs_and_ignores_later_pages() {
 }
 
 #[test]
+fn words_font_size_is_read_in_hundredths_of_a_point() {
+    let score = parse(include_str!("fixtures/words_size.musicxml"));
+
+    let sizes: Vec<Option<u16>> = score.parts[0].staves[0]
+        .measures
+        .iter()
+        .flat_map(|measure| &measure.voices[0].events)
+        .flat_map(|event| &chord(event).directions)
+        .map(|direction| match direction.kind {
+            DirectionKind::Words { size, .. } => size,
+            ref other => panic!("expected words, found {other:?}"),
+        })
+        .collect();
+    // A keyword size and a missing one read as none; the last direction takes
+    // the size of its only run that has text.
+    assert_eq!(
+        sizes,
+        [Some(975), Some(1050), None, None, Some(800)],
+        "{sizes:?}"
+    );
+}
+
+#[test]
 fn a_line_break_in_a_title_credit_starts_the_subtitle() {
     let xml = "<score-partwise><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
         <credit page=\"1\">\
