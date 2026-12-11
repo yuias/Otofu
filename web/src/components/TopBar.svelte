@@ -27,6 +27,7 @@
     onopen,
     onimport,
     onexport,
+    onexportmxl,
     onexportpdf,
     onsave,
     oninfo,
@@ -63,6 +64,7 @@
     onimport: () => void;
     /// Downloads the open document as MusicXML.
     onexport: () => void;
+    onexportmxl: () => void;
     /// Downloads the open document as a PDF.
     onexportpdf: () => void;
     onsave: () => void;
@@ -158,6 +160,7 @@
             <Menubar.SubContent class="menu">
               {#if writesMusicXml}
                 {@render item(m.menu_export_musicxml(), !ready, onexport)}
+                {@render item(m.menu_export_mxl(), !ready, onexportmxl)}
               {/if}
               {@render item(m.menu_export_pdf(), !ready, onexportpdf)}
             </Menubar.SubContent>

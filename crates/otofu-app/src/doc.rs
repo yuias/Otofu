@@ -304,6 +304,23 @@ impl Doc {
         Ok(())
     }
 
+    /// The view shown as it now stands, written by the format that writes
+    /// `path`'s extension: what the web's Export writes for the same view.
+    pub fn write_export(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+        let format = otofu_formats::writer(extension)
+            .ok_or_else(|| format!("no format in this build writes .{extension} files"))?;
+        let bytes = format
+            .write(
+                &self.session.shown_score(),
+                &otofu_document::source_layout_of(self.session.view_options()),
+                extension,
+            )
+            .map_err(|error| error as Box<dyn std::error::Error>)?;
+        fs::write(path, bytes)?;
+        Ok(())
+    }
+
     /// "<base>.otofu"
     pub fn suggested_name(&self) -> String {
         format!("{}.otofu", self.base_name())

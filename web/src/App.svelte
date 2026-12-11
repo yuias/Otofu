@@ -1217,13 +1217,16 @@
 
   /// Hands the view shown to the reader as a MusicXML file: the whole score,
   /// or the one part alone in a part view.
-  function exportMusicXml() {
+  function exportMusicXml(extension: 'musicxml' | 'mxl') {
     if (!engine) return;
-    const name = exportName('musicxml');
+    const name = exportName(extension);
     // `slice` copies into a plain `ArrayBuffer`, which is what `BlobPart` accepts.
     download(
-      new Blob([engine.export('musicxml').slice()], {
-        type: 'application/vnd.recordare.musicxml+xml',
+      new Blob([engine.export(extension).slice()], {
+        type:
+          extension === 'mxl'
+            ? 'application/vnd.recordare.musicxml'
+            : 'application/vnd.recordare.musicxml+xml',
       }),
       name,
     );
@@ -1600,7 +1603,8 @@
       onnew={() => (creating = true)}
       onopen={() => opening?.click()}
       onimport={() => importing?.click()}
-      onexport={exportMusicXml}
+      onexport={() => exportMusicXml('musicxml')}
+      onexportmxl={() => exportMusicXml('mxl')}
       onexportpdf={exportPdf}
       onsave={save}
       oninfo={openInfo}

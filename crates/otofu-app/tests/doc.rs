@@ -383,3 +383,29 @@ fn a_recovered_document_is_unsaved_and_has_no_file() {
 
     assert!(Doc::recovered(b"not a document", "Sonata.otofu", &fonts).is_err());
 }
+
+#[cfg(feature = "musicxml")]
+#[test]
+fn export_writes_musicxml_plain_or_compressed_by_the_extension() {
+    let Some(fonts) = fonts() else { return };
+    let dir = Scratch::new("export");
+    let doc = ready(Doc::open_path(&single_voice(), &fonts).unwrap());
+
+    let plain = dir.path("a.musicxml");
+    doc.write_export(&plain).unwrap();
+    assert!(fs::read(&plain).unwrap().starts_with(b"<?xml"));
+
+    // An .mxl is a zip archive, which starts with its local header.
+    let compressed = dir.path("a.mxl");
+    doc.write_export(&compressed).unwrap();
+    assert!(fs::read(&compressed).unwrap().starts_with(b"PK\x03\x04"));
+
+    for path in [plain, compressed] {
+        let back = ready(Doc::open_path(&path, &fonts).unwrap());
+        assert_eq!(
+            back.session().score().parts.len(),
+            doc.session().score().parts.len()
+        );
+    }
+    assert!(doc.write_export(&dir.path("a.txt")).is_err());
+}

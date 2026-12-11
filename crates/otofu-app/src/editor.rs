@@ -47,6 +47,8 @@ enum Status {
     Refused,
     /// The document was just written to its file.
     Saved,
+    /// The view was just written to this file, by name.
+    Exported(String),
     /// The picks, as they are now.
     Selection,
     /// What the next click enters, as it is now.
@@ -187,6 +189,7 @@ pub enum Effect {
     Layout,
     /// Pick a file and write the PDF.
     ExportPdf,
+    ExportMusicXml,
     /// Write the document, to a file picked first when `as_new` or when it has
     /// none yet.
     Save {
@@ -319,6 +322,14 @@ impl Editor {
         self.hovered.map(drawn)
     }
 
+    /// Says on the status line that the view was written to `path`.
+    pub fn exported(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        self.status = Status::Exported(name);
+    }
+
     /// Says on the status line that the document was just saved.
     pub fn saved(&mut self) {
         self.status = Status::Saved;
@@ -336,6 +347,7 @@ impl Editor {
             Status::Nothing => tr(Msg::StatusNothing).to_owned(),
             Status::Refused => tr(Msg::StatusRefused).to_owned(),
             Status::Saved => trf(Msg::StatusSaved, &[("name", self.doc.name())]),
+            Status::Exported(name) => trf(Msg::StatusExported, &[("name", name)]),
             Status::Selection => status::describe(&self.picks),
             Status::Entering => {
                 let voice = self.voice.map_or_else(
@@ -1124,6 +1136,7 @@ impl Editor {
             Action::ImportMusicXml => return self.leaving(Leave::Import),
             Action::ImportMidi => return self.leaving(Leave::ImportMidi),
             Action::ExportPdf => return Effect::ExportPdf,
+            Action::ExportMusicXml => return Effect::ExportMusicXml,
             Action::Save => return Effect::Save { as_new: false },
             Action::SaveAs => return Effect::Save { as_new: true },
             // The page drawn follows the view, so none of these needs a redraw.

@@ -110,6 +110,7 @@ enum Job {
         then: Option<Leave>,
     },
     ExportPdf,
+    ExportMusicXml,
     Print,
 }
 
@@ -420,6 +421,29 @@ impl App {
                     self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
                 }
             }
+            Job::ExportMusicXml => {
+                let doc = self.editor.doc();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("MusicXML", &["musicxml"])
+                    .add_filter(tr(Msg::AppFilterMxl), &["mxl"])
+                    .set_file_name(doc.export_name("musicxml"))
+                    .save_file();
+                let Some(path) = picked else { return };
+                let compressed = path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("mxl"));
+                let path = if compressed {
+                    path
+                } else {
+                    with_extension(path, "musicxml")
+                };
+                match doc.write_export(&path) {
+                    Ok(()) => self.editor.exported(&path),
+                    Err(error) => {
+                        self.ask = Some(Ask::Failed(format!("{}: {error}", path.display())));
+                    }
+                }
+            }
             Job::Print => {
                 let doc = self.editor.doc();
                 let printed = doc
@@ -489,6 +513,7 @@ impl App {
             Effect::Leave(leave) => self.job = Some(Job::Leave(leave)),
             Effect::Unsaved(leave) => self.ask = Some(Ask::Unsaved(leave)),
             Effect::Save { as_new } => self.job = Some(Job::Save { as_new, then: None }),
+            Effect::ExportMusicXml => self.job = Some(Job::ExportMusicXml),
             Effect::ExportPdf => {
                 self.form = Some(Form::PdfExport(pdf_export::Wanted::new(&self.prefs.pdf)));
                 ctx.request_repaint();

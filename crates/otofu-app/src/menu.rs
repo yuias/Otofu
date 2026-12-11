@@ -122,7 +122,14 @@ impl MenuModel {
         }
         file.push(Entry::Submenu(Menu {
             kind: Kind::Plain(Msg::MenuExport),
-            entries: vec![Entry::Item(item(Action::ExportPdf, Msg::MenuExportPdf))],
+            entries: [
+                has("musicxml")
+                    .then(|| Entry::Item(item(Action::ExportMusicXml, Msg::MenuExportMusicxml))),
+                Some(Entry::Item(item(Action::ExportPdf, Msg::MenuExportPdf))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         }));
         file.push(Entry::Separator);
         file.push(Entry::Item(item(Action::Save, Msg::AppMenuSave)));
