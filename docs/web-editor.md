@@ -110,6 +110,12 @@ Finale's layout.
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 
+Delete takes the selected notes and rests out of the bar; what follows them in
+the bar moves earlier and rests fill the bar up again at its end. A rest
+already at the end of a bar is that fill, so deleting it changes nothing. In a
+tuplet a deleted note becomes a rest in place, and a bar in free time gets
+shorter instead of refilled.
+
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.
 

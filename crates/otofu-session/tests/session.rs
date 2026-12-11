@@ -2766,6 +2766,47 @@ fn a_chord_replaced_by_a_rest_keeps_its_chord_name() {
 }
 
 #[test]
+fn deleting_the_rest_that_ends_a_bar_changes_nothing() {
+    let font = font_or_skip!();
+    let score = scored(vec![vec![
+        Event::Chord(Chord::single(
+            Pitch::new(Step::C, 0, 4),
+            Duration::new(NoteValue::Half),
+        )),
+        quarter_at(Step::D),
+        rest_of(NoteValue::Quarter),
+    ]]);
+    let before = score.clone();
+    let target = event_id(&score, 0, 0, 2);
+    let session = opened(score, font);
+
+    // The rest is what refilling the bar would put back.
+    if let Some(commands) = session.deletion(&[target]) {
+        assert!(commands.is_empty(), "{commands:?}");
+    }
+    assert_restored(session.score(), &before);
+}
+
+#[test]
+fn deleting_in_a_bar_in_free_time_shortens_it() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![vec![
+        quarter_at(Step::C),
+        quarter_at(Step::D),
+        quarter_at(Step::E),
+    ]]);
+    score.parts[0].staves[0].measures[0].attributes.time = Some(TimeSignature::Free);
+    let target = event_id(&score, 0, 0, 1);
+    let mut session = opened(score, font);
+
+    let commands = session.deletion(&[target]).expect("a chord is deletable");
+    session.apply(commands).expect("the batch applies");
+    let events = voice_events(&session, 0, 0);
+    assert_eq!(events.len(), 2, "no rest refills the bar");
+    assert!(events.iter().all(|event| matches!(event, Event::Chord(_))));
+}
+
+#[test]
 fn trailing_rests_merge_with_the_refill() {
     let font = font_or_skip!();
     let score = scored(vec![vec![
