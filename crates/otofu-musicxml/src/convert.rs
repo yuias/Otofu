@@ -3277,6 +3277,7 @@ fn read_directions(element: &Element, source_x: Option<f64>) -> Vec<(Direction, 
                         italic: styled
                             .is_some_and(|item| item.attribute("font-style") == Some("italic")),
                         bold: styled.is_some_and(|item| is_bold(item.attribute("font-weight"))),
+                        size: None,
                     },
                     placement,
                     source_height: styled.and_then(|item| read_source_height(item)),

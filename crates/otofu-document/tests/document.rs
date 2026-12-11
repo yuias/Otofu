@@ -1050,3 +1050,62 @@ fn a_part_without_settings_of_its_own_follows_the_score() {
         "an entry that names no part"
     );
 }
+
+/// The fixture with a words direction of the given size on its first chord.
+fn with_words_size(size: Option<u16>) -> Score {
+    let mut score = imported();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("the fixture should open on a chord");
+    };
+    chord.directions.push(Direction {
+        kind: DirectionKind::Words {
+            text: "dolce".into(),
+            italic: true,
+            bold: false,
+            size,
+        },
+        placement: None,
+        source_height: None,
+        offset: Beats::from_integer(0),
+        shift: 0,
+        align: None,
+    });
+    score
+}
+
+fn words_size_of(score: &Score) -> Option<u16> {
+    let Event::Chord(chord) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("the fixture should open on a chord");
+    };
+    match &chord.directions.last().expect("the words were added").kind {
+        DirectionKind::Words { size, .. } => *size,
+        other => panic!("expected words, found {other:?}"),
+    }
+}
+
+#[test]
+fn a_words_size_survives_save_and_open() {
+    let file = Document::new(with_words_size(Some(975)), EngraveOptions::default()).to_file();
+    let text = Document::file_text(&file).expect("the file should decompress");
+    let opened = Document::open(&text).expect("the document");
+    assert_eq!(words_size_of(&opened.document.score), Some(975));
+}
+
+#[test]
+fn words_without_a_size_key_open_as_none() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(with_words_size(Some(975)))).expect("what was just written");
+    assert_eq!(value["version"], 12, "the shape under test is version 12's");
+    let words = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|directions| directions.last_mut())
+        .and_then(|direction| direction.pointer_mut("/kind/Words"))
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("the words are written as an object");
+    assert!(words.remove("size").is_some(), "the size was written");
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about the size");
+    assert_eq!(words_size_of(&read.score), None);
+}

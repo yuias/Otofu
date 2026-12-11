@@ -1004,6 +1004,7 @@ fn worded() -> Score {
                 text: "dolce".into(),
                 italic: true,
                 bold: false,
+                size: None,
             },
             placement: Some(Placement::Above),
             source_height: None,
@@ -1128,6 +1129,43 @@ fn every_piece_of_written_text_reads_back_and_can_be_rewritten() {
             "cantabile"
         ),
         ("dolce".into(), "cantabile".into(), "dolce".into())
+    );
+}
+
+#[test]
+fn rewording_a_words_direction_keeps_its_size() {
+    let font = font_or_skip!();
+    let mut score = worded();
+    let Event::Chord(chord) = &mut score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        panic!("the fixture should open on a chord");
+    };
+    let id = chord.id;
+    let DirectionKind::Words { size, .. } = &mut chord.directions[1].kind else {
+        panic!("the words are the second direction on the chord");
+    };
+    *size = Some(975);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .rewording(
+            id,
+            Source::attached(id, Attached::Direction, 1).nth,
+            MarkRole::Direction,
+            "cantabile",
+        )
+        .expect("words are text");
+    session
+        .apply(commands)
+        .expect("the text should be settable");
+
+    assert_eq!(
+        first_chord(&session).directions[1].kind,
+        DirectionKind::Words {
+            text: "cantabile".into(),
+            italic: true,
+            bold: false,
+            size: Some(975),
+        }
     );
 }
 
@@ -5365,6 +5403,7 @@ fn erasure_takes_off_every_kind_of_mark() {
                     text: "dolce".into(),
                     italic: true,
                     bold: false,
+                    size: None,
                 })]
             },
             |chord| !chord.directions.is_empty(),

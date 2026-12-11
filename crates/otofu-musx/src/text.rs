@@ -189,6 +189,7 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool) -> Option<DirectionKind> {
         text: text.to_owned(),
         italic: nfx & 0x02 != 0,
         bold: nfx & 0x01 != 0,
+        size: None,
     })
 }
 
@@ -463,6 +464,7 @@ mod tests {
                 text: "rit. a tempo".to_owned(),
                 italic: true,
                 bold: false,
+                size: None,
             })
         );
     }
@@ -480,6 +482,7 @@ mod tests {
                 text: "Commodo".to_owned(),
                 italic: false,
                 bold: false,
+                size: None,
             })
         );
         // Outside a tempo mark the number is only text.
@@ -502,6 +505,7 @@ mod tests {
                 text: "Commodo".to_owned(),
                 italic: false,
                 bold: false,
+                size: None,
             })
         );
     }

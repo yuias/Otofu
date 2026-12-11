@@ -75,7 +75,12 @@ pub(super) fn write(xml: &mut Xml, direction: &Direction, staff: usize, offset: 
             }
             xml.close("dynamics");
         }
-        DirectionKind::Words { text, italic, bold } => {
+        DirectionKind::Words {
+            text,
+            italic,
+            bold,
+            size: _,
+        } => {
             let mut attributes = position(true);
             if *italic {
                 attributes.push(("font-style", "italic"));

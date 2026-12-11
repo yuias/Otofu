@@ -1138,6 +1138,7 @@ fn direction_shift_and_negative_offsets_round_trip() {
         text: text.to_owned(),
         italic: true,
         bold: false,
+        size: None,
     };
     let zero = Beats::from_integer(0);
     let mut first = note(Step::C, 5, NoteValue::Quarter);
@@ -1211,6 +1212,7 @@ fn direction_an_offset_after_the_last_note_round_trips() {
                 text: "morendo".to_owned(),
                 italic: false,
                 bold: true,
+                size: None,
             },
             Beats::new(1, 8),
             0,

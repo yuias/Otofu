@@ -113,7 +113,14 @@ export type Placement = 'Above' | 'Below';
 /// to.
 export type DirectionKind =
   | { Dynamic: string }
-  | { Words: { text: string; italic?: boolean; bold?: boolean } }
+  | {
+      Words: {
+        text: string
+        italic?: boolean
+        bold?: boolean
+        size?: number | null
+      }
+    }
   | { HairpinStart: { number: number; shape: 'Crescendo' | 'Diminuendo' } }
   | { HairpinStop: { number: number } }
   | { DashesStart: { number: number } }

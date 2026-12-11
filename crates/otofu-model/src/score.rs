@@ -650,6 +650,10 @@ pub enum DirectionKind {
         italic: bool,
         #[serde(default)]
         bold: bool,
+        /// The point size the source set the text at, in hundredths of a
+        /// point. `None` draws at the engraver's own size.
+        #[serde(default)]
+        size: Option<u16>,
     },
     /// Where a hairpin opens. The `number` tells overlapping hairpins apart,
     /// as a slur's does; sources that never overlap them write 1 throughout.

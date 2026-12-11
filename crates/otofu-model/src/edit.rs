@@ -1263,6 +1263,7 @@ mod tests {
                     text: "dolce".to_owned(),
                     italic: true,
                     bold: false,
+                    size: None,
                 },
                 placement: None,
                 source_height: None,

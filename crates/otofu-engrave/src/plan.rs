@@ -14126,7 +14126,12 @@ fn direction_marks(
                 rotation: 0,
             })])
         }
-        DirectionKind::Words { text, italic, bold } => Some(vec![Mark::from(TextMark {
+        DirectionKind::Words {
+            text,
+            italic,
+            bold,
+            size: _,
+        } => Some(vec![Mark::from(TextMark {
             role: MarkRole::Direction,
             content: text.clone(),
             position: Point::new(reference, baseline),
@@ -20515,6 +20520,7 @@ mod tests {
                 text: "dolce".to_string(),
                 italic: false,
                 bold: false,
+                size: None,
             },
             x: 0.0,
             moment: 0.0,
@@ -20594,6 +20600,7 @@ mod tests {
                     text: "dolce".to_string(),
                     italic: false,
                     bold: false,
+                    size: None,
                 },
                 30.0,
                 false,
@@ -26128,6 +26135,7 @@ mod tests {
             text: text.into(),
             italic: false,
             bold: false,
+            size: None,
         }
     }
 
@@ -28004,6 +28012,7 @@ mod tests {
                         text: "espressivo".into(),
                         italic: true,
                         bold: false,
+                        size: None,
                     },
                     Beats::new(1, 8),
                     0,
@@ -30812,6 +30821,7 @@ mod tests {
                     text: text.into(),
                     italic: !bold,
                     bold,
+                    size: None,
                 },
                 placement,
             )
@@ -30985,6 +30995,7 @@ mod tests {
             text: "simile".into(),
             italic: true,
             bold: false,
+            size: None,
         };
         assert_eq!(
             reach(DirectionKind::Dynamic("simile".into())),

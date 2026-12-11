@@ -907,6 +907,7 @@ fn words(text: &str, italic: bool, bold: bool) -> DirectionKind {
         text: text.to_owned(),
         italic,
         bold,
+        size: None,
     }
 }
 
