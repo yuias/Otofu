@@ -45,6 +45,8 @@ enum Status {
     Nothing,
     /// A click on a staff where the engine would not enter a note.
     Refused,
+    /// The document was just written to its file.
+    Saved,
     /// The picks, as they are now.
     Selection,
     /// What the next click enters, as it is now.
@@ -317,6 +319,11 @@ impl Editor {
         self.hovered.map(drawn)
     }
 
+    /// Says on the status line that the document was just saved.
+    pub fn saved(&mut self) {
+        self.status = Status::Saved;
+    }
+
     /// The status line: what the selection is, or what the last gesture did.
     /// It is worded here, not when the gesture happened, so a change of
     /// language reaches it at once.
@@ -328,6 +335,7 @@ impl Editor {
             ),
             Status::Nothing => tr(Msg::StatusNothing).to_owned(),
             Status::Refused => tr(Msg::StatusRefused).to_owned(),
+            Status::Saved => trf(Msg::StatusSaved, &[("name", self.doc.name())]),
             Status::Selection => status::describe(&self.picks),
             Status::Entering => {
                 let voice = self.voice.map_or_else(

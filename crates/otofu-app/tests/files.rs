@@ -254,6 +254,7 @@ fn saving_an_older_document_asks_first() {
         harness.state_mut().perform(&ctx, Action::Save);
         harness.run();
         assert!(!harness.state().asking());
+        harness.get_by_label(&trf(Msg::StatusSaved, &[("name", "past.otofu")]));
     }
 }
 

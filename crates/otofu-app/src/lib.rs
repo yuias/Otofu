@@ -346,6 +346,7 @@ impl App {
             self.ask = Some(Ask::Failed(format!("{}: {error}", target.display())));
             return;
         }
+        self.editor.saved();
         if let Some(leave) = then {
             self.run(ctx, Job::Leave(leave));
         }
