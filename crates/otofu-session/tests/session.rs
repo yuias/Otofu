@@ -3793,6 +3793,59 @@ fn deleting_a_clef_change_with_nothing_after_it_moves_to_the_refill_rest() {
 }
 
 #[test]
+fn a_click_under_an_octave_line_is_spelled_at_the_pitch_it_sounds() {
+    let font = font_or_skip!();
+    let mut score = scored_full(
+        vec![Clef::TREBLE],
+        Key::C_MAJOR,
+        TimeSignature::new(4, 4),
+        vec![vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            quarter_at(Step::E),
+            quarter_at(Step::F),
+        ]],
+    );
+    let (first, second, last) = (
+        event_id(&score, 0, 0, 0),
+        event_id(&score, 0, 0, 1),
+        event_id(&score, 0, 0, 2),
+    );
+    // A 15mb inside an 8va: the larger magnitude displaces, as the engraver
+    // draws it, so the 15mb on the second beat wins there.
+    score.parts[0].spanners.extend([
+        Spanner::new(SpannerKind::OctaveLine { octaves: 1 }, first, last),
+        Spanner::new(SpannerKind::OctaveLine { octaves: -2 }, second, second),
+    ]);
+    let session = opened(score, font);
+    let at = |before: Beats| Spot {
+        part: 0,
+        staff: 0,
+        measure: 0,
+        position: MIDDLE_POSITION,
+        before,
+        after: before,
+        across: 0.0,
+    };
+    let pitch = |before| match session.placement_at(at(before)) {
+        Some(NotePlacement::Pitched(pitch)) => pitch,
+        other => panic!("a pitched staff spells a pitch, not {other:?}"),
+    };
+    assert_eq!(pitch(Beats::new(0, 1)), Pitch::new(Step::B, 0, 5), "8va");
+    assert_eq!(pitch(Beats::new(1, 4)), Pitch::new(Step::B, 0, 2), "15mb");
+    assert_eq!(
+        pitch(Beats::new(1, 2)),
+        Pitch::new(Step::B, 0, 5),
+        "last chord"
+    );
+    assert_eq!(
+        pitch(Beats::new(3, 4)),
+        Pitch::new(Step::B, 0, 4),
+        "past the line"
+    );
+}
+
+#[test]
 fn entering_on_a_clef_change_hands_it_to_the_entered_note() {
     let font = font_or_skip!();
     let mut change = quarter_at(Step::E);

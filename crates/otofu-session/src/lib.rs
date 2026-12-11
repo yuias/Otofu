@@ -532,7 +532,58 @@ impl Session {
     pub fn placement_at(&self, spot: Spot) -> Option<NotePlacement> {
         let mut force = self.in_force(spot.part, spot.staff, spot.measure)?;
         force.clef = self.clef_at(spot.part, spot.staff, spot.measure, spot.before)?;
-        Some(placement_for(&force, spot.position))
+        let shift = self.octave_shift_at(spot.part, spot.staff, spot.measure, spot.before);
+        Some(placement_for(&force, spot.position + 7 * i32::from(shift)))
+    }
+
+    /// How many octaves an octave line displaces a chord entered at `onset`
+    /// of `measure` on this staff, read as the engraver does: every chord
+    /// from the line's first to its last, in any voice, is drawn `octaves`
+    /// nearer the staff, and where lines overlap the larger magnitude wins.
+    fn octave_shift_at(&self, part: usize, staff: usize, measure: usize, onset: Beats) -> i8 {
+        let Some(held) = self.score.parts.get(part) else {
+            return 0;
+        };
+        let mut shift: i8 = 0;
+        for spanner in &held.spanners {
+            let SpannerKind::OctaveLine { octaves } = spanner.kind else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (
+                self.chord_position(spanner.from),
+                self.chord_position(spanner.to),
+            ) else {
+                continue;
+            };
+            if (from.0, from.1) != (part, staff) || (to.0, to.1) != (part, staff) {
+                continue;
+            }
+            let (start, end) = if from.2 <= to.2 {
+                (from.2, to.2)
+            } else {
+                (to.2, from.2)
+            };
+            let here = (measure, onset);
+            if start <= here && here <= end && octaves.unsigned_abs() > shift.unsigned_abs() {
+                shift = octaves;
+            }
+        }
+        shift
+    }
+
+    /// The part, staff and (measure, onset) of a chord id.
+    fn chord_position(&self, id: Id) -> Option<(usize, usize, (usize, Beats))> {
+        let Located::Chord(at) = self.score.locate(id)? else {
+            return None;
+        };
+        let time = self.in_force(at.part, at.staff, at.measure)?.time;
+        let onset = self.score.parts[at.part].staves[at.staff].measures[at.measure].voices
+            [at.voice]
+            .events[..at.event]
+            .iter()
+            .map(|event| event.whole_notes(&time))
+            .sum();
+        Some((at.part, at.staff, (at.measure, onset)))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.
