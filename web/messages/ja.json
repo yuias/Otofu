@@ -4,6 +4,7 @@
   "status_opening": "{name} を開いています…",
   "status_opened": "{name} — {count} ページ",
   "status_nothing": "何もありません",
+  "status_refused": "そこには音符を入力できません",
   "status_selected": "{count} 個を選択",
   "status_typing": "{role}を入力中",
   "status_cleared": "消去しました",

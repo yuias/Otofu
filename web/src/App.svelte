@@ -982,7 +982,7 @@
     const used = alternate ? other : entryMode;
     const going = engine.placing(index, x, y, value, voice ?? undefined, used);
     if (!going) {
-      status = m.status_nothing();
+      status = engine.spot(index, x, y) ? m.status_refused() : m.status_nothing();
       return;
     }
     const at: Entry = JSON.parse(going);

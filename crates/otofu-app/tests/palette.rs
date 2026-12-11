@@ -249,6 +249,23 @@ fn second_quarter(harness: &Harness<'_, App>) -> Pos2 {
 }
 
 #[test]
+fn a_refused_click_says_so() {
+    let Some(fonts) = fonts() else { return };
+    let mut harness = four_quarters(&fonts);
+    let before = harness.state().editor.doc().session().score().clone();
+    key(&mut harness, Key::E);
+    key(&mut harness, Key::I);
+    key(&mut harness, Key::Num1);
+    assert_eq!(harness.state().editor.mode(), EntryMode::Overwrite);
+
+    // A whole note written over the second quarter would run past the bar.
+    let at = second_quarter(&harness);
+    click(&mut harness, at);
+    assert_eq!(harness.state().editor.doc().session().score(), &before);
+    harness.get_by_label(tr(Msg::StatusRefused));
+}
+
+#[test]
 fn entry_inserts_by_default_and_i_switches_to_overwrite() {
     let Some(fonts) = fonts() else { return };
     let mut harness = blank(Theme::Light, &fonts);

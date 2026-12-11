@@ -43,6 +43,8 @@ enum Status {
         count: usize,
     },
     Nothing,
+    /// A click on a staff where the engine would not enter a note.
+    Refused,
     /// The picks, as they are now.
     Selection,
     /// What the next click enters, as it is now.
@@ -325,6 +327,7 @@ impl Editor {
                 &[("name", name), ("count", &count.to_string())],
             ),
             Status::Nothing => tr(Msg::StatusNothing).to_owned(),
+            Status::Refused => tr(Msg::StatusRefused).to_owned(),
             Status::Selection => status::describe(&self.picks),
             Status::Entering => {
                 let voice = self.voice.map_or_else(
@@ -433,7 +436,12 @@ impl Editor {
             .session()
             .placing(self.index, point, self.value, self.voice, mode);
         let Some(entry) = entry else {
-            self.status = Status::Nothing;
+            let on_staff = self.doc.session().spot(self.index, point).is_some();
+            self.status = if on_staff {
+                Status::Refused
+            } else {
+                Status::Nothing
+            };
             return;
         };
         let Some(changed) = self.carry_out(Some(entry.commands)) else {

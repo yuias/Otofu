@@ -4,6 +4,7 @@
   "status_opening": "Opening {name}…",
   "status_opened": "{name} — pages: {count}",
   "status_nothing": "Nothing there",
+  "status_refused": "A note cannot go there",
   "status_selected": "{count} selected",
   "status_typing": "Typing into the {role}",
   "status_cleared": "Cleared",
