@@ -7482,6 +7482,7 @@ fn emit_system(
         ),
     };
     clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
+    clear_fermatas_of_curves(&mut system, metrics, &curves);
     attach_curves(&mut system, curves);
     // Words set inside a staff are plain ink of that staff from here on, so the
     // rows, boundary needs and skylines below clear whatever of them rises
@@ -16831,6 +16832,66 @@ fn attach_curves(system: &mut SystemLayout, curves: Vec<Vec<Mark>>) {
         staff.marks.extend(drawn);
     }
 }
+
+/// Moves each fermata that a slur or tie runs into out past the curve, on the
+/// fermata's own side: a fermata stands outside a slur, as it does over a
+/// slur's last note in Finale. A curve passing clear of it leaves it alone.
+fn clear_fermatas_of_curves(system: &mut SystemLayout, metrics: &Metrics, curves: &[Vec<Mark>]) {
+    for (staff, curves) in system.staves.iter_mut().zip(curves) {
+        let paths: Vec<&Path> = curves
+            .iter()
+            .filter(|mark| matches!(mark.role(), MarkRole::Slur | MarkRole::Tie))
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Path(shape) => Some(&shape.path),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            continue;
+        }
+        let fermatas = staff
+            .measures
+            .iter_mut()
+            .flat_map(|measure| measure.marks.iter_mut())
+            .chain(staff.marks.iter_mut())
+            .filter(|mark| mark.role() == MarkRole::Fermata);
+        for mark in fermatas {
+            let MarkKind::Glyph(glyph) = &mark.kind else {
+                continue;
+            };
+            let above = !glyph.glyph.ends_with("Below");
+            // Moving past one curve can land on another; each pass clears at
+            // least one, so there are never more passes than curves.
+            for _ in 0..=paths.len() {
+                let rect = hit::bounds(mark, metrics);
+                let mut shift = 0.0f32;
+                for path in &paths {
+                    let Some((top, bottom)) = path_extent_between(path, rect.left, rect.right)
+                    else {
+                        continue;
+                    };
+                    if top >= rect.bottom || bottom <= rect.top {
+                        continue;
+                    }
+                    shift = if above {
+                        shift.min(top - FERMATA_CURVE_GAP - rect.bottom)
+                    } else {
+                        shift.max(bottom + FERMATA_CURVE_GAP - rect.top)
+                    };
+                }
+                if shift == 0.0 {
+                    break;
+                }
+                if let MarkKind::Glyph(glyph) = &mut mark.kind {
+                    glyph.position.y += shift;
+                }
+            }
+        }
+    }
+}
+
+/// Clearance between a fermata moved off a curve and the curve.
+const FERMATA_CURVE_GAP: f32 = 0.3;
 
 /// Moves each tuplet that a slur or tie runs through out past the curve, on
 /// the tuplet's own side, as Finale does. The curve keeps the shape it took
@@ -29431,6 +29492,90 @@ mod tests {
             "the number's ink bottom {} should stand {TUPLET_NUMBER_OVER_BEAM} above the beams at {beam_top}",
             ink.bottom
         );
+    }
+
+    /// Runs [`clear_fermatas_of_curves`] over one staff holding `glyph` at
+    /// (10, 5) and a flat slur 0.1 thick at `slur_y` from x 5 to 15. Returns how
+    /// far the fermata moved, and its bounds before moving.
+    fn fermata_moved_by_slur(glyph: &'static str, slur_y: f32) -> Option<(f32, Rect)> {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return None;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let fermata = Mark {
+            source: None,
+            kind: MarkKind::Glyph(GlyphMark {
+                role: MarkRole::Fermata,
+                glyph,
+                position: Point::new(10.0, 5.0),
+                scale: 1.0,
+                rotation: 0,
+            }),
+        };
+        let before = hit::bounds(&fermata, &metrics);
+        let mut system = SystemLayout {
+            staves: vec![StaffLayout {
+                measures: vec![MeasureLayout {
+                    marks: vec![fermata],
+                    ..MeasureLayout::default()
+                }],
+                ..StaffLayout::default()
+            }],
+            ..SystemLayout::default()
+        };
+        let mut path = Path::new();
+        path.move_to(5.0, slur_y);
+        path.line_to(15.0, slur_y);
+        path.line_to(15.0, slur_y + 0.1);
+        path.line_to(5.0, slur_y + 0.1);
+        path.close();
+        let slur = Mark {
+            source: None,
+            kind: MarkKind::Path(PathMark {
+                role: MarkRole::Slur,
+                path,
+                stroke: None,
+            }),
+        };
+        clear_fermatas_of_curves(&mut system, &metrics, &[vec![slur]]);
+        let MarkKind::Glyph(moved) = &system.staves[0].measures[0].marks[0].kind else {
+            unreachable!("the fermata stays a glyph");
+        };
+        Some((moved.position.y - 5.0, before))
+    }
+
+    #[test]
+    fn a_fermata_is_moved_out_past_a_slur_through_it() {
+        let Some((_, upright)) = fermata_moved_by_slur("fermataAbove", 0.0) else {
+            return;
+        };
+        let through = 0.5 * (upright.top + upright.bottom);
+        let Some((up, _)) = fermata_moved_by_slur("fermataAbove", through) else {
+            return;
+        };
+        assert!(
+            upright.bottom + up <= through - FERMATA_CURVE_GAP + 0.001,
+            "an upright fermata moved by {up} still reaches {} past the slur at {through}",
+            upright.bottom + up
+        );
+        let Some((_, inverted)) = fermata_moved_by_slur("fermataBelow", 0.0) else {
+            return;
+        };
+        let through = 0.5 * (inverted.top + inverted.bottom);
+        let Some((down, _)) = fermata_moved_by_slur("fermataBelow", through) else {
+            return;
+        };
+        assert!(
+            inverted.top + down >= through + 0.1 + FERMATA_CURVE_GAP - 0.001,
+            "an inverted fermata moved by {down} still reaches {} into the slur",
+            inverted.top + down
+        );
+        // A slur well clear of it leaves it where it is.
+        let Some((none, _)) = fermata_moved_by_slur("fermataAbove", upright.bottom + 2.0) else {
+            return;
+        };
+        assert_eq!(none, 0.0);
     }
 
     /// Runs [`clear_tuplets_of_curves`] over one staff holding a tuplet "3"
