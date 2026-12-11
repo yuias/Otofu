@@ -22,8 +22,9 @@ What the engraver draws today.
   source leaves them out; cross-staff beams
 - Ties, slurs, tuplets
 - Seconds within a chord set either side of the stem
-- Two voices on one staff: rests moved apart, and the upper voice shifted on a
-  unison or second
+- Two voices on one staff: rests moved apart; on a second or a unison of unlike
+  heads the down-stem chord steps aside, and a unison of like heads shares one
+  notehead
 - Cue-sized notes at three quarters of full size
 
 ## Markings
