@@ -7,7 +7,7 @@
 use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{Accidental, NoteValue};
 
-use crate::plan::LineStyle;
+use crate::plan::{LineStyle, StaffStyle, points_to_cap_height};
 
 /// Cached engraving thicknesses plus lookups into a SMuFL font.
 pub struct Metrics<'a> {
@@ -50,6 +50,9 @@ pub struct Metrics<'a> {
     pub grace_scale: f32,
     /// How large a cue note is drawn beside a full-sized one.
     pub cue_scale: f32,
+    /// The cap height of text set at one point, in staff spaces, against the
+    /// staff space the score's source sizes are converted at.
+    pub point: f32,
 }
 
 /// Line thicknesses the reference engraver draws, in staff spaces, measured
@@ -126,7 +129,15 @@ impl<'a> Metrics<'a> {
             repeat_ending_line: defaults.repeat_ending_line(),
             grace_scale: GRACE_SCALE,
             cue_scale: CUE_SCALE,
+            point: points_to_cap_height(1.0, StaffStyle::default().space_mm),
         }
+    }
+
+    /// These metrics with a point of text sized against a staff space of
+    /// `space_mm`, the reference a source's point sizes are converted at.
+    pub fn with_text_space(mut self, space_mm: f32) -> Self {
+        self.point = points_to_cap_height(1.0, space_mm);
+        self
     }
 
     /// These metrics with grace notes drawn at `size` of a full-sized note's,

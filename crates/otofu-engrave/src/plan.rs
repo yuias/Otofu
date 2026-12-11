@@ -842,6 +842,14 @@ const HAIRPIN_CLEARANCE: f32 = 0.55;
 /// Height of the letters a word of instruction is set in.
 const WORDS_SIZE: f32 = 1.7;
 
+/// The cap height a line of words is set at: the source's size where it gave
+/// one, else the house size. A size of 0 can only come from a hand-edited
+/// file.
+fn words_size(metrics: &Metrics, size: Option<u16>) -> f32 {
+    size.filter(|&size| size > 0)
+        .map_or(WORDS_SIZE, |size| f32::from(size) / 100.0 * metrics.point)
+}
+
 /// Scale of the segno and coda glyphs, which Finale sets at the font's design
 /// size.
 const REPEAT_SIGN_SCALE: f32 = 1.0;
@@ -1398,6 +1406,10 @@ pub fn engrave(
     text: &dyn TextMetrics,
     options: &EngraveOptions,
 ) -> Layout {
+    // Sized words convert against the caller's staff space on every path,
+    // fitted or not, so they shrink with the music instead of keeping their
+    // size in millimetres.
+    let text_space = options.staff.space_mm;
     let Overflow::Shrink { least_scale } = options.page.overflow else {
         return engrave_at(
             score,
@@ -1406,6 +1418,7 @@ pub fn engrave(
             options,
             options.staff.space_mm,
             f32::INFINITY,
+            text_space,
         );
     };
 
@@ -1436,7 +1449,15 @@ pub fn engrave(
     // already was before floors existed: a system is always a contiguous run
     // of the full list, so the floor it can ask for is never more than the
     // full list's own.
-    let pass = engrave_pass(score, font, text, options, nominal, f32::INFINITY);
+    let pass = engrave_pass(
+        score,
+        font,
+        text,
+        options,
+        nominal,
+        f32::INFINITY,
+        text_space,
+    );
     let probe = &pass.layout;
     let mut floors = vec![0.0f32; staves.len()];
     for (k, system) in probe
@@ -1503,7 +1524,7 @@ pub fn engrave(
     if over {
         let f = tightest(room, nominal);
         let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
-        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, None);
+        let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, None, text_space);
 
         // As above: one refit against the shortfall a taller-than-guessed
         // title block leaves is enough, the ink and lyric floors above
@@ -1512,7 +1533,7 @@ pub fn engrave(
             let room = staff_room(score, options, font, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
             fitted = fitted_options(options, f.gap_factor, f.space_mm);
-            layout = shrink_to_fit(score, font, text, &fitted, least_scale, None);
+            layout = shrink_to_fit(score, font, text, &fitted, least_scale, None, text_space);
         }
         return layout;
     }
@@ -1530,6 +1551,7 @@ pub fn engrave(
         options,
         least_scale,
         Some(probe.pages.len()),
+        text_space,
     )
 }
 
@@ -1551,6 +1573,7 @@ fn shrink_to_fit(
     options: &EngraveOptions,
     least_scale: f32,
     wanted: Option<usize>,
+    text_space_mm: f32,
 ) -> Layout {
     let nominal = options.staff.space_mm;
     let least = nominal * least_scale.clamp(0.05, 1.0);
@@ -1558,9 +1581,17 @@ fn shrink_to_fit(
     // What the score would run to with ink allowed into the margin. Holding to
     // that page count is what the shrinking is for.
     let wanted = wanted.unwrap_or_else(|| {
-        engrave_at(score, font, text, options, nominal, f32::INFINITY)
-            .pages
-            .len()
+        engrave_at(
+            score,
+            font,
+            text,
+            options,
+            nominal,
+            f32::INFINITY,
+            text_space_mm,
+        )
+        .pages
+        .len()
     });
     // A source page break fixes how many pages the source set the score on;
     // the music is made smaller to keep to that rather than spill a system.
@@ -1578,7 +1609,7 @@ fn shrink_to_fit(
     let mut space = nominal;
     let mut best: Option<Layout> = None;
     loop {
-        let layout = engrave_at(score, font, text, options, space, 0.0);
+        let layout = engrave_at(score, font, text, options, space, 0.0, text_space_mm);
         if layout.pages.len() <= wanted {
             return layout;
         }
@@ -1605,8 +1636,18 @@ fn engrave_at(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
+    text_space_mm: f32,
 ) -> Layout {
-    engrave_pass(score, font, text, options, space_mm, ink_budget).layout
+    engrave_pass(
+        score,
+        font,
+        text,
+        options,
+        space_mm,
+        ink_budget,
+        text_space_mm,
+    )
+    .layout
 }
 
 /// One engraving pass and, for each of its systems in page order (the order
@@ -1629,10 +1670,12 @@ fn engrave_pass(
     options: &EngraveOptions,
     space_mm: f32,
     ink_budget: f32,
+    text_space_mm: f32,
 ) -> Pass {
     let metrics = Metrics::with_lines(font, text, &options.lines)
         .with_grace_size(options.graces.size)
-        .with_cue_size(options.cues.size);
+        .with_cue_size(options.cues.size)
+        .with_text_space(text_space_mm);
     let staves = staff_keys(score, &options.parts);
     if staves.is_empty() {
         return Pass {
@@ -6516,7 +6559,8 @@ pub fn spacing_report(
 
     let metrics = Metrics::with_lines(font, text, &options.lines)
         .with_grace_size(options.graces.size)
-        .with_cue_size(options.cues.size);
+        .with_cue_size(options.cues.size)
+        .with_text_space(options.staff.space_mm);
     let staves = staff_keys(score, &options.parts);
     let attributes = resolve_attributes(score, &staves);
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
@@ -14150,12 +14194,12 @@ fn direction_marks(
             text,
             italic,
             bold,
-            size: _,
+            size,
         } => Some(vec![Mark::from(TextMark {
             role: MarkRole::Direction,
             content: text.clone(),
             position: Point::new(reference, baseline),
-            size: WORDS_SIZE,
+            size: words_size(metrics, *size),
             align: text_align(anchor.align),
             style: FontStyle {
                 italic: *italic,
@@ -16285,7 +16329,13 @@ fn row_extent(
                     })
                     .collect::<Vec<f32>>(),
                 // Text hangs entirely above its baseline.
-                DirectionKind::Words { .. } => vec![if rising { WORDS_SIZE } else { 0.0 }],
+                DirectionKind::Words { size, .. } => {
+                    vec![if rising {
+                        words_size(metrics, *size)
+                    } else {
+                        0.0
+                    }]
+                }
                 // A hairpin straddles the letters of the dynamics beside it, so
                 // it asks for no more room than they do unless it opens further.
                 DirectionKind::HairpinStart { .. } | DirectionKind::HairpinStop { .. } => {
@@ -22733,6 +22783,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(
@@ -22866,6 +22917,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         let system = &layout.pages[0].systems[0];
         assert_eq!(system.staves.len(), 2, "premise: two single-staff parts");
@@ -23362,6 +23414,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         let lyric_need = pass.floors[0][1];
         // Ten parts, no groups: every boundary is between two instruments of one
@@ -23591,6 +23644,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         let probe_systems: usize = probe.pages.iter().map(|page| page.systems.len()).sum();
         assert_eq!(probe_systems, 2, "premise: the probe keeps two systems");
@@ -23697,6 +23751,7 @@ mod tests {
             &options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         assert_eq!(layout.pages.len(), 1, "premise: both systems share a page");
         let systems = &layout.pages[0].systems;
@@ -26234,6 +26289,7 @@ mod tests {
             options,
             options.staff.space_mm,
             f32::INFINITY,
+            options.staff.space_mm,
         );
         let systems = pass.layout.pages.iter().flat_map(|page| &page.systems);
         for (index, (system, floor)) in systems.zip(&pass.floors).enumerate() {
@@ -27219,6 +27275,188 @@ mod tests {
         assert!(
             last.from.x + DASHES_LENGTH + DASHES_SPACE >= stop - 1e-3,
             "another dash would fit before the stop"
+        );
+    }
+
+    /// Words reading `text`, above the staff, set at `size` hundredths of a
+    /// point.
+    fn sized_words(text: &str, size: Option<u16>) -> Direction {
+        direction(
+            DirectionKind::Words {
+                text: text.into(),
+                italic: false,
+                bold: false,
+                size,
+            },
+            Placement::Above,
+        )
+    }
+
+    #[test]
+    fn sized_words_draw_at_the_converted_size() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let options = EngraveOptions::default();
+        let size_of = |size: Option<u16>| {
+            let layout = engrave(
+                &one_event_with(vec![sized_words("dolce", size)]),
+                &font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            let (_, words) = drawn_directions(&layout);
+            assert_eq!(words.len(), 1, "premise: one line of words");
+            words[0].size
+        };
+        let expected = points_to_cap_height(10.0, options.staff.space_mm);
+        assert!(
+            (size_of(Some(1000)) - expected).abs() < 1e-4,
+            "ten points should draw at {expected}"
+        );
+        assert_eq!(size_of(None), WORDS_SIZE);
+        // A hand-edited file can hold 0, which would draw nothing.
+        assert_eq!(size_of(Some(0)), WORDS_SIZE);
+    }
+
+    #[test]
+    fn a_larger_words_size_raises_its_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut options = EngraveOptions::default();
+        // Tight enough that the words, not the nominal gap, set the distance.
+        options.system.part_gap = 3.0;
+        let metrics =
+            Metrics::new(&font, &otofu_font::NominalText).with_text_space(options.staff.space_mm);
+        let rising = |size: Option<u16>| {
+            let mut anchor = words_anchor(false);
+            anchor.kind = DirectionKind::Words {
+                text: "dolce".into(),
+                italic: false,
+                bold: false,
+                size,
+            };
+            row_extent(&metrics, &[anchor], false, true, false).extent
+        };
+        let large = points_to_cap_height(24.0, options.staff.space_mm);
+        assert!((rising(Some(2400)) - large).abs() < 1e-4);
+        assert_eq!(rising(None), WORDS_SIZE);
+
+        // The staff above is pushed away by what the row gained.
+        let gap = |size: Option<u16>| {
+            let words = vec![sized_words("dolce", size)];
+            let lower = measure_with_chord(
+                Clef::TREBLE,
+                TimeSignature::new(4, 4),
+                Pitch::new(Step::C, 0, 5),
+                NoteValue::Whole,
+                words,
+            );
+            let upper = measure_with_chord(
+                Clef::TREBLE,
+                TimeSignature::new(4, 4),
+                Pitch::new(Step::C, 0, 5),
+                NoteValue::Whole,
+                Vec::new(),
+            );
+            let score = score_of(vec![
+                part_of("P1", vec![vec![upper]]),
+                part_of("P2", vec![vec![lower]]),
+            ]);
+            boundary_gap(
+                &engrave(&score, &font, &otofu_font::NominalText, &options),
+                1,
+            )
+        };
+        let grown = gap(Some(2400)) - gap(None);
+        assert!(
+            (grown - (large - WORDS_SIZE)).abs() < 1e-3,
+            "the staff above should move away by {}, got {grown}",
+            large - WORDS_SIZE
+        );
+    }
+
+    #[test]
+    fn dashes_start_after_sized_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let options = EngraveOptions::default();
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let first_dash = |size: Option<u16>| {
+            let mut score = two_quarters_with(
+                vec![
+                    sized_words("ritard.", size),
+                    direction(DirectionKind::DashesStart { number: 1 }, Placement::Above),
+                ],
+                vec![dashes_stop(1)],
+            );
+            score.assign_ids();
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            let words = direction_box_of(&layout, &metrics, "ritard.");
+            let (_, _, dashes) = dash_marks(&layout);
+            (dashes[0].1.from.x, words.right - words.left)
+        };
+        let (sized_start, sized_width) = first_dash(Some(700));
+        let (house_start, house_width) = first_dash(None);
+        assert!(sized_width < house_width, "premise: 7 pt is the narrower");
+        assert!(
+            (house_start - sized_start - (house_width - sized_width)).abs() < 1e-3,
+            "the dashes should start the difference in width sooner, \
+             sized={sized_start} house={house_start}"
+        );
+    }
+
+    #[test]
+    fn a_fitted_page_keeps_the_words_size_in_staff_spaces() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let mut options = EngraveOptions::default();
+        options.staff.space_mm = 2.0;
+        assert!(
+            matches!(options.page.overflow, Overflow::Shrink { .. }),
+            "premise: the default page shrinks to fit"
+        );
+        // Twenty staves in one system do not fit the page at any gap, so the
+        // staff space itself is rewritten by `fitted_options`.
+        let parts: Vec<Part> = (0..20)
+            .map(|index| {
+                let words = if index == 0 {
+                    vec![sized_words("dolce", Some(1000))]
+                } else {
+                    Vec::new()
+                };
+                let measure = measure_with_chord(
+                    Clef::TREBLE,
+                    TimeSignature::new(4, 4),
+                    Pitch::new(Step::C, 0, 5),
+                    NoteValue::Whole,
+                    words,
+                );
+                part_of(&format!("P{index}"), vec![vec![measure]])
+            })
+            .collect();
+        let score = score_of(parts);
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let page = &layout.pages[0];
+        assert!(
+            page.staff_space_mm < options.staff.space_mm - 1e-3,
+            "premise: the fit shrinks the staff, got {}",
+            page.staff_space_mm
+        );
+        let (_, words) = drawn_directions(&layout);
+        assert_eq!(words.len(), 1, "premise: one line of words");
+        let expected = points_to_cap_height(10.0, options.staff.space_mm);
+        assert!(
+            (words[0].size - expected).abs() < 1e-4,
+            "the size should stay {expected} staff spaces, got {}",
+            words[0].size
         );
     }
 
