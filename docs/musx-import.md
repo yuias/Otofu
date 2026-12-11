@@ -128,7 +128,9 @@ skipped, and the rest of the score is read.
 - **Slurs.** Slurs Finale draws dashed are read as plain slurs.
 - **Hairpins**, with their own numbers, so that overlapping ones stay apart.
 - **Dynamics and text expressions.** A dynamic written in the music font reads
-  as its letters. Other expressions read as words, with their italic and bold.
+  as its letters. Other expressions read as words, with their italic and bold
+  and their point size, by the rule the lyric size follows: the size is scaled
+  with the staff unless Finale fixes it.
   A tempo mark reads as words, with its note symbol and metronome number
   left out ("Commodo (q = 96)" reads as "Commodo"). A line break inside a text
   reads as one space, because the engraver sets text on one line.

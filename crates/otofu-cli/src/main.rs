@@ -14,7 +14,7 @@ use otofu_engrave::{
 };
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_format::SourceLayout;
-use otofu_model::{Blank, Id, Instrument, Key, Score, TimeSignature};
+use otofu_model::{Blank, DirectionKind, Id, Instrument, Key, Score, TimeSignature};
 
 #[derive(Debug, Parser)]
 #[command(name = "otofu", version, about = "Engrave music notation")]
@@ -257,8 +257,8 @@ struct LayoutArgs {
     #[arg(long)]
     landscape: bool,
     /// Ignore the page size, margins, staff size, lyric size, lyric font,
-    /// staff and system distances, line widths, grace-note size and system
-    /// breaks the input file declares, and use Otofu's own defaults for
+    /// words size, staff and system distances, line widths, grace-note size
+    /// and system breaks the input file declares, and use Otofu's own defaults for
     /// whatever no flag sets. On a saved document, which holds its own
     /// settings, this does nothing and every flag changes only the setting it
     /// names.
@@ -803,9 +803,26 @@ fn read_input(path: &Path, layout: &LayoutArgs) -> Result<(Document, SourceLayou
         apply_layout_flags(&mut document.options, layout);
         Ok((document, source))
     } else {
-        let (score, source) =
+        let (mut score, source) =
             read_score(path).with_context(|| format!("failed to read {}", path.display()))?;
         let options = layout_options(layout, &source);
+        if layout.no_source_layout {
+            // Unlike the lyric size, a words size lives in the score, so
+            // skipping the source layout does not reach it.
+            for direction in score
+                .parts
+                .iter_mut()
+                .flat_map(|part| &mut part.staves)
+                .flat_map(|staff| &mut staff.measures)
+                .flat_map(|measure| &mut measure.voices)
+                .flat_map(|voice| &mut voice.events)
+                .flat_map(|event| event.directions_mut())
+            {
+                if let DirectionKind::Words { size, .. } = &mut direction.kind {
+                    *size = None;
+                }
+            }
+        }
         Ok((Document::new(score, options), source))
     }
 }

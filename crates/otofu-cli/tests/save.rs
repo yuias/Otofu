@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use otofu_drawlist::PageSize;
+use otofu_model::DirectionKind;
 
 /// `Document::from_json` refuses a score it cannot trust — an id missing or
 /// used twice, a curve ending on nothing — so what this asks is whether the
@@ -126,4 +127,48 @@ fn a_flag_on_a_document_changes_only_its_field() {
     for path in [d1, d2, a5, a5_only] {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// A words size lives in the score, not in the layout options, so
+/// `--no-source-layout` has to drop it from the score itself.
+#[test]
+fn no_source_layout_drops_the_words_size() {
+    const FIXTURE: &str = "../otofu-musicxml/tests/fixtures/words_size.musicxml";
+    let sizes = |flags: &[&str], name: &str| {
+        let out = std::env::temp_dir().join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .args(["save", FIXTURE, "-o"])
+            .arg(&out)
+            .args(flags)
+            .status()
+            .expect("the binary must run");
+        assert!(status.success(), "save refused the fixture");
+        let json =
+            otofu_document::Document::file_text(&std::fs::read(&out).expect("save wrote nothing"))
+                .expect("a document file");
+        let document = otofu_document::Document::from_json(&json).expect("the document must open");
+        let _ = std::fs::remove_file(&out);
+        document
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+            .flat_map(|event| event.directions())
+            .filter_map(|direction| match direction.kind {
+                DirectionKind::Words { size, .. } => Some(size),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let kept = sizes(&[], "otofu-save-words-size.otofu");
+    assert_eq!(kept.first(), Some(&Some(975)));
+    assert!(kept.iter().any(Option::is_some));
+
+    let dropped = sizes(&["--no-source-layout"], "otofu-save-words-size-off.otofu");
+    assert_eq!(dropped.len(), kept.len());
+    assert!(dropped.iter().all(Option::is_none));
 }

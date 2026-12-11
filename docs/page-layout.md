@@ -72,7 +72,7 @@ left, and the packing and shrinking above never move a system across it.
 `--system-breaks own` ignores page breaks together with system breaks. The
 following are also read from the source:
 
-- page size, margins, staff size, lyric size and font
+- page size, margins, staff size, lyric size and font, words size
 - staff and system distances, first-system indent, verse positions, line widths
 - grace-note size, measure-number choice (read from the first part)
 - a `<staff-size>` that every staff gives in its first measure; the distances

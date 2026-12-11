@@ -248,6 +248,7 @@ back as, where there is one:
 - **A chord name with a shift, a height or an alignment; a hairpin, dashes,
   bracket or pedal with a height or alignment; a shift or height above 1000
   tenths.** These are not read, so they read back as zero or absent.
+- **A words size outside 1-100 pt.** It is not read, so it reads back absent.
 - **A chord shifted to the other staff outside a beam that crosses the staves.**
   It reads back on its home staff.
 - **A tuplet style without a tuplet start; tuplet marks on a chord of a
