@@ -10180,6 +10180,7 @@ fn collect_voice_ink(
             stem_up,
             beam_tip,
             scale,
+            chord.tremolo,
         ) else {
             continue;
         };
@@ -10518,7 +10519,16 @@ fn emit_chord(
         None
     } else {
         stem_end(
-            metrics, glyph, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
+            metrics,
+            glyph,
+            x,
+            staff_top,
+            highest,
+            lowest,
+            stem_up,
+            beam_tip,
+            scale,
+            chord.tremolo,
         )
     };
     let articulation_ink = emit_articulations(
@@ -11936,6 +11946,11 @@ fn emit_ornament(
 /// Clearance between a stemless tremolo's ink and the head it marks.
 const TREMOLO_GAP: f32 = 0.75;
 
+/// Room left on a stem between single-note tremolo strokes and the centre of
+/// the notehead, and between them and the tip, in staff spaces. Half a space
+/// clears the head itself by about as much again.
+const TREMOLO_STEM_CLEAR: f32 = 1.0;
+
 /// Clearance between a two-chord tremolo's bars and the stem (or head) at
 /// each end.
 const TREMOLO_STEM_CLEARANCE: f32 = 0.5;
@@ -12097,6 +12112,7 @@ fn tremolo_pair_tips(metrics: &Metrics, context: &BeamContext) -> BTreeMap<usize
                 stem_up,
                 None,
                 chord_scale(metrics, chord),
+                None,
             ) else {
                 continue;
             };
@@ -17922,9 +17938,18 @@ fn stem_end(
     stem_up: bool,
     beam_tip: Option<BeamTip>,
     scale: f32,
+    tremolo: Option<otofu_model::Tremolo>,
 ) -> Option<Point> {
     let middle_y = staff_top + staffpos::offset(MIDDLE_POSITION);
-    let length = STEM_LENGTH * scale;
+    // Single-note strokes sit midway along the stem, so it grows until they
+    // clear the notehead and the tip by `TREMOLO_STEM_CLEAR` each.
+    let strokes = tremolo
+        .filter(|tremolo| !tremolo.alternates_with_next)
+        .map_or(0.0, |tremolo| {
+            let (top, bottom) = metrics.vertical_extent(tremolo_glyph(tremolo.strokes));
+            bottom - top + 2.0 * TREMOLO_STEM_CLEAR
+        });
+    let length = STEM_LENGTH.max(strokes) * scale;
     let tip_y = if stem_up {
         // A stem that stops short of the middle line looks clipped, so a note
         // below the staff keeps growing until it reaches it.
@@ -17964,7 +17989,16 @@ fn emit_stem(
         staff_top + staffpos::offset(highest) + anchor_y
     };
     let Some(tip) = stem_end(
-        metrics, notehead, x, staff_top, highest, lowest, stem_up, beam_tip, scale,
+        metrics,
+        notehead,
+        x,
+        staff_top,
+        highest,
+        lowest,
+        stem_up,
+        beam_tip,
+        scale,
+        chord.tremolo,
     ) else {
         return;
     };

@@ -1266,9 +1266,9 @@ pub struct Chord {
     /// A single-note tremolo, or one end of a two-chord (measured) tremolo.
     ///
     /// Single: the chord's duration is its written and its sounding length;
-    /// only the drawing and the way it is played change. Strokes are not
-    /// moved clear of a flag or beam, and the stem is not lengthened for
-    /// them.
+    /// only the drawing and the way it is played change. The stem grows to
+    /// leave the strokes clear of the notehead; they are not moved clear of a
+    /// flag or beam.
     ///
     /// Pair: see [`Tremolo::alternates_with_next`]. The chord's duration is
     /// twice its sounding length; [`Voice::tremolo_partner`] finds the other
