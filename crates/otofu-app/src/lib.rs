@@ -30,6 +30,8 @@ pub mod page;
 pub mod palette;
 pub mod prefs;
 pub mod print;
+#[cfg(target_os = "macos")]
+mod quit;
 pub mod recovery;
 pub mod scene;
 pub mod status;
@@ -190,6 +192,8 @@ impl App {
                 &self.menu_model(),
             ));
         }
+        #[cfg(target_os = "macos")]
+        quit::attach(&cc.egui_ctx);
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = cc;
     }
@@ -503,6 +507,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
         }
+        #[cfg(target_os = "macos")]
+        quit::set_free_to_quit(self.closing || !self.editor.doc().unsaved());
         let asking = self.asking() || self.dialog_open();
         #[cfg(any(target_os = "macos", windows))]
         if let Some(menu) = &mut self.menu {
