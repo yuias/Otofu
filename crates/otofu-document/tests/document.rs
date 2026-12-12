@@ -1095,7 +1095,10 @@ fn a_words_size_survives_save_and_open() {
 fn words_without_a_size_key_open_as_none() {
     let mut value: serde_json::Value =
         serde_json::from_str(&saved(with_words_size(Some(975)))).expect("what was just written");
-    assert_eq!(value["version"], 12, "the shape under test is version 12's");
+    assert!(
+        value["version"].as_u64() >= Some(12),
+        "the shape under test is version 12's or later"
+    );
     let words = value
         .pointer_mut("/score/parts/0/staves/0/measures/0/voices/0/events/0/Chord/directions")
         .and_then(serde_json::Value::as_array_mut)
@@ -1108,4 +1111,40 @@ fn words_without_a_size_key_open_as_none() {
 
     let read = Document::from_json(&json).expect("a file silent about the size");
     assert_eq!(words_size_of(&read.score), None);
+}
+
+/// The fixture with a page staff size on its first measure.
+fn with_staff_size(size: Option<u16>) -> Score {
+    let mut score = imported();
+    score.parts[0].staves[0].measures[0].staff_size = size;
+    score
+}
+
+#[test]
+fn a_page_staff_size_survives_save_and_open() {
+    let file = Document::new(with_staff_size(Some(9259)), EngraveOptions::default()).to_file();
+    let text = Document::file_text(&file).expect("the file should decompress");
+    let opened = Document::open(&text).expect("the document");
+    assert_eq!(
+        opened.document.score.parts[0].staves[0].measures[0].staff_size,
+        Some(9259)
+    );
+}
+
+#[test]
+fn a_measure_without_a_staff_size_key_opens_as_none() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved(with_staff_size(Some(9259)))).expect("what was just written");
+    let measure = value
+        .pointer_mut("/score/parts/0/staves/0/measures/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("a measure is an object");
+    assert!(
+        measure.remove("staff_size").is_some(),
+        "the measure should carry staff_size"
+    );
+    let json = serde_json::to_string(&value).expect("still a document");
+
+    let read = Document::from_json(&json).expect("a file silent about staff sizes");
+    assert_eq!(read.score.parts[0].staves[0].measures[0].staff_size, None);
 }

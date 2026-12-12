@@ -491,6 +491,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     repeat_times,
                     hidden_in_source,
                     source_break,
+                    staff_size: _,
                     closing_clef,
                 } = measures.get(index)?;
                 let MeasureAttributes {

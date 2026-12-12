@@ -2234,6 +2234,7 @@ impl StaffMeasure {
             ending_stop: self.ending_stop,
             hidden_in_source,
             source_break,
+            staff_size: None,
             closing_clef: None,
         }
     }

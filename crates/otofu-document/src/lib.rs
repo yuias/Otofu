@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -86,6 +86,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     rehearsal_boxed_to_enclosure,
     name_parts_by_id,
+    unchanged,
     unchanged,
     unchanged,
 ];

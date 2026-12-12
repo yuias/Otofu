@@ -1714,6 +1714,15 @@ pub struct Measure {
     /// since a system always starts on it anyway.
     #[serde(default)]
     pub source_break: Option<SourceBreak>,
+    /// The staff size the page this measure starts, and the pages after it, are
+    /// drawn at, as a ratio to the document's staff space in hundredths of a
+    /// percent (10000 is the document's own size, 9259 is 100/108). Set where
+    /// the source changed the size, on every staff of every part; `None` keeps
+    /// the size of the page before. The engraver follows it only where it
+    /// follows the source's breaks (`otofu_engrave::SystemBreaks::AsSource`),
+    /// and a measure carrying one then starts a page.
+    #[serde(default)]
+    pub staff_size: Option<u16>,
     /// A clef written after the measure's last event that no later measure of
     /// the staff opens with, so only a staff's last measure carries one. The
     /// engraver draws it at change size before the final barline.
@@ -2197,6 +2206,7 @@ eq_ignoring_id!(Measure, |a, b| a.number == b.number
     && a.repeat_times == b.repeat_times
     && a.hidden_in_source == b.hidden_in_source
     && a.source_break == b.source_break
+    && a.staff_size == b.staff_size
     && a.closing_clef == b.closing_clef);
 
 eq_ignoring_id!(Staff, |a, b| a.measures == b.measures);
@@ -2251,6 +2261,12 @@ mod identity_tests {
             ..measure.clone()
         };
         assert_ne!(measure, closing);
+
+        let sized = Measure {
+            staff_size: Some(9259),
+            ..measure.clone()
+        };
+        assert_ne!(measure, sized);
 
         let part = Part::default();
         assert_ne!(
