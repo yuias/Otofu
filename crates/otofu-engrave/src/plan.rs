@@ -1988,56 +1988,120 @@ fn engrave_pass(
     let mut clear = skyline_clearances(&skylines);
     let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
     let first_page_height = bottom - top - heading_height;
-    let page_height = bottom - top;
-    let lead = |top_ink: f32| page_lead(options, top, top_ink);
+    let frame_of_system = |index: usize| match breaks.get(index) {
+        Some(range) => frame_at(plans[range.start].index),
+        None => frame_at(0),
+    };
+    // How far below the top margin a page opening with system `start` sets its
+    // first staff line, in that page's own staff spaces. Taking the extents as
+    // an argument lets the packed re-emission below ask it of redrawn ones.
+    let lead_at = |start: usize, extents: &[(f32, f32)]| {
+        page_lead(options, frame_of_system(start).top, extents[start].0)
+    };
+    let available_at = |start: usize, extents: &[(f32, f32)]| {
+        if start == 0 {
+            first_page_height
+        } else {
+            let frame = frame_of_system(start);
+            frame.bottom - frame.top - lead_at(start, extents)
+        }
+    };
+    // Systems that share a frame are packed together; a run ends where the
+    // staff size changes, which is already a forced page start, so packing
+    // each run alone splits the problem where it was split anyway.
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let scale_of = |index: usize| {
+        scales
+            .get(plans[breaks[index].start].index)
+            .copied()
+            .unwrap_or(1.0)
+    };
+    for index in 0..breaks.len() {
+        match runs.last_mut() {
+            Some(run) if scale_of(run.start) == scale_of(index) => run.end = index + 1,
+            _ => runs.push(index..index + 1),
+        }
+    }
+    if runs.is_empty() {
+        runs.push(0..0);
+    }
 
     // `Allow` is the opt-out from every automatic fit, packing included.
     let pack = matches!(options.page.overflow, Overflow::Shrink { .. });
-    let pages: Vec<(std::ops::Range<usize>, f32)> = if !pack {
-        assign_pages(
-            &extents,
-            &spans,
-            &clear,
-            &page_starts,
-            first_page_height,
-            page_height,
-            &lead,
-            options,
-            ink_budget,
+    // `needs_by_system` already holds the true, gap-independent floor for
+    // every boundary with an ink or lyric need (see the comment where it
+    // is built above) — not just the ones factor 1 happened to draw short — so a
+    // smaller factor's narrower nominal gap still cannot fall below it;
+    // `apply_needs` takes the larger of the two, which is why `span_at`
+    // agrees with what a packed re-emission actually draws.
+    let span_at = |index: usize, factor: f32| -> f32 {
+        apply_needs(
+            staff_offsets(
+                score,
+                &shown_staves[index],
+                &with_gap_factor(options, factor),
+            ),
+            &needs_by_system[index],
         )
-        .into_iter()
-        .map(|range| (range, 1.0))
-        .collect()
-    } else {
-        // `needs_by_system` already holds the true, gap-independent floor for
-        // every boundary with an ink or lyric need (see the comment where it
-        // is built above) — not just the ones factor 1 happened to draw short — so a
-        // smaller factor's narrower nominal gap still cannot fall below it;
-        // `apply_needs` takes the larger of the two, which is why `span_at`
-        // agrees with what a packed re-emission actually draws.
-        let span_at = |index: usize, factor: f32| -> f32 {
-            apply_needs(
-                staff_offsets(
-                    score,
-                    &shown_staves[index],
-                    &with_gap_factor(options, factor),
-                ),
-                &needs_by_system[index],
+        .last()
+        .copied()
+        .unwrap_or(0.0)
+            + STAFF_SPAN
+    };
+    let mut pages: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
+    for run in &runs {
+        let frame = if run.is_empty() {
+            frame_at(0)
+        } else {
+            frame_of_system(run.start)
+        };
+        let page_height = frame.bottom - frame.top;
+        let lead = |top_ink: f32| page_lead(options, frame.top, top_ink);
+        let run_first_height = available_at(run.start, &extents);
+        let run_extents = &extents[run.clone()];
+        let run_spans = &spans[run.clone()];
+        let run_clear = &clear[run.clone()];
+        let run_starts = &page_starts[run.clone()];
+        let ranges: Vec<(std::ops::Range<usize>, f32)> = if !pack {
+            assign_pages(
+                run_extents,
+                run_spans,
+                run_clear,
+                run_starts,
+                run_first_height,
+                page_height,
+                &lead,
+                options,
+                ink_budget,
             )
-            .last()
-            .copied()
-            .unwrap_or(0.0)
-                + STAFF_SPAN
+            .into_iter()
+            .map(|range| (range, 1.0))
+            .collect()
+        } else {
+            let room = PageRoom {
+                first_page_height: run_first_height,
+                page_height,
+                page_starts: run_starts,
+                lead: &lead,
+                ink_budget,
+            };
+            pack_pages(
+                run_extents,
+                run_spans,
+                run_clear,
+                &|index, factor| span_at(index + run.start, factor),
+                &room,
+                options,
+            )
         };
-        let room = PageRoom {
-            first_page_height,
-            page_height,
-            page_starts: &page_starts,
-            lead: &lead,
-            ink_budget,
-        };
-        let mut packed = pack_pages(&extents, &spans, &clear, &span_at, &room, options);
-        for (range, factor) in &mut packed {
+        pages.extend(
+            ranges
+                .into_iter()
+                .map(|(range, factor)| (range.start + run.start..range.end + run.start, factor)),
+        );
+    }
+    if pack {
+        for (range, factor) in &mut pages {
             if *factor >= 1.0 {
                 continue;
             }
@@ -2061,11 +2125,7 @@ fn engrave_pass(
                 }
                 clear = skyline_clearances(&skylines);
                 // The lead follows the redrawn first system's ink.
-                let available = if range.start == 0 {
-                    first_page_height
-                } else {
-                    page_height - lead(extents[range.start].0)
-                };
+                let available = available_at(range.start, &extents);
                 // `pack_pages` predicted this page from the factor-1 extents.
                 // That misses ink that hangs from a staff other than the
                 // last, so the page is measured as drawn; if it overflows, one
@@ -2088,21 +2148,22 @@ fn engrave_pass(
             }
             *factor = drawn_at;
         }
-        packed
-    };
+    }
 
     for (page_index, (page_systems, factor)) in pages.iter().enumerate() {
-        if page_index > 0 {
-            layout
-                .pages
-                .push(std::mem::replace(&mut page, new_page(options, space_mm)));
-        }
         let first = page_systems.start;
+        let frame = frame_of_system(first);
+        if page_index > 0 {
+            layout.pages.push(std::mem::replace(
+                &mut page,
+                new_page(options, frame.space_mm),
+            ));
+        }
         let (page_top, available) = if page_index == 0 {
             (top + heading_height, first_page_height)
         } else {
-            let lead = lead(extents[first].0);
-            (top + lead, page_height - lead)
+            let lead = lead_at(first, &extents);
+            (frame.top + lead, frame.bottom - frame.top - lead)
         };
         // A closed page stacks its systems at its own, narrower system gap;
         // the spacing may spread from there but never below it, or the page
@@ -2162,9 +2223,8 @@ fn engrave_pass(
     // page keeps that line width and only stands further across the paper, so
     // it is moved once it is final.
     if let Some(even_left) = options.page.even_left {
-        let shift = (even_left - options.page.margins.left) / space_mm;
         for page in layout.pages.iter_mut().skip(1).step_by(2) {
-            page.translate_x(shift);
+            page.translate_x((even_left - options.page.margins.left) / page.staff_space_mm);
         }
     }
     Pass {
@@ -2176,7 +2236,9 @@ fn engrave_pass(
 /// Divides the systems between pages.
 ///
 /// The first page is shorter than the rest because the title block sits above
-/// its first system.
+/// its first system. `first_page_height` is that page's height; the caller
+/// also passes a run that starts a page at another staff size its first page's
+/// height less that page's lead, since the run is packed as a score of its own.
 /// `ink_budget` is how far a system's ink may reach past the bottom of the
 /// text block. Infinite lets a stray high note or a tuplet bracket hang into
 /// the margin rather than cost a whole system; zero refuses. `clear` is
@@ -32970,6 +33032,143 @@ mod tests {
                     .collect()
             };
             assert_eq!(before(&sized), before(&paged));
+        });
+    }
+
+    /// `bars` whole-note bars in one treble staff, with each `(bar, size)` set
+    /// as a staff size.
+    fn sized_bars(bars: usize, sizes: &[(usize, u16)]) -> Score {
+        let mut score = staff_size_score(0, None);
+        let template = score.parts[0].staves[0].measures[1].clone();
+        let measures = &mut score.parts[0].staves[0].measures;
+        measures.resize(bars, template);
+        for &(bar, size) in sizes {
+            measures[bar].staff_size = Some(size);
+        }
+        score
+    }
+
+    #[test]
+    fn each_page_is_drawn_at_its_own_staff_size() {
+        with_test_font(|font| {
+            let options = staff_size_options(SystemBreaks::AsSource);
+            let layout = engrave(
+                &staff_size_score(3, Some(8000)),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 2);
+            assert_eq!(layout.pages[1].systems[0].staves[0].measures[0].index, 3);
+            assert!((layout.pages[0].staff_space_mm - options.staff.space_mm).abs() < 1e-6);
+            assert!(
+                (layout.pages[1].staff_space_mm - options.staff.space_mm * 0.8).abs() < 1e-6,
+                "{}",
+                layout.pages[1].staff_space_mm
+            );
+        });
+    }
+
+    #[test]
+    fn a_larger_page_size_needs_more_pages() {
+        with_test_font(|font| {
+            const BARS: usize = 9;
+            const AT: usize = 2;
+            let options = staff_size_options(SystemBreaks::AsSource);
+            // One bar to a system, so the larger page's narrower line cannot
+            // change the system count and only the page height can add pages.
+            let one_bar_systems = |sizes: &[(usize, u16)]| {
+                let mut score = sized_bars(BARS, sizes);
+                for measure in &mut score.parts[0].staves[0].measures[1..] {
+                    measure.source_break = Some(SourceBreak::System);
+                }
+                score
+            };
+            let engrave_bars =
+                |score: &Score| engrave(score, font, &otofu_font::NominalText, &options);
+            let nominal = engrave_bars(&one_bar_systems(&[]));
+            assert_eq!(nominal.pages.len(), 1, "premise: the run fits one page");
+            let layout = engrave_bars(&one_bar_systems(&[(AT, 20000)]));
+            let systems =
+                |layout: &Layout| layout.pages.iter().map(|p| p.systems.len()).sum::<usize>();
+            assert_eq!(systems(&layout), systems(&nominal));
+            assert!(layout.pages.len() > 2, "{} pages", layout.pages.len());
+            for page in &layout.pages {
+                let bottom = (options.page.size.height_mm - options.page.margins.bottom)
+                    / page.staff_space_mm;
+                let last = page.systems.last().and_then(|system| system.staves.last());
+                let last = last.expect("every page holds a system");
+                assert!(
+                    last.top + STAFF_SPAN <= bottom + 1e-3,
+                    "{} against {bottom}",
+                    last.top + STAFF_SPAN
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_resized_page_keeps_its_ratio_when_the_score_shrinks() {
+        with_test_font(|font| {
+            const BARS: usize = 300;
+            const AT: usize = 150;
+            let mut options = staff_size_options(SystemBreaks::AsSource);
+            options.page.overflow = Overflow::Shrink { least_scale: 0.5 };
+            let mut score = sized_bars(BARS, &[(AT, 8000)]);
+            for measure in &mut score.parts[0].staves[0].measures[1..] {
+                measure.source_break = Some(SourceBreak::System);
+            }
+            let layout = engrave(&score, font, &otofu_font::NominalText, &options);
+            let first = layout.pages[0].staff_space_mm;
+            assert!(
+                first < options.staff.space_mm - 1e-4,
+                "premise: shrink engaged, {first}"
+            );
+            let sized = layout
+                .pages
+                .iter()
+                .find(|page| page.systems[0].staves[0].measures[0].index == AT)
+                .expect("a page opens with the sized bar");
+            assert!(
+                (sized.staff_space_mm / first - 0.8).abs() < 1e-4,
+                "{} over {first}",
+                sized.staff_space_mm
+            );
+            for page in &layout.pages {
+                let bottom = (options.page.size.height_mm - options.page.margins.bottom)
+                    / page.staff_space_mm;
+                let last = page.systems.last().and_then(|system| system.staves.last());
+                let last = last.expect("every page holds a system");
+                assert!(
+                    last.top + STAFF_SPAN <= bottom + 1e-3,
+                    "{} against {bottom}",
+                    last.top + STAFF_SPAN
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn even_pages_shift_by_their_own_staff_space() {
+        with_test_font(|font| {
+            let mut options = staff_size_options(SystemBreaks::AsSource);
+            let score = staff_size_score(3, Some(8000));
+            let plain = engrave(&score, font, &otofu_font::NominalText, &options);
+            options.page.even_left = Some(options.page.margins.left + 10.0);
+            let shifted = engrave(&score, font, &otofu_font::NominalText, &options);
+            assert_eq!(shifted.pages.len(), 2);
+            let page = &shifted.pages[1];
+            assert!(page.staff_space_mm < options.staff.space_mm, "premise");
+            let shift =
+                (options.page.even_left.unwrap() - options.page.margins.left) / page.staff_space_mm;
+            for (moved, still) in page.systems.iter().zip(&plain.pages[1].systems) {
+                assert!(
+                    (moved.left - still.left - shift).abs() < 1e-4,
+                    "{} against {} + {shift}",
+                    moved.left,
+                    still.left
+                );
+            }
         });
     }
 }
