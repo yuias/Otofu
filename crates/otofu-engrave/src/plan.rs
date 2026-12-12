@@ -6681,9 +6681,9 @@ pub fn spacing_report(
     options: &EngraveOptions,
 ) -> SpacingReport {
     let layout = engrave(score, font, text, options);
-    let Some(space_mm) = layout.pages.first().map(|page| page.staff_space_mm) else {
+    if layout.pages.is_empty() {
         return SpacingReport::default();
-    };
+    }
 
     let metrics = Metrics::with_lines(font, text, &options.lines)
         .with_grace_size(options.graces.size)
@@ -6694,15 +6694,13 @@ pub fn spacing_report(
     let (octaves, _) = octave_displacements(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
-    let page_width = options.page.size.width_mm / space_mm;
-    let left_margin = options.page.margins.left / space_mm;
-    let right_margin = page_width - options.page.margins.right / space_mm;
-    let width = (right_margin - left_margin).max(1.0);
-
     let total_systems: usize = layout.pages.iter().map(|page| page.systems.len()).sum();
     let mut systems = Vec::with_capacity(total_systems);
     let mut plan_index = 0;
     for page in &layout.pages {
+        // Each page's line is its own: pages can be drawn at different staff
+        // sizes, which changes how many staff spaces the margins leave.
+        let frame = Frame::new(options, page.staff_space_mm);
         for system in &page.systems {
             let count = system
                 .staves
@@ -6720,8 +6718,8 @@ pub fn spacing_report(
                 .collect();
             let plans_here =
                 &*plans_for_shown(&plans[range.clone()], &metrics, &attributes, &visible);
-            let indent = system.left - left_margin;
-            let available = width - indent;
+            let indent = system.left - frame.left;
+            let available = frame.width - indent;
             let stretches = system_stretches(
                 plans_here,
                 options,
@@ -33213,6 +33211,38 @@ mod tests {
             }
             let ratio = layout.pages[1].staff_space_mm / layout.pages[0].staff_space_mm;
             assert!((ratio - 1.25).abs() < 1e-4, "{ratio}");
+        });
+    }
+
+    #[test]
+    fn spacing_report_uses_each_pages_width() {
+        with_test_font(|font| {
+            let options = staff_size_options(SystemBreaks::AsSource);
+            let score = staff_size_score(3, Some(8000));
+            let layout = engrave(&score, font, &otofu_font::NominalText, &options);
+            assert_eq!(layout.pages.len(), 2);
+            assert!(
+                layout.pages[1].staff_space_mm < layout.pages[0].staff_space_mm,
+                "premise"
+            );
+            let report = spacing_report(&score, font, &otofu_font::NominalText, &options);
+            let spaces: Vec<f32> = layout
+                .pages
+                .iter()
+                .flat_map(|page| page.systems.iter().map(|_| page.staff_space_mm))
+                .collect();
+            assert_eq!(report.systems.len(), spaces.len());
+            for (system, space_mm) in report.systems.iter().zip(spaces) {
+                let line = (options.page.size.width_mm
+                    - options.page.margins.left
+                    - options.page.margins.right)
+                    / space_mm;
+                assert!(
+                    (system.indent + system.available - line).abs() < 1e-3,
+                    "{} against {line}",
+                    system.indent + system.available
+                );
+            }
         });
     }
 
