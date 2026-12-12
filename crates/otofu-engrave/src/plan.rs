@@ -1660,6 +1660,40 @@ struct Pass {
     floors: Vec<Vec<f32>>,
 }
 
+/// The page, in staff spaces of one staff size.
+struct Frame {
+    space_mm: f32,
+    page_width: f32,
+    page_height: f32,
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    /// The line width before any indent.
+    width: f32,
+}
+
+impl Frame {
+    fn new(options: &EngraveOptions, space_mm: f32) -> Self {
+        let page_width = options.page.size.width_mm / space_mm;
+        let page_height = options.page.size.height_mm / space_mm;
+        let left = options.page.margins.left / space_mm;
+        let right = page_width - options.page.margins.right / space_mm;
+        let top = options.page.margins.top / space_mm;
+        let bottom = page_height - options.page.margins.bottom / space_mm;
+        Self {
+            space_mm,
+            page_width,
+            page_height,
+            left,
+            right,
+            top,
+            bottom,
+            width: (right - left).max(1.0),
+        }
+    }
+}
+
 /// [`engrave_at`], keeping the per-boundary floors each system settled
 /// against. They are independent of the gaps the system was drawn at, which
 /// is what lets [`engrave`] hand them to the fit as the least a boundary may
@@ -1691,13 +1725,36 @@ fn engrave_pass(
     let line_spans = line_spans(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
-    let page_width = options.page.size.width_mm / space_mm;
-    let page_height = options.page.size.height_mm / space_mm;
-    let left = options.page.margins.left / space_mm;
-    let right = page_width - options.page.margins.right / space_mm;
-    let top = options.page.margins.top / space_mm;
-    let bottom = page_height - options.page.margins.bottom / space_mm;
-    let width = (right - left).max(1.0);
+    // A page is drawn at the staff size its first measure stands under, so a
+    // system takes the frame of its first measure; a size change is a forced
+    // page start, which keeps a system inside one frame.
+    let scales = page_scales(score, options.system.breaks);
+    let frame_at = |index: usize| {
+        Frame::new(
+            options,
+            space_mm * scales.get(index).copied().unwrap_or(1.0),
+        )
+    };
+    let width_at = |index: usize| frame_at(index).width;
+    let first_frame = frame_at(0);
+    let Frame {
+        page_height,
+        left,
+        right,
+        top,
+        bottom,
+        ..
+    } = first_frame;
+    // The skylines are as many columns as the widest page needs, which is the
+    // one drawn at the smallest staff space.
+    let widest_page = frame_at(
+        scales
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(index, _)| index),
+    )
+    .page_width;
 
     // Asked of the whole score rather than of whatever a system leaves
     // visible: a system that hides every part but one still names it where
@@ -1719,10 +1776,10 @@ fn engrave_pass(
     // widens the indent to match restores that invariant.
     let mut indents = plan_indents(score, &staves, &offsets, &metrics, options, several);
     let forced = forced_breaks(score, options.system.breaks);
-    let mut breaks = break_systems(&plans, options, width, &indents, &forced);
+    let mut breaks = break_systems(&plans, options, &width_at, &indents, &forced);
 
     let mut layout = Layout::default();
-    let mut page = new_page(options, space_mm);
+    let mut page = new_page(options, first_frame.space_mm);
     let heading = emit_headings(score, &mut page, options, &metrics, left, right, top);
     let copyright_size = copyright_size(score, options, text, left, right);
     // The rights line is drawn once page 0's systems stand (see `footer_baseline`).
@@ -1750,6 +1807,7 @@ fn engrave_pass(
         let range = &breaks[index];
         let indent = indents.of(index);
         let first = plans[range.start].index;
+        let frame = frame_at(first);
         let last_plan = &plans[range.end - 1];
         let last = last_plan.index + last_plan.span - 1;
         let visible = visible_staves(
@@ -1775,8 +1833,8 @@ fn engrave_pass(
             &metrics,
             opts,
             needs,
-            left + indent,
-            width - indent,
+            frame.left + indent,
+            frame.width - indent,
             0.0,
             index + 1 == breaks.len(),
             index == 0,
@@ -1901,7 +1959,7 @@ fn engrave_pass(
     if brace_widened {
         let widened_offsets = apply_needs(offsets.clone(), &indent_needs);
         indents = plan_indents(score, &staves, &widened_offsets, &metrics, options, several);
-        breaks = break_systems(&plans, options, width, &indents, &forced);
+        breaks = break_systems(&plans, options, &width_at, &indents, &forced);
         (systems, spans, shown_staves, needs_by_system) = settle_all(&indents, &breaks);
     }
 
@@ -1922,7 +1980,7 @@ fn engrave_pass(
     // Two systems clear each other only by ink that stands over the same
     // part of the line, so the pair distances come from skylines; the extents
     // still bound the heading and the ink that may reach into the margin.
-    let columns = (page_width / SKYLINE_COLUMN).ceil() as usize + 1;
+    let columns = (widest_page / SKYLINE_COLUMN).ceil() as usize + 1;
     let mut skylines: Vec<Skyline> = systems
         .iter()
         .map(|system| system_skyline(system, &metrics, columns))
@@ -6710,6 +6768,31 @@ fn usable_staff_size(size: Option<u16>) -> Option<f32> {
         .map(|size| f32::from(size) / 10000.0)
 }
 
+/// The factor each measure's page is drawn at against the staff space of the
+/// pass, indexed by measure. 1.0 throughout unless `mode` is `AsSource`; then
+/// a measure's usable size holds from that measure on. A measure's size is the
+/// first usable one among its staves, in score order.
+fn page_scales(score: &Score, mode: SystemBreaks) -> Vec<f32> {
+    let mut scales = vec![1.0; score.measure_count()];
+    if mode != SystemBreaks::AsSource {
+        return scales;
+    }
+    let mut current = 1.0;
+    for (index, scale) in scales.iter_mut().enumerate() {
+        let stated = score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .find_map(|staff| {
+                let measure = staff.measures.get(index)?;
+                usable_staff_size(measure.staff_size)
+            });
+        current = stated.unwrap_or(current);
+        *scale = current;
+    }
+    scales
+}
+
 fn marked_measures(
     score: &Score,
     mode: SystemBreaks,
@@ -6774,10 +6857,15 @@ fn least_stretch(options: &EngraveOptions) -> f32 {
     options.system.least_stretch.clamp(0.05, 1.0)
 }
 
+/// `width` gives the line width, before any indent, of the page a measure
+/// index stands on. A forced index starts a page whenever the width changes
+/// (see `forced_page_breaks`), so each run between forced indices, and the
+/// whole score where none is forced, is broken at the width of its first
+/// measure.
 fn break_systems(
     plans: &[MeasurePlan],
     options: &EngraveOptions,
-    width: f32,
+    width: &dyn Fn(usize) -> f32,
     indents: &Indents,
     forced: &[bool],
 ) -> Vec<std::ops::Range<usize>> {
@@ -6785,6 +6873,7 @@ fn break_systems(
     let spacing = &options.spacing;
 
     if !forced.iter().any(|&at| at) {
+        let width = plans.first().map_or(0.0, |plan| width(plan.index));
         return greedy_fill(plans, spacing, least, width, indents, 0, plans.len(), 0);
     }
 
@@ -6798,7 +6887,7 @@ fn break_systems(
                 plans,
                 spacing,
                 least,
-                width,
+                width(plans[segment_start].index),
                 indents,
                 segment_start,
                 index,
@@ -19548,7 +19637,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems.len(),
             1,
@@ -19588,7 +19677,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems.len(),
             2,
@@ -19753,8 +19842,8 @@ mod tests {
         };
         let forced = vec![false; plans.len()];
         assert_eq!(
-            break_systems(&plans, &over, width, &indents, &forced),
-            break_systems(&plans, &normal, width, &indents, &forced),
+            break_systems(&plans, &over, &|_| width, &indents, &forced),
+            break_systems(&plans, &normal, &|_| width, &indents, &forced),
             "a least_stretch above 1 should break exactly as 1.0 does"
         );
         assert_eq!(
@@ -19821,11 +19910,53 @@ mod tests {
         };
         let mut forced = vec![false; plans.len()];
         forced[4] = true;
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems,
             vec![0..2, 2..4, 4..5],
             "a 4-bar overflow should split evenly, not leave a lone last bar"
+        );
+    }
+
+    #[test]
+    fn break_systems_takes_each_runs_width() {
+        let plans = equal_measures(12, 4);
+        let options = EngraveOptions {
+            system: SystemStyle {
+                least_stretch: 1.0,
+                ..EngraveOptions::default().system
+            },
+            ..EngraveOptions::default()
+        };
+        let bar = natural_width(&plans[0], &options.spacing, true);
+        let width = bar * 2.5;
+        let indents = Indents {
+            first: 0.0,
+            rest: 0.0,
+        };
+        let mut forced = vec![false; plans.len()];
+        forced[4] = true;
+        let systems = break_systems(
+            &plans,
+            &options,
+            &|index| if index < 4 { width } else { 2.0 * width },
+            &indents,
+            &forced,
+        );
+        let before: Vec<usize> = systems
+            .iter()
+            .filter(|range| range.end <= 4)
+            .map(|range| range.len())
+            .collect();
+        let after: Vec<usize> = systems
+            .iter()
+            .filter(|range| range.start >= 4)
+            .map(|range| range.len())
+            .collect();
+        assert!(!before.is_empty() && !after.is_empty());
+        assert!(
+            before.iter().max() < after.iter().min(),
+            "before {before:?}, after {after:?}"
         );
     }
 
@@ -19850,7 +19981,7 @@ mod tests {
             rest: 0.0,
         };
         let forced = vec![false; plans.len()];
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems,
             vec![0..3, 3..4],
@@ -19880,7 +20011,7 @@ mod tests {
         };
         let mut forced = vec![false; plans.len()];
         forced[5] = true;
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems,
             vec![0..3, 3..5, 5..6],
@@ -19913,7 +20044,7 @@ mod tests {
         let mut forced = vec![false; plans.len()];
         forced[1] = true;
         forced[5] = true;
-        let systems = break_systems(&plans, &options, width, &indents, &forced);
+        let systems = break_systems(&plans, &options, &|_| width, &indents, &forced);
         assert_eq!(
             systems,
             vec![0..1, 1..3, 3..5, 5..6],
@@ -32768,6 +32899,77 @@ mod tests {
                 );
                 assert_eq!(layout.pages.len(), 1, "size {size}");
             }
+        });
+    }
+
+    #[test]
+    fn page_scales_carry_a_size_forward_under_as_source() {
+        let mut score = staff_size_score(0, None);
+        let measures = &mut score.parts[0].staves[0].measures;
+        measures[2].staff_size = Some(8000);
+        measures[4].staff_size = Some(10000);
+        assert_eq!(
+            page_scales(&score, SystemBreaks::AsSource),
+            [1.0, 1.0, 0.8, 0.8, 1.0, 1.0]
+        );
+        assert_eq!(page_scales(&score, SystemBreaks::Own), [1.0; 6]);
+        score.parts[0].staves[0].measures[4].staff_size = Some(0);
+        assert_eq!(
+            page_scales(&score, SystemBreaks::AsSource),
+            [1.0, 1.0, 0.8, 0.8, 0.8, 0.8],
+            "an unusable size is ignored"
+        );
+    }
+
+    #[test]
+    fn systems_on_a_resized_page_span_that_pages_line() {
+        with_test_font(|font| {
+            const BARS: usize = 72;
+            const AT: usize = 24;
+            let bars = |size: Option<u16>, source_break: Option<SourceBreak>| {
+                let mut score = staff_size_score(0, None);
+                let template = score.parts[0].staves[0].measures[1].clone();
+                let measures = &mut score.parts[0].staves[0].measures;
+                measures.resize(BARS, template);
+                measures[AT].staff_size = size;
+                measures[AT].source_break = source_break;
+                score
+            };
+            let options = staff_size_options(SystemBreaks::AsSource);
+            let systems_of = |score: &Score| -> Vec<SystemLayout> {
+                engrave(score, font, &otofu_font::NominalText, &options)
+                    .pages
+                    .into_iter()
+                    .flat_map(|page| page.systems)
+                    .collect()
+            };
+            let sized = systems_of(&bars(Some(8000), None));
+            let paged = systems_of(&bars(None, Some(SourceBreak::Page)));
+            let first_bar = |system: &SystemLayout| system.staves[0].measures[0].index;
+
+            let line = (options.page.size.width_mm - options.page.margins.right)
+                / (options.staff.space_mm * 0.8);
+            let resized: Vec<&SystemLayout> = sized
+                .iter()
+                .filter(|system| first_bar(system) >= AT)
+                .collect();
+            assert!(resized.len() > 2, "premise: the resized page has lines");
+            for system in &resized[..resized.len() - 1] {
+                assert!(
+                    (system.right - line).abs() < 1e-3,
+                    "right {} against {line}",
+                    system.right
+                );
+            }
+
+            let before = |systems: &[SystemLayout]| -> Vec<SystemLayout> {
+                systems
+                    .iter()
+                    .filter(|system| first_bar(system) < AT)
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(before(&sized), before(&paged));
         });
     }
 }
