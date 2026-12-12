@@ -237,11 +237,17 @@ pub(super) fn first_print(xml: &mut Xml, layout: &SourceLayout) {
     xml.close("print");
 }
 
-/// `<staff-size>` as a percentage, where the layout states a scale.
-pub(super) fn staff_size(layout: &SourceLayout) -> Option<String> {
-    layout
-        .staff_scale
-        .map(|scale| decimal(f64::from(scale) * 100.0))
+/// `<staff-size>` as a percentage, where the layout states a scale or the
+/// measure carries a page staff size. The model's size is a ratio to the
+/// document's staff space, which already holds the layout's scale, so the
+/// written size is the product of the two.
+pub(super) fn staff_size(layout: &SourceLayout, ratio: Option<u16>) -> Option<String> {
+    if layout.staff_scale.is_none() && ratio.is_none() {
+        return None;
+    }
+    let scale = layout.staff_scale.map_or(1.0, f64::from);
+    let ratio = ratio.map_or(1.0, |ratio| f64::from(ratio) / 10_000.0);
+    Some(decimal(scale * 100.0 * ratio))
 }
 
 /// Where a verse's syllables sit below the staff, as the `default-y` of a

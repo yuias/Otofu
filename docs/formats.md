@@ -214,7 +214,8 @@ The export writes the page settings the document holds, from
   widths, grace-note size and the lyric font;
 - in measure 1's `<print>`: the first system's left margin, and the choice of
   measure numbers (in the first part only);
-- in each staff's first measure: `<staff-size>`, when the layout states a scale;
+- `<staff-size>` in each staff's first measure when the layout states a scale,
+  and on each measure where the model's staff size changes;
 - on every `<lyric>`: `default-y`, from the verse baselines;
 - the model's own `Measure::source_break`, as `<print new-system>` or
   `<print new-page>`, because that is score data.
@@ -240,6 +241,11 @@ back as, where there is one:
 - **An exact-length rest** that is visible, is a 256th or longer, is last in its
   voice or carries any mark. It is written as `<forward>`, so it reads back as
   hidden spacing.
+- **A staff size on a measure that does not start a source page.** It reads
+  back at the next page start.
+- **A staff size on the first measure** (a Finale page 1 at a size other than
+  the score's). It reads back folded into the layout's scale, with the later
+  ratios taken against it. The pages draw the same, but the model is not equal.
 - **A clef change at the start of the bar, or on a staff with no clef yet.**
   It reads back as the bar's opening clef.
 - **A direction pointing before the start of its bar, or one with a positive

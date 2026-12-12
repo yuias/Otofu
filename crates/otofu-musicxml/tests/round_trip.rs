@@ -660,6 +660,77 @@ fn measure_hidden_staves_and_breaks_round_trip() {
 }
 
 #[test]
+fn page_staff_sizes_are_written() {
+    let measures = || -> Vec<Measure> {
+        (1..=4)
+            .map(|number| {
+                let clef = (number == 1).then_some(Clef::TREBLE);
+                measure_of(
+                    number,
+                    clef,
+                    vec![Event::Chord(note(Step::C, 4, NoteValue::Whole))],
+                )
+            })
+            .collect()
+    };
+    // Sizes are set on every staff of every part, as the readers set them.
+    let sized = || -> Vec<Measure> {
+        let mut measures = measures();
+        measures[1].staff_size = Some(9259);
+        measures[3].staff_size = Some(10000);
+        measures
+    };
+    let mut score = score_of(vec![Staff::new(sized())]);
+    score.parts.push(Part {
+        source_id: "P2".to_owned(),
+        staves: vec![Staff::new(sized()), Staff::new(sized())],
+        ..Part::default()
+    });
+    score.assign_ids();
+
+    // The staff-size values of one measure number across the parts.
+    let sizes = |xml: &str, number: u32| -> Vec<f64> {
+        let opening = format!("<measure number=\"{number}\"");
+        xml.split(&opening)
+            .skip(1)
+            .flat_map(|rest| {
+                let body = rest.split("</measure>").next().unwrap_or_default();
+                body.split("<staff-size>")
+                    .skip(1)
+                    .map(|tail| {
+                        let text = tail.split("</staff-size>").next().unwrap_or_default();
+                        text.parse::<f64>().expect("a staff size")
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+
+    let scaled = SourceLayout {
+        staff_scale: Some(1.08),
+        ..SourceLayout::default()
+    };
+    let xml = write_score(&score, &scaled);
+    for (number, expected) in [(1, 108.0), (2, 100.0), (4, 108.0)] {
+        let found = sizes(&xml, number);
+        assert_eq!(found.len(), 3, "measure {number}: {xml}");
+        for size in found {
+            assert!((size - expected).abs() < 0.01, "measure {number}: {size}");
+        }
+    }
+    assert!(sizes(&xml, 3).is_empty(), "{xml}");
+
+    let unscaled = write_score(&score, &SourceLayout::default());
+    let found = sizes(&unscaled, 2);
+    assert_eq!(found.len(), 3, "{unscaled}");
+    for size in found {
+        assert!((size - 92.59).abs() < 1e-9, "{size}");
+    }
+    assert!(sizes(&unscaled, 1).is_empty(), "{unscaled}");
+    assert!(sizes(&unscaled, 3).is_empty(), "{unscaled}");
+}
+
+#[test]
 fn measure_hidden_key_and_time_round_trip() {
     let mut measures: Vec<Measure> = (1..=4)
         .map(|number| {

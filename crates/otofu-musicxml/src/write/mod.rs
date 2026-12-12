@@ -392,6 +392,7 @@ struct Bar<'a> {
     repeat_times: Option<u8>,
     hidden: bool,
     source_break: Option<SourceBreak>,
+    staff_size: Option<u16>,
 }
 
 /// The metre in force at each measure index: the one a staff last stated, and
@@ -491,7 +492,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     repeat_times,
                     hidden_in_source,
                     source_break,
-                    staff_size: _,
+                    staff_size,
                     closing_clef,
                 } = measures.get(index)?;
                 let MeasureAttributes {
@@ -519,6 +520,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
                     repeat_times: *repeat_times,
                     hidden: *hidden_in_source,
                     source_break: *source_break,
+                    staff_size: *staff_size,
                 })
             })
             .collect();
@@ -573,6 +575,7 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             || !clefs.is_empty()
             || !hidden_changes.is_empty()
             || lead.multiple_rest.is_some()
+            || lead.staff_size.is_some()
         {
             xml.open("attributes", &[]);
             if first {
@@ -610,9 +613,11 @@ fn write_part(xml: &mut Xml, part: &Part, id: &str, layout: &SourceLayout, first
             for (staff, clef) in &clefs {
                 write_clef(xml, staves.len() > 1, *staff, clef);
             }
-            // One element per staff, holding the hidden change and the size
-            // the layout gives every staff of the score.
-            let size = layout::staff_size(layout).filter(|_| first);
+            // One element per staff, holding the hidden change and the size:
+            // the layout's scale on the first measure, and the page size
+            // wherever the model changes it.
+            let size = layout::staff_size(layout, lead.staff_size)
+                .filter(|_| first || lead.staff_size.is_some());
             for staff in 0..staves.len() {
                 let change = hidden_changes
                     .iter()
