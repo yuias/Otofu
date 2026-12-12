@@ -1634,7 +1634,8 @@ fn shrink_to_fit(
     }
 }
 
-/// Lays out a score at one staff size. Under [`Overflow::Shrink`] a page
+/// Lays out a score at one base staff size, each page at that size times its
+/// own ratio (`Measure::staff_size`). Under [`Overflow::Shrink`] a page
 /// closes its gaps down to the floors of [`SystemStyle::least_gaps`] where that
 /// saves the score a page; under [`Overflow::Allow`] `assign_pages` runs alone.
 fn engrave_at(
