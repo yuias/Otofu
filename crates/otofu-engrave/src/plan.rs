@@ -866,8 +866,13 @@ const REHEARSAL_SCALE: f32 = 1.17;
 /// Space between a rehearsal mark's text ink and its enclosure.
 const REHEARSAL_PAD: f32 = 0.4;
 
-/// The chord name's text size, a cap height in staff spaces like `WORDS_SIZE`.
-const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
+/// The chord name's root size, a cap height in staff spaces: the size of the
+/// words, as chord names usually are set beside tempo marks.
+const HARMONY_SIZE: f32 = WORDS_SIZE;
+/// The text size a chord-symbol glyph drawn at scale 1 matches. Finale's chord
+/// names were once set at this size, and a glyph is scaled against it so that
+/// it keeps its proportion to the letters beside it.
+const SYMBOL_GLYPH_SIZE: f32 = WORDS_SIZE * 1.25;
 /// Space between the chord-name row and the row of words above it.
 const HARMONY_ROW_GAP: f32 = 0.5;
 /// The size of a chord name's quality letters against its root's.
@@ -8133,12 +8138,13 @@ fn label_lines(text: &str) -> Vec<Vec<SymbolRun>> {
 }
 
 /// How wide a line of a name is set, in staff spaces. A glyph is scaled with
-/// the text beside it, from the size at which a chord name sets the same glyph.
+/// the text beside it, from the text size a glyph at scale 1 matches
+/// ([`SYMBOL_GLYPH_SIZE`]).
 fn label_line_width(metrics: &Metrics, line: &[SymbolRun], size: f32) -> f32 {
     line.iter()
         .map(|run| match run {
             SymbolRun::Text(content) => metrics.text.width(content, false, false) * size,
-            SymbolRun::Glyph(glyph) => metrics.width(glyph) * size / HARMONY_SIZE,
+            SymbolRun::Glyph(glyph) => metrics.width(glyph) * size / SYMBOL_GLYPH_SIZE,
         })
         .sum()
 }
@@ -8164,11 +8170,11 @@ struct SetRun {
     /// How far this run's baseline stands above the name's baseline.
     raise: f32,
     /// Text size (a cap height in staff spaces); a glyph is scaled by
-    /// `size / HARMONY_SIZE`, the convention `label_line_width` uses.
+    /// `size / SYMBOL_GLYPH_SIZE`, the convention `label_line_width` uses.
     size: f32,
 }
 
-/// A chord name laid out at `HARMONY_SIZE`: its runs left to right, its width,
+/// A chord name laid out with its root at `HARMONY_SIZE`: its runs left to right, its width,
 /// and how far its ink rises over its baseline. The drawn marks, the room the
 /// name takes in its measure and the chord-name row's height all come from
 /// here, so they cannot disagree.
@@ -8183,8 +8189,8 @@ fn set_harmony(metrics: &Metrics, harmony: &otofu_model::Harmony) -> (Vec<SetRun
         let (advance, top) = match &piece.run {
             SymbolRun::Text(content) => (metrics.text.width(content, false, false) * size, size),
             SymbolRun::Glyph(glyph) => (
-                metrics.width(glyph) * size / HARMONY_SIZE,
-                -metrics.vertical_extent(glyph).0 * size / HARMONY_SIZE,
+                metrics.width(glyph) * size / SYMBOL_GLYPH_SIZE,
+                -metrics.vertical_extent(glyph).0 * size / SYMBOL_GLYPH_SIZE,
             ),
         };
         rise = rise.max(raise + top);
@@ -8261,7 +8267,7 @@ fn emit_labels(
                                 cursor += advance;
                             }
                             SymbolRun::Glyph(glyph) => {
-                                let scale = size / HARMONY_SIZE;
+                                let scale = size / SYMBOL_GLYPH_SIZE;
                                 marks.on(label.source).push(GlyphMark {
                                     role: label.role,
                                     glyph,
@@ -13660,7 +13666,7 @@ fn emit_rows(
                                 role: MarkRole::ChordSymbol,
                                 glyph,
                                 position,
-                                scale: set.size / HARMONY_SIZE,
+                                scale: set.size / SYMBOL_GLYPH_SIZE,
                                 rotation: 0,
                             });
                         }
@@ -18847,7 +18853,7 @@ fn emit_headings(
                     cursor += text.width(content, false, false) * size;
                 }
                 SymbolRun::Glyph(glyph) => {
-                    let scale = size / HARMONY_SIZE;
+                    let scale = size / SYMBOL_GLYPH_SIZE;
                     marks.push(GlyphMark {
                         role: MarkRole::PartName,
                         glyph,
@@ -21443,7 +21449,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_only_name_rises_as_before() {
+    fn a_root_only_name_is_set_at_the_words_size() {
         let Some(assets) = otofu_font::assets_dir() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -21467,10 +21473,53 @@ mod tests {
             degrees: Vec::new(),
         };
         let (runs, _, rise) = set_harmony(&metrics, &harmony);
-        assert_eq!(rise, HARMONY_SIZE);
+        assert_eq!(rise, WORDS_SIZE);
         assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].size, HARMONY_SIZE);
+        assert_eq!(runs[0].size, WORDS_SIZE);
         assert_eq!(runs[0].raise, 0.0);
+    }
+
+    #[test]
+    fn a_root_flat_keeps_its_proportion_to_the_letters() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let harmony = Harmony {
+            root: HarmonyNote {
+                step: Step::B,
+                alter: -1,
+            },
+            kind: ChordKind::MajorSeventh,
+            text: None,
+            bass: Some(HarmonyNote {
+                step: Step::D,
+                alter: 0,
+            }),
+            degrees: Vec::new(),
+        };
+        let (runs, _, rise) = set_harmony(&metrics, &harmony);
+        let flat = runs
+            .iter()
+            .find(
+                |set| matches!(&set.run, SymbolRun::Glyph(glyph) if *glyph == "csymAccidentalFlat"),
+            )
+            .expect("the root flat is a glyph run");
+        // A glyph at scale 1 matches text of 2.125, the size chord names were
+        // set at before they followed the words' size.
+        assert!((flat.size - WORDS_SIZE).abs() < 1e-6);
+        assert!((flat.size / SYMBOL_GLYPH_SIZE - WORDS_SIZE / 2.125).abs() < 1e-6);
+        // The flat is the tallest ink of the name, so the row's rise is its top.
+        let top = -metrics.vertical_extent("csymAccidentalFlat").0 * WORDS_SIZE / 2.125;
+        assert!((rise - top).abs() < 1e-6, "rise {rise}, flat top {top}");
     }
 
     #[test]
