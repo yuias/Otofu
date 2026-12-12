@@ -137,7 +137,8 @@ skipped, and the rest of the score is read.
 - **Lyrics**, verses, sections and choruses, with the syllable position and
   held-syllable extensions.
 - **Chord symbols**, with root, bass and kind. A suffix Otofu has no kind for
-  reads as the chord's text.
+  reads as the chord's text. Finale's own suffix fonts, sizes and offsets are
+  not read; every suffix is set in Otofu's style.
 - **Title block.** Title, subtitle, composer, arranger, lyricist and copyright,
   each read only when a page text inserts it. Finale keeps template leftovers in
   those fields otherwise.

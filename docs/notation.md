@@ -39,7 +39,7 @@ What the engraver draws today.
 - Breath marks and caesuras
 - Glissandos and slides
 - Segno and coda signs, metronome marks, boxed and circled rehearsal marks, line brackets
-- Chord names
+- Chord names, with the suffix set smaller than the root
 
 ## Text
 
