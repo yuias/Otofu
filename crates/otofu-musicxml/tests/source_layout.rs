@@ -955,6 +955,109 @@ fn the_staff_scale_of_the_plain_size_is_unset() {
     assert_eq!(layout.staff_scale, None);
 }
 
+/// A two-part score of two measures each, the second opening a page. The
+/// first part has one staff and the second two; `first` and `second` are the
+/// `<staff-details>` each part states in its first measure, and `later` the
+/// ones both state in the second.
+fn score_with_page_sizes(first: &str, second: &str, later: &str) -> String {
+    format!(
+        r#"<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Voice</part-name></score-part>
+    <score-part id="P2"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions>{first}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+    <measure number="2">
+      <print new-page="yes"/>
+      <attributes>{later}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><staves>2</staves>{second}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+    <measure number="2">
+      <print new-page="yes"/>
+      <attributes>{later}</attributes>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+  </part>
+</score-partwise>"#
+    )
+}
+
+/// Every staff's page staff size, per measure: `[part][staff][measure]`.
+fn page_staff_sizes(score: &otofu_model::Score) -> Vec<Vec<Vec<Option<u16>>>> {
+    score
+        .parts
+        .iter()
+        .map(|part| {
+            part.staves
+                .iter()
+                .map(|staff| staff.measures.iter().map(|m| m.staff_size).collect())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn page_staff_sizes_are_read_against_the_first_measure() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/page_staff_sizes.musicxml");
+    let xml = std::fs::read_to_string(path).expect("read the fixture");
+    let imported = parse_score_with_layout(&xml).expect("the fixture should be readable");
+    assert_eq!(imported.layout.staff_scale, Some(1.08));
+    let sizes = page_staff_sizes(&imported.score);
+    // Three staves: one in the first part, two in the second.
+    assert_eq!(sizes.iter().map(Vec::len).sum::<usize>(), 3);
+    for staff in sizes.iter().flatten() {
+        assert_eq!(
+            staff,
+            &[None, Some(9259), None, Some(10000), None, Some(9259)]
+        );
+    }
+}
+
+#[test]
+fn page_staff_sizes_are_dropped_when_staves_disagree_at_a_page_start() {
+    let one = staff_details(None, "108", Some("108"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "108", Some("108")),
+        staff_details(Some(2), "108", Some("108"))
+    );
+    // Only the first staff is restated, so the second stays at 108 and the
+    // staves disagree.
+    let later = staff_details(Some(1), "100", Some("100"));
+    let imported = parse_score_with_layout(&score_with_page_sizes(&one, &two, &later))
+        .expect("the document should be readable");
+    for staff in page_staff_sizes(&imported.score).iter().flatten() {
+        assert!(staff.iter().all(Option::is_none), "{staff:?}");
+    }
+}
+
+#[test]
+fn a_page_staff_size_outside_the_range_drops_them_all() {
+    let one = staff_details(None, "108", Some("108"));
+    let two = format!(
+        "{}{}",
+        staff_details(Some(1), "108", Some("108")),
+        staff_details(Some(2), "108", Some("108"))
+    );
+    let later = staff_details(None, "500", Some("500"));
+    let imported = parse_score_with_layout(&score_with_page_sizes(&one, &two, &later))
+        .expect("the document should be readable");
+    for staff in page_staff_sizes(&imported.score).iter().flatten() {
+        assert!(staff.iter().all(Option::is_none), "{staff:?}");
+    }
+}
+
 /// A two-part score whose parts' first measures carry the given
 /// `<print>` contents (`None` for no `<print>`), and whose first part's
 /// second measure carries `later`.

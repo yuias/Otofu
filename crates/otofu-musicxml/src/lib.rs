@@ -10,6 +10,8 @@
 //! distances it sets its staves and systems apart by, are the exception: the
 //! `*_with_layout` functions return them beside the score, as
 //! [`otofu_format::SourceLayout`], for a caller to fold into its own layout settings.
+//! The staff sizes a file restates where a page opens go into the score's
+//! measures instead (`Measure::staff_size`), as ratios to the first measure's.
 //!
 //! [`write_score`] and [`write_mxl`] write a score back as MusicXML 4.0
 //! `score-partwise`, plain or in a compressed `.mxl` container. Reading the
@@ -167,6 +169,7 @@ pub fn parse_score_with_layout(xml: &str) -> Result<Imported, MusicXmlError> {
     let (mut score, ends) = convert::score_from_root(&root)?;
     let mut source_layout = layout::read_source_layout(&root);
     source_layout.system_breaks = layout::has_system_breaks(&score);
+    layout::read_page_sizes(&root, &mut score, source_layout.staff_scale.unwrap_or(1.0));
     // Before the curves are joined, not after: an end names what it connects
     // by id, and nothing carries one until the score adopts it. Nothing
     // outside the model should ever see an unassigned id, and `gather` assigns

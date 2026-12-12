@@ -2,8 +2,8 @@
 //! MusicXML file's `<defaults>` declares, the distances it sets its staves and
 //! systems apart by, the widths it draws its lines at, the size of its grace
 //! notes, the size its staves are drawn at, which measures it numbers, how
-//! its even pages' margins differ, and whether its measures carry system or
-//! page breaks of their own.
+//! its even pages' margins differ, whether its measures carry system or page
+//! breaks of their own, and the size each page is restated at.
 //!
 //! Everything else `<defaults>` can carry, such as the other fonts, is out of
 //! scope; see the crate documentation.
@@ -14,7 +14,7 @@ use otofu_format::{
     SourceDistances, SourceLayout, SourceLineWidths, SourceMargins, SourceMeasureNumbers,
     SourcePage,
 };
-use otofu_model::Score;
+use otofu_model::{Score, SourceBreak};
 
 use crate::tree::Element;
 
@@ -28,7 +28,10 @@ use crate::tree::Element;
 /// ignored even though the break itself is read elsewhere (see
 /// `Measure::source_break`): honouring a later page's size without the break
 /// that puts it in force would misapply it to the wrong page. Only the first
-/// measure's `<print>` is read for the first system's margin.
+/// measure's `<print>` is read for the first system's margin. The staff size
+/// is read twice: the first measure's by [`read_staff_scale`] into the layout,
+/// and the sizes restated at later pages by [`read_page_sizes`] into the
+/// score's measures.
 pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     // Distances, the first system's margin and the verse baselines are in
     // tenths of a staff space, so they need no scale.
@@ -133,8 +136,9 @@ fn read_grace_size(root: &Element) -> Option<f32> {
 /// The size every staff of the score states in its first measure, as a
 /// fraction: `<attributes><staff-details><staff-size>`. A `staff-details`
 /// with no `number` is staff 1, and a staff that states no size is 100. Finale
-/// sets a page's staves at one size and restates it where a page changes, so
-/// only the opening size is read; the engraver draws a whole score at one.
+/// sets a page's staves at one size and restates it where a page changes. Only
+/// the opening size is read here, as the document's staff space; the sizes
+/// restated later are read per page by [`read_page_sizes`], as ratios to it.
 ///
 /// `None` where the staves differ, where the size is 100, or where the size's
 /// `scaling` (the notation's own scale, which `staff-size` is only a part of)
@@ -179,6 +183,104 @@ fn read_staff_scale(root: &Element) -> Option<f32> {
     let first = *sizes.first()?;
     (first != 100.0 && (10.0..=400.0).contains(&first) && sizes.iter().all(|&size| size == first))
         .then_some((first / 100.0) as f32)
+}
+
+/// Sets `Measure::staff_size` where a source page opens at a size other than
+/// the page before's, as a ratio to `base`, the scale [`read_staff_scale`] read
+/// from the first measure (1.0 where it read none): the document's staff space
+/// already includes it.
+///
+/// Each staff carries a current size, starting at 100 and updated by every
+/// `<staff-size>` its measures state. A size stated inside a page therefore
+/// takes effect at the next page start, where the size is sampled. Nothing is
+/// set where a size does not parse, lies outside 10 to 400 or has a `scaling`
+/// that disagrees with it (the cases [`read_staff_scale`] rejects), where the
+/// staves disagree at a page start, or where a ratio falls outside what
+/// `Measure::staff_size` can hold: the engraver draws a page at one size, so
+/// staves of different sizes cannot be told from one page's size.
+pub(crate) fn read_page_sizes(root: &Element, score: &mut Score, base: f32) {
+    let measure_count = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(|staff| staff.measures.len())
+        .max()
+        .unwrap_or(0);
+    let mut is_start = vec![false; measure_count];
+    for staff in score.parts.iter().flat_map(|part| &part.staves) {
+        for (index, measure) in staff.measures.iter().enumerate() {
+            if measure.source_break == Some(SourceBreak::Page) {
+                is_start[index] = true;
+            }
+        }
+    }
+
+    // Every staff of every part, at each page start.
+    let mut at_starts: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for part in root.children("part") {
+        let staves = part
+            .children("measure")
+            .flat_map(|measure| measure.children("attributes"))
+            .filter_map(|attributes| attributes.child_text("staves")?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mut sizes = vec![100.0_f64; staves];
+        for (index, measure) in part.children("measure").enumerate() {
+            for details in measure
+                .children("attributes")
+                .flat_map(|attributes| attributes.children("staff-details"))
+            {
+                let Some(size) = details.child("staff-size") else {
+                    continue;
+                };
+                let Some(value) = size.text().and_then(|text| text.parse::<f64>().ok()) else {
+                    return;
+                };
+                if !(10.0..=400.0).contains(&value)
+                    || size
+                        .attribute("scaling")
+                        .is_some_and(|scaling| scaling.parse::<f64>().ok() != Some(value))
+                {
+                    return;
+                }
+                let number = details
+                    .attribute("number")
+                    .and_then(|number| number.parse::<usize>().ok())
+                    .unwrap_or(1);
+                if let Some(slot) = number.checked_sub(1).and_then(|i| sizes.get_mut(i)) {
+                    *slot = value;
+                }
+            }
+            if is_start.get(index) == Some(&true) {
+                at_starts.entry(index).or_default().extend(&sizes);
+            }
+        }
+    }
+
+    let mut changes = Vec::new();
+    let mut previous = 10000.0_f64;
+    for (index, sizes) in &at_starts {
+        let size = sizes[0];
+        if sizes.iter().any(|&other| other != size) {
+            return;
+        }
+        let ratio = (size / (100.0 * f64::from(base)) * 10000.0).round();
+        if !(1000.0..=40000.0).contains(&ratio) {
+            return;
+        }
+        if ratio != previous {
+            changes.push((*index, ratio as u16));
+        }
+        previous = ratio;
+    }
+    for staff in score.parts.iter_mut().flat_map(|part| &mut part.staves) {
+        for &(index, ratio) in &changes {
+            if let Some(measure) = staff.measures.get_mut(index) {
+                measure.staff_size = Some(ratio);
+            }
+        }
+    }
 }
 
 /// The score's choice of measure numbers: the first
