@@ -1392,8 +1392,9 @@ const SHRINK_STEP: f32 = 0.97;
 /// Music does not stop at the staff, so a page whose foot is measured by its
 /// ink rather than by its last staff line sometimes has room for one system
 /// fewer. The answer is not to give up the system but to make the music a
-/// little smaller — and smaller everywhere, because two pages of one score set
-/// at two sizes read as two scores.
+/// little smaller, and smaller everywhere by one factor, so the sizes the
+/// source gave its pages (`Measure::staff_size`) keep their ratios to each
+/// other.
 ///
 /// Under [`Overflow::Shrink`] a page also closes its staff, part, group and
 /// system gaps, to the floors of [`SystemStyle::least_gaps`], where that saves
@@ -1427,7 +1428,13 @@ pub fn engrave(
     let staves = staff_keys(score, &options.parts);
     let offsets = staff_offsets(score, &staves, options);
     let span = offsets.last().copied().unwrap_or(0.0) + STAFF_SPAN;
-    let room = staff_room(score, options, font, text, nominal);
+    // A system too tall for its page must fit the largest page, since the
+    // others have more room in staff spaces than it does; the fit works in that
+    // page's staff spaces and the base is its space over `largest`.
+    let largest = page_scales(score, options.system.breaks)
+        .into_iter()
+        .fold(1.0, f32::max);
+    let room = staff_room(score, options, font, text, nominal * largest);
     let body_mm =
         options.page.size.height_mm - options.page.margins.top - options.page.margins.bottom;
     // A row of directions, a staff's own ink or its lyrics can widen a
@@ -1523,8 +1530,8 @@ pub fn engrave(
             > room;
 
     if over {
-        let f = tightest(room, nominal);
-        let mut fitted = fitted_options(options, f.gap_factor, f.space_mm);
+        let f = tightest(room, nominal * largest);
+        let mut fitted = fitted_options(options, f.gap_factor, f.space_mm / largest);
         let mut layout = shrink_to_fit(score, font, text, &fitted, least_scale, None, text_space);
 
         // As above: one refit against the shortfall a taller-than-guessed
@@ -1533,7 +1540,7 @@ pub fn engrave(
         if let Some(overrun) = tall_overrun(&fitted, &layout) {
             let room = staff_room(score, options, font, text, f.space_mm) - overrun;
             let f = tightest(room, f.space_mm);
-            fitted = fitted_options(options, f.gap_factor, f.space_mm);
+            fitted = fitted_options(options, f.gap_factor, f.space_mm / largest);
             layout = shrink_to_fit(score, font, text, &fitted, least_scale, None, text_space);
         }
         return layout;
@@ -33145,6 +33152,67 @@ mod tests {
                     last.top + STAFF_SPAN
                 );
             }
+        });
+    }
+
+    #[test]
+    fn a_tall_system_fits_the_largest_page_size() {
+        with_test_font(|font| {
+            // Tall enough that one system overruns the page even with every gap
+            // at its floor, so the staff itself has to get smaller.
+            const PARTS: usize = 30;
+            let mut options = staff_size_options(SystemBreaks::AsSource);
+            options.page.overflow = Overflow::Shrink { least_scale: 0.3 };
+            let parts = (0..PARTS)
+                .map(|part| {
+                    let measures = (0..2)
+                        .map(|index| {
+                            let mut measure = Measure::new(index + 1);
+                            if index == 0 {
+                                measure.attributes.clef = Some(Clef::TREBLE);
+                                measure.attributes.time = Some(TimeSignature::new(4, 4));
+                            } else {
+                                measure.staff_size = Some(12500);
+                            }
+                            let mut voice = Voice::new(1);
+                            voice.events.push(Event::Chord(Chord::single(
+                                Pitch::new(Step::B, 0, 4),
+                                Duration::new(NoteValue::Whole),
+                            )));
+                            measure.voices.push(voice);
+                            measure
+                        })
+                        .collect();
+                    part_of(&format!("P{part}"), vec![measures])
+                })
+                .collect();
+            let score = score_of(parts);
+            let floor_span =
+                PARTS as f32 * STAFF_SPAN + (PARTS - 1) as f32 * options.system.least_gaps.part;
+            let room = staff_room(
+                &score,
+                &options,
+                font,
+                &otofu_font::NominalText,
+                options.staff.space_mm,
+            );
+            assert!(floor_span > room, "premise: {floor_span} over room {room}");
+
+            let layout = engrave(&score, font, &otofu_font::NominalText, &options);
+            assert_eq!(layout.pages.len(), 2);
+            for page in &layout.pages {
+                let bottom = (options.page.size.height_mm - options.page.margins.bottom)
+                    / page.staff_space_mm;
+                let last = page.systems.last().and_then(|system| system.staves.last());
+                let last = last.expect("every page holds a system");
+                assert!(
+                    last.top + STAFF_SPAN <= bottom + 1e-3,
+                    "{} against {bottom}",
+                    last.top + STAFF_SPAN
+                );
+            }
+            let ratio = layout.pages[1].staff_space_mm / layout.pages[0].staff_space_mm;
+            assert!((ratio - 1.25).abs() < 1e-4, "{ratio}");
         });
     }
 
