@@ -11547,14 +11547,14 @@ fn chord_names_engrave_as_expected() {
 
     // Chord names sit nearest the staff, so the words direction above them is
     // lifted clear of the chord-name row's ink. The tallest ink is the flat of
-    // B♭, set at the root's size. A chord-symbol flat at scale 1 rises 3.0
-    // staff spaces in Bravura and matches text of 2.125; the root is set at
-    // the words' size of 1.7, so the flat rises 3.0 * 1.7 / 2.125 = 2.4. The
-    // flat in G7(♭9) is smaller and the suffix text no taller than the letters,
-    // so the suffix adds nothing to the row. The gap between the rows is kept
-    // between that ink and dolce's descent (0.3 of its 1.7 size in the nominal
-    // text metrics).
-    const ROOT_FLAT_RISE: f32 = 3.0 * 1.7 / 2.125;
+    // B♭, set at the root's size. A chord-name flat stands 1.15 cap heights
+    // tall, so at the words' size of 1.7 it rises 1.15 * 1.7 = 1.955 (its top
+    // is 0.004 of 3.004 below that, within the tolerance), above the letters'
+    // 1.7. The flat in G7(♭9) is smaller and the suffix text no taller than the
+    // letters, so the suffix adds nothing to the row. The gap between the rows
+    // is kept between that ink and dolce's descent (0.3 of its 1.7 size in the
+    // nominal text metrics).
+    const ROOT_FLAT_RISE: f32 = 1.15 * 1.7;
     const HARMONY_ROW_GAP: f32 = 0.5;
     const WORDS_DESCENT: f32 = 1.7 * 0.3;
     let lift = ROOT_FLAT_RISE + HARMONY_ROW_GAP + WORDS_DESCENT;
@@ -11568,9 +11568,11 @@ fn chord_names_engrave_as_expected() {
 
     // How the suffix is set against the root: size factor and raise in root
     // cap heights, duplicated from the engraver. The root is set at the words'
-    // size; a chord-symbol glyph at scale 1 matches text of 2.125 instead.
+    // size; a chord-name glyph is scaled so a flat, 3.004 staff spaces tall in
+    // Bravura, stands 1.15 cap heights of its text.
     const HARMONY_SIZE: f32 = 1.7;
-    const SYMBOL_GLYPH_SIZE: f32 = 2.125;
+    const FLAT_HEIGHT: f32 = 3.004;
+    const CHORD_ACCIDENTAL_HEIGHT: f32 = 1.15;
     const QUALITY_SCALE: f32 = 0.89;
     const QUALITY_RAISE: f32 = 0.0;
     const EXTENSION_SCALE: f32 = 0.89;
@@ -11619,7 +11621,10 @@ fn chord_names_engrave_as_expected() {
             _ => None,
         })
         .expect("the flat before the ninth is drawn");
-    assert!((flat.scale - HARMONY_SIZE * EXTENSION_SCALE / SYMBOL_GLYPH_SIZE).abs() < 1e-4);
+    assert!(
+        (flat.scale - HARMONY_SIZE * EXTENSION_SCALE * CHORD_ACCIDENTAL_HEIGHT / FLAT_HEIGHT).abs()
+            < 1e-4
+    );
     let before = g7_marks
         .iter()
         .find_map(|mark| match &mark.kind {

@@ -873,6 +873,10 @@ const HARMONY_SIZE: f32 = WORDS_SIZE;
 /// names were once set at this size, and a glyph is scaled against it so that
 /// it keeps its proportion to the letters beside it.
 const SYMBOL_GLYPH_SIZE: f32 = WORDS_SIZE * 1.25;
+/// How tall a flat stands in a chord name, in cap heights of the text of its
+/// tier. A chord name's other csym glyphs are scaled by the same factor, so
+/// they keep their proportion to the flat.
+const CHORD_ACCIDENTAL_HEIGHT: f32 = 1.15;
 /// Space between the chord-name row and the row of words above it.
 const HARMONY_ROW_GAP: f32 = 0.5;
 /// The size of a chord name's quality letters against its root's.
@@ -8162,6 +8166,13 @@ fn tier_style(tier: crate::harmony::Tier) -> (f32, f32) {
     }
 }
 
+/// The scale of a chord name's csym glyph beside text of `size`, set so that a
+/// flat stands [`CHORD_ACCIDENTAL_HEIGHT`] cap heights tall.
+fn chord_glyph_scale(metrics: &Metrics, size: f32) -> f32 {
+    let (top, bottom) = metrics.vertical_extent("csymAccidentalFlat");
+    size * CHORD_ACCIDENTAL_HEIGHT / (bottom - top)
+}
+
 /// One run of a chord name as it is set.
 struct SetRun {
     run: SymbolRun,
@@ -8170,7 +8181,7 @@ struct SetRun {
     /// How far this run's baseline stands above the name's baseline.
     raise: f32,
     /// Text size (a cap height in staff spaces); a glyph is scaled by
-    /// `size / SYMBOL_GLYPH_SIZE`, the convention `label_line_width` uses.
+    /// [`chord_glyph_scale`].
     size: f32,
 }
 
@@ -8188,10 +8199,13 @@ fn set_harmony(metrics: &Metrics, harmony: &otofu_model::Harmony) -> (Vec<SetRun
         let raise = HARMONY_SIZE * raise;
         let (advance, top) = match &piece.run {
             SymbolRun::Text(content) => (metrics.text.width(content, false, false) * size, size),
-            SymbolRun::Glyph(glyph) => (
-                metrics.width(glyph) * size / SYMBOL_GLYPH_SIZE,
-                -metrics.vertical_extent(glyph).0 * size / SYMBOL_GLYPH_SIZE,
-            ),
+            SymbolRun::Glyph(glyph) => {
+                let glyph_scale = chord_glyph_scale(metrics, size);
+                (
+                    metrics.width(glyph) * glyph_scale,
+                    -metrics.vertical_extent(glyph).0 * glyph_scale,
+                )
+            }
         };
         rise = rise.max(raise + top);
         runs.push(SetRun {
@@ -13666,7 +13680,7 @@ fn emit_rows(
                                 role: MarkRole::ChordSymbol,
                                 glyph,
                                 position,
-                                scale: set.size / SYMBOL_GLYPH_SIZE,
+                                scale: chord_glyph_scale(metrics, set.size),
                                 rotation: 0,
                             });
                         }
@@ -21513,12 +21527,17 @@ mod tests {
                 |set| matches!(&set.run, SymbolRun::Glyph(glyph) if *glyph == "csymAccidentalFlat"),
             )
             .expect("the root flat is a glyph run");
-        // A glyph at scale 1 matches text of 2.125, the size chord names were
-        // set at before they followed the words' size.
         assert!((flat.size - WORDS_SIZE).abs() < 1e-6);
-        assert!((flat.size / SYMBOL_GLYPH_SIZE - WORDS_SIZE / 2.125).abs() < 1e-6);
+        let (flat_top, flat_bottom) = metrics.vertical_extent("csymAccidentalFlat");
+        let scale = chord_glyph_scale(&metrics, flat.size);
+        let height = (flat_bottom - flat_top) * scale;
+        assert!(
+            (height - CHORD_ACCIDENTAL_HEIGHT * WORDS_SIZE).abs() < 1e-4,
+            "flat height {height}"
+        );
         // The flat is the tallest ink of the name, so the row's rise is its top.
-        let top = -metrics.vertical_extent("csymAccidentalFlat").0 * WORDS_SIZE / 2.125;
+        let top = -flat_top * scale;
+        assert!(top > WORDS_SIZE);
         assert!((rise - top).abs() < 1e-6, "rise {rise}, flat top {top}");
     }
 

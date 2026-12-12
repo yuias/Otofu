@@ -7,16 +7,16 @@ page 0 210.0x297.0mm staff_space=1.750mm
       line StaffLine x1=14.271 y1=14.429 x2=111.429 y2=14.429 w=0.125
       line StaffLine x1=14.271 y1=15.429 x2=111.429 y2=15.429 w=0.125
       text ChordSymbol "C" x=22.335 y=7.729 size=1.700 align=Start
-      text Direction "dolce" x=22.335 y=4.319 size=1.700 align=Start
+      text Direction "dolce" x=22.335 y=4.766 size=1.700 align=Start
       text ChordSymbol "G" x=48.540 y=7.729 size=1.700 align=Start
       text ChordSymbol "7(" x=49.390 y=7.729 size=1.513 align=Start
-      glyph ChordSymbol csymAccidentalFlat x=50.903 y=7.729 scale=0.712
-      text ChordSymbol "9)" x=51.712 y=7.729 size=1.513 align=Start
+      glyph ChordSymbol csymAccidentalFlat x=50.903 y=7.729 scale=0.579
+      text ChordSymbol "9)" x=51.561 y=7.729 size=1.513 align=Start
       text ChordSymbol "B" x=76.045 y=7.729 size=1.700 align=Start
-      glyph ChordSymbol csymAccidentalFlat x=76.895 y=7.729 scale=0.800
-      text ChordSymbol "maj" x=77.803 y=7.729 size=1.513 align=Start
-      text ChordSymbol "7" x=80.073 y=7.729 size=1.513 align=Start
-      text ChordSymbol "/D" x=80.829 y=7.729 size=1.700 align=Start
+      glyph ChordSymbol csymAccidentalFlat x=76.895 y=7.729 scale=0.651
+      text ChordSymbol "maj" x=77.634 y=7.729 size=1.513 align=Start
+      text ChordSymbol "7" x=79.903 y=7.729 size=1.513 align=Start
+      text ChordSymbol "/D" x=80.660 y=7.729 size=1.700 align=Start
       measure 1 left=14.271 right=75.045
         glyph Clef gClef x=15.271 y=14.429 scale=1.000
         glyph TimeSignature timeSig4 x=18.955 y=12.429 scale=1.000
