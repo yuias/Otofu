@@ -54,6 +54,7 @@ What the engraver draws today.
 ## Not supported
 
 - Guitar tablature (fret and string numbers, the `TAB` clef, bends)
-- Staff sizes or margins that change from page to page
+- Margins that change from page to page; staff sizes that differ between the
+  staves of one system
 
 Playback, notation recognition and live MIDI input are out of scope.

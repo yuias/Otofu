@@ -77,11 +77,16 @@ following are also read from the source:
 - grace-note size, measure-number choice (read from the first part)
 - a `<staff-size>` that every staff gives in its first measure; the distances
   between staves, systems and parts scale with it
+- a `<staff-size>` that every staff restates where a source page opens: that
+  page and the ones after it are drawn at that size, relative to the first
+  page's. This holds only while the source's breaks are followed
+  (`--system-breaks own` and part views draw every page at one size), and
+  `--staff-size` scales every page together
 - mirrored margins: even pages take their own left margin and keep the odd
   pages' line width
 
-Not read: a staff size that differs between staves or changes later in the
-score, and margins that differ between pages in more than the left side.
+Not read: a staff size that differs between staves, and margins that differ
+between pages in more than the left side.
 
 The source's lyric font is used only if its family is among the text fonts in
 the asset directory; otherwise lyrics use the document's text fonts.

@@ -172,3 +172,51 @@ fn no_source_layout_drops_the_words_size() {
     assert_eq!(dropped.len(), kept.len());
     assert!(dropped.iter().all(Option::is_none));
 }
+
+/// A page's staff size lives in the score, so `--no-source-layout` has to
+/// clear it from the score itself.
+#[test]
+fn no_source_layout_drops_the_page_staff_sizes() {
+    const FIXTURE: &str = "../otofu-musicxml/tests/fixtures/page_staff_sizes.musicxml";
+    let sizes = |flags: &[&str], name: &str| {
+        let out = std::env::temp_dir().join(name);
+        let status = Command::new(env!("CARGO_BIN_EXE_otofu"))
+            .args(["save", FIXTURE, "-o"])
+            .arg(&out)
+            .args(flags)
+            .status()
+            .expect("the binary must run");
+        assert!(status.success(), "save refused the fixture");
+        let json =
+            otofu_document::Document::file_text(&std::fs::read(&out).expect("save wrote nothing"))
+                .expect("a document file");
+        let document = otofu_document::Document::from_json(&json).expect("the document must open");
+        let _ = std::fs::remove_file(&out);
+        document
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .map(|staff| {
+                staff
+                    .measures
+                    .iter()
+                    .map(|measure| measure.staff_size)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let kept = sizes(&[], "otofu-save-page-staff-size.otofu");
+    assert!(!kept.is_empty());
+    for staff in &kept {
+        assert_eq!(staff[1], Some(9259));
+    }
+
+    let dropped = sizes(
+        &["--no-source-layout"],
+        "otofu-save-page-staff-size-off.otofu",
+    );
+    assert_eq!(dropped.len(), kept.len());
+    assert!(dropped.iter().flatten().all(Option::is_none));
+}
