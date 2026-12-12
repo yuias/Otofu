@@ -170,7 +170,8 @@ pub enum SystemBreaks {
     #[default]
     Own,
     /// A system starts wherever the source file started one, and a page
-    /// wherever it started a page. A source system too wide for the line is
+    /// wherever it started a page or changed the staff size
+    /// (`Measure::staff_size`). A source system too wide for the line is
     /// still split where it overflows.
     AsSource,
 }
@@ -6683,7 +6684,7 @@ fn plan_indents(
 
 /// Which measures of the score `SystemBreaks::AsSource` must start a system
 /// on, indexed by measure index (`true` at every index a measure carries
-/// `Measure::source_break`).
+/// `Measure::source_break` or a usable `Measure::staff_size`).
 ///
 /// Read from every part and staff of the whole score, unfiltered by
 /// `--parts`: a break the source marked on a part this render leaves out
@@ -6695,10 +6696,18 @@ fn forced_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
     marked_measures(score, mode, |_| true)
 }
 
-/// The subset of [`forced_breaks`] where the source started a new page, which
-/// starts a page as well as a system.
+/// The subset of [`forced_breaks`] where the source started a new page or
+/// changed the staff size, which starts a page as well as a system.
 fn forced_page_breaks(score: &Score, mode: SystemBreaks) -> Vec<bool> {
     marked_measures(score, mode, |kind| kind == SourceBreak::Page)
+}
+
+/// The factor a usable `Measure::staff_size` stands for. A value outside
+/// 1000..=40000 (10-400 %) can only come from a hand-edited file and is
+/// ignored.
+fn usable_staff_size(size: Option<u16>) -> Option<f32> {
+    size.filter(|size| (1000..=40000).contains(size))
+        .map(|size| f32::from(size) / 10000.0)
 }
 
 fn marked_measures(
@@ -6714,7 +6723,14 @@ fn marked_measures(
     for part in &score.parts {
         for staff in &part.staves {
             for (index, measure) in staff.measures.iter().enumerate() {
-                if measure.source_break.is_some_and(&wanted)
+                // A size change starts a page whatever break the source
+                // marked, so the page's frame never straddles two sizes.
+                let kind = if usable_staff_size(measure.staff_size).is_some() {
+                    Some(SourceBreak::Page)
+                } else {
+                    measure.source_break
+                };
+                if kind.is_some_and(&wanted)
                     && let Some(marked_here) = marked.get_mut(index)
                 {
                     *marked_here = true;
@@ -32662,5 +32678,96 @@ mod tests {
             Key::Fifths(2),
             "the two sharps were the last key drawn"
         );
+    }
+
+    /// One treble staff of six whole-note bars, which fit one page; `size`
+    /// goes on bar `at`. Notes rather than rests, so no multi-measure rest
+    /// swallows a bar.
+    fn staff_size_score(at: usize, size: Option<u16>) -> Score {
+        let measures = (0..6)
+            .map(|index| {
+                let mut measure = Measure::new(index as u32 + 1);
+                if index == 0 {
+                    measure.attributes.clef = Some(Clef::TREBLE);
+                    measure.attributes.time = Some(TimeSignature::new(4, 4));
+                }
+                if index == at {
+                    measure.staff_size = size;
+                }
+                let mut voice = Voice::new(1);
+                voice.events.push(Event::Chord(Chord::single(
+                    Pitch::new(Step::B, 0, 4),
+                    Duration::new(NoteValue::Whole),
+                )));
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        score_of(vec![part_of("P1", vec![measures])])
+    }
+
+    fn staff_size_options(breaks: SystemBreaks) -> EngraveOptions {
+        let mut options = EngraveOptions::default();
+        options.page.overflow = Overflow::Allow;
+        options.system.breaks = breaks;
+        options
+    }
+
+    #[test]
+    fn a_staff_size_starts_a_page_under_as_source() {
+        with_test_font(|font| {
+            let options = staff_size_options(SystemBreaks::AsSource);
+            let plain = engrave(
+                &staff_size_score(3, None),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(plain.pages.len(), 1, "premise: the score fits one page");
+            let layout = engrave(
+                &staff_size_score(3, Some(8000)),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 2);
+            assert_eq!(layout.pages[1].systems[0].staves[0].measures[0].index, 3);
+        });
+    }
+
+    #[test]
+    fn a_staff_size_is_ignored_under_own_breaks() {
+        with_test_font(|font| {
+            let options = staff_size_options(SystemBreaks::Own);
+            let sized = engrave(
+                &staff_size_score(3, Some(8000)),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            let plain = engrave(
+                &staff_size_score(3, None),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(sized, plain);
+        });
+    }
+
+    #[test]
+    fn an_unusable_staff_size_starts_no_page() {
+        with_test_font(|font| {
+            let options = staff_size_options(SystemBreaks::AsSource);
+            for size in [0, 50000] {
+                let layout = engrave(
+                    &staff_size_score(3, Some(size)),
+                    font,
+                    &otofu_font::NominalText,
+                    &options,
+                );
+                assert_eq!(layout.pages.len(), 1, "size {size}");
+            }
+        });
     }
 }
