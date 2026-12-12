@@ -1834,6 +1834,97 @@ fn layout_system_and_page_starts_become_source_breaks() {
     }
 }
 
+/// Every staff's `Measure::staff_size`, in measure order.
+fn staff_sizes(imported: &Imported) -> Vec<Vec<Option<u16>>> {
+    imported
+        .score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(|staff| staff.measures.iter().map(|m| m.staff_size).collect())
+        .collect()
+}
+
+/// The layout fixture with each `(from, to)` replaced and `extra` records
+/// appended to its `others`, imported.
+fn layout_imported(replacements: &[(&str, &str)], extra: &str) -> Imported {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.enigmaxml");
+    let mut xml = fs::read_to_string(path).unwrap();
+    for (from, to) in replacements {
+        assert!(xml.contains(from), "the fixture has no {from}");
+        xml = xml.replace(from, to);
+    }
+    read_enigma(&xml.replace("</others>", &format!("{extra}</others>"))).unwrap()
+}
+
+#[test]
+fn layout_a_page_reduction_is_read_as_a_page_staff_size() {
+    // One system per page, all at 100 %; the second page is reduced to 80 %.
+    let pages = |second: &'static str| {
+        layout_imported(
+            &[
+                (
+                    "<ssysPercent>80</ssysPercent>",
+                    "<ssysPercent>100</ssysPercent>",
+                ),
+                (
+                    "<ssysPercent>60</ssysPercent>",
+                    "<ssysPercent>100</ssysPercent>",
+                ),
+                (
+                    "<percent>100</percent>\n      <firstSystem>3</firstSystem>",
+                    second,
+                ),
+            ],
+            r#"<pageSpec cmper="3"><percent>100</percent><firstSystem>3</firstSystem></pageSpec>"#,
+        )
+    };
+    let reduced = pages("<percent>80</percent>\n      <firstSystem>2</firstSystem>");
+    // Systems start at measures 1, 3 and 5.
+    for staff in staff_sizes(&reduced) {
+        assert_eq!(staff, [None, None, Some(8000), None, Some(10000)]);
+    }
+
+    // The reduction is not folded into the score's space.
+    let plain = pages("<percent>100</percent>\n      <firstSystem>2</firstSystem>");
+    assert!(staff_sizes(&plain).iter().flatten().all(Option::is_none));
+    close(
+        reduced.layout.staff_space_mm,
+        plain.layout.staff_space_mm.unwrap(),
+    );
+}
+
+#[test]
+fn layout_a_page_takes_the_size_most_of_its_systems_have() {
+    // Page 1 holds systems at 75, 100 and 100 %, page 2 one at 100 %.
+    let imported = layout_imported(
+        &[
+            (
+                "<endMeas>3</endMeas>\n      <ssysPercent>80</ssysPercent>",
+                "<endMeas>3</endMeas>\n      <ssysPercent>75</ssysPercent>",
+            ),
+            (
+                "<endMeas>5</endMeas>\n      <ssysPercent>80</ssysPercent>",
+                "<endMeas>5</endMeas>\n      <ssysPercent>100</ssysPercent>",
+            ),
+            (
+                "<startMeas>5</startMeas>\n      <endMeas>6</endMeas>\n      <ssysPercent>60</ssysPercent>",
+                "<startMeas>4</startMeas>\n      <endMeas>5</endMeas>\n      <ssysPercent>100</ssysPercent>",
+            ),
+            (
+                "<firstSystem>3</firstSystem>",
+                "<firstSystem>4</firstSystem>",
+            ),
+        ],
+        r#"<staffSystemSpec cmper="4"><startMeas>5</startMeas><endMeas>6</endMeas>
+             <ssysPercent>100</ssysPercent><staffHeight>4608</staffHeight></staffSystemSpec>"#,
+    );
+    // The first system alone is smaller, which makes page 1 neither.
+    for staff in staff_sizes(&imported) {
+        assert_eq!(staff, [None; 5]);
+    }
+}
+
 #[test]
 fn layout_an_optimised_system_hides_the_staves_it_leaves_out() {
     let imported = read("optimised_systems");

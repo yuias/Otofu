@@ -1,6 +1,7 @@
 //! Finale's page and system layout, as the source layout a front end folds
 //! into its own settings, and the system and page starts that become
-//! `Measure::source_break`.
+//! `Measure::source_break`, and the size a page is drawn at when it is not the
+//! score's, as `Measure::staff_size`.
 //!
 //! Three units meet here. Page sizes, page margins and a system's side margins
 //! are in page EVPU (288 to the inch). A system's own distances and lyric
@@ -100,14 +101,11 @@ fn scales(systems: &[(i32, &Element)], pages: &[Page]) -> Vec<Option<Scale>> {
         .collect()
 }
 
-/// One space of the system drawn most often, in page EVPU, ties to the
-/// lowest-numbered system: every field the front end multiplies by its one
-/// staff space is divided by it. The scale `s` that sets it is the space over
-/// [`EVPU_PER_SPACE`].
-pub(crate) fn staff_space(enigma: &Enigma) -> Option<f64> {
-    let scales = scales(&systems(enigma), &pages(enigma));
+/// The scale `s` of the (staff height, system percentage) pair most of the
+/// given systems have, ties to the earliest of them.
+fn mode_scale<'a>(scales: impl Iterator<Item = &'a Scale>) -> Option<f64> {
     let mut tally: Vec<((i32, i32), usize, f64)> = Vec::new();
-    for scale in scales.iter().flatten() {
+    for scale in scales {
         match tally.iter_mut().find(|(size, _, _)| *size == scale.size) {
             Some((_, count, _)) => *count += 1,
             None => tally.push((scale.size, 1, scale.s)),
@@ -122,7 +120,16 @@ pub(crate) fn staff_space(enigma: &Enigma) -> Option<f64> {
                 best
             }
         })
-        .map(|(_, _, s)| EVPU_PER_SPACE * s)
+        .map(|(_, _, s)| *s)
+}
+
+/// One space of the system drawn most often, in page EVPU, ties to the
+/// lowest-numbered system: every field the front end multiplies by its one
+/// staff space is divided by it. The scale `s` that sets it is the space over
+/// [`EVPU_PER_SPACE`].
+pub(crate) fn staff_space(enigma: &Enigma) -> Option<f64> {
+    let scales = scales(&systems(enigma), &pages(enigma));
+    mode_scale(scales.iter().flatten()).map(|s| EVPU_PER_SPACE * s)
 }
 
 /// The size in points that a text states, as it prints. A size scales with
@@ -137,7 +144,8 @@ pub(crate) fn printed_points(stated: f64, fixed: bool, scale: Option<f64>) -> Op
 }
 
 /// Reads the layout, and sets `Measure::source_break` where a system or page
-/// starts.
+/// starts and `Measure::staff_size` where a page is drawn at another size than
+/// the page before.
 pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> SourceLayout {
     let pages = pages(enigma);
     let systems = systems(enigma);
@@ -424,6 +432,36 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             breaks.insert(start, kind);
         }
     }
+
+    // A page is drawn at the size most of its systems have, as a ratio to the
+    // score's space; a system of another size on it is not scaled separately.
+    // A page with no usable scale keeps the size of the page before.
+    let mut page_sizes: HashMap<i32, u16> = HashMap::new();
+    if let Some(space) = space {
+        let mut previous = 10000;
+        for page in &pages {
+            let Some(s) = mode_scale(scales.iter().flatten().filter(|s| s.page == page.cmper))
+            else {
+                continue;
+            };
+            let ratio = (s * EVPU_PER_SPACE / space * 10000.0).round();
+            // Out of the range the model's `staff_size` allows: the file's
+            // sizes are not trusted at all.
+            if !(1000.0..=40000.0).contains(&ratio) {
+                page_sizes.clear();
+                break;
+            }
+            let ratio = ratio as u16;
+            let start = systems
+                .iter()
+                .find(|(cmper, _)| *cmper == page.first_system)
+                .and_then(|(_, record)| record.small("startMeas"));
+            if let (true, Some(start)) = (ratio != previous, start) {
+                page_sizes.insert(start, ratio);
+                previous = ratio;
+            }
+        }
+    }
     for measure in score
         .parts
         .iter_mut()
@@ -431,6 +469,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         .flat_map(|staff| &mut staff.measures)
     {
         measure.source_break = breaks.get(&(measure.number as i32)).copied();
+        measure.staff_size = page_sizes.get(&(measure.number as i32)).copied();
     }
 
     // An optimised system lists only the staves it shows. The score's staves
@@ -479,7 +518,9 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         lyric_family,
         lines,
         grace_size,
-        // The system and page reductions are already in `staff_space_mm`.
+        // The system and page reductions are already in `staff_space_mm`; the
+        // pages drawn at another size carry their ratio to it in
+        // `Measure::staff_size`.
         staff_scale: None,
         measure_numbers,
         // No sample mirrors its margins.

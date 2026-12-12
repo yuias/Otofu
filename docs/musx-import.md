@@ -151,6 +151,11 @@ Finale's page and system layout comes in as `SourceLayout` and as
 - The staff space, from the most common (staff height, system percentage) pair
   in the file, with the page's own percentage. Ties go to the lowest system.
   Systems of another scale are not scaled separately.
+- A page drawn at a size other than the score's: the page's size is the one
+  most of its systems have (ties to the lowest system), and where it differs
+  from the page before's (the score's space before the first page) its ratio
+  to the staff space is set as `Measure::staff_size` on the first measure of
+  the page's first system. A page at the score's size carries nothing.
 - The distances between staves, between parts and between systems, as medians
   over the file's systems. Staff and part distances count in each system's own
   staff spaces.
@@ -211,7 +216,8 @@ These are not read yet, and are candidates for later work.
   expressions and the control points of slurs.
 - **Shape expressions**, and music-font text other than dynamics (a caesura
   drawn as text, for example).
-- **Per-staff staff sizes.** The model holds one scale for the score.
+- **Per-staff staff sizes, and systems of one page at different sizes.** The
+  model holds one size per page.
 - **The left margin of every system after the first**, and mirrored margins for
   facing pages.
 - **Chromatic transposition.**
