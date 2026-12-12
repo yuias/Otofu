@@ -27,104 +27,211 @@ fn accidental_glyph(alter: i8) -> Option<&'static str> {
     }
 }
 
-/// Moves whatever text has accumulated in `buf` into `runs` as one run, so
-/// that a following glyph does not get merged into it.
-fn flush_text(runs: &mut Vec<SymbolRun>, buf: &mut String) {
-    if !buf.is_empty() {
-        runs.push(SymbolRun::Text(std::mem::take(buf)));
-    }
+/// The part of a chord name a run belongs to; each part is set at its own
+/// size and height (see `plan.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tier {
+    /// The root letter and its accidental, or the whole of "N.C.".
+    Root,
+    /// The quality's leading letters: "m", "maj", "sus", "dim".
+    Quality,
+    /// Everything else of the suffix: figures, signs, accidentals,
+    /// parentheses, commas and degree words ("7", "+", "(♭9)", "add9").
+    Extension,
+    /// The slash and the bass letter with its accidental.
+    Bass,
 }
 
-/// Appends the accidental glyph for `alter`, if any, breaking the current
-/// text run so the glyph stands on its own.
-fn push_accidental(runs: &mut Vec<SymbolRun>, buf: &mut String, alter: i8) {
-    if let Some(name) = accidental_glyph(alter) {
-        flush_text(runs, buf);
-        runs.push(SymbolRun::Glyph(name));
+/// One run of a chord name with the tier it is set in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Piece {
+    pub(crate) tier: Tier,
+    pub(crate) run: SymbolRun,
+}
+
+/// Collects pieces so that adjacent text of one tier is one run, while a glyph
+/// or a change of tier starts a new run.
+struct Spelling {
+    pieces: Vec<Piece>,
+    buf: String,
+    tier: Tier,
+}
+
+impl Spelling {
+    fn new() -> Self {
+        Self {
+            pieces: Vec::new(),
+            buf: String::new(),
+            tier: Tier::Root,
+        }
+    }
+
+    /// Moves the accumulated text into `pieces` as one run.
+    fn flush(&mut self) {
+        if !self.buf.is_empty() {
+            self.pieces.push(Piece {
+                tier: self.tier,
+                run: SymbolRun::Text(std::mem::take(&mut self.buf)),
+            });
+        }
+    }
+
+    fn text(&mut self, tier: Tier, text: &str) {
+        if tier != self.tier {
+            self.flush();
+            self.tier = tier;
+        }
+        self.buf.push_str(text);
+    }
+
+    fn glyph(&mut self, tier: Tier, name: &'static str) {
+        self.flush();
+        self.pieces.push(Piece {
+            tier,
+            run: SymbolRun::Glyph(name),
+        });
+    }
+
+    /// The accidental glyph for `alter`, if any.
+    fn accidental(&mut self, tier: Tier, alter: i8) {
+        if let Some(name) = accidental_glyph(alter) {
+            self.glyph(tier, name);
+        }
+    }
+
+    fn finish(mut self) -> Vec<Piece> {
+        self.flush();
+        self.pieces
     }
 }
 
 /// The default (letters-only) spelling of a quality that has no source
 /// `text`, per the table Otofu follows in place of Finale's `use-symbols`
 /// glyphs.
-fn push_default_quality(runs: &mut Vec<SymbolRun>, buf: &mut String, kind: ChordKind) {
-    match kind {
-        ChordKind::Major => {}
-        ChordKind::Minor => buf.push('m'),
-        ChordKind::Augmented => buf.push('+'),
-        ChordKind::Diminished => buf.push_str("dim"),
-        ChordKind::Dominant => buf.push('7'),
-        ChordKind::MajorSeventh => buf.push_str("maj7"),
-        ChordKind::MinorSeventh => buf.push_str("m7"),
-        ChordKind::DiminishedSeventh => buf.push_str("dim7"),
-        ChordKind::AugmentedSeventh => buf.push_str("+7"),
+fn default_quality(kind: ChordKind) -> Vec<SymbolRun> {
+    let text = match kind {
+        ChordKind::Major => "",
+        ChordKind::Minor => "m",
+        ChordKind::Augmented => "+",
+        ChordKind::Diminished => "dim",
+        ChordKind::Dominant => "7",
+        ChordKind::MajorSeventh => "maj7",
+        ChordKind::MinorSeventh => "m7",
+        ChordKind::DiminishedSeventh => "dim7",
+        ChordKind::AugmentedSeventh => "+7",
         ChordKind::HalfDiminished => {
-            buf.push_str("m7(");
-            push_accidental(runs, buf, -1);
-            buf.push_str("5)");
+            return vec![
+                SymbolRun::Text("m7(".to_string()),
+                SymbolRun::Glyph("csymAccidentalFlat"),
+                SymbolRun::Text("5)".to_string()),
+            ];
         }
-        ChordKind::MajorMinor => buf.push_str("m(maj7)"),
-        ChordKind::MajorSixth => buf.push('6'),
-        ChordKind::MinorSixth => buf.push_str("m6"),
-        ChordKind::DominantNinth => buf.push('9'),
-        ChordKind::MajorNinth => buf.push_str("maj9"),
-        ChordKind::MinorNinth => buf.push_str("m9"),
-        ChordKind::Dominant11th => buf.push_str("11"),
-        ChordKind::Major11th => buf.push_str("maj11"),
-        ChordKind::Minor11th => buf.push_str("m11"),
-        ChordKind::Dominant13th => buf.push_str("13"),
-        ChordKind::Major13th => buf.push_str("maj13"),
-        ChordKind::Minor13th => buf.push_str("m13"),
-        ChordKind::SuspendedSecond => buf.push_str("sus2"),
-        ChordKind::SuspendedFourth => buf.push_str("sus4"),
-        ChordKind::Neapolitan => buf.push_str("N6"),
-        ChordKind::Italian => buf.push_str("It+6"),
-        ChordKind::French => buf.push_str("Fr+6"),
-        ChordKind::German => buf.push_str("Ger+6"),
-        ChordKind::Pedal => buf.push_str("ped"),
-        ChordKind::Power => buf.push('5'),
-        ChordKind::Tristan => buf.push_str("Tristan"),
+        ChordKind::MajorMinor => "m(maj7)",
+        ChordKind::MajorSixth => "6",
+        ChordKind::MinorSixth => "m6",
+        ChordKind::DominantNinth => "9",
+        ChordKind::MajorNinth => "maj9",
+        ChordKind::MinorNinth => "m9",
+        ChordKind::Dominant11th => "11",
+        ChordKind::Major11th => "maj11",
+        ChordKind::Minor11th => "m11",
+        ChordKind::Dominant13th => "13",
+        ChordKind::Major13th => "maj13",
+        ChordKind::Minor13th => "m13",
+        ChordKind::SuspendedSecond => "sus2",
+        ChordKind::SuspendedFourth => "sus4",
+        ChordKind::Neapolitan => "N6",
+        ChordKind::Italian => "It+6",
+        ChordKind::French => "Fr+6",
+        ChordKind::German => "Ger+6",
+        ChordKind::Pedal => "ped",
+        ChordKind::Power => "5",
+        ChordKind::Tristan => "Tristan",
         // `Other`'s spelling lives only in `text`; with no `text` there is
         // nothing to add. `None` is handled before this is reached.
-        ChordKind::Other | ChordKind::None => {}
+        ChordKind::Other | ChordKind::None => "",
+    };
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![SymbolRun::Text(text.to_string())]
+    }
+}
+
+/// Adds a quality: its leading ASCII letters are `Quality` and the rest
+/// `Extension`, unless it opens with a degree word, which is all `Extension`.
+fn push_quality(spelling: &mut Spelling, quality: &[SymbolRun]) {
+    let mut tier = match quality.first() {
+        Some(SymbolRun::Text(text))
+            if ["add", "no", "omit"]
+                .iter()
+                .any(|word| text.starts_with(word)) =>
+        {
+            Tier::Extension
+        }
+        _ => Tier::Quality,
+    };
+    for run in quality {
+        match run {
+            SymbolRun::Text(text) => {
+                let letters = if tier == Tier::Quality {
+                    text.find(|c: char| !c.is_ascii_alphabetic())
+                        .unwrap_or(text.len())
+                } else {
+                    0
+                };
+                if letters > 0 {
+                    spelling.text(Tier::Quality, &text[..letters]);
+                }
+                if letters < text.len() {
+                    tier = Tier::Extension;
+                    spelling.text(Tier::Extension, &text[letters..]);
+                }
+            }
+            SymbolRun::Glyph(name) => {
+                tier = Tier::Extension;
+                spelling.glyph(Tier::Extension, name);
+            }
+        }
     }
 }
 
 /// One printed degree, e.g. `♭9`, `add9` or `no3`.
-fn push_degree(runs: &mut Vec<SymbolRun>, buf: &mut String, degree: &Degree) {
+fn push_degree(spelling: &mut Spelling, degree: &Degree) {
     match degree.kind {
         DegreeKind::Add if degree.alter == 0 => {
-            buf.push_str("add");
-            buf.push_str(&degree.value.to_string());
+            spelling.text(Tier::Extension, "add");
+            spelling.text(Tier::Extension, &degree.value.to_string());
         }
         DegreeKind::Add | DegreeKind::Alter => {
-            push_accidental(runs, buf, degree.alter);
-            buf.push_str(&degree.value.to_string());
+            spelling.accidental(Tier::Extension, degree.alter);
+            spelling.text(Tier::Extension, &degree.value.to_string());
         }
         DegreeKind::Subtract => {
-            buf.push_str("no");
-            buf.push_str(&degree.value.to_string());
+            spelling.text(Tier::Extension, "no");
+            spelling.text(Tier::Extension, &degree.value.to_string());
         }
     }
 }
 
 /// How `harmony` is printed, left to right: root letter, root accidental,
-/// quality, printed degrees, `/`, bass letter, bass accidental.
-pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
+/// quality, printed degrees, `/`, bass letter, bass accidental. Adjacent text
+/// of one tier is one run; a glyph or a change of tier starts a new run.
+pub(crate) fn spell_tiers(harmony: &Harmony) -> Vec<Piece> {
+    let mut spelling = Spelling::new();
+
     if harmony.kind == ChordKind::None {
         // "No chord" ignores the root, text, bass and degrees entirely.
-        return vec![SymbolRun::Text("N.C.".to_string())];
+        spelling.text(Tier::Root, "N.C.");
+        return spelling.finish();
     }
 
-    let mut runs = Vec::new();
-    let mut buf = String::new();
-
-    buf.push_str(harmony.root.step.as_str());
-    push_accidental(&mut runs, &mut buf, harmony.root.alter);
+    spelling.text(Tier::Root, harmony.root.step.as_str());
+    spelling.accidental(Tier::Root, harmony.root.alter);
 
     match &harmony.text {
-        Some(text) => buf.push_str(text),
-        None => push_default_quality(&mut runs, &mut buf, harmony.kind),
+        Some(text) => push_quality(&mut spelling, &[SymbolRun::Text(text.clone())]),
+        None => push_quality(&mut spelling, &default_quality(harmony.kind)),
     }
 
     // A source that spells the quality itself often writes its degrees into
@@ -143,23 +250,34 @@ pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
         .filter(|d| d.printed && !spelled.contains(&d.value))
         .collect();
     if !printed.is_empty() {
-        buf.push('(');
+        spelling.text(Tier::Extension, "(");
         for (i, degree) in printed.into_iter().enumerate() {
             if i > 0 {
-                buf.push(',');
+                spelling.text(Tier::Extension, ",");
             }
-            push_degree(&mut runs, &mut buf, degree);
+            push_degree(&mut spelling, degree);
         }
-        buf.push(')');
+        spelling.text(Tier::Extension, ")");
     }
 
     if let Some(bass) = &harmony.bass {
-        buf.push('/');
-        buf.push_str(bass.step.as_str());
-        push_accidental(&mut runs, &mut buf, bass.alter);
+        spelling.text(Tier::Bass, "/");
+        spelling.text(Tier::Bass, bass.step.as_str());
+        spelling.accidental(Tier::Bass, bass.alter);
     }
 
-    flush_text(&mut runs, &mut buf);
+    spelling.finish()
+}
+
+/// `spell_tiers` without the tiers, adjacent text merged.
+pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
+    let mut runs: Vec<SymbolRun> = Vec::new();
+    for Piece { run, .. } in spell_tiers(harmony) {
+        match (runs.last_mut(), run) {
+            (Some(SymbolRun::Text(last)), SymbolRun::Text(text)) => last.push_str(&text),
+            (_, run) => runs.push(run),
+        }
+    }
     runs
 }
 
@@ -441,5 +559,112 @@ mod tests {
                 "unexpected spelling for {kind:?}"
             );
         }
+    }
+
+    fn piece(tier: Tier, run: SymbolRun) -> Piece {
+        Piece { tier, run }
+    }
+
+    fn text(tier: Tier, text: &str) -> Piece {
+        piece(tier, SymbolRun::Text(text.to_string()))
+    }
+
+    fn glyph(tier: Tier, name: &'static str) -> Piece {
+        piece(tier, SymbolRun::Glyph(name))
+    }
+
+    #[test]
+    fn a_quality_splits_into_letters_and_extension() {
+        let h = harmony(note(Step::C, 0), ChordKind::MinorSeventh);
+        assert_eq!(
+            spell_tiers(&h),
+            vec![
+                text(Tier::Root, "C"),
+                text(Tier::Quality, "m"),
+                text(Tier::Extension, "7"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_suffix_with_no_leading_letters_is_all_extension() {
+        let mut h = harmony(note(Step::C, 0), ChordKind::Dominant);
+        h.degrees.push(Degree {
+            value: 9,
+            alter: -1,
+            kind: DegreeKind::Add,
+            printed: true,
+        });
+        assert_eq!(
+            spell_tiers(&h),
+            vec![
+                text(Tier::Root, "C"),
+                text(Tier::Extension, "7("),
+                glyph(Tier::Extension, "csymAccidentalFlat"),
+                text(Tier::Extension, "9)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn source_text_is_split_like_the_default() {
+        let mut h = harmony(note(Step::B, 0), ChordKind::MajorSeventh);
+        h.text = Some("Maj7".to_string());
+        h.bass = Some(note(Step::D, 1));
+        assert_eq!(
+            spell_tiers(&h),
+            vec![
+                text(Tier::Root, "B"),
+                text(Tier::Quality, "Maj"),
+                text(Tier::Extension, "7"),
+                text(Tier::Bass, "/D"),
+                glyph(Tier::Bass, "csymAccidentalSharp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_quality_starting_with_a_degree_word_is_all_extension() {
+        let mut h = harmony(note(Step::C, 0), ChordKind::Other);
+        h.text = Some("add9".to_string());
+        assert_eq!(
+            spell_tiers(&h),
+            vec![text(Tier::Root, "C"), text(Tier::Extension, "add9")]
+        );
+    }
+
+    #[test]
+    fn half_diminished_keeps_its_m_as_quality() {
+        let h = harmony(note(Step::C, 0), ChordKind::HalfDiminished);
+        assert_eq!(
+            spell_tiers(&h),
+            vec![
+                text(Tier::Root, "C"),
+                text(Tier::Quality, "m"),
+                text(Tier::Extension, "7("),
+                glyph(Tier::Extension, "csymAccidentalFlat"),
+                text(Tier::Extension, "5)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_root_accidental_is_part_of_the_root() {
+        let h = harmony(note(Step::B, -1), ChordKind::MajorSeventh);
+        assert_eq!(
+            spell_tiers(&h),
+            vec![
+                text(Tier::Root, "B"),
+                glyph(Tier::Root, "csymAccidentalFlat"),
+                text(Tier::Quality, "maj"),
+                text(Tier::Extension, "7"),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_chord_is_set_as_a_root() {
+        let h = harmony(note(Step::C, 0), ChordKind::None);
+        assert_eq!(spell_tiers(&h), vec![text(Tier::Root, "N.C.")]);
     }
 }
