@@ -11546,14 +11546,16 @@ fn chord_names_engrave_as_expected() {
     );
 
     // Chord names sit nearest the staff, so the words direction above them is
-    // lifted clear of the chord-name row's ink: here the flat in G7(♭9),
-    // which rises 3.0 staff spaces in Bravura, taller than the letters. The
-    // gap between the rows is kept between that ink and dolce's descent
-    // (0.3 of its 1.7 size in the nominal text metrics).
-    const FLAT_RISE: f32 = 3.0;
+    // lifted clear of the chord-name row's ink. The tallest ink is the flat of
+    // B♭, set at the root's size, which rises 3.0 staff spaces in Bravura. The
+    // flat in G7(♭9) is smaller and the suffix text no taller than the letters,
+    // so the suffix adds nothing to the row. The gap between the rows is kept
+    // between that ink and dolce's descent (0.3 of its 1.7 size in the nominal
+    // text metrics).
+    const ROOT_FLAT_RISE: f32 = 3.0;
     const HARMONY_ROW_GAP: f32 = 0.5;
     const WORDS_DESCENT: f32 = 1.7 * 0.3;
-    let lift = FLAT_RISE + HARMONY_ROW_GAP + WORDS_DESCENT;
+    let lift = ROOT_FLAT_RISE + HARMONY_ROW_GAP + WORDS_DESCENT;
     assert!(
         (c_chord_name.position.y - dolce.position.y - lift).abs() < 0.01,
         "dolce's baseline should sit {lift} above the chord names' baseline: \
@@ -11562,8 +11564,45 @@ fn chord_names_engrave_as_expected() {
         dolce.position.y
     );
 
+    // How the suffix is set against the root: size factor and raise in root
+    // cap heights, duplicated from the engraver.
+    const HARMONY_SIZE: f32 = 2.125;
+    const QUALITY_SCALE: f32 = 0.89;
+    const QUALITY_RAISE: f32 = 0.0;
+    const EXTENSION_SCALE: f32 = 0.89;
+    const EXTENSION_RAISE: f32 = 0.0;
+    const BASS_SCALE: f32 = 1.0;
+    const BASS_RAISE: f32 = 0.0;
+    let baseline = c_chord_name.position.y;
+    let b_flat_marks: Vec<&Mark> = chord_symbols
+        .iter()
+        .filter(|mark| mark.source == Some(Source::attached(c5_whole.id, Attached::Direction, 0)))
+        .copied()
+        .collect();
+    let b_flat_text = |content: &str| {
+        b_flat_marks
+            .iter()
+            .find_map(|mark| match &mark.kind {
+                MarkKind::Text(text) if text.content == content => Some(text),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the B♭maj7/D name draws {content:?}"))
+    };
+    let root = b_flat_text("B");
+    assert!((root.size - HARMONY_SIZE).abs() < 1e-4);
+    assert!((root.position.y - baseline).abs() < 1e-4);
+    let quality = b_flat_text("maj");
+    assert!((quality.size - HARMONY_SIZE * QUALITY_SCALE).abs() < 1e-4);
+    assert!((quality.position.y - (baseline - HARMONY_SIZE * QUALITY_RAISE)).abs() < 1e-4);
+    let extension = b_flat_text("7");
+    assert!((extension.size - HARMONY_SIZE * EXTENSION_SCALE).abs() < 1e-4);
+    assert!((extension.position.y - (baseline - HARMONY_SIZE * EXTENSION_RAISE)).abs() < 1e-4);
+    let bass = b_flat_text("/D");
+    assert!((bass.size - HARMONY_SIZE * BASS_SCALE).abs() < 1e-4);
+    assert!((bass.position.y - (baseline - HARMONY_SIZE * BASS_RAISE)).abs() < 1e-4);
+
     // The flat before the ninth in G7(♭9) is a glyph mark strictly between the
-    // two text runs it splits.
+    // two text runs it splits, set at the extension's scale.
     let g7_marks: Vec<&Mark> = chord_symbols
         .iter()
         .filter(|mark| mark.source == Some(Source::attached(g5.id, Attached::Direction, 0)))
@@ -11576,13 +11615,14 @@ fn chord_names_engrave_as_expected() {
             _ => None,
         })
         .expect("the flat before the ninth is drawn");
+    assert!((flat.scale - EXTENSION_SCALE).abs() < 1e-4);
     let before = g7_marks
         .iter()
         .find_map(|mark| match &mark.kind {
-            MarkKind::Text(text) if text.content == "G7(" => Some(text),
+            MarkKind::Text(text) if text.content == "7(" => Some(text),
             _ => None,
         })
-        .expect("the G7( run is drawn");
+        .expect("the 7( run is drawn");
     let after = g7_marks
         .iter()
         .find_map(|mark| match &mark.kind {
@@ -11592,7 +11632,7 @@ fn chord_names_engrave_as_expected() {
         .expect("the 9) run is drawn");
     assert!(
         flat.position.x > before.position.x && flat.position.x < after.position.x,
-        "the flat should lie strictly between the G7( and 9) runs: flat {}, before {}, after {}",
+        "the flat should lie strictly between the 7( and 9) runs: flat {}, before {}, after {}",
         flat.position.x,
         before.position.x,
         after.position.x

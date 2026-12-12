@@ -269,7 +269,9 @@ pub(crate) fn spell_tiers(harmony: &Harmony) -> Vec<Piece> {
     spelling.finish()
 }
 
-/// `spell_tiers` without the tiers, adjacent text merged.
+/// `spell_tiers` without the tiers, adjacent text merged: the characters of a
+/// name, which the tests check regardless of how it is styled.
+#[cfg(test)]
 pub(crate) fn spell(harmony: &Harmony) -> Vec<SymbolRun> {
     let mut runs: Vec<SymbolRun> = Vec::new();
     for Piece { run, .. } in spell_tiers(harmony) {

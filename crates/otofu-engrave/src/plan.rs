@@ -870,6 +870,19 @@ const REHEARSAL_PAD: f32 = 0.4;
 const HARMONY_SIZE: f32 = WORDS_SIZE * 1.25;
 /// Space between the chord-name row and the row of words above it.
 const HARMONY_ROW_GAP: f32 = 0.5;
+/// The size of a chord name's quality letters against its root's.
+const QUALITY_SCALE: f32 = 0.89;
+/// How far the quality stands above the root's baseline, in root cap heights.
+const QUALITY_RAISE: f32 = 0.0;
+/// The size of the rest of a chord name's suffix against its root's.
+const EXTENSION_SCALE: f32 = 0.89;
+/// How far the extension stands above the root's baseline, in root cap
+/// heights.
+const EXTENSION_RAISE: f32 = 0.0;
+/// The size of a chord name's slash bass against its root's.
+const BASS_SCALE: f32 = 1.0;
+/// How far the bass stands above the root's baseline, in root cap heights.
+const BASS_RAISE: f32 = 0.0;
 
 /// Distance from one line of a part name to the next, in multiples of the
 /// name's size. Finale's value, from its two-line labels.
@@ -5132,11 +5145,7 @@ fn name_rooms(
                             part: key.part,
                             staff: key.staff,
                             moment: (onset + direction.offset).max(Beats::from_integer(0)),
-                            width: label_line_width(
-                                metrics,
-                                &crate::harmony::spell(harmony),
-                                HARMONY_SIZE,
-                            ),
+                            width: set_harmony(metrics, harmony).1,
                         });
                     }
                 }
@@ -8132,6 +8141,62 @@ fn label_line_width(metrics: &Metrics, line: &[SymbolRun], size: f32) -> f32 {
             SymbolRun::Glyph(glyph) => metrics.width(glyph) * size / HARMONY_SIZE,
         })
         .sum()
+}
+
+/// How a chord name's suffix is set against its root, as (size factor,
+/// baseline raise in root cap heights). The tiers are equal for now but kept
+/// apart so a name's parts can be styled on their own.
+fn tier_style(tier: crate::harmony::Tier) -> (f32, f32) {
+    use crate::harmony::Tier;
+    match tier {
+        Tier::Root => (1.0, 0.0),
+        Tier::Quality => (QUALITY_SCALE, QUALITY_RAISE),
+        Tier::Extension => (EXTENSION_SCALE, EXTENSION_RAISE),
+        Tier::Bass => (BASS_SCALE, BASS_RAISE),
+    }
+}
+
+/// One run of a chord name as it is set.
+struct SetRun {
+    run: SymbolRun,
+    /// From the name's left edge.
+    x: f32,
+    /// How far this run's baseline stands above the name's baseline.
+    raise: f32,
+    /// Text size (a cap height in staff spaces); a glyph is scaled by
+    /// `size / HARMONY_SIZE`, the convention `label_line_width` uses.
+    size: f32,
+}
+
+/// A chord name laid out at `HARMONY_SIZE`: its runs left to right, its width,
+/// and how far its ink rises over its baseline. The drawn marks, the room the
+/// name takes in its measure and the chord-name row's height all come from
+/// here, so they cannot disagree.
+fn set_harmony(metrics: &Metrics, harmony: &otofu_model::Harmony) -> (Vec<SetRun>, f32, f32) {
+    let mut runs = Vec::new();
+    let mut x = 0.0;
+    let mut rise = 0.0_f32;
+    for piece in crate::harmony::spell_tiers(harmony) {
+        let (scale, raise) = tier_style(piece.tier);
+        let size = HARMONY_SIZE * scale;
+        let raise = HARMONY_SIZE * raise;
+        let (advance, top) = match &piece.run {
+            SymbolRun::Text(content) => (metrics.text.width(content, false, false) * size, size),
+            SymbolRun::Glyph(glyph) => (
+                metrics.width(glyph) * size / HARMONY_SIZE,
+                -metrics.vertical_extent(glyph).0 * size / HARMONY_SIZE,
+            ),
+        };
+        rise = rise.max(raise + top);
+        runs.push(SetRun {
+            run: piece.run,
+            x,
+            raise,
+            size,
+        });
+        x += advance;
+    }
+    (runs, x, rise)
 }
 
 /// Writes the part and group names beside a system.
@@ -13573,16 +13638,15 @@ fn emit_rows(
             | DirectionKind::PedalUp
             | DirectionKind::PedalChange => {}
             DirectionKind::Harmony(harmony) => {
-                let mut cursor = anchor.moment;
-                for run in crate::harmony::spell(harmony) {
-                    match run {
+                for set in set_harmony(metrics, harmony).0 {
+                    let position = Point::new(anchor.moment + set.x, baseline - set.raise);
+                    match set.run {
                         crate::harmony::SymbolRun::Text(content) => {
-                            let advance = metrics.text.width(&content, false, false) * HARMONY_SIZE;
                             marks.on(anchor.source).push(TextMark {
                                 role: MarkRole::ChordSymbol,
                                 content,
-                                position: Point::new(cursor, baseline),
-                                size: HARMONY_SIZE,
+                                position,
+                                size: set.size,
                                 align: TextAlign::Start,
                                 style: FontStyle {
                                     italic: false,
@@ -13590,17 +13654,15 @@ fn emit_rows(
                                 },
                                 family: None,
                             });
-                            cursor += advance;
                         }
                         crate::harmony::SymbolRun::Glyph(glyph) => {
                             marks.on(anchor.source).push(GlyphMark {
                                 role: MarkRole::ChordSymbol,
                                 glyph,
-                                position: Point::new(cursor, baseline),
-                                scale: 1.0,
+                                position,
+                                scale: set.size / HARMONY_SIZE,
                                 rotation: 0,
                             });
-                            cursor += metrics.width(glyph);
                         }
                     }
                 }
@@ -16394,15 +16456,10 @@ fn harmony_rise(metrics: &Metrics, anchors: &[DirectionAnchor]) -> f32 {
 }
 
 /// How far one chord name's ink rises over its baseline: the letters' cap
-/// height, or an accidental glyph where it stands taller.
+/// height, or an accidental glyph where it stands taller, raised runs
+/// included.
 fn harmony_ink_rise(metrics: &Metrics, harmony: &otofu_model::Harmony) -> f32 {
-    crate::harmony::spell(harmony)
-        .iter()
-        .map(|run| match run {
-            crate::harmony::SymbolRun::Text(_) => HARMONY_SIZE,
-            crate::harmony::SymbolRun::Glyph(glyph) => -metrics.vertical_extent(glyph).0,
-        })
-        .fold(0.0, f32::max)
+    set_harmony(metrics, harmony).2
 }
 
 /// How far a row reaches from its baseline in one direction: the `extent` of
@@ -21263,6 +21320,157 @@ mod tests {
             (difference - 3.0).abs() < 1e-4,
             "the pedal row should stand 3.0 further out: {difference}"
         );
+    }
+
+    /// One treble 4/4 bar holding a whole note that carries `harmony`.
+    fn harmony_score(harmony: Harmony) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        let mut chord = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Whole));
+        chord.directions = vec![Direction {
+            kind: DirectionKind::Harmony(harmony),
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        }];
+        let mut voice = Voice::new(1);
+        voice.events.push(Event::Chord(chord));
+        measure.voices.push(voice);
+        let mut score = Score {
+            parts: vec![Part {
+                source_id: "P1".into(),
+                staves: vec![Staff::new(vec![measure])],
+                ..Part::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    #[test]
+    fn a_chord_names_room_is_its_drawn_width() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let slash_bass = Harmony {
+            root: HarmonyNote {
+                step: Step::B,
+                alter: -1,
+            },
+            kind: ChordKind::MajorSeventh,
+            text: None,
+            bass: Some(HarmonyNote {
+                step: Step::D,
+                alter: 0,
+            }),
+            degrees: Vec::new(),
+        };
+        let flat_nine = Harmony {
+            root: HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            },
+            kind: ChordKind::Dominant,
+            text: None,
+            bass: None,
+            degrees: vec![otofu_model::Degree {
+                value: 9,
+                alter: -1,
+                kind: otofu_model::DegreeKind::Add,
+                printed: true,
+            }],
+        };
+        for harmony in [slash_bass, flat_nine] {
+            let score = harmony_score(harmony.clone());
+            let options = EngraveOptions::default();
+            let staves = staff_keys(&score, &options.parts);
+            let attributes = resolve_attributes(&score, &staves);
+            let rooms = name_rooms(&score, &staves, &attributes, 0, &metrics);
+            assert_eq!(rooms.len(), 1);
+            let room = rooms[0].width;
+            let (_, width, _) = set_harmony(&metrics, &harmony);
+            assert!(
+                (room - width).abs() < 1e-6,
+                "the room should be the set width: room {room}, set {width}"
+            );
+
+            let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+            let edges: Vec<(f32, f32)> = layout.pages[0].systems[0]
+                .marks()
+                .filter(|mark| mark.role() == MarkRole::ChordSymbol)
+                .map(|mark| match &mark.kind {
+                    MarkKind::Text(text) => (
+                        text.position.x,
+                        text.position.x
+                            + metrics.text.width(&text.content, false, false) * text.size,
+                    ),
+                    MarkKind::Glyph(glyph) => (
+                        glyph.position.x,
+                        glyph.position.x + metrics.width(glyph.glyph) * glyph.scale,
+                    ),
+                    other => panic!("a chord name should be text and glyphs: {other:?}"),
+                })
+                .collect();
+            let left = edges.iter().map(|edge| edge.0).fold(f32::MAX, f32::min);
+            let right = edges.iter().map(|edge| edge.1).fold(f32::MIN, f32::max);
+            assert!(
+                (right - left - width).abs() < 1e-4,
+                "the drawn marks should span the room: marks {}, room {width}",
+                right - left
+            );
+
+            let full_size =
+                label_line_width(&metrics, &crate::harmony::spell(&harmony), HARMONY_SIZE);
+            assert!(
+                width < full_size,
+                "a suffix set smaller should take less room than at the root's size: \
+                 set {width}, full size {full_size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_root_only_name_rises_as_before() {
+        let Some(assets) = otofu_font::assets_dir() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let font = otofu_font::SmuflFont::load_bravura(&assets).unwrap_or_else(|error| {
+            panic!(
+                "found assets at {} but could not load them: {error}",
+                assets.display()
+            )
+        });
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+
+        let harmony = Harmony {
+            root: HarmonyNote {
+                step: Step::C,
+                alter: 0,
+            },
+            kind: ChordKind::Major,
+            text: None,
+            bass: None,
+            degrees: Vec::new(),
+        };
+        let (runs, _, rise) = set_harmony(&metrics, &harmony);
+        assert_eq!(rise, HARMONY_SIZE);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].size, HARMONY_SIZE);
+        assert_eq!(runs[0].raise, 0.0);
     }
 
     #[test]
