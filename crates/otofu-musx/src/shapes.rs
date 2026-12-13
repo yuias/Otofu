@@ -10,7 +10,7 @@ use otofu_model::{Beats, Direction, DirectionKind, Hairpin, LineEnd, Placement, 
 
 use crate::enigma::{Element, Enigma};
 use crate::entries::EntryMap;
-use crate::marks::{EventAt, anchor};
+use crate::marks::{EventAt, PedalGlyph, anchor, pedal_text};
 use crate::score::StaffMap;
 use crate::text;
 
@@ -203,6 +203,9 @@ enum LineClass {
     },
     /// Words alone: the style draws no line after them.
     Words(DirectionKind),
+    /// The pedal going down at the start, and up at the end when `release`
+    /// says so. `line` asks for the bracket under the passage.
+    Pedal { line: bool, release: bool },
 }
 
 /// A style's words as a line shows them: music-font characters are gone
@@ -265,13 +268,6 @@ fn classify(enigma: &Enigma, style: &Element, scale: Option<f64>) -> Option<Line
         let raw = enigma.text("smartShapeText", style.small(field)?)?;
         Some(text::chunks(raw, enigma)).filter(|chunks| !chunks.is_empty())
     };
-    // A style with no text draws a bare line; one whose text leaves nothing
-    // after the music glyphs are dropped is not a line of words.
-    let words = match chunks_of("leftStartRawTextID").or_else(|| chunks_of("centerFullRawTextID")) {
-        Some(chunks) => Some(line_words(text::words(&chunks, scale)?)?),
-        None => None,
-    };
-
     // Finale draws a solid or dashed line only when it has a width; a style
     // with no parameters is a holder for text. Inferred from the files seen,
     // which split cleanly, and not checked against a Finale rendering.
@@ -281,6 +277,31 @@ fn classify(enigma: &Enigma, style: &Element, scale: Option<f64>) -> Option<Line
             .and_then(|params| params.small("lineWidth"))
             .is_some_and(|width| width > 0)
     };
+
+    // A pedal line's texts are the pedal marks themselves, which words would
+    // drop as music glyphs.
+    if chunks_of("leftStartRawTextID")
+        .and_then(|chunks| pedal_text(&chunks))
+        .is_some_and(|glyph| glyph == PedalGlyph::Ped)
+    {
+        let release = chunks_of("rightEndRawTextID")
+            .and_then(|chunks| pedal_text(&chunks))
+            .is_some_and(|glyph| glyph == PedalGlyph::Release);
+        let line = match style.text_of("lineStyle") {
+            Some("solid") => drawn("solidParams"),
+            Some("dashed") => drawn("dashedParams"),
+            _ => false,
+        };
+        return Some(LineClass::Pedal { line, release });
+    }
+
+    // A style with no text draws a bare line; one whose text leaves nothing
+    // after the music glyphs are dropped is not a line of words.
+    let words = match chunks_of("leftStartRawTextID").or_else(|| chunks_of("centerFullRawTextID")) {
+        Some(chunks) => Some(line_words(text::words(&chunks, scale)?)?),
+        None => None,
+    };
+
     match style.text_of("lineStyle")? {
         "dashed" if drawn("dashedParams") => Some(LineClass::Dashes { words }),
         "solid" if drawn("solidParams") => {
@@ -377,7 +398,7 @@ fn placement(enigma: &Enigma, shape: &Element) -> Option<Placement> {
 }
 
 /// Puts each custom line on the events at its two ends: its words, if the
-/// style has any, then the line. A line is dropped when its style is not one the
+/// style has any, then the line; a pedal line puts the pedal down and up. A line is dropped when its style is not one the
 /// reader maps (see [`classify`]), when it is hidden, when its ends are on two
 /// staves, when an end finds no event, or when it runs backwards, which Finale
 /// does not draw.
@@ -439,6 +460,26 @@ pub(crate) fn lines(
                 continue;
             }
             LineClass::Bracket { words, start, end } => (words, Line::Bracket { start, end }),
+            LineClass::Pedal { line, release } => {
+                // A line shows where the pedal comes up, so it needs an end.
+                let ends = [(from, DirectionKind::PedalDown { line })]
+                    .into_iter()
+                    .chain((release || line).then_some((to, DirectionKind::PedalUp)));
+                for ((at, offset), kind) in ends {
+                    score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice]
+                        .events[at.event]
+                        .directions_mut()
+                        .push(Direction {
+                            kind,
+                            placement,
+                            source_height: None,
+                            offset,
+                            shift: 0,
+                            align: None,
+                        });
+                }
+                continue;
+            }
         };
         let (Some(start), Some(end)) = (position(score, from), position(score, to)) else {
             continue;

@@ -226,10 +226,58 @@ const GLYPHS: &[(&[&str], &[u32], Symbol)] = &[
     (&[ARIAL], &[49, 50, 51, 52, 53], Symbol::Fingering),
 ];
 
-/// Puts each entry's articulations, fermata, tremolo, ornament, arpeggio and
-/// fingering on its event. A mark is dropped when its definition, its font or
+/// What a pedal mark in a music font says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PedalGlyph {
+    /// The pedal going down: Ped.
+    Ped,
+    /// The pedal coming up.
+    Release,
+}
+
+/// Pedal marks of the legacy fonts, by (font with spaces removed, char). Both
+/// are seen in the corpus, as articulations and as the texts of pedal lines.
+const PEDAL_GLYPHS: &[(&str, char, PedalGlyph)] = &[
+    // smufl-mapping `keyboardPedalPed`.
+    (MAESTRO, '\u{A1}', PedalGlyph::Ped),
+    // smufl-mapping `keyboardPedalUp`.
+    (MAESTRO, '*', PedalGlyph::Release),
+];
+
+/// The pedal mark a character of a music font is, if any. The SMuFL rows are
+/// unverified, like the other SMuFL rows.
+pub(crate) fn pedal_glyph(font: &str, ch: char) -> Option<PedalGlyph> {
+    if SMUFL_FONTS.contains(&font) {
+        return match ch {
+            '\u{E650}' => Some(PedalGlyph::Ped),     // keyboardPedalPed
+            '\u{E655}' => Some(PedalGlyph::Release), // keyboardPedalUp
+            _ => None,
+        };
+    }
+    PEDAL_GLYPHS
+        .iter()
+        .find(|(name, glyph, _)| *name == font && *glyph == ch)
+        .map(|row| row.2)
+}
+
+/// The pedal mark a text consists of: one visible character, in a music font.
+pub(crate) fn pedal_text(chunks: &[Chunk]) -> Option<PedalGlyph> {
+    let mut visible = chunks
+        .iter()
+        .flat_map(|chunk| chunk.text.chars().map(move |ch| (chunk, ch)))
+        .filter(|(_, ch)| !ch.is_whitespace());
+    let (chunk, ch) = visible.next()?;
+    if visible.next().is_some() || !chunk.is_music() {
+        return None;
+    }
+    pedal_glyph(&chunk.font, ch)
+}
+
+/// Puts each entry's articulations, fermata, tremolo, ornament, arpeggio,
+/// fingering and pedal mark on its event. A mark is dropped when its definition, its font or
 /// its glyph is unknown, when it is hidden, or when its entry became no event
-/// of its own (a grace). A rest takes a fermata and nothing else. A chord
+/// of its own (a grace). A rest takes a fermata and a pedal mark, which is a
+/// direction, and nothing else. A chord
 /// keeps the first tremolo, ornament, arpeggio and fermata by stacking order,
 /// and a note the first fingering.
 pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
@@ -267,6 +315,24 @@ pub(crate) fn articulations(enigma: &Enigma, entry_map: &EntryMap, score: &mut S
         else {
             continue;
         };
+        // A pedal mark is a direction, so a rest holds it as a chord does.
+        if let Some(glyph) = char::from_u32(code).and_then(|ch| pedal_glyph(&font, ch)) {
+            score.parts[addr.part].staves[addr.staff].measures[addr.measure].voices[addr.voice]
+                .events[addr.event]
+                .directions_mut()
+                .push(Direction {
+                    kind: match glyph {
+                        PedalGlyph::Ped => DirectionKind::PedalDown { line: false },
+                        PedalGlyph::Release => DirectionKind::PedalUp,
+                    },
+                    placement: None,
+                    source_height: None,
+                    offset: Beats::from_integer(0),
+                    shift: 0,
+                    align: None,
+                });
+            continue;
+        }
         let Some(symbol) = GLYPHS
             .iter()
             .find(|(fonts, codes, _)| fonts.contains(&font.as_str()) && codes.contains(&code))

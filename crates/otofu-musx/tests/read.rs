@@ -1669,6 +1669,72 @@ fn lines_textless_arrow_line_is_skipped() {
     assert!(line_events(&imported, 1, 1, 2).is_empty());
 }
 
+/// The directions on an event of the pedal fixture's one staff, by measure and
+/// event.
+fn pedal_events(imported: &Imported, measure: usize, event: usize) -> &[Direction] {
+    directions(imported, 0, measure, 0, event)
+}
+
+#[test]
+fn pedal_line_reads_down_and_up() {
+    let imported = read("pedal");
+    // A line of spaces draws nothing, so the pedal goes down as Ped. and the
+    // right text's release is what brings it up. Both ends hang under the staff.
+    let down = pedal_events(&imported, 0, 0);
+    assert_eq!(kinds(down), [&DirectionKind::PedalDown { line: false }]);
+    assert_eq!(down[0].offset, Beats::from_integer(0));
+    assert_eq!(down[0].placement, Some(Placement::Below));
+    let up = pedal_events(&imported, 0, 3);
+    assert_eq!(kinds(up), [&DirectionKind::PedalUp]);
+    assert_eq!(up[0].offset, Beats::from_integer(0));
+    assert_eq!(up[0].placement, Some(Placement::Below));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn pedal_solid_line_asks_for_the_line() {
+    let imported = read("pedal");
+    assert_eq!(
+        kinds(pedal_events(&imported, 1, 0)),
+        [&DirectionKind::PedalDown { line: true }]
+    );
+    assert_eq!(
+        kinds(pedal_events(&imported, 1, 2)),
+        [&DirectionKind::PedalUp]
+    );
+}
+
+#[test]
+fn pedal_line_without_release_puts_the_pedal_down_only() {
+    let imported = read("pedal");
+    assert_eq!(
+        kinds(pedal_events(&imported, 2, 1)),
+        [&DirectionKind::PedalDown { line: false }]
+    );
+    assert!(pedal_events(&imported, 2, 3).is_empty());
+}
+
+#[test]
+fn pedal_articulations_read_on_chords_and_rests() {
+    let imported = read("pedal");
+    let chord = pedal_events(&imported, 3, 0);
+    assert_eq!(kinds(chord), [&DirectionKind::PedalDown { line: false }]);
+    assert_eq!(chord[0].placement, None);
+    assert_eq!(chord[0].offset, Beats::from_integer(0));
+    let events = &imported.score.parts[0].staves[0].measures[3].voices[0].events;
+    assert!(
+        matches!(&events[1], Event::Rest(rest) if kinds(&rest.directions) == [&DirectionKind::PedalUp])
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn pedal_hidden_articulation_is_dropped() {
+    let imported = read("pedal");
+    assert!(pedal_events(&imported, 3, 2).is_empty());
+    assert!(pedal_events(&imported, 3, 3).is_empty());
+}
+
 /// The lyrics of an event of the lyrics fixture's one staff.
 fn lyrics_on(imported: &Imported, measure: usize, event: usize) -> Vec<Lyric> {
     match &imported.score.parts[0].staves[0].measures[measure].voices[0].events[event] {
