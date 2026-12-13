@@ -14619,7 +14619,9 @@ fn need_ink(
 ///
 /// A dynamic, segno or coda the source gave no alignment stays centred on its
 /// note's head, carried by its offset and shift; one with an alignment stands
-/// at its position, as does every line of words.
+/// at its position, as does every line of words. A dynamic with no alignment
+/// written at its bar's end is given one by [`collect_directions`]: it ends at
+/// the measure's `barline_left`.
 fn direction_reference(anchor: &DirectionAnchor) -> Option<f32> {
     match &anchor.kind {
         DirectionKind::Dynamic(_) | DirectionKind::Segno | DirectionKind::Coda
@@ -17444,6 +17446,12 @@ fn hairpin_bar_end_x(layout: &ColumnLayout, t: Beats) -> Option<f32> {
     if layout.length <= onset0 {
         return Some(x0);
     }
+    // Exactly the barline, not the interpolation's rounding of it: a dynamic
+    // written at the bar's end stands at `barline_left`, and a stop trims
+    // against it only where it is not past it.
+    if t >= layout.length {
+        return Some(layout.barline_left);
+    }
     let fraction = beats_to_f32(t - onset0) / beats_to_f32(layout.length - onset0);
     Some(x0 + (layout.barline_left - x0) * fraction)
 }
@@ -17521,13 +17529,24 @@ fn collect_directions(
             }
             _ => asked,
         };
+        // A dynamic written at its bar's end ends at the barline: past the last
+        // note there is no head to centre it on, and centred on the barline it
+        // would cross it into the next bar's marks.
+        let at_bar_end = direction.align.is_none()
+            && matches!(direction.kind, DirectionKind::Dynamic(_))
+            && onset + direction.offset >= columns.length;
+        let (moment, align) = if at_bar_end {
+            (columns.barline_left, Some(DirectionAlign::Right))
+        } else {
+            (moment, direction.align)
+        };
         let anchor = DirectionAnchor {
             source: Source::attached(event, Attached::Direction, index),
             kind: direction.kind.clone(),
             x,
             moment,
             shift: direction.shift as f32 / 10.0,
-            align: direction.align,
+            align,
             middle,
             end,
             below,
@@ -29897,6 +29916,274 @@ mod tests {
         assert!(
             (open - note).abs() < 1e-3,
             "the open end should stand at the note, open={open} note={note}"
+        );
+    }
+
+    /// Measures of four quarters in 4/4, the n-th quarter of each carrying the
+    /// n-th of its `directions`; the last measure ends the piece.
+    fn bars_of_quarters(bars: Vec<Vec<Vec<Direction>>>) -> Score {
+        let count = bars.len();
+        let measures = bars
+            .into_iter()
+            .enumerate()
+            .map(|(index, bar)| {
+                let mut measure = Measure::new(index as u32 + 1);
+                if index == 0 {
+                    measure.attributes.clef = Some(Clef::TREBLE);
+                    measure.attributes.time = Some(TimeSignature::new(4, 4));
+                }
+                if index + 1 == count {
+                    measure.right_barline = Barline::Final;
+                }
+                let mut voice = Voice::new(1);
+                for directions in bar {
+                    let mut chord =
+                        Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+                    chord.directions = directions;
+                    voice.events.push(Event::Chord(chord));
+                }
+                measure.voices.push(voice);
+                measure
+            })
+            .collect();
+        score_of(vec![part_of("P1", vec![measures])])
+    }
+
+    /// A bar of four quarters whose last carries `last`.
+    fn bar_ending_with(last: Vec<Direction>) -> Vec<Vec<Direction>> {
+        vec![vec![], vec![], vec![], last]
+    }
+
+    /// A piano written a quarter after the bar's last quarter began: at the
+    /// bar's end.
+    fn piano_at_the_bar_end(align: Option<DirectionAlign>) -> Direction {
+        Direction {
+            align,
+            ..written_at(DirectionKind::Dynamic("p".into()), Beats::new(1, 4), 0)
+        }
+    }
+
+    /// The advance spans of the first staff's dynamics, left to right: where
+    /// each one's first glyph starts and its last one ends.
+    fn dynamic_spans(layout: &Layout, metrics: &Metrics) -> Vec<(f32, f32)> {
+        let (glyphs, _) = drawn_directions(layout);
+        glyphs
+            .iter()
+            .map(|glyph| {
+                (
+                    glyph.position.x,
+                    glyph.position.x + metrics.width(glyph.glyph),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dynamic_after_the_last_note_ends_at_the_barline() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = bars_of_quarters(vec![bar_ending_with(vec![piano_at_the_bar_end(None)])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let barline = closing_barline_left(&layout, &metrics);
+        let spans = dynamic_spans(&layout, &metrics);
+        assert_eq!(spans.len(), 1, "premise: the dynamic is drawn");
+        assert!(
+            (spans[0].1 - barline).abs() < 1e-3,
+            "the dynamic should end at the barline, span={:?} barline={barline}",
+            spans[0]
+        );
+    }
+
+    #[test]
+    fn a_bar_end_dynamic_clears_the_next_bars_dynamic() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let forte = direction(DirectionKind::Dynamic("f".into()), Placement::Below);
+        let score = bars_of_quarters(vec![
+            bar_ending_with(vec![piano_at_the_bar_end(None)]),
+            vec![vec![forte], vec![], vec![], vec![]],
+        ]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        assert_eq!(
+            dynamic_spans(&layout, &metrics).len(),
+            2,
+            "premise: both dynamics are drawn"
+        );
+        assert_eq!(other_findings(&layout, &metrics), []);
+    }
+
+    #[test]
+    fn a_hairpin_to_the_bar_end_stops_short_of_a_bar_end_dynamic() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let stop = written_at(
+            DirectionKind::HairpinStop { number: 1 },
+            Beats::new(1, 4),
+            0,
+        );
+        let score = bars_of_quarters(vec![vec![
+            vec![hairpin_start(1, Hairpin::Diminuendo, Placement::Below)],
+            vec![],
+            vec![],
+            vec![stop, piano_at_the_bar_end(None)],
+        ]]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let (_, marks) = first_staff_marks(&layout);
+        let left = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, &metrics).left)
+            .fold(f32::MAX, f32::min);
+        assert!(left < f32::MAX, "premise: the dynamic is drawn");
+        let wedges = wedge_spans(&layout);
+        assert_eq!(wedges.len(), 1, "premise: the wedge is drawn");
+        assert!(
+            (wedges[0].1 - (left - HAIRPIN_GAP)).abs() < 1e-3,
+            "the wedge should end {HAIRPIN_GAP} before the dynamic, wedge={:?} dynamic_left={left}",
+            wedges[0]
+        );
+    }
+
+    /// A diminuendo stopping and a piano written at the end of a bar the
+    /// first voice fills with one whole note and the second with another
+    /// one a second below it, so that the second's head is set aside; both
+    /// are written on the voice at `voice`.
+    fn whole_notes_with_the_stop_and_piano_on(voice: usize) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        for (index, pitch) in [Pitch::new(Step::C, 0, 5), Pitch::new(Step::D, 0, 5)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut chord = Chord::single(pitch, Duration::new(NoteValue::Whole));
+            if index == voice {
+                chord.directions = vec![
+                    hairpin_start(1, Hairpin::Diminuendo, Placement::Below),
+                    written_at(
+                        DirectionKind::HairpinStop { number: 1 },
+                        Beats::from_integer(1),
+                        0,
+                    ),
+                    Direction {
+                        offset: Beats::from_integer(1),
+                        ..direction(DirectionKind::Dynamic("p".into()), Placement::Below)
+                    },
+                ];
+            }
+            let mut voice = Voice::new(index as u8 + 1);
+            voice.events.push(Event::Chord(chord));
+            measure.voices.push(voice);
+        }
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    #[test]
+    fn a_hairpin_stops_short_of_a_bar_end_dynamic_on_a_whole_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        for voice in [0, 1] {
+            let layout = engrave(
+                &whole_notes_with_the_stop_and_piano_on(voice),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            );
+            let (_, marks) = first_staff_marks(&layout);
+            let left = marks
+                .iter()
+                .filter(|mark| mark.role() == MarkRole::Direction)
+                .map(|mark| hit::bounds(mark, &metrics).left)
+                .fold(f32::MAX, f32::min);
+            assert!(left < f32::MAX, "premise: the dynamic is drawn");
+            let wedges = wedge_spans(&layout);
+            assert_eq!(wedges.len(), 1, "premise: the wedge is drawn");
+            assert!(
+                (wedges[0].1 - (left - HAIRPIN_GAP)).abs() < 1e-3,
+                "voice {voice}: the wedge should end {HAIRPIN_GAP} before the dynamic, \
+                 wedge={:?} dynamic_left={left}",
+                wedges[0]
+            );
+        }
+    }
+
+    #[test]
+    fn an_aligned_dynamic_at_the_bar_end_keeps_its_alignment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let score = bars_of_quarters(vec![bar_ending_with(vec![piano_at_the_bar_end(Some(
+            DirectionAlign::Left,
+        ))])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let barline = closing_barline_left(&layout, &metrics);
+        let spans = dynamic_spans(&layout, &metrics);
+        assert_eq!(spans.len(), 1, "premise: the dynamic is drawn");
+        assert!(
+            spans[0].0 >= barline - 1e-3,
+            "a left-aligned dynamic still starts at the bar's end, span={:?} barline={barline}",
+            spans[0]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_on_the_last_note_is_unchanged() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let piano = direction(DirectionKind::Dynamic("p".into()), Placement::Below);
+        let score = bars_of_quarters(vec![bar_ending_with(vec![piano])]);
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let head = head_xs(&layout)[3];
+        let spans = dynamic_spans(&layout, &metrics);
+        assert_eq!(spans.len(), 1, "premise: the dynamic is drawn");
+        let head_middle = head + metrics.width("noteheadBlack") * 0.5;
+        assert!(
+            ((spans[0].0 + spans[0].1) * 0.5 - head_middle).abs() < 1e-3,
+            "centred on the head, span={:?} head_middle={head_middle}",
+            spans[0]
         );
     }
 
