@@ -213,7 +213,7 @@ pub(crate) fn words(chunks: &[Chunk], tempo: bool, scale: Option<f64>) -> Option
 
 /// Finale stores a line break inside a text as LF, which the engraver cannot
 /// draw in one line of text; each run of CR and LF becomes one space.
-fn line_breaks_as_spaces(text: &str) -> String {
+pub(crate) fn line_breaks_as_spaces(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_break = false;
     for ch in text.chars() {

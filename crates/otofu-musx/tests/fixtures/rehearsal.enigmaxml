@@ -1,0 +1,172 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <others>
+    <fontName cmper="0">
+      <name>Maestro</name>
+    </fontName>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <measSpec cmper="1">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="3">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="4">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="5">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="6">
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+    <markingsCategory cmper="1">
+      <categoryType>rehearsalMarks</categoryType>
+      <vertAlign>aboveStaffOrEntry</vertAlign>
+    </markingsCategory>
+    <textExprDef cmper="1">
+      <textIDKey>11</textIDKey>
+      <categoryID>1</categoryID>
+      <rehearsalMarkStyle>letters</rehearsalMarkStyle>
+      <newEnclosure/>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="2">
+      <textIDKey>12</textIDKey>
+      <categoryID>1</categoryID>
+      <rehearsalMarkStyle>numbers</rehearsalMarkStyle>
+      <newEnclosure/>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="3">
+      <textIDKey>13</textIDKey>
+      <categoryID>1</categoryID>
+      <rehearsalMarkStyle>measNum</rehearsalMarkStyle>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="4">
+      <textIDKey>14</textIDKey>
+      <categoryID>1</categoryID>
+      <rehearsalMarkStyle>letters</rehearsalMarkStyle>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExprDef cmper="5">
+      <textIDKey>15</textIDKey>
+      <categoryID>1</categoryID>
+      <vertMeasExprAlign>aboveStaffOrEntry</vertMeasExprAlign>
+    </textExprDef>
+    <textExpressionEnclosure cmper="1">
+      <sides>1</sides>
+    </textExpressionEnclosure>
+    <textExpressionEnclosure cmper="2">
+      <sides>2</sides>
+    </textExpressionEnclosure>
+    <textExpressionEnclosure cmper="4">
+      <sides>2</sides>
+    </textExpressionEnclosure>
+    <textBlock cmper="11">
+      <textID>11</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="12">
+      <textID>12</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="13">
+      <textID>13</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="14">
+      <textID>14</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <textBlock cmper="15">
+      <textID>15</textID>
+      <textTag>expression</textTag>
+    </textBlock>
+    <measExprAssign cmper="1" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="1" inci="1">
+      <textExprID>2</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="2" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <hidden/>
+    </measExprAssign>
+    <measExprAssign cmper="2" inci="1">
+      <textExprID>3</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="3" inci="1">
+      <textExprID>2</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="4" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>-1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="4" inci="1">
+      <textExprID>1</textExprID>
+      <staffAssign>2</staffAssign>
+      <showStaffList>scoreOnly</showStaffList>
+    </measExprAssign>
+    <measExprAssign cmper="5" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+      <showStaffList>partOnly</showStaffList>
+    </measExprAssign>
+    <measExprAssign cmper="5" inci="1">
+      <textExprID>3</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="5" inci="2">
+      <textExprID>4</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="6" inci="0">
+      <textExprID>1</textExprID>
+      <staffAssign>1</staffAssign>
+    </measExprAssign>
+    <measExprAssign cmper="6" inci="1">
+      <textExprID>5</textExprID>
+      <staffAssign>2</staffAssign>
+    </measExprAssign>
+  </others>
+  <texts>
+    <expression number="11">^fontTxt(Times New Roman,4096)^nfx(0)^rehearsal()</expression>
+    <expression number="12">^fontTxt(Times New Roman,4096)^nfx(0)^rehearsal()</expression>
+    <expression number="13">^fontTxt(Times New Roman,4096)^nfx(0)^rehearsal()</expression>
+    <expression number="14">^fontTxt(Finale Copyist Text,4096)^size(16)^nfx(64)~^rehearsal()</expression>
+    <expression number="15">^fontTxt(Times New Roman,4096)^nfx(0)Intro</expression>
+  </texts>
+</finale>

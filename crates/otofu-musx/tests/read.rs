@@ -6,11 +6,11 @@ use std::path::Path;
 use otofu_format::{Format, Imported, SourceLayout, SourceMeasureNumbers};
 use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
-    Chord, ChordKind, Clef, Direction, DirectionKind, Duration, EndingStop, Event, Fermata,
-    FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key, Lyric,
-    Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak, SpannerKind,
-    StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket, TupletNumber,
-    TupletRatio,
+    Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
+    Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
+    Lyric, Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak,
+    SpannerKind, StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket,
+    TupletNumber, TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -1118,7 +1118,7 @@ fn expressions_an_empty_text_is_dropped() {
 }
 
 #[test]
-fn expressions_hidden_part_only_and_rehearsal_marks_are_dropped() {
+fn expressions_hidden_and_part_only_are_dropped() {
     let imported = read("expressions");
     // The scoreOnly one stays on the fourth quarter; the hidden and part-only
     // ones, on the first, do not.
@@ -1126,8 +1126,13 @@ fn expressions_hidden_part_only_and_rehearsal_marks_are_dropped() {
         kinds(directions(&imported, 0, 0, 0, 3)),
         [&words("dolce", true, false)]
     );
-    // Nothing is left of the rehearsal mark ("A") on the first event.
-    assert!(!kinds(directions(&imported, 0, 0, 0, 0)).contains(&&words("A", false, false)));
+    // The rehearsal mark's only character is in a music font, so nothing of
+    // it is left on the first event.
+    assert!(
+        !directions(&imported, 0, 0, 0, 0)
+            .iter()
+            .any(|d| matches!(d.kind, DirectionKind::Rehearsal { .. }))
+    );
     // A grace assignment, an unlisted staff, a missing text block and a shape
     // expression all leave the third measure with its one direction.
     let third = &imported.score.parts[0].staves[0].measures[2];
@@ -1138,6 +1143,98 @@ fn expressions_hidden_part_only_and_rehearsal_marks_are_dropped() {
         .map(|e| e.directions().len())
         .sum();
     assert_eq!(count, 1);
+}
+
+fn rehearsal(text: &str, enclosure: Enclosure) -> DirectionKind {
+    DirectionKind::Rehearsal {
+        text: text.to_owned(),
+        enclosure,
+    }
+}
+
+#[test]
+fn rehearsal_marks_print_their_sequence() {
+    let imported = read("rehearsal");
+    let on = |measure| kinds(directions(&imported, 0, measure, 0, 0));
+    let boxed = |text| rehearsal(text, Enclosure::Rectangle);
+    // A, then the hidden one takes B and is not shown, the next shows C.
+    assert_eq!(on(0), [&boxed("A")]);
+    assert!(on(1).is_empty());
+    assert_eq!(on(2), [&boxed("C")]);
+    // The copy on the second staff shares the value of the first.
+    assert_eq!(on(3), [&boxed("D")]);
+    assert_eq!(kinds(directions(&imported, 1, 3, 0, 0)), [&boxed("D")]);
+    // A part-only mark does not advance the sequence.
+    assert!(on(4).is_empty());
+    assert_eq!(on(5), [&boxed("E")]);
+    // Each definition counts on its own.
+    assert_eq!(
+        kinds(directions(&imported, 1, 0, 0, 0)),
+        [&rehearsal("1", Enclosure::Circle)]
+    );
+    assert_eq!(
+        kinds(directions(&imported, 1, 2, 0, 0)),
+        [&rehearsal("2", Enclosure::Circle)]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn rehearsal_marks_take_their_enclosure() {
+    let imported = read("rehearsal");
+    let enclosure = |part, measure| match &directions(&imported, part, measure, 0, 0)[0].kind {
+        DirectionKind::Rehearsal { enclosure, .. } => *enclosure,
+        other => panic!("not a rehearsal mark: {other:?}"),
+    };
+    // `sides` 1 is a rectangle and 2 an ellipse; a definition without
+    // `newEnclosure` (and without a frame character) has none.
+    assert_eq!(enclosure(0, 0), Enclosure::Rectangle);
+    assert_eq!(enclosure(1, 0), Enclosure::Circle);
+    assert_eq!(enclosure(1, 1), Enclosure::None);
+}
+
+#[test]
+fn rehearsal_mark_frame_character_is_a_box() {
+    let imported = read("rehearsal");
+    // `~` of Finale Copyist Text is the frame, not text; its definition names
+    // an enclosure record but has no `newEnclosure`.
+    assert_eq!(
+        kinds(directions(&imported, 1, 4, 0, 0)),
+        [
+            &rehearsal("5", Enclosure::None),
+            &rehearsal("A", Enclosure::Rectangle)
+        ]
+    );
+}
+
+#[test]
+fn rehearsal_marks_by_measure_number_print_it() {
+    let imported = read("rehearsal");
+    assert_eq!(
+        kinds(directions(&imported, 1, 1, 0, 0)),
+        [&rehearsal("2", Enclosure::None)]
+    );
+    assert!(kinds(directions(&imported, 1, 4, 0, 0)).contains(&&rehearsal("5", Enclosure::None)));
+}
+
+#[test]
+fn rehearsal_mark_with_literal_text_keeps_it() {
+    let imported = read("rehearsal");
+    assert_eq!(
+        kinds(directions(&imported, 1, 5, 0, 0)),
+        [&rehearsal("Intro", Enclosure::None)]
+    );
+}
+
+#[test]
+fn rehearsal_marks_show_on_each_listed_staff() {
+    let imported = read("rehearsal");
+    for part in [0, 1] {
+        assert_eq!(
+            kinds(directions(&imported, part, 3, 0, 0)),
+            [&rehearsal("D", Enclosure::Rectangle)]
+        );
+    }
 }
 
 /// Where a chord of the shapes fixture's first staff sits: measure number,

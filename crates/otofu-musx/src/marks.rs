@@ -1,10 +1,12 @@
 //! Marks on entries: Finale draws an articulation as one character of a font,
 //! so what a mark is depends on both the font and the code point.
 
+use std::collections::HashMap;
+
 use otofu_model::{
     Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Direction, DirectionKind,
-    Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key, Ornament, OrnamentKind,
-    Placement, Score, Step, Tremolo,
+    Enclosure, Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key, Ornament,
+    OrnamentKind, Placement, Score, Step, Tremolo,
 };
 
 use crate::enigma::Enigma;
@@ -480,11 +482,63 @@ fn dynamic(chunks: &[Chunk]) -> Option<(String, bool)> {
     decoded.then_some((out, only_glyphs))
 }
 
+/// Text-font characters that Finale draws as a frame round a rehearsal mark
+/// (smufl-mapping `enclosureClosed`), by font with spaces removed.
+const FRAME_CHARACTERS: &[(&str, char)] =
+    &[("FinaleCopyistText", '~'), ("BroadwayCopyistText", '~')];
+
+/// What the `n`th (from 1) auto-sequenced rehearsal mark of a definition
+/// prints, or `None` for a style that is not sequenced. `measure` is the
+/// measure's number, which `measNum` prints. Past Z the letter repeats (AA,
+/// BB, ...); Finale's own rule there is unverified.
+fn rehearsal_value(style: &str, n: u32, measure: i32) -> Option<String> {
+    match style {
+        "letters" => {
+            let letter = char::from(b'A' + ((n - 1) % 26) as u8);
+            Some(letter.to_string().repeat((n - 1) as usize / 26 + 1))
+        }
+        "numbers" => Some(n.to_string()),
+        "measNum" => Some(measure.to_string()),
+        _ => None,
+    }
+}
+
+/// The text each auto-sequenced rehearsal mark prints, by (definition,
+/// measure). A definition counts once per measure, so staff-list copies share
+/// a value; a hidden mark takes its number and a part-only one does not.
+/// musxdom documents neither rule and no local file tells them apart.
+fn rehearsal_values(enigma: &Enigma) -> HashMap<(i32, i32), String> {
+    let mut count: HashMap<i32, u32> = HashMap::new();
+    let mut values = HashMap::new();
+    for (&(measure, _), assign) in enigma.others_of("measExprAssign") {
+        if assign.text_of("showStaffList") == Some("partOnly") {
+            continue;
+        }
+        let Some(id) = assign.small("textExprID") else {
+            continue;
+        };
+        let Some(style) = enigma
+            .other("textExprDef", id, 0)
+            .and_then(|def| def.text_of("rehearsalMarkStyle"))
+        else {
+            continue;
+        };
+        if values.contains_key(&(id, measure)) {
+            continue;
+        }
+        let n = count.entry(id).or_insert(0);
+        *n += 1;
+        if let Some(value) = rehearsal_value(style, *n, measure) {
+            values.insert((id, measure), value);
+        }
+    }
+    values
+}
+
 /// Puts each text expression on the event of its staff and measure that
 /// Finale would attach it to. An expression is dropped when any record on the
 /// way to its text is missing, when it is hidden or for a part only, when it
-/// hangs on a grace, when no event can take it, when its text is empty, and
-/// when it is a rehearsal mark, which is not read from Finale for now.
+/// hangs on a grace, when no event can take it, and when its text is empty.
 pub(crate) fn expressions(
     enigma: &Enigma,
     staff_map: &StaffMap,
@@ -499,6 +553,8 @@ pub(crate) fn expressions(
         .filter_map(|(_, record)| record.small("inst"))
         .filter(|staff| staff_map.staves.contains_key(staff))
         .collect();
+
+    let rehearsal_values = rehearsal_values(enigma);
 
     for (&(cmper, _), assign) in enigma.others_of("measExprAssign") {
         if assign.flag("hidden")
@@ -516,9 +572,9 @@ pub(crate) fn expressions(
         }) else {
             continue;
         };
-        let Some(def) = assign
+        let Some((def_id, def)) = assign
             .small("textExprID")
-            .and_then(|id| enigma.other("textExprDef", id, 0))
+            .and_then(|id| enigma.other("textExprDef", id, 0).map(|def| (id, def)))
         else {
             continue;
         };
@@ -537,9 +593,51 @@ pub(crate) fn expressions(
             .and_then(|id| enigma.other("markingsCategory", id, 0));
         let kind = category.and_then(|category| category.text_of("categoryType"));
 
+        // `^rehearsal()` is replaced before the text is split into runs, so
+        // the value takes the style of the run it sits in.
+        let replaced;
+        let raw = if kind == Some("rehearsalMarks") {
+            let value = rehearsal_values
+                .get(&(def_id, cmper))
+                .map_or("", String::as_str);
+            replaced = raw.replace("^rehearsal()", value);
+            replaced.as_str()
+        } else {
+            raw
+        };
         let runs = text::chunks(raw, enigma);
         let kind = match kind {
-            Some("rehearsalMarks") => continue,
+            Some("rehearsalMarks") => {
+                let mut framed = false;
+                let mut text = String::new();
+                for chunk in runs.iter().filter(|chunk| !chunk.is_music()) {
+                    for ch in chunk.text.chars() {
+                        if FRAME_CHARACTERS.contains(&(chunk.font.as_str(), ch)) {
+                            framed = true;
+                        } else {
+                            text.push(ch);
+                        }
+                    }
+                }
+                let text = text::line_breaks_as_spaces(&text).trim().to_owned();
+                // The definition's own enclosure record wins over a frame
+                // character. `sides` is musxdom's `Shape`; shapes the model
+                // does not draw read as a rectangle.
+                let enclosure = match def
+                    .flag("newEnclosure")
+                    .then(|| enigma.other("textExpressionEnclosure", def_id, 0))
+                    .flatten()
+                {
+                    Some(record) => match record.small("sides") {
+                        Some(2) => Enclosure::Circle,
+                        Some(sides) if sides == 1 || sides >= 3 => Enclosure::Rectangle,
+                        _ => Enclosure::None,
+                    },
+                    None if framed => Enclosure::Rectangle,
+                    None => Enclosure::None,
+                };
+                (!text.is_empty()).then_some(DirectionKind::Rehearsal { text, enclosure })
+            }
             Some("dynamics") => dynamic(&runs)
                 .map(|(letters, _)| DirectionKind::Dynamic(letters))
                 .or_else(|| text::words(&runs, false, scale)),
@@ -718,5 +816,27 @@ pub(crate) fn harmonies(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score
                 shift: 0,
                 align: None,
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_rehearsal_letters_run_past_z_by_repeating() {
+        let letters = |n| rehearsal_value("letters", n, 1).unwrap();
+        assert_eq!(letters(1), "A");
+        assert_eq!(letters(26), "Z");
+        assert_eq!(letters(27), "AA");
+        assert_eq!(letters(52), "ZZ");
+        assert_eq!(letters(53), "AAA");
+    }
+
+    #[test]
+    fn marks_rehearsal_numbers_and_measure_numbers() {
+        assert_eq!(rehearsal_value("numbers", 3, 40).as_deref(), Some("3"));
+        assert_eq!(rehearsal_value("measNum", 3, 40).as_deref(), Some("40"));
+        assert_eq!(rehearsal_value("other", 3, 40), None);
     }
 }
