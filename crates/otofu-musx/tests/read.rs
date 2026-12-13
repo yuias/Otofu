@@ -1083,38 +1083,44 @@ fn expressions_a_measure_position_lands_on_the_event_with_its_offset() {
 }
 
 #[test]
-fn expressions_a_tempo_mark_reads_as_words() {
+fn expressions_a_tempo_mark_reads_words_and_metronome() {
     let imported = read("expressions");
-    let on_first = kinds(directions(&imported, 0, 0, 0, 0));
-    assert!(on_first.contains(&&words("Allegro", false, false)));
-    // The metronome's note glyph and its number go; no metronome is made.
-    assert!(on_first.contains(&&words("Commodo", false, false)));
-    assert!(imported.score.parts.iter().all(|part| {
-        part.staves[0].measures.iter().all(|measure| {
-            measure
-                .voices
-                .iter()
-                .flat_map(|voice| &voice.events)
-                .all(|event| {
-                    event
-                        .directions()
-                        .iter()
-                        .all(|d| !matches!(d.kind, DirectionKind::Metronome { .. }))
-                })
-        })
-    }));
+    let on_first = directions(&imported, 0, 0, 0, 0);
+    let kinds = kinds(on_first);
+    assert!(kinds.contains(&&words("Allegro", false, false)));
+    // The metronome stays with its words: the same event, placement and offset.
+    let metronome = DirectionKind::Metronome {
+        beat: NoteValue::Quarter,
+        dots: 0,
+        per_minute: "96".to_owned(),
+        parentheses: true,
+    };
+    let commodo = on_first
+        .iter()
+        .position(|d| d.kind == words("Commodo", false, false))
+        .unwrap();
+    let rate = on_first.iter().position(|d| d.kind == metronome).unwrap();
+    assert_eq!(on_first[commodo].placement, on_first[rate].placement);
+    assert_eq!(on_first[commodo].offset, on_first[rate].offset);
+    assert_eq!(
+        on_first
+            .iter()
+            .filter(|d| matches!(d.kind, DirectionKind::Metronome { .. }))
+            .count(),
+        1
+    );
     // A single digit in the technique category is words too.
-    assert!(on_first.contains(&&words("1", false, false)));
+    assert!(kinds.contains(&&words("1", false, false)));
 }
 
 #[test]
 fn expressions_an_empty_text_is_dropped() {
     let imported = read("expressions");
-    // The first event holds exactly the five that have text: the dynamic, the
-    // two tempo marks (the third, a lone no-break space, is gone), the
-    // dynamics words and the digit. The dynamics text of a lone music-font
-    // space adds nothing.
-    assert_eq!(directions(&imported, 0, 0, 0, 0).len(), 5);
+    // The first event holds exactly the six that have text: the dynamic, the
+    // two tempo marks (the third, a lone no-break space, is gone; one of the
+    // two is words and a metronome), the dynamics words and the digit. The
+    // dynamics text of a lone music-font space adds nothing.
+    assert_eq!(directions(&imported, 0, 0, 0, 0).len(), 6);
 }
 
 #[test]

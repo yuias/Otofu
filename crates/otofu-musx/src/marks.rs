@@ -606,7 +606,7 @@ pub(crate) fn expressions(
             raw
         };
         let runs = text::chunks(raw, enigma);
-        let kind = match kind {
+        let (words, metronome) = match kind {
             Some("rehearsalMarks") => {
                 let mut framed = false;
                 let mut text = String::new();
@@ -636,23 +636,32 @@ pub(crate) fn expressions(
                     None if framed => Enclosure::Rectangle,
                     None => Enclosure::None,
                 };
-                (!text.is_empty()).then_some(DirectionKind::Rehearsal { text, enclosure })
+                (
+                    (!text.is_empty()).then_some(DirectionKind::Rehearsal { text, enclosure }),
+                    None,
+                )
             }
-            Some("dynamics") => dynamic(&runs)
-                .map(|(letters, _)| DirectionKind::Dynamic(letters))
-                .or_else(|| text::words(&runs, false, scale)),
+            Some("dynamics") => (
+                dynamic(&runs)
+                    .map(|(letters, _)| DirectionKind::Dynamic(letters))
+                    .or_else(|| text::words(&runs, scale)),
+                None,
+            ),
             // A caesura glyph, or letters in a music font, with no category
             // to say which.
-            Some("misc") => dynamic(&runs)
-                .filter(|(_, only_glyphs)| *only_glyphs)
-                .map(|(letters, _)| DirectionKind::Dynamic(letters))
-                .or_else(|| text::words(&runs, false, scale)),
-            Some("tempoMarks" | "tempoAlts") => text::words(&runs, true, scale),
-            _ => text::words(&runs, false, scale),
+            Some("misc") => (
+                dynamic(&runs)
+                    .filter(|(_, only_glyphs)| *only_glyphs)
+                    .map(|(letters, _)| DirectionKind::Dynamic(letters))
+                    .or_else(|| text::words(&runs, scale)),
+                None,
+            ),
+            Some("tempoMarks" | "tempoAlts") => text::tempo(&runs, scale),
+            _ => (text::words(&runs, scale), None),
         };
-        let Some(kind) = kind else {
+        if words.is_none() && metronome.is_none() {
             continue;
-        };
+        }
 
         let side = if def.flag("useCategoryPos") {
             category.and_then(|category| category.text_of("vertAlign"))
@@ -675,10 +684,14 @@ pub(crate) fn expressions(
         }) else {
             continue;
         };
-        score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
-            [at.event]
-            .directions_mut()
-            .push(Direction {
+        // The metronome comes after the words it belongs to; the engraver sets
+        // it there whatever the order.
+        let directions = score.parts[at.part].staves[at.staff].measures[at.measure].voices
+            [at.voice]
+            .events[at.event]
+            .directions_mut();
+        for kind in words.into_iter().chain(metronome) {
+            directions.push(Direction {
                 kind,
                 placement,
                 source_height: None,
@@ -686,6 +699,7 @@ pub(crate) fn expressions(
                 shift: 0,
                 align: None,
             });
+        }
     }
 }
 
