@@ -7762,8 +7762,8 @@ fn emit_system(
     }
     // Before the footprints, so that every reader below sees the same lifts.
     for anchors in &mut directions {
-        follow_words(metrics, anchors);
-        assign_tiers(metrics, anchors);
+        let followed = follow_words(metrics, anchors);
+        assign_tiers(metrics, anchors, &followed);
     }
     // The needs and the fit tests of the rows read the same footprints, so
     // that a row opens its gap for the ink beneath it and no more, and still
@@ -12905,7 +12905,8 @@ struct DirectionAnchor {
     source_height: Option<i32>,
     /// How far further from the staff than its row's baseline this direction
     /// stands, in staff spaces: 0 on the row itself, more on a tier further
-    /// out. Only dynamics, segni, codas and words are ever lifted.
+    /// out. Only dynamics, segni, codas, words, metronomes and rehearsal marks
+    /// are ever lifted.
     lift: f32,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
@@ -14607,11 +14608,16 @@ fn direction_marks(
 }
 
 /// A tempo is written beside its words ("Moderato ♩ = 85"), so a metronome mark
-/// the source did not place starts where the words written on its event end,
-/// instead of tiering above them. The event, not the moment, because Finale
-/// gives the mark an `<offset>` that is for playback, not for where it stands.
-fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
+/// the source did not place starts where its words end, instead of tiering
+/// above them, and returns the `(words, metronome)` index pairs for
+/// [`assign_tiers`] to keep on one row. A tempo mark's own words are the
+/// direction just before its metronome on the same event (both readers write
+/// them so); failing that, the longest words written on the event. The event,
+/// not the moment, because Finale gives the mark an `<offset>` that is for
+/// playback, not for where it stands.
+fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<(usize, usize)> {
     let gap = metrics.text.width(" ", false, false) * WORDS_SIZE;
+    let mut pairs = Vec::new();
     for index in 0..anchors.len() {
         let anchor = &anchors[index];
         if !matches!(anchor.kind, DirectionKind::Metronome { .. })
@@ -14620,23 +14626,37 @@ fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
         {
             continue;
         }
-        let words_end = anchors
-            .iter()
-            .filter(|other| {
-                matches!(other.kind, DirectionKind::Words { .. })
-                    && other.below == anchor.below
-                    && (other.x - anchor.x).abs() < TIER_EPSILON
-                    && matches!(other.align, None | Some(DirectionAlign::Left))
-            })
-            .filter_map(|other| {
-                let reference = direction_reference(other)?;
-                Some(direction_bounds(metrics, other, reference, 0.0).right)
-            })
-            .reduce(f32::max);
-        if let Some(end) = words_end {
+        let eligible = |other: &DirectionAnchor| {
+            matches!(other.kind, DirectionKind::Words { .. })
+                && other.below == anchor.below
+                && (other.x - anchor.x).abs() < TIER_EPSILON
+                && matches!(other.align, None | Some(DirectionAlign::Left))
+        };
+        let end = |other: &DirectionAnchor| {
+            direction_reference(other)
+                .map(|reference| direction_bounds(metrics, other, reference, 0.0).right)
+        };
+        let own = anchor.source.attachment().and_then(|(kind, nth)| {
+            let before = Source::attached(anchor.source.id, kind, nth.checked_sub(1)?);
+            anchors
+                .iter()
+                .position(|other| other.source == before && eligible(other))
+        });
+        let words = own.or_else(|| {
+            anchors
+                .iter()
+                .enumerate()
+                .filter(|(_, other)| eligible(other))
+                .filter_map(|(i, other)| Some((i, end(other)?)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        });
+        if let Some((words, end)) = words.and_then(|i| Some((i, end(&anchors[i])?))) {
             anchors[index].shift = end + gap - anchor.moment;
+            pairs.push((words, index));
         }
     }
+    pairs
 }
 
 /// Where a text direction's anchor stands on its text: words start at their
@@ -14677,6 +14697,11 @@ const TIER_EPSILON: f32 = 1e-3;
 /// as. A hairpin whose partner is on another system runs to the system's edge
 /// as a stub and is not an obstacle.
 ///
+/// A metronome that follows its words (`followed`, from [`follow_words`]) is
+/// not tiered on its own: its words' box grows to cover it, so that the whole
+/// line clusters, ranks and clears as one, and the metronome then takes the
+/// lift of its words.
+///
 /// The order is the height the source drew each at (the nearer the staff
 /// first), when every item of an overlap cluster has one. Heights from
 /// different sources are not comparable, so a cluster missing one falls back
@@ -14684,7 +14709,7 @@ const TIER_EPSILON: f32 = 1e-3;
 /// is usually set) furthest out, source order between equals. The order only
 /// fixes the stacking of items that all overlap one another; in a chain a later
 /// item may stand nearer the staff than an earlier one it overlaps.
-fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
+fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[(usize, usize)]) {
     let moments: Vec<f32> = anchors.iter().map(|anchor| anchor.moment).collect();
     let overlap = |a: &(usize, Rect), b: &(usize, Rect)| {
         (moments[a.0] - moments[b.0]).abs() < TIER_EPSILON
@@ -14716,10 +14741,26 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
         let members: Vec<(usize, Rect)> = anchors
             .iter()
             .enumerate()
-            .filter(|(_, anchor)| anchor.below == below)
+            .filter(|(index, anchor)| {
+                anchor.below == below && !followed.iter().any(|&(_, metronome)| metronome == *index)
+            })
             .filter_map(|(index, anchor)| {
                 let reference = direction_reference(anchor)?;
-                Some((index, direction_bounds(metrics, anchor, reference, 0.0)))
+                let mut rect = direction_bounds(metrics, anchor, reference, 0.0);
+                for &(_, metronome) in followed.iter().filter(|&&(words, _)| words == index) {
+                    let other = &anchors[metronome];
+                    let Some(other_reference) = direction_reference(other) else {
+                        continue;
+                    };
+                    let r = direction_bounds(metrics, other, other_reference, 0.0);
+                    rect = Rect::new(
+                        rect.left.min(r.left),
+                        rect.top.min(r.top),
+                        rect.right.max(r.right),
+                        rect.bottom.max(r.bottom),
+                    );
+                }
+                Some((index, rect))
             })
             .collect();
         // The extent of each box toward and away from the staff, measured
@@ -14835,6 +14876,9 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor]) {
                 anchors[members[member].0].lift = lift;
             }
         }
+    }
+    for &(words, metronome) in followed {
+        anchors[metronome].lift = anchors[words].lift;
     }
 }
 
@@ -31860,7 +31904,7 @@ mod tests {
         let mut lifts_at = |apart: f32| -> Vec<f32> {
             dynamic.middle = words.x + words_right + apart - dynamic_left;
             let mut anchors = [words.clone(), dynamic.clone()];
-            assign_tiers(&metrics, &mut anchors);
+            assign_tiers(&metrics, &mut anchors, &[]);
             anchors.iter().map(|anchor| anchor.lift).collect()
         };
 
@@ -32238,6 +32282,105 @@ mod tests {
         assert_eq!(texts[0].position.y, texts[1].position.y, "one row");
     }
 
+    /// A direction of the event `Id::UNASSIGNED`, above the staff at x 0, as
+    /// the `index`th of that event's list.
+    fn listed_anchor(kind: DirectionKind, index: usize) -> DirectionAnchor {
+        DirectionAnchor {
+            source: Source::attached(Id::UNASSIGNED, Attached::Direction, index),
+            kind,
+            ..words_anchor(false)
+        }
+    }
+
+    fn listed_words(text: &str, bold: bool, italic: bool, index: usize) -> DirectionAnchor {
+        listed_anchor(
+            DirectionKind::Words {
+                text: text.into(),
+                italic,
+                bold,
+                size: None,
+            },
+            index,
+        )
+    }
+
+    fn listed_metronome(index: usize) -> DirectionAnchor {
+        listed_anchor(
+            DirectionKind::Metronome {
+                beat: NoteValue::Quarter,
+                dots: 0,
+                per_minute: "144".into(),
+                parentheses: true,
+            },
+            index,
+        )
+    }
+
+    #[test]
+    fn metronome_shares_the_row_of_its_lifted_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A bold tempo word lifts above "pizz." written on the same event.
+        let mut anchors = [
+            listed_words("Spirito", true, false, 0),
+            listed_metronome(1),
+            listed_words("pizz.", false, false, 2),
+        ];
+        let followed = follow_words(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &followed);
+        assert_eq!(followed, [(0, 1)]);
+        assert!(
+            anchors[0].lift > 0.0,
+            "premise: the tempo words lift above \"pizz.\""
+        );
+        assert_eq!(anchors[1].lift, anchors[0].lift);
+    }
+
+    #[test]
+    fn metronome_follows_the_words_before_it_not_the_longest() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [
+            listed_words("Bring a Torch, Jeannette, Isabella", false, true, 0),
+            listed_words("In 1", true, false, 1),
+            listed_metronome(2),
+        ];
+        let followed = follow_words(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &followed);
+        let end = direction_bounds(
+            &metrics,
+            &anchors[1],
+            direction_reference(&anchors[1]).unwrap(),
+            0.0,
+        )
+        .right;
+        let gap = metrics.text.width(" ", false, false) * WORDS_SIZE;
+        assert_eq!(followed, [(1, 2)]);
+        assert!((anchors[2].position() - (end + gap)).abs() < TIER_EPSILON);
+        assert_eq!(anchors[2].lift, anchors[1].lift);
+    }
+
+    #[test]
+    fn metronome_without_words_before_it_follows_the_longest_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [
+            listed_metronome(0),
+            listed_words("Allegro", true, false, 1),
+            listed_words("dolce", false, true, 2),
+        ];
+        assert_eq!(follow_words(&metrics, &mut anchors), [(1, 0)]);
+    }
+
     fn hairpin_anchor(kind: DirectionKind, x: f32) -> DirectionAnchor {
         DirectionAnchor {
             kind,
@@ -32269,7 +32412,7 @@ mod tests {
         let mut after = words_anchor(false);
         after.moment = 12.0 + TIER_EPSILON * 2.0;
         let mut anchors = [start, stop, over, after];
-        assign_tiers(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert!(
             anchors[2].lift > 0.0,
             "premise: words over the hairpin lift"
@@ -32288,7 +32431,7 @@ mod tests {
         let mut words = words_anchor(false);
         words.moment = 1.0;
         let mut anchors = [start, words];
-        assign_tiers(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert_eq!(anchors[1].lift, 0.0, "the partner is on another system");
     }
 
@@ -32305,7 +32448,7 @@ mod tests {
         dynamic.x = 0.0;
         dynamic.middle = 0.5;
         let mut anchors = [start, stop, dynamic];
-        assign_tiers(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert_eq!(anchors[2].lift, 0.0);
     }
 
@@ -32321,14 +32464,14 @@ mod tests {
         let mut second = words_anchor(false);
         second.moment = first.moment + width * 0.5;
         let mut anchors = [first, second];
-        assign_tiers(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert_eq!(
             anchors.iter().map(|anchor| anchor.lift).collect::<Vec<_>>(),
             [0.0, 0.0],
             "the boxes intersect, but the onsets differ"
         );
         anchors[1].moment = anchors[0].moment;
-        assign_tiers(&metrics, &mut anchors);
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert!(anchors[1].lift > 0.0, "at one moment they tier");
     }
 
@@ -32365,7 +32508,7 @@ mod tests {
         narrow.middle = middle;
 
         let mut chain = [narrow.clone(), wide.clone(), words.clone()];
-        assign_tiers(&metrics, &mut chain);
+        assign_tiers(&metrics, &mut chain, &[]);
         let [narrow_lift, wide_lift, words_lift] = chain.map(|anchor| anchor.lift);
         assert_eq!(words_lift, 0.0);
         assert!(wide_lift > 0.0, "the wide dynamic clears the words");
@@ -32377,7 +32520,7 @@ mod tests {
             height(words_anchor(false), 20),
             height(words_anchor(false), 30),
         ];
-        assign_tiers(&metrics, &mut stack);
+        assign_tiers(&metrics, &mut stack, &[]);
         assert!(
             stack[0].lift < stack[1].lift && stack[1].lift < stack[2].lift,
             "three tiers: {:?}",
