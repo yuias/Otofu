@@ -1396,6 +1396,31 @@ fn shapes_hidden_and_other_shapes_are_not_hairpins() {
     assert!(otofu_document::lint(&imported.score).is_empty());
 }
 
+#[test]
+fn shapes_a_hairpin_no_measure_mark_names_is_not_read() {
+    let imported = read("shapes");
+    // The second bar holds a diminuendo from the third to the fourth beat
+    // that no measure mark names: Finale does not draw it.
+    for event in 0..imported.score.parts[0].staves[0].measures[1].voices[0]
+        .events
+        .len()
+    {
+        assert!(
+            !hairpins(&imported, 1, event)
+                .iter()
+                .any(|(kind, _)| matches!(
+                    kind,
+                    DirectionKind::HairpinStart {
+                        shape: Hairpin::Diminuendo,
+                        ..
+                    }
+                )),
+            "event {event}"
+        );
+    }
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
 /// The directions on an event of the lines fixture's first voice: part,
 /// measure and event as indices. Staff 1 is part 0 and staff 2 part 1.
 fn line_events(imported: &Imported, part: usize, measure: usize, event: usize) -> &[Direction] {

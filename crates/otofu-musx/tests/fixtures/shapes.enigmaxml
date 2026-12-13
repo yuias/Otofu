@@ -346,6 +346,41 @@
         </endPt>
       </endTermSeg>
     </smartShape>
+    <smartShape cmper="25">
+      <shapeType>decresc</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <edu>2048</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>1</inst>
+          <meas>2</meas>
+          <edu>3072</edu>
+        </endPt>
+      </endTermSeg>
+    </smartShape>
+    <smartShapeMeasMark cmper="1" inci="0">
+      <shapeNum>11</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="1">
+      <shapeNum>20</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="2">
+      <shapeNum>21</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="3">
+      <shapeNum>24</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="0">
+      <shapeNum>22</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="4" inci="0">
+      <shapeNum>23</shapeNum>
+    </smartShapeMeasMark>
   </others>
   <details>
     <gfhold cmper1="1" cmper2="1">

@@ -145,12 +145,25 @@ fn place(mut spans: Vec<Span>, score: &mut Score) {
     }
 }
 
+/// The shapes some measure mark names, as (measure, shape number). A shape no
+/// mark names on its start measure is dead: musxdom applies shapes through the
+/// marks, and the dead ones duplicate or overlap live shapes (112's m43 would
+/// show three "Ped."; a dead wedge can overlap a live one).
+fn marked_shapes(enigma: &Enigma) -> HashSet<(i32, i32)> {
+    enigma
+        .others_of("smartShapeMeasMark")
+        .filter_map(|(&(measure, _), mark)| Some((measure, mark.small("shapeNum")?)))
+        .collect()
+}
+
 /// Puts each hairpin on the events at its two ends. A hairpin is dropped when
-/// it is hidden, when its ends are on two staves, or when an end finds no
-/// event. Every other shape type is left to the pass that reads it.
+/// it is hidden, when no measure mark names it on its start measure, when its
+/// ends are on two staves, or when an end finds no event. Every other shape
+/// type is left to the pass that reads it.
 pub(crate) fn hairpins(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) {
+    let marked = marked_shapes(enigma);
     let mut spans = Vec::new();
-    for (_, shape) in enigma.others_of("smartShape") {
+    for (&(number, _), shape) in enigma.others_of("smartShape") {
         let kind = match shape.text_of("shapeType") {
             Some("cresc") => Hairpin::Crescendo,
             Some("decresc") => Hairpin::Diminuendo,
@@ -165,7 +178,7 @@ pub(crate) fn hairpins(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score)
         ) else {
             continue;
         };
-        if start.0 != end.0 {
+        if start.0 != end.0 || !marked.contains(&(start.1, number)) {
             continue;
         }
         let land = |(staff, measure, edu): (i32, i32, i32)| {
@@ -409,15 +422,7 @@ pub(crate) fn lines(
     scale: Option<f64>,
     score: &mut Score,
 ) {
-    // A shape that no measure mark names on its start measure is dead: musxdom
-    // applies shapes through the marks, and the dead ones duplicate live lines
-    // (112's m43 would show three "Ped."). Only lines are checked: hairpins
-    // with the same gap are read as they are, and only 2 of the 34 in the
-    // corpus duplicate a live one, so the rule would buy little there.
-    let marked: HashSet<(i32, i32)> = enigma
-        .others_of("smartShapeMeasMark")
-        .filter_map(|(&(measure, _), mark)| Some((measure, mark.small("shapeNum")?)))
-        .collect();
+    let marked = marked_shapes(enigma);
     let mut spans = Vec::new();
     for (&(number, _), shape) in enigma.others_of("smartShape") {
         if shape.text_of("shapeType") != Some("smartLine") || shape.flag("hidden") {
