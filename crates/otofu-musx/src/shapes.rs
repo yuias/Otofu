@@ -156,7 +156,8 @@ fn marked_shapes(enigma: &Enigma) -> HashSet<(i32, i32)> {
         .collect()
 }
 
-/// Puts each hairpin on the events at its two ends. A hairpin is dropped when
+/// Puts each hairpin on the events at its two ends, on the side the heights of
+/// its ends ask for (see [`placement`]). A hairpin is dropped when
 /// it is hidden, when no measure mark names it on its start measure, when its
 /// ends are on two staves, or when an end finds no event. Every other shape
 /// type is left to the pass that reads it.
@@ -194,7 +195,7 @@ pub(crate) fn hairpins(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score)
         spans.push(Span {
             line: Line::Hairpin(kind),
             words: None,
-            placement: None,
+            placement: placement(enigma, shape),
             start,
             end,
             from,

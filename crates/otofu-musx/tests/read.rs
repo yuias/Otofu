@@ -1421,6 +1421,44 @@ fn shapes_a_hairpin_no_measure_mark_names_is_not_read() {
     assert!(otofu_document::lint(&imported.score).is_empty());
 }
 
+#[test]
+fn shapes_a_hairpin_adjusted_above_the_staff_is_placed_above() {
+    let imported = read("shapes");
+    // The crescendo over the third and fourth bars has both ends 40 EVPU
+    // above the top line; its stop follows the side its start opened on.
+    let start = &directions(&imported, 0, 2, 0, 0)[0];
+    assert_eq!(start.kind, self::start(1, Hairpin::Crescendo));
+    assert_eq!(start.placement, Some(Placement::Above));
+    let stop = &directions(&imported, 0, 3, 0, 0)[0];
+    assert_eq!(stop.kind, DirectionKind::HairpinStop { number: 1 });
+    assert_eq!(stop.placement, Some(Placement::Above));
+}
+
+#[test]
+fn shapes_a_hairpin_adjusted_under_the_staff_is_placed_below() {
+    let imported = read("shapes");
+    // The diminuendo in the last bar has both ends 140 EVPU under the top
+    // line, under the bottom line of a 5-line staff of 24-EVPU spaces.
+    let on_rest = directions(&imported, 0, 3, 0, 0);
+    let diminuendo = on_rest
+        .iter()
+        .find(|direction| matches!(direction.kind, DirectionKind::HairpinStart { .. }))
+        .unwrap();
+    assert_eq!(diminuendo.placement, Some(Placement::Below));
+}
+
+#[test]
+fn shapes_a_hairpin_with_ends_inside_the_staff_has_no_placement() {
+    let imported = read("shapes");
+    // The crescendo inside the first one has both ends two spaces under the
+    // top line, between the lines: the engraver picks the side.
+    let nested = directions(&imported, 0, 0, 0, 0)
+        .iter()
+        .find(|direction| direction.kind == start(2, Hairpin::Crescendo))
+        .unwrap();
+    assert_eq!(nested.placement, None);
+}
+
 /// The directions on an event of the lines fixture's first voice: part,
 /// measure and event as indices. Staff 1 is part 0 and staff 2 part 1.
 fn line_events(imported: &Imported, part: usize, measure: usize, event: usize) -> &[Direction] {

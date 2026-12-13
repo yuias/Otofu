@@ -155,7 +155,9 @@ skipped, and the rest of the score is read.
   chords it covers: the first chord at or after its start through the last
   chord at or before its end, in any voice of the staff. The notes under it
   move to their sounding pitch (see *Pitch*).
-- **Hairpins**, with their own numbers, so that overlapping ones stay apart.
+- **Hairpins**, with their own numbers, so that overlapping ones stay apart,
+  above or below the staff by the heights Finale gives their ends (as custom
+  lines).
 - **Dynamics and text expressions.** A dynamic written in the music font reads
   as its letters. Other expressions read as words, with their italic and bold
   and their point size, by the rule the lyric size follows: the size is scaled
@@ -342,7 +344,7 @@ source settled it.
 | A custom line with an arrowhead and no words | Skipped. Without its head the line would read as something else. |
 | A `solidLine` shape | Not read. The samples hold short, nearly level lines at note height, not a line over the music. |
 | A custom line's text | The left text, or the centre text when there is none; continuation, abbreviated and right-end texts are not read, except the pedal release. The style's font family is not read, so the engraver's house style sets the words. |
-| Where a custom line sits | Above when both ends' heights are at or above zero, below when both are under the staff's bottom line, the engraver's choice otherwise. musxdom's rule; unverified against a Finale render. |
+| Where a custom line or hairpin sits | Above when both ends' heights are at or above zero, below when both are under the staff's bottom line, the engraver's choice otherwise. musxdom's rule; unverified against a Finale render. |
 | A hook's direction | A negative hook length turns the end down, a positive one up. Unverified: the samples hold negative hooks only. |
 | An octave line over several voices | It covers the first chord at or after its start through the last at or before its end, in every voice of the staff, both ends included. Two-octave lines read as two octaves, though no sample has one. Unverified. |
 | Whether a line style draws a line | It does when its width is above zero; a style with no width parameters draws nothing. Inferred from musxdom's default of zero and from the samples, which split cleanly; no Finale render. Unverified. |
