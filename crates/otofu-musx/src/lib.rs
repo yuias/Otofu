@@ -74,7 +74,7 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     marks::harmonies(&enigma, &staff_map, &mut score);
     text::title_block(&enigma, &mut score);
     score.assign_ids();
-    spanners::gather(&enigma, &entry_map, &mut score);
+    spanners::gather(&enigma, &staff_map, &entry_map, &mut score);
     let layout = layout::read(&enigma, &staff_map, &mut score);
     Ok(Imported { score, layout })
 }

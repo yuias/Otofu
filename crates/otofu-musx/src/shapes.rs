@@ -23,7 +23,7 @@ pub(crate) fn end_entry(shape: &Element, end: &str) -> Option<i32> {
 
 /// A shape's end as (staff, measure, EDU into the measure), for a shape
 /// attached to a position rather than to an entry.
-fn end_position(shape: &Element, end: &str) -> Option<(i32, i32, i32)> {
+pub(crate) fn end_position(shape: &Element, end: &str) -> Option<(i32, i32, i32)> {
     let point = shape.child(end)?.child("endPt")?;
     Some((
         point.small("inst")?,

@@ -3,15 +3,23 @@
 
 use std::collections::HashMap;
 
-use otofu_model::{Event, GlissandoLine, Id, Placement, Score, Spanner, SpannerKind};
+use otofu_model::{
+    Beats, Event, GlissandoLine, Id, NotePlacement, Placement, Score, Spanner, SpannerKind,
+};
 
 use crate::enigma::{Element, Enigma};
 use crate::entries::{EntryAddr, EntryMap};
-use crate::shapes::end_entry;
+use crate::score::StaffMap;
+use crate::shapes::{end_entry, end_position};
 
 /// Adds the score's spanners to its parts. Expects ids to be assigned, and
 /// assigns again for the spanners it builds.
-pub(crate) fn gather(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
+pub(crate) fn gather(
+    enigma: &Enigma,
+    staff_map: &StaffMap,
+    entry_map: &EntryMap,
+    score: &mut Score,
+) {
     // `entries` is a hash map; the order here only has to be the same on every run.
     let mut placed: Vec<_> = entry_map
         .entries
@@ -183,13 +191,132 @@ pub(crate) fn gather(enigma: &Enigma, entry_map: &EntryMap, score: &mut Score) {
         ));
     }
 
+    // Finale stores the pitch an octave line displays; the model holds the
+    // sounding one, and the engraver draws it back nearer the staff. So the
+    // line is read as the spanner and every note it covers moves by its
+    // octaves. A line is dropped when it is hidden, when its ends are on two
+    // staves, or when no chord lies between them.
+    let mut octave_lines: Vec<(usize, Spanner)> = Vec::new();
+    let mut moved: Vec<(usize, usize, Vec<ChordAt>, i8)> = Vec::new();
+    for (_, shape) in enigma.others_of("smartShape") {
+        let octaves: i8 = match shape.text_of("shapeType") {
+            Some("octaveUp") => 1,
+            Some("octaveDown") => -1,
+            Some("twoOctaveUp") => 2,
+            Some("twoOctaveDown") => -2,
+            _ => continue,
+        };
+        if shape.flag("hidden") {
+            continue;
+        }
+        let (Some((staff, start_measure, start_edu)), Some((end_staff, end_measure, end_edu))) = (
+            end_position(shape, "startTermSeg"),
+            end_position(shape, "endTermSeg"),
+        ) else {
+            continue;
+        };
+        let (Some(addr), true) = (staff_map.staves.get(&staff), staff == end_staff) else {
+            continue;
+        };
+        let place = |measure: i32, edu: i32| {
+            Some((
+                usize::try_from(measure - 1).ok()?,
+                Beats::new(i64::from(edu), 4096),
+            ))
+        };
+        let (Some(start), Some(end)) =
+            (place(start_measure, start_edu), place(end_measure, end_edu))
+        else {
+            continue;
+        };
+        let Some((from, to, covered)) = chords_between(score, addr.part, addr.staff, start, end)
+        else {
+            continue;
+        };
+        octave_lines.push((
+            addr.part,
+            Spanner::new(SpannerKind::OctaveLine { octaves }, from, to),
+        ));
+        moved.push((addr.part, addr.staff, covered, octaves));
+    }
+
+    for (part, staff, covered, octaves) in moved {
+        for at in covered {
+            let Event::Chord(chord) =
+                &mut score.parts[part].staves[staff].measures[at.0].voices[at.1].events[at.2]
+            else {
+                continue;
+            };
+            // The engraver displaces a chord's graces with it.
+            let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+            for note in chord.notes.iter_mut().chain(graces) {
+                if let NotePlacement::Pitched(pitch) = &mut note.placement {
+                    pitch.octave = pitch.octave.saturating_add(octaves);
+                }
+            }
+        }
+    }
+
     for (part, from, to) in ties {
         score.parts[part]
             .spanners
             .push(Spanner::new(SpannerKind::Tie, from, to));
     }
-    for (part, spanner) in slurs.into_iter().chain(glissandi) {
+    for (part, spanner) in slurs.into_iter().chain(glissandi).chain(octave_lines) {
         score.parts[part].spanners.push(spanner);
     }
     score.assign_ids();
+}
+
+/// Where something sits along a staff: its measure's index and the distance
+/// from the measure's start in whole notes.
+type Position = (usize, Beats);
+
+/// A chord's place in a staff: measure, voice and event indices.
+type ChordAt = (usize, usize, usize);
+
+/// The chords of one staff, in every voice, from `start` through `end`
+/// inclusive, each as a position (measure index, onset in whole notes). Returns
+/// the first chord of the run, the last one, and where all of them are; ties at
+/// one position take the lowest voice. `None` when no chord lies between the
+/// two or when a measure there has no metre in force.
+fn chords_between(
+    score: &Score,
+    part: usize,
+    staff: usize,
+    start: Position,
+    end: Position,
+) -> Option<(Id, Id, Vec<ChordAt>)> {
+    let measures = &score.parts[part].staves[staff].measures;
+    let mut covered = Vec::new();
+    let mut first: Option<(Position, Id)> = None;
+    let mut last: Option<(Position, Id)> = None;
+    for index in start.0..=end.0.min(measures.len().checked_sub(1)?) {
+        let time = measures[..=index]
+            .iter()
+            .rev()
+            .find_map(|measure| measure.attributes.time.as_ref())?;
+        for (voice_index, voice) in measures[index].voices.iter().enumerate() {
+            let mut onset = Beats::from_integer(0);
+            for (event_index, event) in voice.events.iter().enumerate() {
+                let position = (index, onset);
+                if let Event::Chord(chord) = event
+                    && position >= start
+                    && position <= end
+                {
+                    covered.push((index, voice_index, event_index));
+                    // Voices run in ascending number, so a strict comparison
+                    // keeps the lowest voice at a tie.
+                    if first.as_ref().is_none_or(|first| position < first.0) {
+                        first = Some((position, chord.id));
+                    }
+                    if last.as_ref().is_none_or(|last| position > last.0) {
+                        last = Some((position, chord.id));
+                    }
+                }
+                onset += event.whole_notes(time);
+            }
+        }
+    }
+    Some((first?.1, last?.1, covered))
 }

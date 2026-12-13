@@ -1265,7 +1265,7 @@ fn slurs(imported: &Imported) -> Vec<(ChordPlace, ChordPlace, Option<Placement>)
     imported.score.parts[0]
         .spanners
         .iter()
-        .inspect(|spanner| assert_eq!(spanner.kind, SpannerKind::Slur))
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
         .map(|spanner| {
             (
                 chord_place(imported, spanner.from),
@@ -1378,7 +1378,7 @@ fn shapes_a_measure_anchored_hairpin_lands_on_events() {
 }
 
 #[test]
-fn shapes_hidden_shapes_and_octave_lines_are_skipped() {
+fn shapes_hidden_and_other_shapes_are_not_hairpins() {
     let imported = read("shapes");
     // The staff holds the four hairpins that are read and none of the hidden
     // crescendo, the octave line, the smart line or the two-staff hairpin.
@@ -1733,6 +1733,103 @@ fn pedal_hidden_articulation_is_dropped() {
     let imported = read("pedal");
     assert!(pedal_events(&imported, 3, 2).is_empty());
     assert!(pedal_events(&imported, 3, 3).is_empty());
+}
+
+/// The chord at `event` of voice `voice` of a measure on the octave fixture's
+/// staff `part` (staff 1 is part 0, staff 2 part 1).
+fn octave_chord(
+    imported: &Imported,
+    part: usize,
+    measure: usize,
+    voice: usize,
+    event: usize,
+) -> &Chord {
+    chord(&imported.score.parts[part].staves[0].measures[measure].voices[voice].events[event])
+}
+
+fn octave_pitch(
+    imported: &Imported,
+    part: usize,
+    measure: usize,
+    voice: usize,
+    event: usize,
+) -> Pitch {
+    octave_chord(imported, part, measure, voice, event).notes[0]
+        .pitch()
+        .unwrap()
+}
+
+#[test]
+fn octave_line_spans_the_chords_it_covers() {
+    let imported = read("octave");
+    // The hidden line and the line across two staves leave one.
+    let spanners = &imported.score.parts[0].spanners;
+    assert_eq!(spanners.len(), 1);
+    assert_eq!(spanners[0].kind, SpannerKind::OctaveLine { octaves: 1 });
+    // It starts between the second and third beats of bar 1 and ends on the
+    // third beat of bar 2, so the first chord at or after the start is the
+    // third beat and the last one at or before the end is the third beat.
+    assert_eq!(spanners[0].from, octave_chord(&imported, 0, 0, 0, 2).id);
+    assert_eq!(spanners[0].to, octave_chord(&imported, 0, 1, 0, 2).id);
+    assert_eq!(spanners[0].placement, None);
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn octave_down_line_has_minus_one() {
+    let imported = read("octave");
+    let spanners = &imported.score.parts[1].spanners;
+    assert_eq!(spanners[0].kind, SpannerKind::OctaveLine { octaves: -1 });
+    // Both ends are in the lowest voice, where the upper voice also has a
+    // chord at the end.
+    assert_eq!(spanners[0].from, octave_chord(&imported, 1, 0, 0, 1).id);
+    assert_eq!(spanners[0].to, octave_chord(&imported, 1, 0, 0, 2).id);
+    assert_eq!(spanners.len(), 2);
+    assert_eq!(spanners[1].kind, SpannerKind::OctaveLine { octaves: 2 });
+}
+
+#[test]
+fn octave_notes_read_at_sounding_pitch() {
+    let imported = read("octave");
+    // Stored pitches are the displayed ones; the model holds what sounds.
+    let displayed = octave_pitch(&imported, 0, 2, 0, 0);
+    let up = Pitch::new(displayed.step, 0, displayed.octave + 1);
+    let at = |measure, event| octave_pitch(&imported, 0, measure, 0, event);
+    assert_eq!([at(0, 0), at(0, 1)], [displayed; 2]);
+    assert_eq!([at(0, 2), at(0, 3)], [up; 2]);
+    assert_eq!([at(1, 0), at(1, 1), at(1, 2)], [up; 3]);
+    assert_eq!(at(1, 3), displayed);
+
+    // The grace of a covered chord moves with it.
+    let graces = &octave_chord(&imported, 0, 1, 0, 0).graces;
+    assert_eq!(graces[0].notes[0].pitch(), Some(up));
+
+    // Both voices of the lower staff move down, where they are covered.
+    let lower = octave_pitch(&imported, 1, 0, 0, 0);
+    let down = |pitch: Pitch| Pitch::new(pitch.step, 0, pitch.octave - 1);
+    let at = |voice, event| octave_pitch(&imported, 1, 0, voice, event);
+    assert_eq!([at(0, 0), at(0, 3)], [lower; 2]);
+    assert_eq!([at(0, 1), at(0, 2)], [down(lower); 2]);
+    let second = at(1, 0);
+    assert_eq!(at(1, 1), down(second));
+    assert_ne!(second, lower);
+
+    // The line of two octaves moves two.
+    let at = |event| octave_pitch(&imported, 1, 1, 0, event);
+    assert_eq!(at(0), Pitch::new(lower.step, 0, lower.octave + 2));
+    assert_eq!(at(1), at(0));
+    assert_eq!(at(2), lower);
+}
+
+#[test]
+fn octave_hidden_and_cross_staff_are_skipped() {
+    let imported = read("octave");
+    // The hidden line covers bar 3 and the other joins staves in bar 4: both
+    // leave their notes where they are.
+    let displayed = octave_pitch(&imported, 0, 2, 0, 0);
+    for (measure, event) in [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 3)] {
+        assert_eq!(octave_pitch(&imported, 0, measure, 0, event), displayed);
+    }
 }
 
 /// The lyrics of an event of the lyrics fixture's one staff.
