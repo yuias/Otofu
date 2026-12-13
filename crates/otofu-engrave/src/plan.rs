@@ -17108,13 +17108,26 @@ fn side_extent(
         // the staff beyond would sit on top of it. Its hooks turn back
         // towards the staff, so the line itself is the furthest the row
         // reaches away from the music, whichever side it is on.
+        let clearance = if cleared { DYNAMIC_CLEARANCE } else { 0.0 };
+        let offset = pedal_offset(metrics, anchors, below);
         let away = Reach {
-            clearance: if cleared { DYNAMIC_CLEARANCE } else { 0.0 },
-            extent: pedal_offset(metrics, anchors, below),
+            clearance,
+            extent: offset,
+        };
+        // A row of pedals alone stands on the baseline itself, and a sign
+        // pedal's word and star rise from it well past a line's hook: the
+        // row has to keep their own height clear of the ink beside it.
+        let signs = Reach {
+            clearance,
+            extent: if offset == 0.0 {
+                pedal_sign_extent(metrics, anchors, below, rising)
+            } else {
+                0.0
+            },
         };
         match (below, rising) {
-            (true, false) | (false, true) => row.or_further(away),
-            _ => row,
+            (true, false) | (false, true) => row.or_further(away).or_further(signs),
+            _ => row.or_further(signs),
         }
     };
     // The chord names sit on the row nearest the staff, so everything else
@@ -17139,6 +17152,33 @@ fn side_extent(
     } else {
         names
     }
+}
+
+/// How far the sign pedals on one side reach above their baseline (`rising`) or
+/// below it: the word Ped. for a sign down, the star for an up or a retake
+/// where no line pedal shares the row (a line draws hooks there, which
+/// [`row_extent`] counts). Nothing where the side holds no sign.
+fn pedal_sign_extent(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    below: bool,
+    rising: bool,
+) -> f32 {
+    let side = || anchors.iter().filter(|anchor| anchor.below == below);
+    let lines = side().any(|anchor| anchor.kind == DirectionKind::PedalDown { line: true });
+    side()
+        .filter_map(|anchor| match anchor.kind {
+            DirectionKind::PedalDown { line: false } => Some("keyboardPedalPed"),
+            DirectionKind::PedalUp | DirectionKind::PedalChange if !lines => {
+                Some("keyboardPedalUp")
+            }
+            _ => None,
+        })
+        .map(|glyph| {
+            let (above, under) = metrics.vertical_extent(glyph);
+            if rising { -above } else { under }
+        })
+        .fold(0.0, f32::max)
 }
 
 /// How far the other above-placed directions rise to clear the chord names:
@@ -30697,6 +30737,64 @@ mod tests {
         );
         let (second_within, _) = system_pedals(&within, 1);
         assert_eq!(second[0].1, second_within[1].1);
+    }
+
+    #[test]
+    fn sign_pedals_alone_keep_their_height_clear_of_an_octave_line_below() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![vec![quarter_bar(
+                1,
+                [vec![pedal_down()], vec![], vec![pedal_up()], vec![]],
+            )]],
+        )]);
+        let ends = {
+            let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+            let chord_at = |index: usize| match &events[index] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the bar holds only chords"),
+            };
+            (chord_at(0), chord_at(3))
+        };
+        score.parts[0].spanners.push(Spanner::new(
+            SpannerKind::OctaveLine { octaves: -1 },
+            ends.0,
+            ends.1,
+        ));
+        score.assign_ids();
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+
+        // The octave line sits next to the staff and the pedals beyond it, so
+        // the word and the star rising towards the staff are what could reach it.
+        let (_, marks) = first_staff_marks(&layout);
+        let octave_bottom = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::OctaveLine)
+            .map(|mark| hit::bounds(mark, &metrics).bottom)
+            .fold(f32::MIN, f32::max);
+        let pedals_top = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Pedal)
+            .map(|mark| hit::bounds(mark, &metrics).top)
+            .fold(f32::MAX, f32::min);
+        assert!(
+            octave_bottom != f32::MIN && pedals_top != f32::MAX,
+            "premise: both the pedals and the octave line are drawn"
+        );
+        assert!(
+            octave_bottom + DYNAMIC_CLEARANCE <= pedals_top + 1e-3,
+            "the octave line ends at {octave_bottom}, the pedals begin at {pedals_top}"
+        );
     }
 
     #[test]

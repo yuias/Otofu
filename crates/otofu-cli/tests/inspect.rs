@@ -131,3 +131,33 @@ fn overlaps_finds_nothing_in_the_remaining_overlaps_fixture() {
         "expected no finding at all:\n{text}"
     );
 }
+
+/// Needs the music font assets, since `--overlaps` engraves the score.
+#[test]
+fn overlaps_finds_nothing_where_sign_pedals_stand_over_an_octave_line() {
+    if otofu_font::assets_dir().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "inspect",
+            "../otofu-musicxml/tests/fixtures/octave_line_over_sign_pedals.musicxml",
+            "--overlaps",
+        ])
+        .output()
+        .expect("the binary must run");
+    assert!(
+        output.status.success(),
+        "inspect --overlaps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = String::from_utf8(output.stdout).expect("stdout must be utf8");
+    assert_eq!(
+        text.trim_end(),
+        "summary\trow 0\tbeyond 0\tother 0",
+        "expected no finding at all:\n{text}"
+    );
+}
