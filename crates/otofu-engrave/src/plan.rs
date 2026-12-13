@@ -927,6 +927,9 @@ const PEDAL_NOTCH: f32 = 0.7;
 /// Half the width of that notch.
 const PEDAL_NOTCH_HALF: f32 = 0.35;
 
+/// Space kept between a pedal's release star and the next Ped. on its row.
+const PEDAL_STAR_GAP: f32 = 0.3;
+
 /// Space kept between an octave line's sign and the staff ink it clears.
 const OCTAVE_LINE_GAP: f32 = 1.0;
 
@@ -7631,13 +7634,12 @@ fn emit_system(
     //
     // A fixed verse has to clear the curves under its syllables, which are
     // drawn after the lyrics: with the stacked rule the verses simply sit below
-    // whatever is already there. So where verses are fixed the curves are drawn
-    // here and measured, and attached where they always were.
-    let early_curves = options.lyrics.first_baseline.map(|_| {
-        curve_marks(
-            &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
-        )
-    });
+    // whatever is already there. An octave line stands against the curves too,
+    // wherever the verses are. So the curves are drawn here and measured, and
+    // attached where they always were.
+    let early_curves = curve_marks(
+        &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
+    );
     for (index, (staff, pending)) in system.staves.iter_mut().zip(lyrics_by_staff).enumerate() {
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
@@ -7660,12 +7662,9 @@ fn emit_system(
             Some(depth) => {
                 // Measured on the staff as it will be drawn, like the stacked
                 // case, so a shifted chord's ink counts where it landed.
-                let curves = early_curves
-                    .as_ref()
-                    .map_or(&[][..], |curves| &curves[index]);
                 emit_fixed_lyrics(
                     staff,
-                    curves,
+                    &early_curves[index],
                     metrics,
                     options,
                     &pending.anchors,
@@ -7700,7 +7699,11 @@ fn emit_system(
         if anchors.is_empty() && passing_through.is_empty() {
             continue;
         }
-        let ink = staff_ink(staff, metrics, staff.top);
+        let mut ink = staff_ink(staff, metrics, staff.top);
+        for curve in &early_curves[staff_index] {
+            let (above, below) = mark_extent(curve, metrics);
+            ink = (ink.0.min(above), ink.1.max(below));
+        }
         let mut marks = Marks::new(&mut staff.marks);
         if !anchors.is_empty() {
             emit_octave_lines(&mut marks, metrics, &anchors, ink, music_left, right);
@@ -7734,12 +7737,7 @@ fn emit_system(
         curves: cross_curves,
         tuplets: cross_staff_tuplets,
     };
-    let curves = match early_curves {
-        Some(curves) => curves,
-        None => curve_marks(
-            &system, metrics, staves, &ties, &glissandi, &slurs, left, right,
-        ),
-    };
+    let curves = early_curves;
     clear_tuplets_of_curves(&mut system, metrics, &curves, &tuplet_sides, &cross.tuplets);
     clear_fermatas_of_curves(&mut system, metrics, &curves);
     attach_curves(&mut system, curves);
@@ -15311,24 +15309,17 @@ fn emit_pedals(
     // its span, and keeps that name through every retake to where it comes up.
     // The moment it went down is kept apart from `from`, which a sideways
     // shift has moved, so two downs written at one moment still compare equal.
+    // The pedals are gathered before any is drawn, since a star has to know
+    // where the next word stands.
     let mut open: Option<(f32, bool, Source, f32)> = None;
     let mut notches: Vec<f32> = Vec::new();
-    let close = |marks: &mut Marks<'_>,
+    let mut pedals: Vec<(f32, f32, bool, Source, Vec<f32>)> = Vec::new();
+    let close = |pedals: &mut Vec<_>,
                  open: &mut Option<(f32, bool, Source, f32)>,
                  to: f32,
                  notches: &mut Vec<f32>| {
         if let Some((from, line, source, _)) = open.take() {
-            push_pedal(
-                &mut marks.on(source),
-                metrics,
-                from,
-                to,
-                baseline,
-                below,
-                line,
-                notches,
-            );
-            notches.clear();
+            pedals.push((from, to, line, source, std::mem::take(notches)));
         }
     };
     for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
@@ -15340,16 +15331,50 @@ fn emit_pedals(
                 if open.is_some_and(|(.., moment)| (moment - anchor.moment).abs() < TIER_EPSILON) {
                     continue;
                 }
-                close(marks, &mut open, anchor.position(), &mut notches);
+                close(&mut pedals, &mut open, anchor.position(), &mut notches);
                 open = Some((anchor.position(), line, anchor.source, anchor.moment));
             }
             DirectionKind::PedalChange => notches.push(anchor.position()),
-            DirectionKind::PedalUp => close(marks, &mut open, anchor.position(), &mut notches),
+            DirectionKind::PedalUp => {
+                close(&mut pedals, &mut open, anchor.position(), &mut notches)
+            }
             _ => {}
         }
     }
     // Still down at the end of the system: it carries on onto the next one.
-    close(marks, &mut open, right, &mut notches);
+    close(&mut pedals, &mut open, right, &mut notches);
+
+    let star_width = hit::glyph_bounds(
+        &GlyphMark {
+            role: MarkRole::Pedal,
+            glyph: "keyboardPedalUp",
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation: 0,
+        },
+        metrics,
+    )
+    .width();
+    for (index, (from, to, line, source, notches)) in pedals.iter().enumerate() {
+        // A star is set at its own left edge, as the word is, so a release at
+        // the barline where the next word goes down would stand on it. It
+        // keeps its gap from the word instead; `to` is the end of the system
+        // when nothing follows, so only a following word moves it.
+        let to = match pedals.get(index + 1) {
+            Some((next, _, false, ..)) if !line => to.min(next - PEDAL_STAR_GAP - star_width),
+            _ => *to,
+        };
+        push_pedal(
+            &mut marks.on(*source),
+            metrics,
+            *from,
+            to,
+            baseline,
+            below,
+            *line,
+            notches,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -29353,6 +29378,138 @@ mod tests {
                 "keyboardPedalPed",
                 "keyboardPedalUp"
             ]
+        );
+    }
+
+    #[test]
+    fn a_release_keeps_its_gap_from_the_next_ped() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let sign = |kind| direction(kind, Placement::Below);
+        // The second Ped. goes down at the very moment the first comes up, as
+        // at a barline where the pedal is changed.
+        let (glyphs, _) = pedal_marks(
+            &font,
+            [
+                vec![sign(DirectionKind::PedalDown { line: false })],
+                vec![
+                    sign(DirectionKind::PedalUp),
+                    sign(DirectionKind::PedalDown { line: false }),
+                ],
+                vec![sign(DirectionKind::PedalUp)],
+                Vec::new(),
+            ],
+        );
+        let names: Vec<_> = glyphs.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "keyboardPedalPed",
+                "keyboardPedalUp",
+                "keyboardPedalPed",
+                "keyboardPedalUp"
+            ]
+        );
+        let star = GlyphMark {
+            role: MarkRole::Pedal,
+            glyph: "keyboardPedalUp",
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation: 0,
+        };
+        let star_right = glyphs[1].1 + hit::glyph_bounds(&star, &metrics).right;
+        assert!(
+            star_right + PEDAL_STAR_GAP <= glyphs[2].1 + 1e-3,
+            "the star ends at {star_right}, the next Ped. begins at {}",
+            glyphs[2].1
+        );
+    }
+
+    /// A slur over four high quarters with an 8va line over the same four.
+    fn octave_line_over_slur_score(slurred: bool) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(4, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for _ in 0..4 {
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::A, 0, 5),
+                Duration::new(NoteValue::Quarter),
+            )));
+        }
+        measure.voices.push(voice);
+        let mut score = score_of(vec![part_of("P1", vec![vec![measure]])]);
+        let ends = {
+            let events = &score.parts[0].staves[0].measures[0].voices[0].events;
+            let chord_at = |index: usize| match &events[index] {
+                Event::Chord(chord) => chord.id,
+                Event::Rest(_) => unreachable!("the bar holds only chords"),
+            };
+            (chord_at(0), chord_at(3))
+        };
+        score.parts[0].spanners.push(Spanner::new(
+            SpannerKind::OctaveLine { octaves: 1 },
+            ends.0,
+            ends.1,
+        ));
+        if slurred {
+            score.parts[0].spanners.push(
+                Spanner::new(SpannerKind::Slur, ends.0, ends.1)
+                    .with_placement(Some(Placement::Above)),
+            );
+        }
+        score.assign_ids();
+        score
+    }
+
+    #[test]
+    fn an_octave_line_clears_the_slur_under_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let line_y = |layout: &Layout| {
+            let (_, marks) = first_staff_marks(layout);
+            marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Line(line)
+                        if line.role == MarkRole::OctaveLine && line.from.y == line.to.y =>
+                    {
+                        Some(line.from.y)
+                    }
+                    _ => None,
+                })
+                .fold(f32::MAX, f32::min)
+        };
+        let engraved = |slurred| {
+            engrave(
+                &octave_line_over_slur_score(slurred),
+                &font,
+                &otofu_font::NominalText,
+                &EngraveOptions::default(),
+            )
+        };
+        let layout = engraved(true);
+        let (_, marks) = first_staff_marks(&layout);
+        let apex = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Slur)
+            .map(|slur| mark_extent(slur, &metrics).0)
+            .fold(f32::MAX, f32::min);
+        let line = line_y(&layout);
+        assert!(
+            line < apex,
+            "the line at {line} should run above the slur's apex at {apex}"
+        );
+        assert!(
+            line < line_y(&engraved(false)),
+            "premise: the slur raises the line"
         );
     }
 
