@@ -14705,16 +14705,20 @@ const TIER_EPSILON: f32 = 1e-3;
 /// Gives every dynamic and line of words on each side of one staff its `lift`
 /// (see [`DirectionAnchor::lift`]).
 ///
-/// Items written at one moment (the same [`DirectionAnchor::moment`]) whose
-/// boxes overlap are put in an order, and each takes the nearest tier,
-/// [`TIER_GAP`] clear of every item it overlaps that is already placed. Items
-/// at different moments never tier, even where their boxes touch: that is a
-/// matter of horizontal spacing, and stacking a run of dynamics on successive
-/// notes would climb a staircase. Two moments of one long note are different
-/// moments, as are two notes. Items written at one moment that the source
-/// shifted apart tier only if their shifted boxes still overlap. Items
-/// that overlap nothing keep the row's baseline. Of a chain of items each
-/// overlapping only its neighbours, those two places apart share a tier.
+/// Items whose boxes overlap are put in an order, and each takes the nearest
+/// tier, [`TIER_GAP`] clear of every item it overlaps that is already placed.
+/// That holds at one moment (the same [`DirectionAnchor::moment`]) for every
+/// kind, and at different moments for everything but two dynamics: words, a
+/// metronome, a rehearsal mark, a segno or a coda written at another moment
+/// stand beyond what they overlap, and words over a dynamic leave the dynamic
+/// the row. Two dynamics at different moments never tier, even where their
+/// boxes touch: that is a matter of horizontal spacing, and stacking a run of
+/// dynamics on successive notes would climb a staircase. Two moments of one
+/// long note are different moments, as are two notes. Items written at one
+/// moment that the source shifted apart tier only if their shifted boxes still
+/// overlap. Items that overlap nothing keep the row's baseline. Of a chain of
+/// items each overlapping only its neighbours, those two places apart share a
+/// tier.
 ///
 /// Words are also kept off a hairpin: a line of words whose box falls over the
 /// span of a hairpin on its side, whatever moment it was written at, stands
@@ -14732,14 +14736,22 @@ const TIER_EPSILON: f32 = 1e-3;
 /// The order is the height the source drew each at (the nearer the staff
 /// first), when every item of an overlap cluster has one. Heights from
 /// different sources are not comparable, so a cluster missing one falls back
-/// to the convention: dynamics nearest the staff, bold words (how a tempo mark
-/// is usually set) furthest out, source order between equals. The order only
-/// fixes the stacking of items that all overlap one another; in a chain a later
-/// item may stand nearer the staff than an earlier one it overlaps.
+/// to the convention: marks for a single note nearest the staff, instructions
+/// that span a passage beyond them. That puts dynamics, segni and codas first,
+/// then plain words, then words a line of dashes or a bracket extends, and
+/// bold words, a metronome and a rehearsal mark outermost; source order breaks
+/// ties. The order only fixes the stacking of items that all overlap one
+/// another; in a chain a later item may stand nearer the staff than an earlier
+/// one it overlaps.
 fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[(usize, usize)]) {
     let moments: Vec<f32> = anchors.iter().map(|anchor| anchor.moment).collect();
+    let dynamics: Vec<bool> = anchors
+        .iter()
+        .map(|anchor| matches!(anchor.kind, DirectionKind::Dynamic(_)))
+        .collect();
+    let line_words = line_words(anchors);
     let overlap = |a: &(usize, Rect), b: &(usize, Rect)| {
-        (moments[a.0] - moments[b.0]).abs() < TIER_EPSILON
+        ((moments[a.0] - moments[b.0]).abs() < TIER_EPSILON || !(dynamics[a.0] && dynamics[b.0]))
             && a.1.left < b.1.right - TIER_EPSILON
             && b.1.left < a.1.right - TIER_EPSILON
     };
@@ -14860,9 +14872,10 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
                             height
                         }
                     }
-                    (_, _, DirectionKind::Words { bold, .. }) => 1 + i32::from(*bold),
+                    (_, _, DirectionKind::Words { bold: true, .. }) => 3,
+                    (_, _, DirectionKind::Words { .. }) => 1 + i32::from(line_words[index]),
                     // A tempo or a rehearsal mark stands outermost, as bold words do.
-                    (_, _, DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. }) => 2,
+                    (_, _, DirectionKind::Metronome { .. } | DirectionKind::Rehearsal { .. }) => 3,
                     _ => 0,
                 };
                 (rank, index)
@@ -14907,6 +14920,44 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
     for &(words, metronome) in followed {
         anchors[metronome].lift = anchors[words].lift;
     }
+}
+
+/// Which anchors are words a line of dashes or a line bracket extends: the
+/// direction just after them on their event is the line's start, at the same
+/// place and on the same side. The test [`emit_dashes`] and [`emit_brackets`]
+/// use to start the line after its words. A bracket drawn by the source's own
+/// heights at both ends is not on the row and extends nothing.
+fn line_words(anchors: &[DirectionAnchor]) -> Vec<bool> {
+    let mut extended = vec![false; anchors.len()];
+    let bracket_stops: Vec<(usize, Option<usize>)> =
+        pair_line_ends(anchors, DirectionLine::Bracket);
+    for (index, start) in anchors.iter().enumerate() {
+        let on_row = match start.kind {
+            DirectionKind::DashesStart { .. } => true,
+            DirectionKind::BracketStart { .. } => {
+                let stop = bracket_stops
+                    .iter()
+                    .find(|&&(first, _)| first == index)
+                    .and_then(|&(_, stop)| stop);
+                start.source_height.is_none()
+                    || stop.is_none_or(|stop| anchors[stop].source_height.is_none())
+            }
+            _ => false,
+        };
+        if !on_row {
+            continue;
+        }
+        for (words, anchor) in anchors.iter().enumerate() {
+            if anchor.source.id == start.source.id
+                && anchor.source.nth + 1 == start.source.nth
+                && anchor.x == start.x
+                && anchor.below == start.below
+            {
+                extended[words] = true;
+            }
+        }
+    }
+    extended
 }
 
 /// The box one direction's marks fill at `reference`.
@@ -32591,7 +32642,7 @@ mod tests {
     }
 
     #[test]
-    fn directions_at_two_moments_of_one_note_do_not_tier() {
+    fn words_at_two_moments_of_one_note_tier() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -32616,7 +32667,10 @@ mod tests {
             boxes[0].left < boxes[1].right && boxes[1].left < boxes[0].right,
             "premise: the boxes intersect: {boxes:?}"
         );
-        assert_eq!(texts[0].position.y, texts[1].position.y, "one row");
+        assert_ne!(
+            texts[0].position.y, texts[1].position.y,
+            "the words at two moments of one note stand on two tiers"
+        );
     }
 
     /// A direction of the event `Id::UNASSIGNED`, above the staff at x 0, as
@@ -32790,7 +32844,7 @@ mod tests {
     }
 
     #[test]
-    fn intersecting_directions_at_different_onsets_do_not_tier() {
+    fn words_at_different_moments_tier_where_they_overlap() {
         let Some(font) = spacing_test_font() else {
             eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
             return;
@@ -32802,14 +32856,91 @@ mod tests {
         second.moment = first.moment + width * 0.5;
         let mut anchors = [first, second];
         assign_tiers(&metrics, &mut anchors, &[]);
+        assert_eq!(anchors[0].lift, 0.0);
+        assert!(
+            anchors[1].lift > 0.0,
+            "the boxes intersect, so the later words stand beyond the first"
+        );
+        anchors[1].moment = anchors[0].moment + width * 1.5;
+        anchors[1].lift = 0.0;
+        assign_tiers(&metrics, &mut anchors, &[]);
         assert_eq!(
             anchors.iter().map(|anchor| anchor.lift).collect::<Vec<_>>(),
             [0.0, 0.0],
-            "the boxes intersect, but the onsets differ"
+            "words that do not overlap keep the row"
         );
-        anchors[1].moment = anchors[0].moment;
+
+        // Two dynamics at different moments stay on the row, as successive
+        // notes' marks do.
+        let first = dynamic_anchor(false);
+        let width = box_at_origin(&metrics, &first).right - box_at_origin(&metrics, &first).left;
+        let mut second = dynamic_anchor(false);
+        second.moment = first.moment + width * 0.5;
+        second.middle = first.middle + width * 0.5;
+        let mut anchors = [first, second];
         assign_tiers(&metrics, &mut anchors, &[]);
-        assert!(anchors[1].lift > 0.0, "at one moment they tier");
+        assert_eq!(
+            anchors.iter().map(|anchor| anchor.lift).collect::<Vec<_>>(),
+            [0.0, 0.0],
+            "dynamics at different moments never tier"
+        );
+    }
+
+    #[test]
+    fn a_dynamic_keeps_the_row_under_words_at_another_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // The words come first in source order and start inside the dynamic.
+        let mut words = words_anchor(false);
+        words.moment = 0.2;
+        let dynamic = dynamic_anchor(false);
+        let dynamic_box = box_at_origin(&metrics, &dynamic);
+        assert!(
+            dynamic_box.left < words.moment && words.moment < dynamic_box.right,
+            "premise: the words start over the dynamic: {dynamic_box:?}"
+        );
+        let mut anchors = [words, dynamic];
+        assign_tiers(&metrics, &mut anchors, &[]);
+        assert_eq!(anchors[1].lift, 0.0, "the dynamic keeps the row");
+        assert!(anchors[0].lift > 0.0, "the words stand beyond it");
+    }
+
+    #[test]
+    fn line_words_stand_beyond_plain_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // Words with a line of dashes after them come first in source order.
+        let mut anchors = [
+            listed_words("rit.", false, true, 0),
+            listed_anchor(DirectionKind::DashesStart { number: 1 }, 1),
+            listed_words("dolce", false, true, 2),
+        ];
+        assign_tiers(&metrics, &mut anchors, &[]);
+        assert_eq!(anchors[2].lift, 0.0, "plain words keep the row");
+        assert!(anchors[0].lift > 0.0, "words a line extends stand beyond");
+    }
+
+    #[test]
+    fn a_tempo_stays_outermost_over_line_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [
+            listed_words("Allegro", true, false, 0),
+            listed_words("rit.", false, true, 1),
+            listed_anchor(DirectionKind::DashesStart { number: 1 }, 2),
+        ];
+        assign_tiers(&metrics, &mut anchors, &[]);
+        assert_eq!(anchors[1].lift, 0.0);
+        assert!(anchors[0].lift > anchors[1].lift, "the tempo is outermost");
     }
 
     #[test]
