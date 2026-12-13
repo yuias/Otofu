@@ -126,6 +126,35 @@ skipped, and the rest of the score is read.
   and **fingering** (the digits 1 to 5).
 - **Glissandi** between two notes, plain or wavy.
 - **Slurs.** Slurs Finale draws dashed are read as plain slurs.
+- **Custom lines** (Finale's smart lines with a style of their own). The
+  style decides what a line reads as, never its number or its name:
+  - A dashed line with words (a harmonic line) reads as the words followed by
+    a line of dashes. The hooks at its ends are dropped.
+  - A solid line with words (a guitar barré line, "CII ____|") reads as the
+    words followed by a line bracket. A hook at an end turns the bracket's end
+    down for a negative hook length and up for a positive one; an arrowhead or
+    no cap leaves a plain end. The engraver starts the line after the words.
+  - A solid line with no words and no arrowhead reads as a bare line bracket.
+  - A style that draws no line (its line width is zero or missing) or a line
+    of one space, with words, reads as the words alone.
+  - The words are the style's left text, or its centre text when it has no left
+    one. Italic, bold and size read as for expressions; music-font characters
+    are dropped, along with a pair of parentheses they leave empty and an
+    opening parenthesis left at the end. The font family is not read.
+  - A line sits above the staff when both its ends sit at or above the staff's
+    top line's height, below it when both sit under the bottom line, and where
+    the engraver puts it otherwise or when it hangs on an entry. A line that
+    is hidden, runs backwards, joins two staves or has an end that finds no
+    event is skipped.
+- **Pedal marks.** A custom line whose left text is the pedal glyph reads as
+  a pedal down at its start and a pedal up at its end when the right text is
+  the release glyph; a solid or dashed line of that style asks for the pedal
+  line too. A pedal glyph assigned as an articulation reads as the same
+  direction on its entry, a rest included. A hidden one is dropped.
+- **Octave lines** (8va and 8vb) read as an octave line over the
+  chords it covers: the first chord at or after its start through the last
+  chord at or before its end, in any voice of the staff. The notes under it
+  move to their sounding pitch (see *Pitch*).
 - **Hairpins**, with their own numbers, so that overlapping ones stay apart.
 - **Dynamics and text expressions.** A dynamic written in the music font reads
   as its letters. Other expressions read as words, with their italic and bold
@@ -218,12 +247,15 @@ These are not read yet, and are candidates for later work.
 
 - **A second voice inside a layer.** Finale lets a layer hold two voices. The
   entries of the second are skipped, so the first never overfills its layer.
-- **Octave lines (8va, 8vb).** The notes under one read at the pitch Finale
-  stores, and no line is drawn.
-- **Trill lines and other wavy lines, pedal marks and text lines (dashes),
-  arpeggio arrows, two-chord tremolos, and ornaments other than the trill and
-  the turn.** Segno and coda signs, and text repeats (D.S., D.C.), are not read
-  either.
+- **Trill lines and other wavy lines, arpeggio arrows, two-chord tremolos, and
+  ornaments other than the trill and the turn.** Segno and coda signs, and text
+  repeats (D.S., D.C.), are not read either.
+- **Parts of custom lines.** A line with an arrowhead and no words, a line
+  drawn with a character other than a space, the continuation and abbreviated
+  texts, a right-end text other than the pedal release, an arrowhead, a dashed
+  bracket, a line between two staves, and the plain `solidLine` shape are
+  skipped. A style with words that leave nothing once the music-font
+  characters are dropped is skipped too.
 - **Cross-staff notes and beams, percussion maps, tablature, slash and rhythmic
   notation.**
 - **Independent keys or metres per staff, staff styles, and a composite
@@ -269,6 +301,10 @@ the reader works the pitch out:
   the note carries, in parentheses if Finale parenthesises it, and one Finale
   does not show is not printed.
 - Chord symbols use the written key of their staff.
+- Under an octave line Finale stores the pitch as displayed, so the reader
+  moves every note of the chords the line covers (all voices of the staff, the
+  grace notes of those chords included) by the line's octaves to the sounding
+  pitch, and the engraver draws it back nearer the staff.
 
 ## Voices
 
@@ -302,6 +338,16 @@ source settled it.
 | Staves of a rehearsal or tempo mark that Finale assigns to the top or bottom staff | The first and the last staff of the score, not the top visible staff of each system. |
 | A metronome mark in the middle of a tempo text | It reads as a metronome mark and the words around it, and the engraver sets it after the words. No file was seen with one. Unverified. |
 | The shape of a frame character | A rectangle. Finale's own shape for it was not checked. Unverified. |
+| A dashed custom line with hooks | Dashes, the hooks dropped. Finale's own MusicXML export would write a dashed bracket, which the reader reads as a solid one; the model has no dashed bracket. |
+| A custom line with an arrowhead and no words | Skipped. Without its head the line would read as something else. |
+| A `solidLine` shape | Not read. The samples hold short, nearly level lines at note height, not a line over the music. |
+| A custom line's text | The left text, or the centre text when there is none; continuation, abbreviated and right-end texts are not read, except the pedal release. The style's font family is not read, so the engraver's house style sets the words. |
+| Where a custom line sits | Above when both ends' heights are at or above zero, below when both are under the staff's bottom line, the engraver's choice otherwise. musxdom's rule; unverified against a Finale render. |
+| A hook's direction | A negative hook length turns the end down, a positive one up. Unverified: the samples hold negative hooks only. |
+| An octave line over several voices | It covers the first chord at or after its start through the last at or before its end, in every voice of the staff, both ends included. Two-octave lines read as two octaves, though no sample has one. Unverified. |
+| Whether a line style draws a line | It does when its width is above zero; a style with no width parameters draws nothing. Inferred from musxdom's default of zero and from the samples, which split cleanly; no Finale render. Unverified. |
+| A custom line with no measure mark on its start measure | Read like any other. Hairpins are read without that check too, and whether Finale draws such a shape is unknown. Unverified. |
+| Grace notes of a covered chord under an octave line | They move with the chord, as the engraver displaces them. Finale's own export leaves the graces before the first covered chord where they are. |
 
 ## SMuFL fonts
 
