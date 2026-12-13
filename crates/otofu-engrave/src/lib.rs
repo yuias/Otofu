@@ -50,6 +50,7 @@ pub mod hit;
 pub mod key;
 pub mod layout;
 pub mod metrics;
+pub mod overlap;
 pub mod paint;
 pub mod place;
 pub mod plan;

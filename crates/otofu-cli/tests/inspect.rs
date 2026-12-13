@@ -41,3 +41,33 @@ fn widths_prints_one_line_per_measure() {
         "expected at least one `system` line:\n{text}"
     );
 }
+
+/// Needs the music font assets, since `--overlaps` engraves the score.
+#[test]
+fn overlaps_prints_a_summary_line() {
+    if otofu_font::assets_dir().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "inspect",
+            "../otofu-musicxml/tests/fixtures/octave_shift.musicxml",
+            "--overlaps",
+        ])
+        .output()
+        .expect("the binary must run");
+    assert!(
+        output.status.success(),
+        "inspect --overlaps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = String::from_utf8(output.stdout).expect("stdout must be utf8");
+    let summaries = text
+        .lines()
+        .filter(|line| line.starts_with("summary\trow "))
+        .count();
+    assert_eq!(summaries, 1, "expected one `summary` line:\n{text}");
+}

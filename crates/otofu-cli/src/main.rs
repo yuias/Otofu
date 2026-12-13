@@ -8,6 +8,8 @@ use otofu_document::{
     Document, Opened, Origin, VERSION, apply_source_layout, part_options, source_layout_of,
 };
 use otofu_drawlist::PageSize;
+use otofu_engrave::metrics::Metrics;
+use otofu_engrave::overlap::{FindingKind, overlaps};
 use otofu_engrave::{
     Clearance, EngraveOptions, GapFloors, HideEmptyStaves, MeasureWidthMode, SystemBreaks,
     SystemsPerPage, engrave, to_drawlist,
@@ -102,6 +104,11 @@ struct InspectArgs {
     /// for comparing a layout against another program's.
     #[arg(long)]
     widths: bool,
+    /// Engrave the score and print, tab-separated, every pair of marks on a
+    /// direction row that overlap and every mark past a system's right edge,
+    /// then a summary line. Replaces the lines describing the score.
+    #[arg(long)]
+    overlaps: bool,
     /// Engrave one part on its own: the source id `otofu inspect` lists, such
     /// as P2.
     #[arg(long, value_name = "ID")]
@@ -110,11 +117,11 @@ struct InspectArgs {
     layout: LayoutArgs,
     /// Directory holding the font assets; defaults to the usual locations
     /// relative to the working directory and the executable. Only read with
-    /// `--widths`, which has to engrave the score to measure it.
+    /// `--widths` and `--overlaps`, which have to engrave the score.
     #[arg(long)]
     assets: Option<PathBuf>,
     /// Family to set titles, part names and instructions in; see `render`.
-    /// Only read with `--widths`.
+    /// Only read with `--widths` and `--overlaps`.
     #[arg(long, value_name = "FAMILY")]
     text_font: Vec<String>,
 }
@@ -890,6 +897,11 @@ fn inspect(args: InspectArgs) -> Result<()> {
     let (document, source) = read_input(&args.input, &args.layout)?;
     let score = &document.score;
     let part = resolve_part(score, args.part.as_deref(), &args.input)?;
+    // The overlap report is read by tools, so nothing else goes before it.
+    if args.overlaps {
+        let options = engraved_options(&document, part, &args.layout);
+        return print_overlaps(score, &options, &args);
+    }
     if let Some(title) = &score.info.title {
         println!("title    {title}");
     }
@@ -924,15 +936,63 @@ fn inspect(args: InspectArgs) -> Result<()> {
     Ok(())
 }
 
-/// One line per system and one per measure of `otofu_engrave::spacing_report`,
-/// plus the per-duration totals its measures add up to across the score.
-fn print_widths(score: &Score, options: &EngraveOptions, args: &InspectArgs) -> Result<()> {
+/// The music font and the text fonts `--widths` and `--overlaps` engrave
+/// with, gathered as `render` does.
+fn inspect_fonts(options: &EngraveOptions, args: &InspectArgs) -> Result<(SmuflFont, FontLibrary)> {
     let assets = assets_dir(args.assets.as_deref())?;
     let font = load_font(&assets)?;
     let mut fonts = FontLibrary::new();
     for text in text_fonts(&assets, &args.text_font, options.lyrics.family.as_deref()) {
         fonts.insert_text(text);
     }
+    Ok((font, fonts))
+}
+
+/// One line per overlap or mark past the edge that
+/// `otofu_engrave::overlap::overlaps` finds, then a line counting them.
+fn print_overlaps(score: &Score, options: &EngraveOptions, args: &InspectArgs) -> Result<()> {
+    let (font, fonts) = inspect_fonts(options, args)?;
+    let layout = engrave(score, &font, &fonts, options);
+    let metrics = Metrics::with_lines(&font, &fonts, &options.lines);
+    let findings = overlaps(&layout, &metrics);
+    let count = |kind| {
+        findings
+            .iter()
+            .filter(|finding| finding.kind == kind)
+            .count()
+    };
+    for finding in &findings {
+        let (b_class, b_label) = match &finding.b {
+            Some((class, label)) => (class.name(), label.as_str()),
+            None => ("-", "-"),
+        };
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}",
+            finding.kind.name(),
+            finding.page,
+            finding.system,
+            finding.staff,
+            finding.measure,
+            finding.a.0.name(),
+            finding.a.1,
+            b_class,
+            b_label,
+            finding.amount
+        );
+    }
+    println!(
+        "summary\trow {}\tbeyond {}\tother {}",
+        count(FindingKind::Row),
+        count(FindingKind::Beyond),
+        count(FindingKind::Other)
+    );
+    Ok(())
+}
+
+/// One line per system and one per measure of `otofu_engrave::spacing_report`,
+/// plus the per-duration totals its measures add up to across the score.
+fn print_widths(score: &Score, options: &EngraveOptions, args: &InspectArgs) -> Result<()> {
+    let (font, fonts) = inspect_fonts(options, args)?;
     let report = otofu_engrave::spacing_report(score, &font, &fonts, options);
 
     let mut totals: std::collections::BTreeMap<(i64, i64), (f32, f32)> =
