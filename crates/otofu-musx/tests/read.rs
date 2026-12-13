@@ -1396,6 +1396,173 @@ fn shapes_hidden_shapes_and_octave_lines_are_skipped() {
     assert!(otofu_document::lint(&imported.score).is_empty());
 }
 
+/// The directions on an event of the lines fixture's first voice: part,
+/// measure and event as indices. Staff 1 is part 0 and staff 2 part 1.
+fn line_events(imported: &Imported, part: usize, measure: usize, event: usize) -> &[Direction] {
+    directions(imported, part, measure, 0, event)
+}
+
+#[test]
+fn lines_dashed_text_reads_words_then_dashes() {
+    let imported = read("lines");
+    // The line starts an eighth after the second quarter and stops on the
+    // fourth. Its words sit directly before it, at the same offset and on the
+    // same side, which is how the engraver finds the words a line extends.
+    let start = line_events(&imported, 0, 0, 1);
+    assert_eq!(
+        kinds(start),
+        [
+            &words("rit.", true, false),
+            &DirectionKind::DashesStart { number: 1 }
+        ]
+    );
+    for direction in start {
+        assert_eq!(direction.offset, Beats::new(1, 8));
+        assert_eq!(direction.placement, Some(Placement::Above));
+        assert_eq!(direction.shift, 0);
+        assert_eq!(direction.align, None);
+        assert_eq!(direction.source_height, None);
+    }
+    let stop = line_events(&imported, 0, 0, 3);
+    assert_eq!(kinds(stop), [&DirectionKind::DashesStop { number: 1 }]);
+    assert_eq!(stop[0].offset, Beats::from_integer(0));
+    assert_eq!(stop[0].placement, Some(Placement::Above));
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn lines_dashes_without_text_have_no_words() {
+    let imported = read("lines");
+    assert_eq!(
+        kinds(line_events(&imported, 0, 1, 0)),
+        [&DirectionKind::DashesStart { number: 1 }]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 0, 1, 2)),
+        [&DirectionKind::DashesStop { number: 1 }]
+    );
+}
+
+#[test]
+fn lines_space_line_reads_words_alone() {
+    let imported = read("lines");
+    // The line is a run of spaces: it draws nothing, so no line follows the
+    // words, and its end leaves no mark.
+    assert_eq!(
+        kinds(line_events(&imported, 0, 1, 3)),
+        [&words("let ring", false, false)]
+    );
+    assert!(line_events(&imported, 0, 2, 0).is_empty());
+}
+
+#[test]
+fn lines_text_drops_music_glyphs_and_a_dangling_parenthesis() {
+    let imported = read("lines");
+    // The text ends in a text-font " (" and a music-font run that holds the
+    // glyph and the closing parenthesis.
+    assert_eq!(
+        kinds(line_events(&imported, 0, 2, 1)),
+        [
+            &words("Natural Harmonic", false, false),
+            &DirectionKind::DashesStart { number: 1 }
+        ]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 0, 3, 1)),
+        [&DirectionKind::DashesStop { number: 1 }]
+    );
+}
+
+#[test]
+fn lines_zero_width_line_with_text_reads_words_alone() {
+    let imported = read("lines");
+    // The style has only a centre text and no line parameters.
+    assert_eq!(
+        kinds(line_events(&imported, 0, 3, 3)),
+        [&words("Fine", false, true)]
+    );
+}
+
+#[test]
+fn lines_zero_width_line_without_text_is_skipped() {
+    let imported = read("lines");
+    assert!(line_events(&imported, 0, 2, 2).is_empty());
+    assert!(line_events(&imported, 0, 2, 3).is_empty());
+}
+
+#[test]
+fn lines_text_with_nothing_left_is_skipped() {
+    let imported = read("lines");
+    // The only text is a music-font character, which is dropped.
+    assert!(line_events(&imported, 0, 0, 0).is_empty());
+}
+
+#[test]
+fn lines_placement_follows_end_heights() {
+    let imported = read("lines");
+    let side = |measure, event| line_events(&imported, 0, measure, event)[0].placement;
+    // Both ends at or above the top line, both below the bottom line, one of
+    // each, and no adjustment at all, which is the top line.
+    assert_eq!(side(0, 1), Some(Placement::Above));
+    assert_eq!(side(1, 0), Some(Placement::Below));
+    assert_eq!(side(1, 3), None);
+    assert_eq!(side(2, 1), Some(Placement::Above));
+}
+
+#[test]
+fn lines_entry_attached_end_lands_on_its_entry() {
+    let imported = read("lines");
+    let start = line_events(&imported, 1, 0, 0);
+    assert_eq!(
+        kinds(start),
+        [
+            &words("rit.", true, false),
+            &DirectionKind::DashesStart { number: 1 }
+        ]
+    );
+    let stop = line_events(&imported, 1, 0, 2);
+    assert_eq!(kinds(stop), [&DirectionKind::DashesStop { number: 1 }]);
+    // An entry has no height adjustment to read a side from.
+    for direction in start.iter().chain(stop) {
+        assert_eq!(direction.offset, Beats::from_integer(0));
+        assert_eq!(direction.placement, None);
+    }
+}
+
+#[test]
+fn lines_hidden_cross_staff_and_backwards_are_skipped() {
+    let imported = read("lines");
+    // Hidden: starts on the first event of the third bar.
+    assert!(line_events(&imported, 0, 2, 0).is_empty());
+    // Across two staves: starts on the third quarter of the first bar and
+    // ends on the second staff's second bar.
+    assert!(line_events(&imported, 0, 0, 2).is_empty());
+    assert!(line_events(&imported, 1, 1, 0).is_empty());
+    // Backwards: starts on the last quarter of the third bar and ends in the
+    // second bar.
+    assert!(line_events(&imported, 0, 2, 3).is_empty());
+    assert!(line_events(&imported, 0, 1, 1).is_empty());
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn lines_overlapping_dashes_take_two_numbers() {
+    let imported = read("lines");
+    // The line of the harmonic words is still open when a second one starts.
+    assert_eq!(
+        kinds(line_events(&imported, 0, 3, 0)),
+        [&DirectionKind::DashesStart { number: 2 }]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 0, 3, 1)),
+        [&DirectionKind::DashesStop { number: 1 }]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 0, 3, 2)),
+        [&DirectionKind::DashesStop { number: 2 }]
+    );
+}
+
 /// The lyrics of an event of the lyrics fixture's one staff.
 fn lyrics_on(imported: &Imported, measure: usize, event: usize) -> Vec<Lyric> {
     match &imported.score.parts[0].staves[0].measures[measure].voices[0].events[event] {

@@ -69,6 +69,7 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     let scale = layout::staff_space(&enigma).map(|space| space / layout::EVPU_PER_SPACE);
     marks::expressions(&enigma, &staff_map, scale, &mut score);
     shapes::hairpins(&enigma, &staff_map, &mut score);
+    shapes::lines(&enigma, &staff_map, &entry_map, scale, &mut score);
     text::lyrics(&enigma, &entry_map, &mut score);
     marks::harmonies(&enigma, &staff_map, &mut score);
     text::title_block(&enigma, &mut score);
