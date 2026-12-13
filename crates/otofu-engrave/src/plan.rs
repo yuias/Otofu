@@ -987,6 +987,10 @@ const INK_CLEARANCE: f32 = 1.0;
 /// gap between the ink of two systems is 0.31, so a smaller value never pushes
 /// systems apart where it left them.
 const SYSTEM_CLEARANCE: f32 = 0.3;
+/// Space kept between a page's topmost ink and the paper edge, in staff
+/// spaces. Text ink is measured to its cap height, so letters with ascenders
+/// reach a little higher than the measured top.
+const PAPER_EDGE_GAP: f32 = 0.5;
 
 /// Least space left between the words sung under a staff and the ink of the
 /// staff below. Finale's staff distances are fixed, so this is a tolerance: its
@@ -2025,7 +2029,13 @@ fn engrave_pass(
         .map(|system| system_skyline(system, &metrics, columns))
         .collect();
     let mut clear = skyline_clearances(&skylines);
-    let heading_height = heading.height_above(extents.first().map_or(0.0, |e| e.0), options);
+    // The first page keeps its first system's topmost ink on the paper too:
+    // the title block's height is raised until it does, so a tall row of
+    // directions is not cut off when the block is short or absent.
+    let first_ink = extents.first().map_or(0.0, |e| e.0);
+    let heading_height = heading
+        .height_above(first_ink, options)
+        .max(-first_ink - top + PAPER_EDGE_GAP);
     let first_page_height = bottom - top - heading_height;
     let frame_of_system = |index: usize| match breaks.get(index) {
         Some(range) => frame_at(plans[range.start].index),
@@ -2633,15 +2643,18 @@ fn pack_pages(
 
 /// How far below the top margin a page after the first sets its first staff
 /// line: what the source states, and at least what keeps the system's topmost
-/// ink (`top_ink`, negative above the staff) on the paper. `top` is the top
-/// margin. The margin itself may be crossed by ink; the paper edge may not,
-/// since a tall row of directions over the first staff would be cut off.
+/// ink (`top_ink`, negative above the staff) on the paper, [`PAPER_EDGE_GAP`]
+/// inside its edge. `top` is the top margin. The margin itself may be crossed
+/// by ink; the paper edge may not,
+/// since a tall row of directions over the first staff would be cut off. The
+/// first page applies the same ink term to its heading height and ignores
+/// the source's top distance.
 fn page_lead(options: &EngraveOptions, top: f32, top_ink: f32) -> f32 {
     options
         .system
         .top_gap
         .unwrap_or(0.0)
-        .max(-top_ink - top)
+        .max(-top_ink - top + PAPER_EDGE_GAP)
         .max(0.0)
 }
 
@@ -23074,18 +23087,56 @@ mod tests {
             assert_eq!(layout.pages.len(), 2, "premise: one system to a page");
             let metrics = Metrics::new(font, &otofu_font::NominalText);
             let margin = options.page.margins.top / options.staff.space_mm;
+            for (index, page) in layout.pages.iter().enumerate() {
+                let highest = page
+                    .systems
+                    .iter()
+                    .flat_map(|system| system.marks())
+                    .map(|mark| hit::bounds(mark, &metrics).top)
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    highest >= PAPER_EDGE_GAP - 1e-3,
+                    "page {index}: ink closer to the paper edge than the gap: {highest}"
+                );
+            }
+            // The clef already stands higher than this margin on the first page.
             assert!(
-                (layout.pages[0].systems[0].staves[0].top - margin).abs() < 1e-3,
-                "the first page keeps its staff at the margin"
+                layout.pages[0].systems[0].staves[0].top > margin,
+                "the first page's staff was lowered to bring the ink in"
             );
             let page = &layout.pages[1];
+            assert!(
+                page.systems[0].staves[0].top > margin + 1.0,
+                "the staff was lowered to bring the ink in"
+            );
+        });
+    }
+
+    #[test]
+    fn ink_over_the_first_pages_first_staff_stays_on_the_paper() {
+        with_test_font(|font| {
+            // The high note is in the first system this time.
+            let options = two_pages_with_a_high_note(1.0, None);
+            let layout = engrave(
+                &skyline_pair_score(2, 0),
+                font,
+                &otofu_font::NominalText,
+                &options,
+            );
+            assert_eq!(layout.pages.len(), 2, "premise: one system to a page");
+            let metrics = Metrics::new(font, &otofu_font::NominalText);
+            let margin = options.page.margins.top / options.staff.space_mm;
+            let page = &layout.pages[0];
             let highest = page
                 .systems
                 .iter()
                 .flat_map(|system| system.marks())
                 .map(|mark| hit::bounds(mark, &metrics).top)
                 .fold(f32::INFINITY, f32::min);
-            assert!(highest >= -1e-3, "ink above the paper edge: {highest}");
+            assert!(
+                highest >= PAPER_EDGE_GAP - 1e-3,
+                "ink closer to the paper edge than the gap: {highest}"
+            );
             assert!(
                 page.systems[0].staves[0].top > margin + 1.0,
                 "the staff was lowered to bring the ink in"
@@ -23146,10 +23197,14 @@ mod tests {
             "nothing above the staff"
         );
         assert_eq!(page_lead(&options, 4.0, -3.0), 0.0, "the margin has room");
-        assert_eq!(page_lead(&options, 1.0, -3.0), 2.0, "ink to the paper edge");
+        assert_eq!(
+            page_lead(&options, 1.0, -3.0),
+            2.0 + PAPER_EDGE_GAP,
+            "ink to the gap inside the paper edge"
+        );
         options.system.top_gap = Some(7.0);
         assert_eq!(page_lead(&options, 1.0, -3.0), 7.0);
-        assert_eq!(page_lead(&options, 1.0, -9.0), 8.0);
+        assert_eq!(page_lead(&options, 1.0, -9.0), 8.0 + PAPER_EDGE_GAP);
     }
 
     #[test]
