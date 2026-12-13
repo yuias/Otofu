@@ -907,6 +907,11 @@ const HAIRPIN_SPREAD: f32 = 1.5;
 /// How far a hairpin reaches when its partner is on another system.
 const HAIRPIN_STUB: f32 = 4.0;
 
+/// Space between two hairpins on one row where one ends as the next begins:
+/// Finale's, from its own end adjustments for a diminuendo followed by a
+/// crescendo (the first ends 28 EVPU early, the next starts 11 late: 39 EVPU).
+const HAIRPIN_PAIR_GAP: f32 = 1.6;
+
 /// Space kept between a hairpin and a dynamic mark beside it, and between a
 /// stub and the system's edges. Elsewhere a hairpin end stands at its moment,
 /// as the source's engraving draws it.
@@ -15947,6 +15952,13 @@ fn push_pedal(
 /// moved vertically, and only where its row puts it on that beam, on a stem
 /// ending on it, or on ink of either staff. It spans more than a dynamic
 /// does, so it meets more.
+///
+/// Where one wedge ends as the next one on its row begins, or reaches into it,
+/// they would draw one stroke over the other. They are fitted to each other
+/// once all are known: the first ends, and the second starts,
+/// `HAIRPIN_PAIR_GAP / 2` from where the second was to begin, so the meeting
+/// point stays at the written moment. A wedge that cannot give that much keeps
+/// its own end.
 #[allow(clippy::too_many_arguments)]
 fn emit_hairpins(
     marks: &mut Marks<'_>,
@@ -16096,6 +16108,7 @@ fn emit_hairpins(
             start,
         )
     };
+    let mut wedges = Vec::new();
     let pairs = pair_line_ends(anchors, DirectionLine::Hairpin);
     let mut used = vec![false; anchors.len()];
     for &(_, stop) in &pairs {
@@ -16138,14 +16151,13 @@ fn emit_hairpins(
                 (trimmed_start + HAIRPIN_STUB).min(right - HAIRPIN_GAP),
             ),
         };
-        push_hairpin(
-            &mut marks.on(anchor.source),
-            metrics,
+        wedges.push(WedgeSpan {
+            source: anchor.source,
             shape,
+            below: anchor.below,
             start,
             end,
-            centre(anchor.below, start, end),
-        );
+        });
     }
 
     // Whatever closed without opening began on the previous system.
@@ -16166,15 +16178,55 @@ fn emit_hairpins(
         // still doing whatever it was doing, so it keeps widening.
         // Named by its closing mark, since the opening one that a span is
         // otherwise named by is on another system.
-        push_hairpin(
-            &mut marks.on(anchor.source),
-            metrics,
-            Hairpin::Crescendo,
+        wedges.push(WedgeSpan {
+            source: anchor.source,
+            shape: Hairpin::Crescendo,
+            below: anchor.below,
             start,
-            stop,
-            centre(anchor.below, start, stop),
+            end: stop,
+        });
+    }
+
+    for below in [false, true] {
+        let mut row: Vec<usize> = (0..wedges.len())
+            .filter(|&wedge| wedges[wedge].below == below)
+            .collect();
+        row.sort_by(|&a, &b| wedges[a].start.total_cmp(&wedges[b].start));
+        for pair in row.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if wedges[a].end <= wedges[b].start - TIER_EPSILON {
+                continue;
+            }
+            let meeting = wedges[b].start;
+            let half = HAIRPIN_PAIR_GAP * 0.5;
+            if meeting - half > wedges[a].start {
+                wedges[a].end = meeting - half;
+            }
+            if meeting + half < wedges[b].end {
+                wedges[b].start = meeting + half;
+            }
+        }
+    }
+    for wedge in wedges {
+        push_hairpin(
+            &mut marks.on(wedge.source),
+            metrics,
+            wedge.shape,
+            wedge.start,
+            wedge.end,
+            centre(wedge.below, wedge.start, wedge.end),
         );
     }
+}
+
+/// A wedge as it will be drawn, before the row's wedges are fitted to each
+/// other.
+struct WedgeSpan {
+    source: Source,
+    shape: Hairpin,
+    below: bool,
+    start: f32,
+    end: f32,
 }
 
 /// Joins the dashes ends of one staff's rows into lines of dashes.
@@ -29357,6 +29409,208 @@ mod tests {
             "the wedge should stop {HAIRPIN_GAP} before the f, open={open} f_left={}",
             boxes[1].left
         );
+    }
+
+    /// Quarters in `beats`/4, the n-th carrying the n-th of `directions`.
+    fn quarters_in(beats: u8, directions: Vec<Vec<Direction>>) -> Score {
+        let mut measure = Measure::new(1);
+        measure.attributes.clef = Some(Clef::TREBLE);
+        measure.attributes.time = Some(TimeSignature::new(beats, 4));
+        measure.right_barline = Barline::Final;
+        let mut voice = Voice::new(1);
+        for directions in directions {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            chord.directions = directions;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        score_of(vec![part_of("P1", vec![vec![measure]])])
+    }
+
+    fn hairpin_start(number: u8, shape: Hairpin, placement: Placement) -> Direction {
+        direction(DirectionKind::HairpinStart { number, shape }, placement)
+    }
+
+    fn hairpin_stop(number: u8, placement: Placement) -> Direction {
+        direction(DirectionKind::HairpinStop { number }, placement)
+    }
+
+    /// The left and right x of each wedge of the first staff, left to right.
+    fn wedge_spans(layout: &Layout) -> Vec<(f32, f32)> {
+        let (_, marks) = first_staff_marks(layout);
+        let lines: Vec<&LineMark> = marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Hairpin => Some(line),
+                _ => None,
+            })
+            .collect();
+        // A wedge is two strokes drawn one after the other.
+        let mut spans: Vec<(f32, f32)> = lines
+            .chunks(2)
+            .map(|pair| {
+                let xs = [pair[0].from.x, pair[0].to.x, pair[1].from.x, pair[1].to.x];
+                (
+                    xs.into_iter().fold(f32::MAX, f32::min),
+                    xs.into_iter().fold(f32::MIN, f32::max),
+                )
+            })
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        spans
+    }
+
+    fn other_findings(layout: &Layout, metrics: &Metrics) -> Vec<crate::overlap::Finding> {
+        crate::overlap::overlaps(layout, metrics)
+            .into_iter()
+            .filter(|finding| finding.kind == crate::overlap::FindingKind::Other)
+            .collect()
+    }
+
+    #[test]
+    fn hairpins_meeting_at_one_moment_leave_a_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A diminuendo stops where a crescendo starts.
+        let score = quarters_in(
+            3,
+            vec![
+                vec![hairpin_start(1, Hairpin::Diminuendo, Placement::Below)],
+                vec![
+                    hairpin_stop(1, Placement::Below),
+                    hairpin_start(2, Hairpin::Crescendo, Placement::Below),
+                ],
+                vec![hairpin_stop(2, Placement::Below)],
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        assert_eq!(other_findings(&layout, &metrics), []);
+        let heads = head_xs(&layout);
+        let spans = wedge_spans(&layout);
+        assert_eq!(spans.len(), 2, "premise: two wedges are drawn");
+        let (first, second) = (spans[0], spans[1]);
+        assert!(
+            (second.0 - first.1 - HAIRPIN_PAIR_GAP).abs() < 1e-4,
+            "the wedges should stand {HAIRPIN_PAIR_GAP} apart, first={first:?} second={second:?}"
+        );
+        assert!(
+            ((first.1 + second.0) * 0.5 - heads[1]).abs() < 1e-4,
+            "the gap should be centred on the note, first={first:?} second={second:?} note={}",
+            heads[1]
+        );
+        assert!((first.0 - heads[0]).abs() < 1e-4 && (second.1 - heads[2]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_hairpin_overlapping_the_next_ends_before_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // The first wedge runs from the first note to the third, the second
+        // from the second to the fourth.
+        let score = quarters_in(
+            4,
+            vec![
+                vec![hairpin_start(1, Hairpin::Diminuendo, Placement::Below)],
+                vec![hairpin_start(2, Hairpin::Crescendo, Placement::Below)],
+                vec![hairpin_stop(1, Placement::Below)],
+                vec![hairpin_stop(2, Placement::Below)],
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        assert_eq!(other_findings(&layout, &metrics), []);
+        let heads = head_xs(&layout);
+        let spans = wedge_spans(&layout);
+        assert_eq!(spans.len(), 2, "premise: two wedges are drawn");
+        let half = HAIRPIN_PAIR_GAP * 0.5;
+        assert!((spans[0].0 - heads[0]).abs() < 1e-4, "spans={spans:?}");
+        assert!(
+            (spans[0].1 - (heads[1] - half)).abs() < 1e-4,
+            "spans={spans:?}"
+        );
+        assert!(
+            (spans[1].0 - (heads[1] + half)).abs() < 1e-4,
+            "spans={spans:?}"
+        );
+        assert!((spans[1].1 - heads[3]).abs() < 1e-4, "spans={spans:?}");
+    }
+
+    #[test]
+    fn hairpins_apart_keep_their_ends() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = quarters_in(
+            4,
+            vec![
+                vec![hairpin_start(1, Hairpin::Diminuendo, Placement::Below)],
+                vec![hairpin_stop(1, Placement::Below)],
+                vec![hairpin_start(2, Hairpin::Crescendo, Placement::Below)],
+                vec![hairpin_stop(2, Placement::Below)],
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        let spans = wedge_spans(&layout);
+        assert_eq!(spans.len(), 2, "premise: two wedges are drawn");
+        for (span, (from, to)) in spans.iter().zip([(0, 1), (2, 3)]) {
+            assert!(
+                (span.0 - heads[from]).abs() < 1e-4 && (span.1 - heads[to]).abs() < 1e-4,
+                "spans={spans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hairpins_on_opposite_sides_do_not_meet() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let score = quarters_in(
+            3,
+            vec![
+                vec![hairpin_start(1, Hairpin::Diminuendo, Placement::Below)],
+                vec![
+                    hairpin_stop(1, Placement::Below),
+                    hairpin_start(2, Hairpin::Crescendo, Placement::Above),
+                ],
+                vec![hairpin_stop(2, Placement::Above)],
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let heads = head_xs(&layout);
+        let spans = wedge_spans(&layout);
+        assert_eq!(spans.len(), 2, "premise: two wedges are drawn");
+        assert!((spans[0].1 - heads[1]).abs() < 1e-4, "spans={spans:?}");
+        assert!((spans[1].0 - heads[1]).abs() < 1e-4, "spans={spans:?}");
     }
 
     /// A dynamic of the first event at moment `moment`, drawn in `drawn`.
