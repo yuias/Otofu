@@ -101,3 +101,33 @@ fn overlaps_finds_no_row_overlap_in_the_direction_fixture() {
         "expected no row or beyond finding:\n{text}"
     );
 }
+
+/// Needs the music font assets, since `--overlaps` engraves the score.
+#[test]
+fn overlaps_finds_nothing_in_the_remaining_overlaps_fixture() {
+    if otofu_font::assets_dir().is_none() {
+        eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+        return;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_otofu"))
+        .args([
+            "inspect",
+            "../otofu-musicxml/tests/fixtures/remaining_overlaps.musicxml",
+            "--overlaps",
+        ])
+        .output()
+        .expect("the binary must run");
+    assert!(
+        output.status.success(),
+        "inspect --overlaps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = String::from_utf8(output.stdout).expect("stdout must be utf8");
+    assert_eq!(
+        text.trim_end(),
+        "summary\trow 0\tbeyond 0\tother 0",
+        "expected no finding at all:\n{text}"
+    );
+}
