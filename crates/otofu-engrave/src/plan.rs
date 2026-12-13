@@ -1760,6 +1760,7 @@ fn engrave_pass(
     let (octaves, octave_spans) = octave_displacements(score, &staves, &attributes);
     let trill_spans = trill_spans(score, &staves, &attributes);
     let line_spans = line_spans(score, &staves, &attributes);
+    let pedal_spans = pedal_spans(score, &staves, &attributes);
     let plans = plan_measures(score, &staves, &attributes, &octaves, &metrics, options);
 
     // A page is drawn at the staff size its first measure stands under, so a
@@ -1866,6 +1867,7 @@ fn engrave_pass(
             &shown.octave_spans,
             &shown.trill_spans,
             &line_spans,
+            &pedal_spans,
             &plans_here,
             &metrics,
             opts,
@@ -3984,6 +3986,126 @@ fn line_spans(
                 start: end.measure,
                 end: stop.map(|stop| ends[stop].measure),
             });
+        }
+    }
+    spans
+}
+
+/// A sign pedal (`PedalDown { line: false }`) by measure range, for drawing its
+/// release on the systems that do not hold its down.
+///
+/// A pedal is paired within one system by [`emit_pedals`], which cannot see a
+/// down on an earlier system. This list is what lets `emit_system` carry such a
+/// down onto the system holding its release, so that the release is drawn
+/// there instead of the star standing past the edge of the system that held
+/// the down.
+struct PedalSpan {
+    /// Matched against the staves a system shows, not by index: a system that
+    /// hides a staff renumbers them.
+    staff: StaffKey,
+    /// The down's source, which the carried star names.
+    source: Source,
+    /// The side the down was placed on, as the direction anchors resolve it.
+    below: bool,
+    /// Index, within the score, of the measure holding the down.
+    start: usize,
+    /// The measure holding the up, or the down that closes it, or `None` where
+    /// nothing does.
+    end: Option<usize>,
+}
+
+/// Every sign pedal of every staff, replayed as [`emit_pedals`] pairs them: in
+/// the order the directions are collected (measure, voice, event, direction),
+/// not the order they sound in, which differs where two voices of one measure
+/// hold a down and an up. A line pedal is tracked so that it closes what it
+/// should, but it is drawn as it always was and has no span.
+fn pedal_spans(
+    score: &Score,
+    staves: &[StaffKey],
+    attributes: &[Vec<StaffAttributes>],
+) -> Vec<PedalSpan> {
+    /// A pedal that is down.
+    struct Open {
+        source: Source,
+        line: bool,
+        measure: usize,
+        moment: Beats,
+    }
+
+    let mut spans = Vec::new();
+    let mut close = |open: Option<Open>, key: &StaffKey, below: bool, end: Option<usize>| {
+        if let Some(open) = open.filter(|open| !open.line) {
+            spans.push(PedalSpan {
+                staff: *key,
+                source: open.source,
+                below,
+                start: open.measure,
+                end,
+            });
+        }
+    };
+    for (staff_index, key) in staves.iter().enumerate() {
+        let Some(staff) = score
+            .parts
+            .get(key.part)
+            .and_then(|part| part.staves.get(key.staff))
+        else {
+            continue;
+        };
+        // A pedal asked for no side goes below the staff, above a sung one, as
+        // `collect_directions` decides.
+        let sung = staff_is_sung(score, *key);
+        // Indexed by `below`.
+        let mut open: [Option<Open>; 2] = [None, None];
+        for (measure_index, measure) in staff.measures.iter().enumerate() {
+            let Some(time) = attributes[staff_index]
+                .get(measure_index)
+                .map(|attributes| &attributes.time)
+            else {
+                continue;
+            };
+            for voice in &measure.voices {
+                let mut onset = Beats::from_integer(0);
+                for event in &voice.events {
+                    let (id, directions) = match event {
+                        Event::Chord(chord) => (chord.id, &chord.directions),
+                        Event::Rest(rest) => (rest.id, &rest.directions),
+                    };
+                    for (index, direction) in directions.iter().enumerate() {
+                        let below = direction
+                            .placement
+                            .map_or(!sung, |placement| placement == Placement::Below);
+                        let side = usize::from(below);
+                        let moment = onset + direction.offset;
+                        match direction.kind {
+                            DirectionKind::PedalDown { line } => {
+                                // A second down at the moment of the first is
+                                // one pedal written twice, as in `emit_pedals`.
+                                if open[side].as_ref().is_some_and(|open| {
+                                    open.measure == measure_index && open.moment == moment
+                                }) {
+                                    continue;
+                                }
+                                close(open[side].take(), key, below, Some(measure_index));
+                                open[side] = Some(Open {
+                                    source: Source::attached(id, Attached::Direction, index),
+                                    line,
+                                    measure: measure_index,
+                                    moment,
+                                });
+                            }
+                            DirectionKind::PedalUp => {
+                                close(open[side].take(), key, below, Some(measure_index));
+                            }
+                            _ => {}
+                        }
+                    }
+                    onset += event.whole_notes(time);
+                }
+            }
+        }
+        for (side, open) in open.into_iter().enumerate() {
+            close(open, key, side == 1, None);
         }
     }
     spans
@@ -7396,6 +7518,7 @@ fn emit_system(
     octave_spans: &[OctaveSpan],
     trill_spans: &[TrillSpan],
     line_spans: &[LineSpan],
+    pedal_spans: &[PedalSpan],
     plans: &[MeasurePlan],
     metrics: &Metrics,
     options: &EngraveOptions,
@@ -7623,6 +7746,25 @@ fn emit_system(
     let last_measure = plans
         .last()
         .map_or(first_measure, |plan| plan.index + plan.span - 1);
+    // The sign pedal still down from an earlier system on each side of each
+    // staff, whose release this system draws.
+    let carried_pedals: Vec<[Option<Source>; 2]> = staves
+        .iter()
+        .map(|key| {
+            let carried = |below: bool| {
+                pedal_spans
+                    .iter()
+                    .find(|span| {
+                        span.staff == *key
+                            && span.below == below
+                            && span.start < first_measure
+                            && span.end.is_none_or(|end| end >= first_measure)
+                    })
+                    .map(|span| span.source)
+            };
+            [carried(false), carried(true)]
+        })
+        .collect();
 
     // Drawn early, right after a shifted chord's marks have found their
     // target staff: before the lyrics, so a lyric row below the staff clears
@@ -7800,16 +7942,48 @@ fn emit_system(
         .enumerate()
         .map(|(index, anchors)| RowFootprints {
             below: row_footprint(
-                metrics, &system, anchors, index, true, &offsets, top, columns,
+                metrics,
+                &system,
+                anchors,
+                index,
+                true,
+                &offsets,
+                top,
+                columns,
+                carried_pedals[index],
             ),
             above: row_footprint(
-                metrics, &system, anchors, index, false, &offsets, top, columns,
+                metrics,
+                &system,
+                anchors,
+                index,
+                false,
+                &offsets,
+                top,
+                columns,
+                carried_pedals[index],
             ),
             below_dashes: dashes_footprint(
-                metrics, &system, anchors, index, true, &offsets, top, columns,
+                metrics,
+                &system,
+                anchors,
+                index,
+                true,
+                &offsets,
+                top,
+                columns,
+                carried_pedals[index],
             ),
             above_dashes: dashes_footprint(
-                metrics, &system, anchors, index, false, &offsets, top, columns,
+                metrics,
+                &system,
+                anchors,
+                index,
+                false,
+                &offsets,
+                top,
+                columns,
+                carried_pedals[index],
             ),
         })
         .collect();
@@ -7828,6 +8002,7 @@ fn emit_system(
         &footprints,
         &obstacle_free,
         &cross,
+        &carried_pedals,
     );
     emit_system_furniture(
         &mut system,
@@ -13275,6 +13450,7 @@ fn place_directions(
     footprints: &[RowFootprints],
     obstacle_free: &[bool],
     cross: &CrossStaff,
+    carried_pedals: &[[Option<Source>; 2]],
 ) {
     let (left, right) = (system.left, system.right);
     let ink: Vec<(f32, f32)> = system
@@ -13562,6 +13738,7 @@ fn place_directions(
             left,
             right,
             cross,
+            carried_pedals[index],
         );
         // Appended before the next staff is placed, so the order of marks and
         // what a later staff's dodges read stay as if pushed one by one.
@@ -13590,6 +13767,7 @@ fn emit_rows(
     left: f32,
     right: f32,
     cross: &CrossStaff,
+    carried_pedals: [Option<Source>; 2],
 ) {
     // Chord names sit on `over` itself, the row nearest the staff; every
     // other above-placed direction is pushed further out to clear them.
@@ -13772,7 +13950,16 @@ fn emit_rows(
         let row = if below { under } else { raised_over };
         let offset = pedal_offset(metrics, staff_anchors, below);
         let baseline = if below { row + offset } else { row - offset };
-        emit_pedals(&mut marks, metrics, staff_anchors, below, baseline, right);
+        emit_pedals(
+            &mut marks,
+            metrics,
+            staff_anchors,
+            below,
+            baseline,
+            left,
+            right,
+            carried_pedals[usize::from(below)],
+        );
     }
 }
 
@@ -13851,9 +14038,19 @@ fn row_footprint(
     offsets: &[f32],
     top: f32,
     columns: usize,
+    carried_pedals: [Option<Source>; 2],
 ) -> Option<Skyline> {
     footprint_of(
-        metrics, system, anchors, index, below, offsets, top, columns, false,
+        metrics,
+        system,
+        anchors,
+        index,
+        below,
+        offsets,
+        top,
+        columns,
+        carried_pedals,
+        false,
     )
 }
 
@@ -13871,9 +14068,19 @@ fn dashes_footprint(
     offsets: &[f32],
     top: f32,
     columns: usize,
+    carried_pedals: [Option<Source>; 2],
 ) -> Option<Skyline> {
     footprint_of(
-        metrics, system, anchors, index, below, offsets, top, columns, true,
+        metrics,
+        system,
+        anchors,
+        index,
+        below,
+        offsets,
+        top,
+        columns,
+        carried_pedals,
+        true,
     )
 }
 
@@ -13887,6 +14094,7 @@ fn footprint_of(
     offsets: &[f32],
     top: f32,
     columns: usize,
+    carried_pedals: [Option<Source>; 2],
     dashes: bool,
 ) -> Option<Skyline> {
     let side: Vec<DirectionAnchor> = anchors
@@ -13923,6 +14131,7 @@ fn footprint_of(
         system.left,
         system.right,
         &CrossStaff::default(),
+        carried_pedals,
     );
     placed.retain(|mark| lines.contains(&mark.source) == dashes);
     if placed.is_empty() {
@@ -15483,6 +15692,21 @@ fn is_pedal(kind: &DirectionKind) -> bool {
     )
 }
 
+/// One pedal to draw: where it goes down and where it comes up.
+struct Pedal {
+    from: f32,
+    to: f32,
+    line: bool,
+    source: Source,
+    notches: Vec<f32>,
+    /// Whether the word is drawn: not on the system a pedal carried over from
+    /// an earlier one is released on.
+    ped: bool,
+    /// Whether the star is drawn: not where the system ends with the pedal
+    /// still down, since the star stands where it comes up.
+    star: bool,
+}
+
 /// Draws the pedal marks of one staff along a row of their own.
 ///
 /// A pedal asked for as a bracket runs from where it goes down to where it
@@ -15490,29 +15714,47 @@ fn is_pedal(kind: &DirectionKind) -> bool {
 /// retaken; asked for as a sign, it is the word Ped. and the star that cancels
 /// it. Which of the two is the source's choice, not the engraver's: they say
 /// the same thing, but a reader follows them differently.
+///
+/// A sign pedal still down at the end of the system has no star there; the
+/// system that holds its release is given it as `carried` and draws the star
+/// alone. A line pedal at a break is drawn as it stands.
+#[allow(clippy::too_many_arguments)]
 fn emit_pedals(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
     below: bool,
     baseline: f32,
+    left: f32,
     right: f32,
+    carried: Option<Source>,
 ) {
     // A pedal line is named by where it goes down, which is the first thing in
     // its span, and keeps that name through every retake to where it comes up.
     // The moment it went down is kept apart from `from`, which a sideways
     // shift has moved, so two downs written at one moment still compare equal.
     // The pedals are gathered before any is drawn, since a star has to know
-    // where the next word stands.
-    let mut open: Option<(f32, bool, Source, f32)> = None;
+    // where the next word stands. A carried pedal is down from the start of
+    // the system, at no moment a down could be written at.
+    let mut open: Option<(f32, bool, Source, f32, bool)> =
+        carried.map(|source| (left, false, source, f32::NEG_INFINITY, true));
     let mut notches: Vec<f32> = Vec::new();
-    let mut pedals: Vec<(f32, f32, bool, Source, Vec<f32>)> = Vec::new();
-    let close = |pedals: &mut Vec<_>,
-                 open: &mut Option<(f32, bool, Source, f32)>,
+    let mut pedals: Vec<Pedal> = Vec::new();
+    let close = |pedals: &mut Vec<Pedal>,
+                 open: &mut Option<(f32, bool, Source, f32, bool)>,
                  to: f32,
-                 notches: &mut Vec<f32>| {
-        if let Some((from, line, source, _)) = open.take() {
-            pedals.push((from, to, line, source, std::mem::take(notches)));
+                 notches: &mut Vec<f32>,
+                 ends_system: bool| {
+        if let Some((from, line, source, _, carried)) = open.take() {
+            pedals.push(Pedal {
+                from,
+                to,
+                line,
+                source,
+                notches: std::mem::take(notches),
+                ped: !carried,
+                star: !ends_system,
+            });
         }
     };
     for anchor in anchors.iter().filter(|anchor| anchor.below == below) {
@@ -15521,23 +15763,34 @@ fn emit_pedals(
                 // Some exporters write a sign and a line down together to say
                 // one pedal. Closing the first on the second would draw its
                 // star on top of its own word, so the first one written stands.
-                if open.is_some_and(|(.., moment)| (moment - anchor.moment).abs() < TIER_EPSILON) {
+                if open.is_some_and(|(.., moment, _)| (moment - anchor.moment).abs() < TIER_EPSILON)
+                {
                     continue;
                 }
-                close(&mut pedals, &mut open, anchor.position(), &mut notches);
-                open = Some((anchor.position(), line, anchor.source, anchor.moment));
+                close(
+                    &mut pedals,
+                    &mut open,
+                    anchor.position(),
+                    &mut notches,
+                    false,
+                );
+                open = Some((anchor.position(), line, anchor.source, anchor.moment, false));
             }
             DirectionKind::PedalChange => notches.push(anchor.position()),
-            DirectionKind::PedalUp => {
-                close(&mut pedals, &mut open, anchor.position(), &mut notches)
-            }
+            DirectionKind::PedalUp => close(
+                &mut pedals,
+                &mut open,
+                anchor.position(),
+                &mut notches,
+                false,
+            ),
             _ => {}
         }
     }
     // Still down at the end of the system: it carries on onto the next one.
-    close(&mut pedals, &mut open, right, &mut notches);
+    close(&mut pedals, &mut open, right, &mut notches, true);
 
-    let star_width = hit::glyph_bounds(
+    let star = hit::glyph_bounds(
         &GlyphMark {
             role: MarkRole::Pedal,
             glyph: "keyboardPedalUp",
@@ -15546,26 +15799,35 @@ fn emit_pedals(
             rotation: 0,
         },
         metrics,
-    )
-    .width();
-    for (index, (from, to, line, source, notches)) in pedals.iter().enumerate() {
+    );
+    for (index, pedal) in pedals.iter().enumerate() {
         // A star is set at its own left edge, as the word is, so a release at
         // the barline where the next word goes down would stand on it. It
         // keeps its gap from the word instead; `to` is the end of the system
-        // when nothing follows, so only a following word moves it.
+        // when nothing follows, so only a following word moves it. It also
+        // keeps inside the barline, which a release written at the barline
+        // would otherwise stand past.
         let to = match pedals.get(index + 1) {
-            Some((next, _, false, ..)) if !line => to.min(next - PEDAL_STAR_GAP - star_width),
-            _ => *to,
+            Some(next) if !pedal.line && !next.line => {
+                pedal.to.min(next.from - PEDAL_STAR_GAP - star.width())
+            }
+            _ => pedal.to,
+        };
+        let to = if pedal.line {
+            to
+        } else {
+            to.min(right - star.right)
         };
         push_pedal(
-            &mut marks.on(*source),
+            &mut marks.on(pedal.source),
             metrics,
-            *from,
+            pedal.from,
             to,
             baseline,
             below,
-            *line,
-            notches,
+            pedal.line,
+            (pedal.ped, pedal.star),
+            &pedal.notches,
         );
     }
 }
@@ -15579,19 +15841,25 @@ fn push_pedal(
     baseline: f32,
     below: bool,
     line: bool,
+    (ped, star): (bool, bool),
     notches: &[f32],
 ) {
     if !line {
         // The word sits under where the pedal goes down and the star under
         // where it comes up; nothing joins them.
-        for (glyph, x) in [("keyboardPedalPed", from), ("keyboardPedalUp", to)] {
-            marks.push(GlyphMark {
-                role: MarkRole::Pedal,
-                glyph,
-                position: Point::new(x, baseline),
-                scale: 1.0,
-                rotation: 0,
-            });
+        for (glyph, x, drawn) in [
+            ("keyboardPedalPed", from, ped),
+            ("keyboardPedalUp", to, star),
+        ] {
+            if drawn {
+                marks.push(GlyphMark {
+                    role: MarkRole::Pedal,
+                    glyph,
+                    position: Point::new(x, baseline),
+                    scale: 1.0,
+                    rotation: 0,
+                });
+            }
         }
         return;
     }
@@ -21298,6 +21566,7 @@ mod tests {
                 &offsets,
                 top,
                 columns,
+                [None; 2],
             )
         };
         let under = footprint(&system, 0, true).expect("the staff has directions below");
@@ -21324,6 +21593,7 @@ mod tests {
             &footprints,
             &[true],
             &CrossStaff::default(),
+            &[[None; 2], [None; 2]],
         );
         let staff = &system.staves[0];
         let (mut below, mut above) = (Vec::new(), Vec::new());
@@ -21595,6 +21865,7 @@ mod tests {
             0.0,
             100.0,
             &CrossStaff::default(),
+            [None; 2],
         );
         let ys: Vec<f32> = placed
             .iter()
@@ -24814,6 +25085,7 @@ mod tests {
             &octave_spans,
             &trills,
             &dashes,
+            &[],
             &plans,
             &metrics,
             &options,
@@ -29646,6 +29918,367 @@ mod tests {
             "the star ends at {star_right}, the next Ped. begins at {}",
             glyphs[2].1
         );
+    }
+
+    /// The pedal glyphs (name, x, y) and pedal lines of system `system`'s first
+    /// staff.
+    fn system_pedals(
+        layout: &Layout,
+        system: usize,
+    ) -> (Vec<(&'static str, f32, f32)>, Vec<&LineMark>) {
+        let staff = &layout.pages[0].systems[system].staves[0];
+        let mut glyphs = Vec::new();
+        let mut lines = Vec::new();
+        for mark in staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+        {
+            match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.role == MarkRole::Pedal => {
+                    glyphs.push((glyph.glyph, glyph.position.x, glyph.position.y));
+                }
+                MarkKind::Line(line) if line.role == MarkRole::Pedal => lines.push(line),
+                _ => {}
+            }
+        }
+        (glyphs, lines)
+    }
+
+    fn pedal_names(glyphs: &[(&'static str, f32, f32)]) -> Vec<&'static str> {
+        glyphs.iter().map(|(name, ..)| *name).collect()
+    }
+
+    fn pedal_down() -> Direction {
+        direction(DirectionKind::PedalDown { line: false }, Placement::Below)
+    }
+
+    fn pedal_up() -> Direction {
+        direction(DirectionKind::PedalUp, Placement::Below)
+    }
+
+    /// A bar that starts a system.
+    fn system_bar(number: u32, directions: [Vec<Direction>; 4]) -> Measure {
+        let mut bar = quarter_bar(number, directions);
+        bar.source_break = Some(SourceBreak::System);
+        bar
+    }
+
+    /// The pedal stars, as boxes, that stand past the right edge of their system.
+    fn stars_past_the_edge(layout: &Layout, metrics: &Metrics) -> Vec<crate::overlap::Finding> {
+        crate::overlap::overlaps(layout, metrics)
+            .into_iter()
+            .filter(|finding| finding.kind == crate::overlap::FindingKind::Beyond)
+            .collect()
+    }
+
+    const NONE: [Vec<Direction>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+
+    #[test]
+    fn a_sign_pedal_down_at_a_system_end_draws_no_star_there() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![pedal_down()], vec![], vec![]]),
+                system_bar(2, [vec![], vec![pedal_up()], vec![], vec![]]),
+            ],
+        );
+        assert_eq!(layout.pages[0].systems.len(), 2, "premise: two systems");
+        let (first, _) = system_pedals(&layout, 0);
+        assert_eq!(pedal_names(&first), ["keyboardPedalPed"]);
+        assert_eq!(stars_past_the_edge(&layout, &metrics), []);
+    }
+
+    #[test]
+    fn the_release_on_the_next_system_draws_its_star() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let carried = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![pedal_down()], vec![], vec![]]),
+                system_bar(2, [vec![], vec![pedal_up()], vec![], vec![]]),
+            ],
+        );
+        let (second, lines) = system_pedals(&carried, 1);
+        assert_eq!(
+            pedal_names(&second),
+            ["keyboardPedalUp"],
+            "the star alone, with no Ped. on this system"
+        );
+        assert!(lines.is_empty());
+        // It stands where it would had the pedal gone down in this system.
+        let within = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, NONE),
+                system_bar(2, [vec![pedal_down()], vec![pedal_up()], vec![], vec![]]),
+            ],
+        );
+        let (second_within, _) = system_pedals(&within, 1);
+        assert_eq!(second[0].1, second_within[1].1);
+    }
+
+    #[test]
+    fn a_carried_release_beside_a_retake_keeps_its_gap() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![pedal_down()], vec![], vec![]]),
+                // The pedal is changed at the first moment of the system.
+                system_bar(
+                    2,
+                    [
+                        vec![pedal_up(), pedal_down()],
+                        vec![],
+                        vec![pedal_up()],
+                        vec![],
+                    ],
+                ),
+            ],
+        );
+        let (second, _) = system_pedals(&layout, 1);
+        assert_eq!(
+            pedal_names(&second),
+            ["keyboardPedalUp", "keyboardPedalPed", "keyboardPedalUp"]
+        );
+        let star = GlyphMark {
+            role: MarkRole::Pedal,
+            glyph: "keyboardPedalUp",
+            position: Point::new(0.0, 0.0),
+            scale: 1.0,
+            rotation: 0,
+        };
+        let star_right = second[0].1 + hit::glyph_bounds(&star, &metrics).right;
+        assert!(
+            star_right + PEDAL_STAR_GAP <= second[1].1 + 1e-3,
+            "the star ends at {star_right}, the retake's Ped. begins at {}",
+            second[1].1
+        );
+    }
+
+    #[test]
+    fn a_pedal_carried_over_several_systems_draws_nothing_between() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![pedal_down()], vec![], vec![], vec![]]),
+                // Directions of its own put the staff's rows to work here.
+                system_bar(2, [vec![digit("2")], vec![], vec![], vec![]]),
+                system_bar(3, [vec![], vec![pedal_up()], vec![], vec![]]),
+            ],
+        );
+        assert_eq!(layout.pages[0].systems.len(), 3, "premise: three systems");
+        let names = |system| pedal_names(&system_pedals(&layout, system).0);
+        assert_eq!(names(0), ["keyboardPedalPed"]);
+        assert_eq!(names(1), [] as [&str; 0]);
+        assert_eq!(names(2), ["keyboardPedalUp"]);
+        assert_eq!(stars_past_the_edge(&layout, &metrics), []);
+    }
+
+    #[test]
+    fn a_release_at_the_last_barline_stays_inside_the_system() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // The release is written a quarter after the last chord: the barline.
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![pedal_down()],
+                    vec![],
+                    vec![],
+                    vec![Direction {
+                        offset: Beats::new(1, 4),
+                        ..pedal_up()
+                    }],
+                ],
+            )],
+        );
+        let system = &layout.pages[0].systems[0];
+        let (glyphs, _) = system_pedals(&layout, 0);
+        assert_eq!(
+            pedal_names(&glyphs),
+            ["keyboardPedalPed", "keyboardPedalUp"]
+        );
+        let star = GlyphMark {
+            role: MarkRole::Pedal,
+            glyph: "keyboardPedalUp",
+            position: Point::new(glyphs[1].1, glyphs[1].2),
+            scale: 1.0,
+            rotation: 0,
+        };
+        let star_right = hit::glyph_bounds(&star, &metrics).right;
+        assert!(
+            star_right <= system.right + 1e-4,
+            "the star ends at {star_right}, the barline is at {}",
+            system.right
+        );
+        assert_eq!(stars_past_the_edge(&layout, &metrics), []);
+    }
+
+    #[test]
+    fn pedal_spans_follow_collection_order() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // The first voice goes down on the first beat and up on the third; the
+        // second goes down on the second. By moment the second down is closed by
+        // the first voice's up; collected voice by voice it is still down at
+        // the end of the bar.
+        let mut first = quarter_bar(1, [vec![pedal_down()], vec![], vec![pedal_up()], vec![]]);
+        let second = quarter_bar(1, [vec![], vec![pedal_down()], vec![], vec![]]);
+        first.voices.push(Voice {
+            number: 2,
+            ..second.voices[0].clone()
+        });
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![vec![
+                first,
+                system_bar(2, [vec![], vec![], vec![pedal_up()], vec![]]),
+            ]],
+        )]);
+        score.assign_ids();
+        let staves = staff_keys(&score, &EngraveOptions::default().parts);
+        let attributes = resolve_attributes(&score, &staves);
+        let spans = pedal_spans(&score, &staves, &attributes);
+        let ends: Vec<(usize, Option<usize>)> =
+            spans.iter().map(|span| (span.start, span.end)).collect();
+        assert_eq!(ends, [(0, Some(0)), (0, Some(1))]);
+
+        // `emit_pedals` closes it the same way: the release is on the second
+        // system.
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let (second, _) = system_pedals(&layout, 1);
+        assert_eq!(pedal_names(&second), ["keyboardPedalUp"]);
+    }
+
+    #[test]
+    fn a_carried_pedal_on_a_sung_staff_stays_above() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        // No side is asked for: a staff with lyrics takes the pedal above, where
+        // the words under it are the singer's.
+        let unplaced = |kind| Direction {
+            placement: None,
+            ..direction(kind, Placement::Below)
+        };
+        let mut first = quarter_bar(
+            1,
+            [
+                vec![unplaced(DirectionKind::PedalDown { line: false })],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+        let mut second = system_bar(
+            2,
+            [
+                vec![],
+                vec![unplaced(DirectionKind::PedalUp)],
+                vec![],
+                vec![],
+            ],
+        );
+        for bar in [&mut first, &mut second] {
+            let Event::Chord(chord) = &mut bar.voices[0].events[0] else {
+                unreachable!("the bar holds only chords");
+            };
+            chord.lyrics.push(Lyric {
+                number: 1,
+                text: "la".into(),
+                syllabic: Syllabic::Single,
+                extend: false,
+                align: LyricAlign::Center,
+            });
+        }
+        let layout = engrave_bars(&font, vec![first, second]);
+        assert_eq!(layout.pages[0].systems.len(), 2, "premise: two systems");
+        for (system, name) in [(0, "keyboardPedalPed"), (1, "keyboardPedalUp")] {
+            let (glyphs, _) = system_pedals(&layout, system);
+            assert_eq!(pedal_names(&glyphs), [name]);
+            assert!(
+                glyphs[0].2 < layout.pages[0].systems[system].staves[0].top,
+                "the pedal stands above the staff"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pedal_released_within_its_system_is_unchanged() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [vec![pedal_down()], vec![], vec![pedal_up()], vec![]],
+            )],
+        );
+        let heads = head_xs(&layout);
+        let (glyphs, _) = system_pedals(&layout, 0);
+        assert_eq!(
+            pedal_names(&glyphs),
+            ["keyboardPedalPed", "keyboardPedalUp"]
+        );
+        assert!((glyphs[0].1 - heads[0]).abs() < 1e-3);
+        assert!((glyphs[1].1 - heads[2]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_line_pedal_at_a_system_end_is_unchanged() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let line_down = direction(DirectionKind::PedalDown { line: true }, Placement::Below);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(1, [vec![], vec![line_down], vec![], vec![]]),
+                system_bar(2, [vec![], vec![pedal_up()], vec![], vec![]]),
+            ],
+        );
+        let (glyphs, lines) = system_pedals(&layout, 0);
+        assert!(glyphs.is_empty());
+        let reach = lines.iter().map(|line| line.to.x).fold(f32::MIN, f32::max);
+        assert_eq!(
+            reach, layout.pages[0].systems[0].right,
+            "the line runs to the end of the system"
+        );
+        let (glyphs, lines) = system_pedals(&layout, 1);
+        assert!(glyphs.is_empty() && lines.is_empty(), "and nothing follows");
     }
 
     /// A slur over four high quarters with an 8va line over the same four.
