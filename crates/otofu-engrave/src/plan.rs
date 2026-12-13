@@ -13734,6 +13734,7 @@ fn emit_rows(
         &mut marks,
         metrics,
         staff_anchors,
+        &words_ends,
         top + offsets[index],
         under,
         over,
@@ -15738,11 +15739,16 @@ fn emit_dashes(
 /// `staff_top` instead, so the line may slope as the source drew it. The
 /// source's position is trusted over the row: a source that slants a bracket
 /// (Finale's ligature brackets) puts it by the notes, not on a row of its own.
+///
+/// Elsewhere a line that opens on the event of words on its side, right after
+/// them, extends them as a line of dashes does: it starts just after the words
+/// and stands at their height, so it does not run through them.
 #[allow(clippy::too_many_arguments)]
 fn emit_brackets(
     marks: &mut Marks<'_>,
     metrics: &Metrics,
     anchors: &[DirectionAnchor],
+    words: &[WordsEnd],
     staff_top: f32,
     under: f32,
     over: f32,
@@ -15755,21 +15761,38 @@ fn emit_brackets(
     };
     for (index, stop) in pair_line_ends(anchors, DirectionLine::Bracket) {
         let start = &anchors[index];
-        let from = start.position();
         let to = stop.map_or(right, |stop| anchors[stop].head_right());
+        let source_heights = (
+            start.source_height,
+            stop.and_then(|s| anchors[s].source_height),
+        );
+        let (from, from_y, to_y) = match source_heights {
+            (Some(from_height), Some(to_height)) => (
+                start.position(),
+                staff_top - from_height as f32 / 10.0,
+                staff_top - to_height as f32 / 10.0,
+            ),
+            _ => {
+                // The words are the direction just before the start on its event.
+                let extended = words.iter().find(|ends| {
+                    ends.source.id == start.source.id
+                        && ends.source.nth + 1 == start.source.nth
+                        && ends.x == start.x
+                        && ends.below == start.below
+                });
+                let (from, y) = match extended {
+                    Some(ends) => (ends.right + DASHES_GAP, ends.baseline - DASHES_RISE),
+                    None => (
+                        start.position(),
+                        undodged_baseline(start, under, over, raised_over),
+                    ),
+                };
+                (from, y, y)
+            }
+        };
         if to <= from {
             continue;
         }
-        let row = undodged_baseline(start, under, over, raised_over);
-        let (from_y, to_y) = match (
-            start.source_height,
-            stop.and_then(|s| anchors[s].source_height),
-        ) {
-            (Some(from), Some(to)) => {
-                (staff_top - from as f32 / 10.0, staff_top - to as f32 / 10.0)
-            }
-            _ => (row, row),
-        };
         let mut marks = marks.on(start.source);
         marks.push(LineMark {
             role: MarkRole::Direction,
@@ -27802,6 +27825,108 @@ mod tests {
             &EngraveOptions::default(),
         );
         (layout, score)
+    }
+
+    fn bracket_stop(number: u8) -> Direction {
+        Direction {
+            placement: None,
+            ..direction(
+                DirectionKind::BracketStop {
+                    number,
+                    end: LineEnd::Down,
+                },
+                Placement::Above,
+            )
+        }
+    }
+
+    /// The first quarter carries `first` and the second a bracket stop, laid
+    /// out on one staff.
+    fn bracket_layout(font: &otofu_font::SmuflFont, first: Vec<Direction>) -> Layout {
+        let mut score = two_quarters_with(first, vec![bracket_stop(1)]);
+        score.assign_ids();
+        engrave(
+            &score,
+            font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        )
+    }
+
+    fn bracket_start() -> Direction {
+        direction(
+            DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::Down,
+            },
+            Placement::Above,
+        )
+    }
+
+    #[test]
+    fn a_bracket_after_its_words_starts_after_them() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = bracket_layout(
+            &font,
+            vec![direction(words("CII"), Placement::Above), bracket_start()],
+        );
+        let (_, _, lines) = dash_marks(&layout);
+        let words_right = direction_box_of(&layout, &metrics, "CII").right;
+        let y = words_baseline(&layout, "CII") - DASHES_RISE;
+        let stop = head_xs(&layout)[1];
+        let line = lines
+            .iter()
+            .map(|(_, line)| *line)
+            .find(|line| line.from.y == line.to.y && line.to.x > line.from.x)
+            .expect("the bracket's line is drawn");
+        assert!(
+            (line.from.x - (words_right + DASHES_GAP)).abs() < 1e-3,
+            "the line should start {DASHES_GAP} after the words, from={} right={words_right}",
+            line.from.x
+        );
+        assert!(
+            (line.from.y - y).abs() < 1e-3,
+            "from.y={} y={y}",
+            line.from.y
+        );
+        assert!((line.to.y - y).abs() < 1e-3, "to.y={} y={y}", line.to.y);
+        assert!(line.to.x > stop, "the line should reach the stop's head");
+        let hooks: Vec<&LineMark> = lines
+            .iter()
+            .map(|(_, line)| *line)
+            .filter(|line| line.from.x == line.to.x)
+            .collect();
+        assert_eq!(hooks.len(), 2, "each end turns once");
+        for (hook, x) in hooks.iter().zip([line.from.x, line.to.x]) {
+            assert!((hook.from.x - x).abs() < 1e-3);
+            assert!((hook.from.y - y).abs() < 1e-3);
+            assert!((hook.to.y - (y + BRACKET_HOOK)).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_bracket_without_words_starts_at_its_moment() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let layout = bracket_layout(&font, vec![bracket_start()]);
+        let (_, _, lines) = dash_marks(&layout);
+        let line = lines
+            .iter()
+            .map(|(_, line)| *line)
+            .find(|line| line.from.y == line.to.y && line.to.x > line.from.x)
+            .expect("the bracket's line is drawn");
+        let first_head = head_xs(&layout)[0];
+        assert!(
+            (line.from.x - first_head).abs() < 1.0,
+            "the line should start at its moment, from={} head={first_head}",
+            line.from.x
+        );
     }
 
     #[test]
