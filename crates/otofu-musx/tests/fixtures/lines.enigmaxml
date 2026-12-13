@@ -119,6 +119,47 @@
       <lineStyle>solid</lineStyle>
       <centerFullRawTextID>7</centerFullRawTextID>
     </ssLineStyle>
+    <ssLineStyle cmper="8">
+      <lineStyle>solid</lineStyle>
+      <solidParams>
+        <lineWidth>118</lineWidth>
+      </solidParams>
+      <lineCapEndType>hook</lineCapEndType>
+      <lineCapEndHookLength>-1024</lineCapEndHookLength>
+      <leftStartRawTextID>8</leftStartRawTextID>
+    </ssLineStyle>
+    <ssLineStyle cmper="9">
+      <lineStyle>solid</lineStyle>
+      <solidParams>
+        <lineWidth>118</lineWidth>
+      </solidParams>
+      <lineCapEndType>hook</lineCapEndType>
+      <lineCapEndHookLength>1536</lineCapEndHookLength>
+      <leftStartRawTextID>9</leftStartRawTextID>
+    </ssLineStyle>
+    <ssLineStyle cmper="10">
+      <lineStyle>solid</lineStyle>
+      <solidParams>
+        <lineWidth>118</lineWidth>
+      </solidParams>
+      <lineCapStartType>arrowheadCustom</lineCapStartType>
+      <lineCapEndType>hook</lineCapEndType>
+      <lineCapEndHookLength>-1024</lineCapEndHookLength>
+      <leftStartRawTextID>10</leftStartRawTextID>
+    </ssLineStyle>
+    <ssLineStyle cmper="11">
+      <lineStyle>solid</lineStyle>
+      <solidParams>
+        <lineWidth>224</lineWidth>
+      </solidParams>
+    </ssLineStyle>
+    <ssLineStyle cmper="12">
+      <lineStyle>solid</lineStyle>
+      <solidParams>
+        <lineWidth>118</lineWidth>
+      </solidParams>
+      <lineCapEndType>arrowheadCustom</lineCapEndType>
+    </ssLineStyle>
     <smartShape cmper="1">
       <shapeType>smartLine</shapeType>
       <startTermSeg>
@@ -360,6 +401,96 @@
         </endPt>
       </endTermSeg>
       <lineStyleID>2</lineStyleID>
+    </smartShape>
+    <smartShape cmper="13">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>3</meas>
+          <edu>0</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>3</meas>
+          <edu>2048</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>8</lineStyleID>
+    </smartShape>
+    <smartShape cmper="14">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>3</meas>
+          <edu>3072</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>4</meas>
+          <edu>0</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>9</lineStyleID>
+    </smartShape>
+    <smartShape cmper="15">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>4</meas>
+          <edu>1024</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>4</meas>
+          <edu>2048</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>10</lineStyleID>
+    </smartShape>
+    <smartShape cmper="16">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>2</meas>
+          <edu>1024</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>2</meas>
+          <edu>3072</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>11</lineStyleID>
+    </smartShape>
+    <smartShape cmper="17">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>1</meas>
+          <edu>3072</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>2</meas>
+          <edu>2048</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>12</lineStyleID>
     </smartShape>
   </others>
   <details>
@@ -691,6 +822,9 @@
     <smartShapeText number="2">^fontTxt(Times New Roman,4096)^size(12)^nfx(2)rit.</smartShapeText>
     <smartShapeText number="4">^fontTxt(Times New Roman,4096)^size(12)^nfx(0)let ring</smartShapeText>
     <smartShapeText number="5">^fontTxt(Times New Roman,4096)^size(12)^nfx(1)Fine</smartShapeText>
+    <smartShapeText number="8">^fontTxt(Times New Roman,4096)^size(12)^nfx(0)CII</smartShapeText>
+    <smartShapeText number="9">^fontTxt(Times New Roman,4096)^size(12)^nfx(0)IV</smartShapeText>
+    <smartShapeText number="10">^fontTxt(Times New Roman,4096)^size(12)^nfx(0)4</smartShapeText>
     <smartShapeText number="7">^fontMus(Font0,0)^size(24)^nfx(0)&amp;</smartShapeText>
   </texts>
 </finale>

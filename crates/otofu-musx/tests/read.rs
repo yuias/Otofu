@@ -8,9 +8,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
     Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    Lyric, Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest, SourceBreak,
-    SpannerKind, StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo, TupletBracket,
-    TupletNumber, TupletRatio,
+    LineEnd, Lyric, Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest,
+    SourceBreak, SpannerKind, StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo,
+    TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -1561,6 +1561,112 @@ fn lines_overlapping_dashes_take_two_numbers() {
         kinds(line_events(&imported, 0, 3, 2)),
         [&DirectionKind::DashesStop { number: 2 }]
     );
+}
+
+#[test]
+fn lines_solid_text_reads_words_then_bracket() {
+    let imported = read("lines");
+    // The line is a solid one with a hook down at its end only.
+    let start = line_events(&imported, 1, 2, 0);
+    assert_eq!(
+        kinds(start),
+        [
+            &words("CII", false, false),
+            &DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::None
+            }
+        ]
+    );
+    for direction in start {
+        assert_eq!(direction.offset, Beats::from_integer(0));
+        assert_eq!(direction.placement, Some(Placement::Above));
+        assert_eq!(direction.shift, 0);
+        assert_eq!(direction.align, None);
+        assert_eq!(direction.source_height, None);
+    }
+    assert_eq!(
+        kinds(line_events(&imported, 1, 2, 2)),
+        [&DirectionKind::BracketStop {
+            number: 1,
+            end: LineEnd::Down
+        }]
+    );
+    assert!(otofu_document::lint(&imported.score).is_empty());
+}
+
+#[test]
+fn lines_hook_sign_gives_the_turn() {
+    let imported = read("lines");
+    // A positive hook length turns the end up.
+    assert_eq!(
+        kinds(line_events(&imported, 1, 2, 3)),
+        [
+            &words("IV", false, false),
+            &DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::None
+            }
+        ]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 1, 3, 0)),
+        [&DirectionKind::BracketStop {
+            number: 1,
+            end: LineEnd::Up
+        }]
+    );
+}
+
+#[test]
+fn lines_arrowhead_reads_as_a_plain_end() {
+    let imported = read("lines");
+    // The arrowhead at the start leaves a plain start; the hook at the end stays.
+    assert_eq!(
+        kinds(line_events(&imported, 1, 3, 1)),
+        [
+            &words("4", false, false),
+            &DirectionKind::BracketStart {
+                number: 1,
+                end: LineEnd::None
+            }
+        ]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 1, 3, 2)),
+        [&DirectionKind::BracketStop {
+            number: 1,
+            end: LineEnd::Down
+        }]
+    );
+}
+
+#[test]
+fn lines_textless_solid_line_reads_a_bare_bracket() {
+    let imported = read("lines");
+    assert_eq!(
+        kinds(line_events(&imported, 1, 1, 1)),
+        [&DirectionKind::BracketStart {
+            number: 1,
+            end: LineEnd::None
+        }]
+    );
+    assert_eq!(
+        kinds(line_events(&imported, 1, 1, 3)),
+        [&DirectionKind::BracketStop {
+            number: 1,
+            end: LineEnd::None
+        }]
+    );
+}
+
+#[test]
+fn lines_textless_arrow_line_is_skipped() {
+    let imported = read("lines");
+    // Starts on the last quarter of the first bar and ends on the third
+    // quarter of the second; neither end gets a mark.
+    assert!(line_events(&imported, 1, 0, 3).is_empty());
+    assert!(line_events(&imported, 1, 1, 2).is_empty());
 }
 
 /// The lyrics of an event of the lyrics fixture's one staff.

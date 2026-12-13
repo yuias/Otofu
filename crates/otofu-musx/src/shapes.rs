@@ -41,6 +41,11 @@ enum Line {
     /// A crescendo or diminuendo; the two share their numbers.
     Hairpin(Hairpin),
     Dashes,
+    /// A line bracket; its ends turn as the style's caps say.
+    Bracket {
+        start: LineEnd,
+        end: LineEnd,
+    },
 }
 
 /// One line whose two ends both found an event.
@@ -112,6 +117,10 @@ fn place(mut spans: Vec<Span>, score: &mut Score) {
             Line::Dashes => (
                 DirectionKind::DashesStart { number },
                 DirectionKind::DashesStop { number },
+            ),
+            Line::Bracket { start, end } => (
+                DirectionKind::BracketStart { number, end: start },
+                DirectionKind::BracketStop { number, end },
             ),
         };
         // Spans go in by start, so on an event where one closes and the next
@@ -187,7 +196,6 @@ enum LineClass {
     /// Words, when the style has text, then a line of dashes.
     Dashes { words: Option<DirectionKind> },
     /// Words, when the style has text, then a line bracket with these ends.
-    #[expect(dead_code, reason = "no pass emits line brackets yet")]
     Bracket {
         words: Option<DirectionKind>,
         start: LineEnd,
@@ -430,8 +438,7 @@ pub(crate) fn lines(
                     });
                 continue;
             }
-            // Read by the pass that draws a line bracket from its words.
-            LineClass::Bracket { .. } => continue,
+            LineClass::Bracket { words, start, end } => (words, Line::Bracket { start, end }),
         };
         let (Some(start), Some(end)) = (position(score, from), position(score, to)) else {
             continue;
