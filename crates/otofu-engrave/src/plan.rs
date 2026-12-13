@@ -12931,8 +12931,9 @@ struct DirectionAnchor {
     source_height: Option<i32>,
     /// How far further from the staff than its row's baseline this direction
     /// stands, in staff spaces: 0 on the row itself, more on a tier further
-    /// out. Only dynamics, segni, codas, words, metronomes and rehearsal marks
-    /// are ever lifted.
+    /// out. Only dynamics, segni, codas, words, metronomes, rehearsal marks and
+    /// the lines of dashes and brackets on a row are ever lifted; a line's ends
+    /// take the lift of whatever owns the line.
     lift: f32,
     /// Where this direction's own measure's music starts: the barline plus
     /// [`MEASURE_START_PADDING`] (and any clef/key/time in force). A glyph or
@@ -14733,27 +14734,113 @@ const TIER_EPSILON: f32 = 1e-3;
 /// line clusters, ranks and clears as one, and the metronome then takes the
 /// lift of its words.
 ///
+/// A line of dashes or a line bracket drawn on the row belongs to the words it
+/// extends: those words stand beyond whatever is written under the line, from
+/// where the line starts to where it stops (the stop's position for dashes, the
+/// right edge of the stop's head for a bracket, or the system's edge where the
+/// stop is on another system), and beyond the room a bracket's turned end
+/// takes. Dynamics are not tiered against a line. A line no words precede (a
+/// bare line, which includes a line carried over from the previous system) is
+/// an item of its own, in the nearest rank: it keeps the row against words, and
+/// two bare lines whose spans overlap take successive tiers. Each line's ends
+/// take the lift of the item that owns it, since they are drawn there. A
+/// bracket drawn by the source's own heights is on no row and is no item.
+///
 /// The order is the height the source drew each at (the nearer the staff
 /// first), when every item of an overlap cluster has one. Heights from
 /// different sources are not comparable, so a cluster missing one falls back
 /// to the convention: marks for a single note nearest the staff, instructions
-/// that span a passage beyond them. That puts dynamics, segni and codas first,
-/// then plain words, then words a line of dashes or a bracket extends, and
-/// bold words, a metronome and a rehearsal mark outermost; source order breaks
-/// ties. The order only fixes the stacking of items that all overlap one
-/// another; in a chain a later item may stand nearer the staff than an earlier
-/// one it overlaps.
+/// that span a passage beyond them. That puts dynamics, segni, codas and bare
+/// lines first, then plain words, then words a line of dashes or a bracket
+/// extends, and bold words, a metronome and a rehearsal mark outermost; source
+/// order breaks ties. The order only fixes the stacking of items that all
+/// overlap one another; in a chain a later item may stand nearer the staff than
+/// an earlier one it overlaps.
 fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[(usize, usize)]) {
     let moments: Vec<f32> = anchors.iter().map(|anchor| anchor.moment).collect();
     let dynamics: Vec<bool> = anchors
         .iter()
         .map(|anchor| matches!(anchor.kind, DirectionKind::Dynamic(_)))
         .collect();
-    let line_words = line_words(anchors);
+    let lines = row_lines(anchors);
+    let mut line_words = vec![false; anchors.len()];
+    let mut reach: Vec<Option<LineReach>> = vec![None; anchors.len()];
+    // The box of each bare line, by the index of its start.
+    let mut bare: Vec<Option<Rect>> = vec![None; anchors.len()];
+    for line in &lines {
+        let start = &anchors[line.start];
+        let to = line.stop.map_or(f32::INFINITY, |stop| match start.kind {
+            DirectionKind::BracketStart { .. } => anchors[stop].head_right(),
+            _ => anchors[stop].position(),
+        });
+        // Where the turned ends reach, as offsets from the row's baseline
+        // like the box of the words: the line stands `DASHES_RISE` over it
+        // under words, and on it when bare.
+        let stand = if line.words.is_some() {
+            -DASHES_RISE
+        } else {
+            0.0
+        };
+        let hook = [Some(line.start), line.stop]
+            .into_iter()
+            .flatten()
+            .filter_map(|end| match anchors[end].kind {
+                DirectionKind::BracketStart { end, .. }
+                | DirectionKind::BracketStop { end, .. } => match end {
+                    LineEnd::Up => Some(stand - BRACKET_HOOK),
+                    LineEnd::Down => Some(stand + BRACKET_HOOK),
+                    LineEnd::None => None,
+                },
+                _ => None,
+            })
+            .fold((f32::MAX, f32::MIN), |(top, bottom), y| {
+                (top.min(y), bottom.max(y))
+            });
+        match line.words {
+            Some(words) => {
+                line_words[words] = true;
+                let from = direction_reference(&anchors[words])
+                    .map(|reference| direction_bounds(metrics, &anchors[words], reference, 0.0))
+                    .map_or(f32::INFINITY, |rect| rect.right);
+                if from < to {
+                    reach[words] = Some(LineReach { from, to, hook });
+                }
+            }
+            None => {
+                let from = start.position();
+                if from < to {
+                    let half = if matches!(start.kind, DirectionKind::BracketStart { .. }) {
+                        metrics.line_bracket * 0.5
+                    } else {
+                        metrics.dashes_line * 0.5
+                    };
+                    bare[line.start] = Some(Rect::new(
+                        from,
+                        (stand - half).min(hook.0),
+                        to,
+                        (stand + half).max(hook.1),
+                    ));
+                }
+            }
+        }
+    }
     let overlap = |a: &(usize, Rect), b: &(usize, Rect)| {
-        ((moments[a.0] - moments[b.0]).abs() < TIER_EPSILON || !(dynamics[a.0] && dynamics[b.0]))
+        // A bare line leaves a dynamic the row, as a wedge does.
+        if (bare[a.0].is_some() && dynamics[b.0]) || (dynamics[a.0] && bare[b.0].is_some()) {
+            return false;
+        }
+        let meets = |line: &(usize, Rect), other: &(usize, Rect)| {
+            reach[line.0].is_some_and(|reach| {
+                !dynamics[other.0]
+                    && other.1.left < reach.to - TIER_EPSILON
+                    && reach.from < other.1.right - TIER_EPSILON
+            })
+        };
+        (((moments[a.0] - moments[b.0]).abs() < TIER_EPSILON || !(dynamics[a.0] && dynamics[b.0]))
             && a.1.left < b.1.right - TIER_EPSILON
-            && b.1.left < a.1.right - TIER_EPSILON
+            && b.1.left < a.1.right - TIER_EPSILON)
+            || meets(a, b)
+            || meets(b, a)
     };
     let pairs = pair_line_ends(anchors, DirectionLine::Hairpin);
     // The wedge's lines stand about the centre `emit_hairpins` puts them on.
@@ -14784,7 +14871,9 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
                 anchor.below == below && !followed.iter().any(|&(_, metronome)| metronome == *index)
             })
             .filter_map(|(index, anchor)| {
-                let reference = direction_reference(anchor)?;
+                let Some(reference) = direction_reference(anchor) else {
+                    return bare[index].map(|rect| (index, rect));
+                };
                 let mut rect = direction_bounds(metrics, anchor, reference, 0.0);
                 for &(_, metronome) in followed.iter().filter(|&&(words, _)| words == index) {
                     let other = &anchors[metronome];
@@ -14813,7 +14902,11 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
         };
         let mut extents: Vec<(f32, f32)> = members
             .iter()
-            .map(|(_, rect)| extent(rect.top, rect.bottom))
+            .map(|(index, rect)| {
+                // The room of a bracket's turned ends counts for its words.
+                let hook = reach[*index].map_or((f32::MAX, f32::MIN), |reach| reach.hook);
+                extent(rect.top.min(hook.0), rect.bottom.max(hook.1))
+            })
             .collect();
         // The wedges follow the members, so that a constraint can name either
         // by its index in `extents`. They stand on the row, at lift 0.
@@ -14920,44 +15013,65 @@ fn assign_tiers(metrics: &Metrics, anchors: &mut [DirectionAnchor], followed: &[
     for &(words, metronome) in followed {
         anchors[metronome].lift = anchors[words].lift;
     }
-}
-
-/// Which anchors are words a line of dashes or a line bracket extends: the
-/// direction just after them on their event is the line's start, at the same
-/// place and on the same side. The test [`emit_dashes`] and [`emit_brackets`]
-/// use to start the line after its words. A bracket drawn by the source's own
-/// heights at both ends is not on the row and extends nothing.
-fn line_words(anchors: &[DirectionAnchor]) -> Vec<bool> {
-    let mut extended = vec![false; anchors.len()];
-    let bracket_stops: Vec<(usize, Option<usize>)> =
-        pair_line_ends(anchors, DirectionLine::Bracket);
-    for (index, start) in anchors.iter().enumerate() {
-        let on_row = match start.kind {
-            DirectionKind::DashesStart { .. } => true,
-            DirectionKind::BracketStart { .. } => {
-                let stop = bracket_stops
-                    .iter()
-                    .find(|&&(first, _)| first == index)
-                    .and_then(|&(_, stop)| stop);
-                start.source_height.is_none()
-                    || stop.is_none_or(|stop| anchors[stop].source_height.is_none())
-            }
-            _ => false,
-        };
-        if !on_row {
-            continue;
-        }
-        for (words, anchor) in anchors.iter().enumerate() {
-            if anchor.source.id == start.source.id
-                && anchor.source.nth + 1 == start.source.nth
-                && anchor.x == start.x
-                && anchor.below == start.below
-            {
-                extended[words] = true;
-            }
+    // A line is drawn where its owner stands, so its ends stand there too for
+    // the row's reach.
+    for line in &lines {
+        let lift = anchors[line.words.unwrap_or(line.start)].lift;
+        anchors[line.start].lift = lift;
+        if let Some(stop) = line.stop {
+            anchors[stop].lift = lift;
         }
     }
-    extended
+}
+
+/// Where the line after a line of words runs on the row, for [`assign_tiers`].
+#[derive(Debug, Clone, Copy)]
+struct LineReach {
+    /// The words' box right, where the line begins to leave them.
+    from: f32,
+    /// Where the line stops, or infinity where its stop is on another system
+    /// and it runs to the system's edge.
+    to: f32,
+    /// The top and bottom a turned end of the line reaches, as offsets from
+    /// the row's baseline; `(f32::MAX, f32::MIN)` where no end turns.
+    hook: (f32, f32),
+}
+
+/// A line of dashes or a line bracket drawn on its row, with the pair
+/// [`pair_line_ends`] gives it.
+struct RowLine {
+    start: usize,
+    stop: Option<usize>,
+    /// The words it extends: the words just before the start on its event, at
+    /// the same place and on the same side. The test [`emit_dashes`] and
+    /// [`emit_brackets`] use to start the line after its words.
+    words: Option<usize>,
+}
+
+/// The lines of dashes and line brackets that stand on the row. A bracket
+/// drawn by the source's own heights at both ends is not on the row.
+fn row_lines(anchors: &[DirectionAnchor]) -> Vec<RowLine> {
+    let brackets = pair_line_ends(anchors, DirectionLine::Bracket)
+        .into_iter()
+        .filter(|&(start, stop)| {
+            anchors[start].source_height.is_none()
+                || stop.is_none_or(|stop| anchors[stop].source_height.is_none())
+        });
+    pair_line_ends(anchors, DirectionLine::Dashes)
+        .into_iter()
+        .chain(brackets)
+        .map(|(start, stop)| {
+            let line = &anchors[start];
+            let words = anchors.iter().position(|anchor| {
+                matches!(anchor.kind, DirectionKind::Words { .. })
+                    && anchor.source.id == line.source.id
+                    && anchor.source.nth + 1 == line.source.nth
+                    && anchor.x == line.x
+                    && anchor.below == line.below
+            });
+            RowLine { start, stop, words }
+        })
+        .collect()
 }
 
 /// The box one direction's marks fill at `reference`.
@@ -15986,8 +16100,8 @@ fn line_end(kind: &DirectionKind) -> Option<(DirectionLine, u8, bool)> {
 /// Paired by number alone: a source may put a placement on the closing mark
 /// that it did not put on the opening one, and which side the line belongs
 /// on is settled where it opens. [`emit_hairpins`], [`emit_dashes`] and
-/// [`emit_brackets`] draw these pairs and [`assign_tiers`] keeps words off the hairpins, so they must
-/// read the same ones.
+/// [`emit_brackets`] draw these pairs and [`assign_tiers`] keeps words off the
+/// hairpins and tiers the lines, so they must read the same ones.
 fn pair_line_ends(anchors: &[DirectionAnchor], line: DirectionLine) -> Vec<(usize, Option<usize>)> {
     let mut used = vec![false; anchors.len()];
     let mut pairs = Vec::new();
@@ -32941,6 +33055,525 @@ mod tests {
         assign_tiers(&metrics, &mut anchors, &[]);
         assert_eq!(anchors[1].lift, 0.0);
         assert!(anchors[0].lift > anchors[1].lift, "the tempo is outermost");
+    }
+
+    /// `anchor` standing on the event at `x`, half a head wide.
+    fn placed_at(mut anchor: DirectionAnchor, x: f32) -> DirectionAnchor {
+        anchor.x = x;
+        anchor.moment = x;
+        anchor.end = x;
+        anchor.middle = x + 0.5;
+        anchor
+    }
+
+    /// The lifts of `anchors` after tiering.
+    fn lifts_of(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<f32> {
+        assign_tiers(metrics, anchors, &[]);
+        anchors.iter().map(|anchor| anchor.lift).collect()
+    }
+
+    fn listed_bracket_start(number: u8, end: LineEnd, index: usize) -> DirectionAnchor {
+        listed_anchor(DirectionKind::BracketStart { number, end }, index)
+    }
+
+    fn listed_bracket_stop(number: u8, end: LineEnd, index: usize, x: f32) -> DirectionAnchor {
+        placed_at(
+            listed_anchor(DirectionKind::BracketStop { number, end }, index),
+            x,
+        )
+    }
+
+    #[test]
+    fn cresc_dashes_and_the_dynamic_at_their_stop_share_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut dynamic = placed_at(dynamic_anchor(false), 20.0);
+        dynamic.source = Source::attached(Id::UNASSIGNED, Attached::Direction, 3);
+        let mut anchors = [
+            listed_words("cresc.", false, true, 0),
+            listed_anchor(DirectionKind::DashesStart { number: 1 }, 1),
+            placed_at(
+                listed_anchor(DirectionKind::DashesStop { number: 1 }, 2),
+                20.0,
+            ),
+            dynamic,
+        ];
+        assert_eq!(lifts_of(&metrics, &mut anchors), [0.0; 4]);
+    }
+
+    #[test]
+    fn words_where_dashes_stop_keep_the_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [
+            listed_words("rit.", false, true, 0),
+            listed_anchor(DirectionKind::DashesStart { number: 1 }, 1),
+            placed_at(
+                listed_anchor(DirectionKind::DashesStop { number: 1 }, 2),
+                10.0,
+            ),
+            placed_at(listed_words("a tempo", false, false, 3), 10.0),
+        ];
+        assert_eq!(lifts_of(&metrics, &mut anchors), [0.0; 4]);
+    }
+
+    #[test]
+    fn the_tier_beside_a_bracket_clears_its_hook() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let digit = placed_at(listed_words("2", false, false, 3), 10.0);
+        let digit_far = {
+            let rect = direction_bounds(&metrics, &digit, digit.position(), 0.0);
+            -rect.top
+        };
+        let words_lift = |end: LineEnd| {
+            let mut anchors = [
+                listed_words("CV", false, false, 0),
+                listed_bracket_start(1, LineEnd::None, 1),
+                listed_bracket_stop(1, end, 2, 20.0),
+                digit.clone(),
+            ];
+            lifts_of(&metrics, &mut anchors)[0]
+        };
+        let (plain, hooked) = (words_lift(LineEnd::None), words_lift(LineEnd::Down));
+        assert!(plain > 0.0, "premise: the line stands beyond the digit");
+        // A hook turned toward the staff reaches `BRACKET_HOOK` below the
+        // line, which is `DASHES_RISE` above the words' baseline.
+        let reach = BRACKET_HOOK - DASHES_RISE;
+        assert!(
+            hooked >= digit_far + TIER_GAP + reach - TIER_EPSILON,
+            "the hook's end should clear the digit: lift={hooked} plain={plain}"
+        );
+        assert!(hooked > plain, "the hook reaches further than the words");
+    }
+
+    #[test]
+    fn words_over_a_bare_line_stand_beyond_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let words = placed_at(listed_words("2", false, false, 3), 10.0);
+        let mut brackets = [
+            listed_bracket_start(1, LineEnd::None, 0),
+            listed_bracket_stop(1, LineEnd::None, 1, 20.0),
+            words.clone(),
+        ];
+        assert_eq!(
+            lifts_of(&metrics, &mut brackets)
+                .iter()
+                .map(|lift| *lift > 0.0)
+                .collect::<Vec<_>>(),
+            [false, false, true],
+            "the bracket keeps the row"
+        );
+        let mut dashes = [
+            listed_anchor(DirectionKind::DashesStart { number: 1 }, 0),
+            placed_at(
+                listed_anchor(DirectionKind::DashesStop { number: 1 }, 1),
+                20.0,
+            ),
+            words,
+        ];
+        assert_eq!(
+            lifts_of(&metrics, &mut dashes)
+                .iter()
+                .map(|lift| *lift > 0.0)
+                .collect::<Vec<_>>(),
+            [false, false, true],
+            "the dashes keep the row"
+        );
+    }
+
+    #[test]
+    fn a_bare_line_does_not_lift_a_dynamic() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut dynamic = placed_at(dynamic_anchor(false), 10.0);
+        dynamic.source = Source::attached(Id::UNASSIGNED, Attached::Direction, 2);
+        let mut anchors = [
+            listed_bracket_start(1, LineEnd::Down, 0),
+            listed_bracket_stop(1, LineEnd::Down, 1, 20.0),
+            dynamic,
+        ];
+        assert_eq!(lifts_of(&metrics, &mut anchors), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_bracket_with_source_heights_is_no_obstacle() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // Words just before a ligature bracket extend nothing, and the
+        // bracket itself is not on the row.
+        let mut start = listed_bracket_start(1, LineEnd::Down, 1);
+        start.source_height = Some(30);
+        let mut stop = listed_bracket_stop(1, LineEnd::Down, 2, 20.0);
+        stop.source_height = Some(30);
+        let mut anchors = [
+            listed_words("CV", false, false, 0),
+            start,
+            stop,
+            placed_at(listed_words("2", false, false, 3), 10.0),
+        ];
+        assert_eq!(lifts_of(&metrics, &mut anchors), [0.0; 4]);
+    }
+
+    #[test]
+    fn a_lifted_line_carries_its_lift_to_both_ends() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A bracket after words that a digit stands under.
+        let mut after_words = [
+            listed_words("CV", false, false, 0),
+            listed_bracket_start(1, LineEnd::None, 1),
+            listed_bracket_stop(1, LineEnd::Down, 2, 20.0),
+            placed_at(listed_words("2", false, false, 3), 10.0),
+        ];
+        assign_tiers(&metrics, &mut after_words, &[]);
+        let lift = after_words[0].lift;
+        assert!(lift > 0.0, "premise: the words stand beyond the digit");
+        assert_eq!(after_words[1].lift, lift);
+        assert_eq!(after_words[2].lift, lift);
+
+        // The second of two bare lines that overlap stands beyond the first.
+        let mut bare = [
+            listed_bracket_start(1, LineEnd::Down, 0),
+            listed_bracket_start(2, LineEnd::Down, 1),
+            listed_bracket_stop(1, LineEnd::Down, 2, 20.0),
+            listed_bracket_stop(2, LineEnd::Down, 3, 30.0),
+        ];
+        assign_tiers(&metrics, &mut bare, &[]);
+        let lift = bare[1].lift;
+        assert_eq!(bare[0].lift, 0.0);
+        assert_eq!(bare[2].lift, 0.0);
+        assert!(lift > 0.0, "premise: the second line stands beyond");
+        assert_eq!(bare[3].lift, lift, "the stop follows its start");
+
+        // The row reaches as far as the lift took the ends.
+        let reach =
+            |anchors: &[DirectionAnchor]| row_extent(&metrics, anchors, false, true, false).extent;
+        let ends = [bare[1].clone(), bare[3].clone()];
+        let mut grounded = ends.clone();
+        grounded.iter_mut().for_each(|anchor| anchor.lift = 0.0);
+        assert!((reach(&ends) - (reach(&grounded) + lift)).abs() < 1e-4);
+    }
+
+    /// One measure of four quarters on a treble staff, carrying `directions`
+    /// by beat; the first of `number` 1 holds the clef and the metre.
+    fn quarter_bar(number: u32, directions: [Vec<Direction>; 4]) -> Measure {
+        let mut measure = Measure::new(number);
+        if number == 1 {
+            measure.attributes.clef = Some(Clef::TREBLE);
+            measure.attributes.time = Some(TimeSignature::new(4, 4));
+        }
+        let mut voice = Voice::new(1);
+        for directions in directions {
+            let mut chord =
+                Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+            chord.directions = directions;
+            voice.events.push(Event::Chord(chord));
+        }
+        measure.voices.push(voice);
+        measure
+    }
+
+    /// The bars on one staff, one system to a bar that asks for one.
+    fn engrave_bars(font: &otofu_font::SmuflFont, mut bars: Vec<Measure>) -> Layout {
+        if let Some(last) = bars.last_mut() {
+            last.right_barline = Barline::Final;
+        }
+        let mut score = score_of(vec![part_of("P1", vec![bars])]);
+        score.assign_ids();
+        let mut options = EngraveOptions::default();
+        options.system.breaks = SystemBreaks::AsSource;
+        engrave(&score, font, &otofu_font::NominalText, &options)
+    }
+
+    /// The findings of rows that stand on one another.
+    fn row_findings(layout: &Layout, metrics: &Metrics) -> Vec<crate::overlap::Finding> {
+        crate::overlap::overlaps(layout, metrics)
+            .into_iter()
+            .filter(|finding| finding.kind == crate::overlap::FindingKind::Row)
+            .collect()
+    }
+
+    /// The horizontal lines of directions and the boxes of the words reading
+    /// `texts` in system `system`'s first staff, each with its baseline.
+    fn lines_and_words<'a>(
+        layout: &'a Layout,
+        metrics: &Metrics,
+        system: usize,
+        texts: &[&str],
+    ) -> (Vec<&'a LineMark>, Vec<(Rect, f32)>) {
+        let staff = &layout.pages[0].systems[system].staves[0];
+        let marks = staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter());
+        let mut lines = Vec::new();
+        let mut words = Vec::new();
+        for mark in marks {
+            match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Direction => {
+                    if line.from.y == line.to.y {
+                        lines.push(line);
+                    }
+                }
+                MarkKind::Text(text) if texts.contains(&text.content.as_str()) => {
+                    words.push((hit::bounds(mark, metrics), text.position.y));
+                }
+                _ => {}
+            }
+        }
+        (lines, words)
+    }
+
+    /// Asserts that no line runs through a box of `words`, and that each box
+    /// stands within the span of some line. The dashes of one line are
+    /// separate marks, so a line is the run of marks at one height.
+    fn assert_lines_clear_of(lines: &[&LineMark], words: &[(Rect, f32)]) {
+        let mut spans: Vec<(f32, f32, f32)> = Vec::new();
+        for line in lines {
+            match spans.iter_mut().find(|span| span.0 == line.from.y) {
+                Some(span) => {
+                    span.1 = span.1.min(line.from.x);
+                    span.2 = span.2.max(line.to.x);
+                }
+                None => spans.push((line.from.y, line.from.x, line.to.x)),
+            }
+        }
+        for (rect, _) in words {
+            let over: Vec<&(f32, f32, f32)> = spans
+                .iter()
+                .filter(|span| span.1 < rect.right && rect.left < span.2)
+                .collect();
+            assert!(!over.is_empty(), "premise: a line runs over {rect:?}");
+            for span in over {
+                assert!(
+                    span.0 < rect.top || span.0 > rect.bottom,
+                    "the line at y {} runs through {rect:?}",
+                    span.0
+                );
+            }
+        }
+    }
+
+    fn digit(text: &str) -> Direction {
+        direction(words(text), Placement::Above)
+    }
+
+    #[test]
+    fn words_under_a_line_of_dashes_lift_the_line_beyond_them() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![
+                        digit("Natural Harmonic"),
+                        direction(DirectionKind::DashesStart { number: 1 }, Placement::Above),
+                    ],
+                    vec![digit("2")],
+                    vec![digit("3")],
+                    vec![dashes_stop(1), digit("4")],
+                ],
+            )],
+        );
+        assert_eq!(row_findings(&layout, &metrics), []);
+        // The digit on the stop starts where the line ends.
+        let (lines, words) = lines_and_words(&layout, &metrics, 0, &["2", "3"]);
+        assert_eq!(words.len(), 2, "premise: the digits are drawn");
+        assert_lines_clear_of(&lines, &words);
+    }
+
+    #[test]
+    fn a_line_bracket_after_words_clears_later_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![digit("CV"), bracket_start()],
+                    vec![digit("2")],
+                    vec![digit("3")],
+                    vec![bracket_stop(1)],
+                ],
+            )],
+        );
+        assert_eq!(row_findings(&layout, &metrics), []);
+        let (lines, words) = lines_and_words(&layout, &metrics, 0, &["2", "3"]);
+        assert_eq!(words.len(), 2, "premise: the digits are drawn");
+        assert_lines_clear_of(&lines, &words);
+    }
+
+    #[test]
+    fn a_line_to_the_system_end_clears_words_up_to_the_edge() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![
+                        digit("Natural Harmonic"),
+                        direction(DirectionKind::DashesStart { number: 1 }, Placement::Above),
+                    ],
+                    vec![digit("2")],
+                    vec![digit("3")],
+                    vec![digit("4")],
+                ],
+            )],
+        );
+        assert_eq!(row_findings(&layout, &metrics), []);
+        let (lines, words) = lines_and_words(&layout, &metrics, 0, &["2", "3", "4"]);
+        assert_eq!(words.len(), 3, "premise: the digits are drawn");
+        assert_lines_clear_of(&lines, &words);
+    }
+
+    #[test]
+    fn a_bracket_clears_a_digit_on_its_stop_note() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![digit("CV"), bracket_start()],
+                    vec![],
+                    vec![],
+                    vec![bracket_stop(1), digit("2")],
+                ],
+            )],
+        );
+        assert_eq!(row_findings(&layout, &metrics), []);
+        // The bracket runs to the right edge of the head the digit stands on.
+        let (lines, words) = lines_and_words(&layout, &metrics, 0, &["2"]);
+        assert_eq!(words.len(), 1, "premise: the digit is drawn");
+        assert_lines_clear_of(&lines, &words);
+    }
+
+    #[test]
+    fn words_over_a_continuation_line_stand_beyond_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut second = quarter_bar(
+            2,
+            [
+                vec![digit("2")],
+                vec![digit("3")],
+                vec![digit("4")],
+                vec![dashes_stop(1)],
+            ],
+        );
+        second.source_break = Some(SourceBreak::System);
+        let layout = engrave_bars(
+            &font,
+            vec![
+                quarter_bar(
+                    1,
+                    [
+                        vec![direction(
+                            DirectionKind::DashesStart { number: 1 },
+                            Placement::Above,
+                        )],
+                        vec![],
+                        vec![],
+                        vec![],
+                    ],
+                ),
+                second,
+            ],
+        );
+        assert_eq!(layout.pages[0].systems.len(), 2, "premise: two systems");
+        assert_eq!(row_findings(&layout, &metrics), []);
+        let (lines, words) = lines_and_words(&layout, &metrics, 1, &["2", "3", "4"]);
+        assert_eq!(words.len(), 3, "premise: the digits are drawn");
+        assert_lines_clear_of(&lines, &words);
+        for (_, baseline) in &words {
+            assert!(
+                lines.iter().all(|line| *baseline < line.from.y),
+                "the digits stand beyond the continuation line"
+            );
+        }
+    }
+
+    #[test]
+    fn two_bare_lines_that_overlap_take_two_tiers() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let second = direction(
+            DirectionKind::BracketStart {
+                number: 2,
+                end: LineEnd::Down,
+            },
+            Placement::Above,
+        );
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![bracket_start()],
+                    vec![second],
+                    vec![bracket_stop(1)],
+                    vec![bracket_stop(2)],
+                ],
+            )],
+        );
+        assert_eq!(row_findings(&layout, &metrics), []);
+        let (lines, _) = lines_and_words(&layout, &metrics, 0, &[]);
+        let mut ys: Vec<f32> = lines
+            .iter()
+            .filter(|line| line.to.x > line.from.x)
+            .map(|line| line.from.y)
+            .collect();
+        ys.sort_by(f32::total_cmp);
+        assert_eq!(ys.len(), 2, "premise: two lines are drawn");
+        assert!(ys[1] - ys[0] > 0.5, "the lines stand on two tiers: {ys:?}");
     }
 
     #[test]
