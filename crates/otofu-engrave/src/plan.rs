@@ -2205,6 +2205,7 @@ fn engrave_pass(
         // A closed page stacks its systems at its own, narrower system gap;
         // the spacing may spread from there but never below it, or the page
         // `pack_pages` approved would overflow.
+        let min_gap = packed_system_gap(options, *factor);
         let gap = system_spacing(
             &extents[page_systems.clone()],
             &spans[page_systems.clone()],
@@ -2212,7 +2213,7 @@ fn engrave_pass(
             available,
             options,
             page_index + 1 == pages.len(),
-            packed_system_gap(options, *factor),
+            min_gap,
         );
 
         // The margin fixes where the first staff line goes, not where the
@@ -2220,18 +2221,18 @@ fn engrave_pass(
         // shift from page to page depending on what happened to stick up.
         // Only ink that would leave the paper, or the source's own top
         // distance, lowers it (see `page_lead`).
-        let mut previous: Option<(usize, f32, f32)> = None;
+        let tops = page_tops(
+            page_top,
+            &spans[page_systems.clone()],
+            &clear[page_systems.clone()],
+            min_gap,
+            gap,
+        );
         let mut lowest_ink = f32::NEG_INFINITY;
-        for index in page_systems.clone() {
-            let cursor = if previous.is_none() {
-                page_top
-            } else {
-                next_top(previous, index, &|pair| clear[pair], gap)
-            };
+        for (index, cursor) in page_systems.clone().zip(tops) {
             lowest_ink = lowest_ink.max(cursor + extents[index].1);
             systems[index].translate(cursor);
             page.systems.push(std::mem::take(&mut systems[index]));
-            previous = Some((index, cursor, spans[index]));
         }
         if page_index == 0 {
             emit_copyright(
@@ -2653,10 +2654,13 @@ fn at_system_limit(taken: usize, options: &EngraveOptions) -> bool {
 /// The gap to leave between the systems of one page.
 ///
 /// A page that is not the last one is filled: whatever height the systems do
-/// not use is shared out between them, up to a limit, so the music reaches the
-/// bottom margin instead of stopping short of it. `min_gap` is the least this
-/// page may leave: `system.gap` on an open page, less on one closed up to take
-/// more systems, which spreading must not undo.
+/// not use is shared out equally between the pairs, up to a limit, so the
+/// music reaches the bottom margin instead of stopping short of it. The result
+/// is the nominal gap plus that share; a pair whose ink holds it apart gets the
+/// same share on top of its ink clearance (see [`page_tops`]), so staff-line
+/// gaps are not made equal. `min_gap` is the least this page may leave:
+/// `system.gap` on an open page, less on one closed up to take more systems,
+/// which spreading must not undo.
 fn system_spacing(
     extents: &[(f32, f32)],
     spans: &[f32],
@@ -2721,9 +2725,11 @@ fn ink_clearances(extents: &[(f32, f32)]) -> Vec<f32> {
 /// `previous_span`, goes: `gap` below its last staff line, or lower where
 /// `clear` (their ink's least top-to-top distance) asks for more.
 ///
-/// The nominal gap is measured staff line to staff line, which is what keeps
-/// systems evenly spaced whatever they contain; ink only comes into it when
-/// something would otherwise collide.
+/// The nominal gap is measured staff line to staff line; ink only comes into it
+/// when something would otherwise collide, and then it sets the distance
+/// instead. Pages that spread their systems add the same extra to every pair
+/// afterwards (see [`page_tops`]), so staff-line gaps are even only where no
+/// ink holds a pair apart.
 fn system_top(previous_top: f32, previous_span: f32, clear: f32, gap: f32) -> f32 {
     (previous_top + previous_span + gap).max(previous_top + clear)
 }
@@ -2745,6 +2751,28 @@ fn next_top(
             system_top(top, span, clear(above), gap)
         }
     }
+}
+
+/// The tops of a page's systems, the first at `first_top`, stacked at `gap`
+/// where `min_gap` is what `clear` was measured against.
+///
+/// Every pair takes the same share of the spread (`gap - min_gap`), a pair its
+/// ink holds apart included: added to the gap alone, that share would vanish
+/// inside the ink clearance and leave the page short of its bottom.
+fn page_tops(first_top: f32, spans: &[f32], clear: &[f32], min_gap: f32, gap: f32) -> Vec<f32> {
+    let spread = gap - min_gap;
+    let mut previous: Option<(usize, f32, f32)> = None;
+    let mut tops = Vec::with_capacity(spans.len());
+    for (index, span) in spans.iter().enumerate() {
+        let top = if previous.is_none() {
+            first_top
+        } else {
+            next_top(previous, index, &|pair| clear[pair] + spread, gap)
+        };
+        tops.push(top);
+        previous = Some((index, top, *span));
+    }
+    tops
 }
 
 /// The topmost and bottommost ink a system puts on the page, relative to the
@@ -22420,6 +22448,33 @@ mod tests {
             &fixed_gap,
         );
         assert_eq!(apart, vec![(0..1, 1.0), (1..2, 1.0)]);
+    }
+
+    #[test]
+    fn spreading_reaches_the_bottom_when_ink_holds_a_pair_apart() {
+        // Three systems of 20 sp whose ink hangs 2 sp below the last line.
+        // The first pair is held 38 sp apart by its ink, 10 more than the
+        // nominal 20 + 8; the second clears at the nominal distance.
+        let spans = [20.0, 20.0, 20.0];
+        let extents = [(0.0, 22.0); 3];
+        let clear = [38.0, 22.3, f32::NEG_INFINITY];
+        let options = pack_test_options(8.0, SystemsPerPage::Fit);
+        let (min_gap, available) = (8.0, 98.0);
+        let gap = system_spacing(
+            &extents, &spans, &clear, available, &options, false, min_gap,
+        );
+        assert!((gap - 13.0).abs() < 1e-4, "gap = {gap}");
+        let tops = page_tops(0.0, &spans, &clear, min_gap, gap);
+        let bottom = tops[2] + extents[2].1;
+        assert!(
+            (bottom - available).abs() < 1e-3,
+            "tops {tops:?}, ink ends at {bottom}, page at {available}"
+        );
+        // The ink-bound pair gets the same share of the spread as the other.
+        assert!(
+            (tops[1] - (clear[0] + (gap - min_gap))).abs() < 1e-3,
+            "tops {tops:?}"
+        );
     }
 
     #[test]
