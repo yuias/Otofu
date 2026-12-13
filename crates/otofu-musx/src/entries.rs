@@ -287,7 +287,7 @@ fn beams(items: &mut [Item], enigma: &Enigma) {
 }
 
 /// The `gfhold` field naming each layer's frame; layer n is voice n.
-const LAYER_FRAMES: [&str; 4] = ["frame1", "frame2", "frame3", "frame4"];
+pub(crate) const LAYER_FRAMES: [&str; 4] = ["frame1", "frame2", "frame3", "frame4"];
 
 /// Reads each staff's layers into the voices of its measures, with their
 /// tuplets, beams and graces. A measure with no layer keeps the full-measure

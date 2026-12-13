@@ -67,7 +67,7 @@ pub fn read_enigma(xml: &str) -> Result<Imported, MusxError> {
     // The expressions are read before the layout, and their sizes need its
     // scale.
     let scale = layout::staff_space(&enigma).map(|space| space / layout::EVPU_PER_SPACE);
-    marks::expressions(&enigma, &staff_map, scale, &mut score);
+    marks::expressions(&enigma, &staff_map, &entry_map, scale, &mut score);
     shapes::hairpins(&enigma, &staff_map, &mut score);
     shapes::lines(&enigma, &staff_map, &entry_map, scale, &mut score);
     text::lyrics(&enigma, &entry_map, &mut score);

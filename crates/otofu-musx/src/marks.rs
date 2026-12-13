@@ -10,7 +10,7 @@ use otofu_model::{
 };
 
 use crate::enigma::Enigma;
-use crate::entries::EntryMap;
+use crate::entries::{EntryMap, LAYER_FRAMES};
 use crate::score::StaffMap;
 use crate::text::{self, Chunk};
 
@@ -601,6 +601,116 @@ fn rehearsal_values(enigma: &Enigma) -> HashMap<(i32, i32), String> {
     values
 }
 
+/// How far an entry reaches above and below the top line of its staff, in
+/// EVPU, as musxdom's `EntryInfoPtr::calcTopBottomExtent` sets it: the notes'
+/// outer staff positions, a staff space past them on the side with no stem and
+/// a stem's length past them on the side with one (a space again for a note of
+/// a whole or longer). `edu` is the entry's position in its measure. `None`
+/// when the clef or a note's pitch is unknown.
+fn entry_extent(
+    enigma: &Enigma,
+    staff_map: &StaffMap,
+    score: &Score,
+    staff: i32,
+    at: EventAt,
+    entry: i32,
+    edu: i64,
+) -> Option<(i32, i32)> {
+    const PER_STEP: i32 = 12;
+    let addr = &staff_map.staves[&staff];
+    let staff_spec = enigma.other("staffSpec", staff, 0);
+    let measures = &score.parts[at.part].staves[at.staff].measures;
+    let voice = &measures[at.measure].voices[at.voice];
+    let raw = enigma.entry(entry)?;
+    let dura = raw.small("dura").unwrap_or(0);
+
+    // The clef in force where the entry starts.
+    let mut clef = None;
+    for (index, measure) in measures[..=at.measure].iter().enumerate() {
+        clef = measure.attributes.clef.or(clef);
+        for &(position, change) in &addr.clef_changes[index] {
+            if index < at.measure || i64::from(position) <= edu {
+                clef = Some(change);
+            }
+        }
+    }
+    let top_line = 2
+        * (staff_spec
+            .and_then(|spec| spec.small("staffLines"))
+            .unwrap_or(5)
+            - 1);
+    let (high, low) = match &voice.events[at.event] {
+        Event::Chord(chord) => {
+            let clef = clef?;
+            let positions = chord
+                .notes
+                .iter()
+                .map(|note| {
+                    note.pitch().map(|pitch| {
+                        pitch.diatonic_position() - clef.bottom_line_position() - top_line
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (*positions.iter().max()?, *positions.iter().min()?)
+        }
+        Event::Rest(_) => {
+            // The note value is the highest set bit; a dot changes nothing.
+            let field = match dura.checked_ilog2().map(|bit| 1 << bit) {
+                Some(8192) => "dwRestOffset",
+                Some(4096) => "wRestOffset",
+                Some(2048) => "hRestOffset",
+                _ => "otherRestOffset",
+            };
+            let position = staff_spec.and_then(|spec| spec.small(field)).unwrap_or(-4);
+            (position, position)
+        }
+    };
+
+    // Finale's order for the stem's direction: the entry's own freeze, the
+    // layer's, the staff's, then the notes' reach on either side of the
+    // staff's reversal line. An unbeamed tie goes down. A beam group's other
+    // entries do not weigh in.
+    let layer = enigma.other("layerAtts", i32::from(voice.number) - 1, 0);
+    let gfhold = enigma.detail("gfhold", (staff, measures[at.measure].number as i32, 0));
+    let other_layers = LAYER_FRAMES.iter().enumerate().any(|(index, field)| {
+        index + 1 != usize::from(voice.number)
+            && gfhold.is_some_and(|gfhold| gfhold.small(field).is_some_and(|frame| frame != 0))
+            && !enigma
+                .other("layerAtts", index as i32, 0)
+                .is_some_and(|layer| layer.flag("hideLayer"))
+    });
+    let up = if raw.flag("freezeStem") {
+        raw.flag("upStem")
+    } else if let Some(layer) = layer
+        .filter(|layer| layer.flag("freezeLayer") && (!layer.flag("floatLayer") || other_layers))
+    {
+        layer.flag("freezeLayUp")
+    } else if let Some(direction) = staff_spec.and_then(|spec| spec.text_of("stemDir")) {
+        direction == "alwaysUp"
+    } else {
+        let reversal = staff_spec
+            .and_then(|spec| spec.small("stemReversal"))
+            .unwrap_or(-4);
+        high - reversal < reversal - low
+    };
+
+    // Only a note shorter than a whole has a stem to reach.
+    let stem = if dura < 4096 {
+        enigma
+            .options
+            .child("stemOptions")
+            .and_then(|options| options.small("stemLength"))
+            .unwrap_or(84)
+    } else {
+        PER_STEP
+    };
+    Some(if up {
+        (high * PER_STEP + stem, low * PER_STEP - PER_STEP)
+    } else {
+        (high * PER_STEP + PER_STEP, low * PER_STEP - stem)
+    })
+}
+
 /// Puts each text expression on the event of its staff and measure that
 /// Finale would attach it to. An expression is dropped when any record on the
 /// way to its text is missing, when it is hidden or for a part only, when it
@@ -608,6 +718,7 @@ fn rehearsal_values(enigma: &Enigma) -> HashMap<(i32, i32), String> {
 pub(crate) fn expressions(
     enigma: &Enigma,
     staff_map: &StaffMap,
+    entry_map: &EntryMap,
     scale: Option<f64>,
     score: &mut Score,
 ) {
@@ -621,6 +732,28 @@ pub(crate) fn expressions(
         .collect();
 
     let rehearsal_values = rehearsal_values(enigma);
+
+    // Which system holds a measure, for its baselines.
+    let systems: Vec<(i32, i32, i32)> = enigma
+        .others_of("staffSystemSpec")
+        .map(|(&(system, _), record)| {
+            (
+                record.small("startMeas").unwrap_or(0),
+                record.small("endMeas").unwrap_or(0),
+                system,
+            )
+        })
+        .collect();
+    let entry_numbers: HashMap<(usize, usize, usize, usize, usize), i32> = entry_map
+        .entries
+        .iter()
+        .map(|(&entry, addr)| {
+            (
+                (addr.part, addr.staff, addr.measure, addr.voice, addr.event),
+                entry,
+            )
+        })
+        .collect();
 
     for (&(cmper, _), assign) in enigma.others_of("measExprAssign") {
         if assign.flag("hidden")
@@ -729,12 +862,13 @@ pub(crate) fn expressions(
             continue;
         }
 
-        let side = if def.flag("useCategoryPos") {
+        let use_category = def.flag("useCategoryPos");
+        let align = if use_category {
             category.and_then(|category| category.text_of("vertAlign"))
         } else {
             def.text_of("vertMeasExprAlign")
         };
-        let placement = match side {
+        let mut placement = match align {
             Some(side) if side.starts_with("above") => Some(Placement::Above),
             Some(side) if side.starts_with("below") => Some(Placement::Below),
             _ => None,
@@ -744,12 +878,115 @@ pub(crate) fn expressions(
             .small("layer")
             .and_then(|layer| u8::try_from(layer).ok())
             .filter(|layer| *layer > 0);
-        let Some((at, offset)) = usize::try_from(cmper - 1).ok().and_then(|measure| {
-            let edu = i64::from(assign.small("horzEduOff").unwrap_or(0));
-            anchor(score, staff_map, staff, measure, layer, edu)
-        }) else {
+        let edu = i64::from(assign.small("horzEduOff").unwrap_or(0));
+        let Some((at, offset)) = usize::try_from(cmper - 1)
+            .ok()
+            .and_then(|measure| anchor(score, staff_map, staff, measure, layer, edu))
+        else {
             continue;
         };
+
+        // Finale puts a dynamic or an expressive text on the side its height
+        // names (musxdom's `MeasureExprAssign::calcVerticalPlacement`), not on
+        // the side its alignment is called after. The height is in EVPU up
+        // from the staff's top line. Inside the staff it has no side, and the
+        // alignment's stands.
+        if matches!(kind, Some("dynamics" | "expressiveText")) {
+            let (horizontal, offset_baseline, offset_entry) =
+                match category.filter(|_| use_category) {
+                    Some(category) => (
+                        category.text_of("horzAlign"),
+                        category.small("vertOffsetBaseline"),
+                        category.small("vertOffsetEntry"),
+                    ),
+                    None => (
+                        def.text_of("horzMeasExprAlign"),
+                        def.small("yAdjustBaseline"),
+                        def.small("yAdjustEntry"),
+                    ),
+                };
+            let (offset_baseline, offset_entry) =
+                (offset_baseline.unwrap_or(0), offset_entry.unwrap_or(0));
+            let lines = enigma
+                .other("staffSpec", staff, 0)
+                .and_then(|spec| spec.small("staffLines"))
+                .unwrap_or(5);
+            let bottom_line = -24 * (lines - 1);
+            let system = systems
+                .iter()
+                .find(|(first, end, _)| (*first..*end).contains(&cmper))
+                .map(|&(_, _, system)| system);
+            // Half the bottom line down, moved by the records for the score,
+            // for the staff and for the staff in this system.
+            let baseline = |tag: &str, system_tag: &str| -> i32 {
+                let displacement = |tag, key| {
+                    enigma
+                        .detail(tag, key)
+                        .and_then(|record| record.small("basedisp"))
+                        .unwrap_or(0)
+                };
+                bottom_line / 2
+                    + displacement(tag, (0, 0, 0))
+                    + displacement(tag, (0, staff, 0))
+                    + system.map_or(0, |system| displacement(system_tag, (system, staff, 0)))
+            };
+            // musxdom: the expression takes the entry, not the baseline, only
+            // when its alignment is to notes, it is not for a staff list, and
+            // an entry of the staff starts exactly where it is.
+            let entry = (assign.small("staffAssign").is_some_and(|staff| staff > 0)
+                && matches!(
+                    horizontal,
+                    Some(
+                        "manual"
+                            | "leftOfAllNoteheads"
+                            | "leftOfPrimaryNotehead"
+                            | "stem"
+                            | "centerPrimaryNotehead"
+                            | "centerAllNoteheads"
+                            | "rightOfAllNoteheads"
+                    )
+                )
+                && offset == Beats::from_integer(0))
+            .then(|| entry_numbers.get(&(at.part, at.staff, at.measure, at.voice, at.event)))
+            .flatten()
+            .and_then(|&entry| entry_extent(enigma, staff_map, score, staff, at, entry, edu));
+            let y = match align.unwrap_or("aboveStaff") {
+                "manual" | "refLine" => Some(offset_baseline),
+                "aboveStaff" => Some(
+                    baseline("baselinesExprAboveStaff", "baselinesSysExprAboveStaff")
+                        + offset_baseline,
+                ),
+                "belowStaff" => Some(
+                    baseline("baselinesExprBelowStaff", "baselinesSysExprBelowStaff")
+                        + offset_baseline,
+                ),
+                "aboveStaffOrEntry" => {
+                    let reference =
+                        baseline("baselinesExprAboveStaff", "baselinesSysExprAboveStaff");
+                    Some(match entry {
+                        Some((top, _)) if top > reference => top + offset_entry,
+                        _ => reference + offset_baseline,
+                    })
+                }
+                "belowStaffOrEntry" => {
+                    let reference =
+                        baseline("baselinesExprBelowStaff", "baselinesSysExprBelowStaff");
+                    Some(match entry {
+                        Some((_, bottom)) if bottom < reference => bottom + offset_entry,
+                        _ => reference + offset_baseline,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(y) = y.map(|y| y + assign.small("vertOff").unwrap_or(0)) {
+                if y >= 0 {
+                    placement = Some(Placement::Above);
+                } else if y < bottom_line {
+                    placement = Some(Placement::Below);
+                }
+            }
+        }
+
         // The metronome comes after the words it belongs to; the engraver sets
         // it there whatever the order.
         let directions = score.parts[at.part].staves[at.staff].measures[at.measure].voices

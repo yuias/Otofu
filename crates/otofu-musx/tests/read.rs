@@ -996,6 +996,104 @@ fn expressions_without_a_scale_state_no_size() {
     assert_eq!(words_size(&directions(&imported, 0, 0, 0, 1)[0]), None);
 }
 
+/// The expressions fixture with Finale's default expression baselines, 144
+/// EVPU above and below the staff, and each `(from, to)` replaced, read.
+fn expressions_baselined(replacements: &[(&str, &str)]) -> Imported {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/expressions.enigmaxml");
+    let mut xml = fs::read_to_string(path).unwrap().replace(
+        "</details>",
+        "<baselinesExprAboveStaff cmper1=\"0\" cmper2=\"0\"><basedisp>144</basedisp>\
+         </baselinesExprAboveStaff>\
+         <baselinesExprBelowStaff cmper1=\"0\" cmper2=\"0\"><basedisp>-144</basedisp>\
+         </baselinesExprBelowStaff></details>",
+    );
+    for (from, to) in replacements {
+        assert!(xml.contains(from), "the fixture has no {from}");
+        xml = xml.replace(from, to);
+    }
+    read_enigma(&xml).unwrap()
+}
+
+/// The side of the fixture's "mf" (a dynamic below the staff or its entry)
+/// when it is raised by `vertical` EVPU.
+fn mf_side(vertical: i32) -> Option<Placement> {
+    let imported = expressions_baselined(&[(
+        "<textExprID>2</textExprID>",
+        &format!("<textExprID>2</textExprID><vertOff>{vertical}</vertOff>"),
+    )]);
+    let mf = &directions(&imported, 0, 0, 0, 0)[0];
+    assert_eq!(mf.kind, DirectionKind::Dynamic("mf".to_owned()));
+    mf.placement
+}
+
+#[test]
+fn expressions_a_dynamic_raised_over_the_top_line_is_above() {
+    // Below the staff its baseline is 192 under the top line.
+    assert_eq!(mf_side(300), Some(Placement::Above));
+    assert_eq!(mf_side(192), Some(Placement::Above));
+}
+
+#[test]
+fn expressions_a_dynamic_under_the_bottom_line_is_below() {
+    assert_eq!(mf_side(30), Some(Placement::Below));
+}
+
+#[test]
+fn expressions_a_dynamic_inside_the_staff_keeps_its_side() {
+    assert_eq!(mf_side(150), Some(Placement::Below));
+}
+
+#[test]
+fn expressions_text_lowered_under_the_bottom_line_is_below() {
+    // "dolce" is aboveStaffOrEntry, so its baseline is 96 above the top line.
+    let imported = expressions_baselined(&[(
+        "<horzEduOff>1536</horzEduOff>",
+        "<horzEduOff>1536</horzEduOff><vertOff>-300</vertOff>",
+    )]);
+    let dolce = &directions(&imported, 0, 0, 0, 1)[0];
+    assert_eq!(dolce.kind, words("dolce", true, false));
+    assert_eq!(dolce.placement, Some(Placement::Below));
+}
+
+/// The "mf" raised by 300 EVPU, which the staff baseline alone puts above the
+/// staff, aligned to the first entry, whose note is `degree` steps from middle
+/// C. The entry's own offset is -300 EVPU.
+fn mf_on_entry(degree: i32) -> Option<Placement> {
+    let entry = "<entry entnum=\"1\" prev=\"0\" next=\"2\">\n      <dura>1024</dura>\n      \
+                 <numNotes>1</numNotes>\n      <isNote/>\n      <note id=\"1\">\n        \
+                 <harmLev>0</harmLev>";
+    let imported = expressions_baselined(&[
+        (
+            "<textExprID>2</textExprID>",
+            "<textExprID>2</textExprID><vertOff>300</vertOff>",
+        ),
+        (
+            "<vertMeasExprAlign>belowStaffOrEntry</vertMeasExprAlign>",
+            "<vertMeasExprAlign>belowStaffOrEntry</vertMeasExprAlign>\
+             <horzMeasExprAlign>leftOfPrimaryNotehead</horzMeasExprAlign>\
+             <yAdjustEntry>-300</yAdjustEntry>",
+        ),
+        (
+            entry,
+            &entry.replace(
+                "<harmLev>0</harmLev>",
+                &format!("<harmLev>{degree}</harmLev>"),
+            ),
+        ),
+    ]);
+    directions(&imported, 0, 0, 0, 0)[0].placement
+}
+
+#[test]
+fn expressions_a_dynamic_under_a_low_entry_is_set_from_the_entry() {
+    // Middle C has its stem up and ends 132 EVPU under the top line, not
+    // below the baseline at 192, so the staff baseline decides.
+    assert_eq!(mf_on_entry(0), Some(Placement::Above));
+    // Three spaces lower, the stem's tail passes the baseline and the
+    // dynamic is set 300 EVPU under it, which the raise does not undo.
+    assert_eq!(mf_on_entry(-6), Some(Placement::Below));
+}
+
 #[test]
 fn expressions_a_music_font_dynamic_reads_as_its_letters() {
     let imported = read("expressions");

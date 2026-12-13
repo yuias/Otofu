@@ -161,7 +161,9 @@ skipped, and the rest of the score is read.
 - **Dynamics and text expressions.** A dynamic written in the music font reads
   as its letters. Other expressions read as words, with their italic and bold
   and their point size, by the rule the lyric size follows: the size is scaled
-  with the staff unless Finale fixes it.
+  with the staff unless Finale fixes it. A dynamic or an expressive text sits
+  above or below the staff by its height (see the table of decisions), not by
+  the name of its alignment.
   A line break inside a text reads as one space, because the engraver sets
   text on one line.
 - **Tempo marks** read as words plus a metronome mark. A note symbol (the
@@ -345,6 +347,7 @@ source settled it.
 | A `solidLine` shape | Not read. The samples hold short, nearly level lines at note height, not a line over the music. |
 | A custom line's text | The left text, or the centre text when there is none; continuation, abbreviated and right-end texts are not read, except the pedal release. The style's font family is not read, so the engraver's house style sets the words. |
 | Where a custom line or hairpin sits | Above when both ends' heights are at or above zero, below when both are under the staff's bottom line, the engraver's choice otherwise. musxdom's rule; unverified against a Finale render. |
+| Where a dynamic or an expressive text sits | Its height is the alignment's reference plus the offsets: the expression baseline for the staff alignments (half the bottom line down, moved by the score's, the staff's and the system's baseline records), zero for a manual or reference-line one, plus the definition's baseline offset and the assignment's vertical offset. At or above the top line it is above, under the bottom line below, and inside the staff the alignment's own side stands. An "or entry" alignment takes the entry's reach instead of the baseline when the expression is aligned to notes, sits exactly on an entry of its staff, and that entry's note or stem passes the baseline; the stem's direction comes from the entry's, the layer's and the staff's settings, else from the entry's own notes, and the rest of a beam group is not weighed. Entry, top-note and bottom-note alignments keep their name's side. Other categories read as before. musxdom's rule; unverified against a Finale render. |
 | A hook's direction | A negative hook length turns the end down, a positive one up. Unverified: the samples hold negative hooks only. |
 | An octave line over several voices | It covers the first chord at or after its start through the last at or before its end, in every voice of the staff, both ends included. Two-octave lines read as two octaves, though no sample has one. Unverified. |
 | Whether a line style draws a line | It does when its width is above zero; a style with no width parameters draws nothing. Inferred from musxdom's default of zero and from the samples, which split cleanly; no Finale render. Unverified. |
