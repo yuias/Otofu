@@ -877,6 +877,10 @@ const SYMBOL_GLYPH_SIZE: f32 = WORDS_SIZE * 1.25;
 /// tier. A chord name's other csym glyphs are scaled by the same factor, so
 /// they keep their proportion to the flat.
 const CHORD_ACCIDENTAL_HEIGHT: f32 = 1.15;
+/// Space a chord name's csym glyph keeps from the letters on each side, in cap
+/// heights of the text of its tier; the glyph's own side bearings are too tight
+/// beside text.
+const CHORD_ACCIDENTAL_PAD: f32 = 0.12;
 /// Space between the chord-name row and the row of words above it.
 const HARMONY_ROW_GAP: f32 = 0.5;
 /// The size of a chord name's quality letters against its root's.
@@ -8193,7 +8197,9 @@ fn set_harmony(metrics: &Metrics, harmony: &otofu_model::Harmony) -> (Vec<SetRun
     let mut runs = Vec::new();
     let mut x = 0.0;
     let mut rise = 0.0_f32;
-    for piece in crate::harmony::spell_tiers(harmony) {
+    let pieces = crate::harmony::spell_tiers(harmony);
+    let count = pieces.len();
+    for (index, piece) in pieces.into_iter().enumerate() {
         let (scale, raise) = tier_style(piece.tier);
         let size = HARMONY_SIZE * scale;
         let raise = HARMONY_SIZE * raise;
@@ -8201,8 +8207,15 @@ fn set_harmony(metrics: &Metrics, harmony: &otofu_model::Harmony) -> (Vec<SetRun
             SymbolRun::Text(content) => (metrics.text.width(content, false, false) * size, size),
             SymbolRun::Glyph(glyph) => {
                 let glyph_scale = chord_glyph_scale(metrics, size);
+                // Padding only between the glyph and a neighbour, so a name's
+                // ink still starts and ends at its edges.
+                let pad = CHORD_ACCIDENTAL_PAD * size;
+                if index > 0 {
+                    x += pad;
+                }
+                let after = if index + 1 < count { pad } else { 0.0 };
                 (
-                    metrics.width(glyph) * glyph_scale,
+                    metrics.width(glyph) * glyph_scale + after,
                     -metrics.vertical_extent(glyph).0 * glyph_scale,
                 )
             }
@@ -21539,6 +21552,28 @@ mod tests {
         let top = -flat_top * scale;
         assert!(top > WORDS_SIZE);
         assert!((rise - top).abs() < 1e-6, "rise {rise}, flat top {top}");
+
+        // The flat keeps its padding from the root letter and from the
+        // quality after it.
+        let index = runs
+            .iter()
+            .position(|set| std::ptr::eq(set, flat))
+            .expect("the flat is in the runs");
+        let pad = CHORD_ACCIDENTAL_PAD * flat.size;
+        let root = &runs[index - 1];
+        let SymbolRun::Text(letter) = &root.run else {
+            panic!("the root is text");
+        };
+        let root_end = root.x + metrics.text.width(letter, false, false) * root.size;
+        assert!(
+            (flat.x - root_end - pad).abs() < 1e-5,
+            "gap before the flat"
+        );
+        let flat_end = flat.x + metrics.width("csymAccidentalFlat") * scale;
+        assert!(
+            (runs[index + 1].x - flat_end - pad).abs() < 1e-5,
+            "gap after the flat"
+        );
     }
 
     #[test]
