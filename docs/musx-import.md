@@ -131,9 +131,28 @@ skipped, and the rest of the score is read.
   as its letters. Other expressions read as words, with their italic and bold
   and their point size, by the rule the lyric size follows: the size is scaled
   with the staff unless Finale fixes it.
-  A tempo mark reads as words, with its note symbol and metronome number
-  left out ("Commodo (q = 96)" reads as "Commodo"). A line break inside a text
-  reads as one space, because the engraver sets text on one line.
+  A line break inside a text reads as one space, because the engraver sets
+  text on one line.
+- **Tempo marks** read as words plus a metronome mark. A note symbol (the
+  Finale 25 files use quarter, eighth and half), its dots, `=` and a rate of
+  digits with an optional `c.` make a metronome mark: "Commodo (q = 96)" reads
+  as the words "Commodo" and a quarter note at 96, in parentheses as the file
+  has them. The rate is kept as written ("c. 90"). The mark goes on the same event
+  as the words, and a tempo mark that is only a metronome mark reads as that
+  alone. Other forms keep reading as words: a metric modulation ("e = e"), a
+  rate with no note symbol ("UP! =150"), a range or a decimal rate. Only the
+  first metronome mark of a text is read.
+- **Rehearsal marks.** An expression of the rehearsal-marks category reads as a
+  rehearsal mark with the text Finale prints. A mark that inserts Finale's
+  sequence is numbered per definition, in measure order: letters (A to Z, then
+  AA, BB and so on), numbers, or the measure's number. Text around the insert
+  is kept ("Letter A"), and music-font characters are dropped. The enclosure
+  comes from the definition's enclosure record: a rectangle, a circle (an
+  ellipse), or none; any other shape reads as a rectangle. A frame character
+  that a text font draws round the mark (the tilde of Finale Copyist Text) is
+  removed and gives a rectangle when the definition has no enclosure record. A
+  mark shows on the staves its assignments name, as other expressions do, and
+  its font, size and bold are not read: the engraver's house style sets it.
 - **Lyrics**, verses, sections and choruses, with the syllable position and
   held-syllable extensions.
 - **Chord symbols**, with root, bass and kind. A suffix Otofu has no kind for
@@ -199,7 +218,6 @@ These are not read yet, and are candidates for later work.
 
 - **A second voice inside a layer.** Finale lets a layer hold two voices. The
   entries of the second are skipped, so the first never overfills its layer.
-- **A tempo mark's metronome number**, and **rehearsal marks**.
 - **Octave lines (8va, 8vb).** The notes under one read at the pitch Finale
   stores, and no line is drawn.
 - **Trill lines and other wavy lines, pedal marks and text lines (dashes),
@@ -278,6 +296,12 @@ source settled it.
 | Two marks of one kind on an entry | The first is kept. |
 | A dynamic with words around the glyph ("subito p") | One `Dynamic` with the words and the letters joined by a space. |
 | A tie that finds no end note | The tie is dropped. |
+| How a rehearsal sequence counts | Per definition, once per measure: assignments of one definition in one measure (a staff list) share a value. A hidden mark advances the sequence and a part-only one does not. Unverified. |
+| A rehearsal sequence past Z | The letter repeats: AA, BB, CC, then AAA. Unverified. |
+| A rehearsal mark that prints the measure number | Otofu's measure number (the measure's own number), not Finale's measure-number region. A region that starts after the first measure makes the two differ. Unverified. |
+| Staves of a rehearsal or tempo mark that Finale assigns to the top or bottom staff | The first and the last staff of the score, not the top visible staff of each system. |
+| A metronome mark in the middle of a tempo text | It reads as a metronome mark and the words around it, and the engraver sets it after the words. No file was seen with one. Unverified. |
+| The shape of a frame character | A rectangle. Finale's own shape for it was not checked. Unverified. |
 
 ## SMuFL fonts
 
@@ -285,7 +309,8 @@ Finale 26 and later can store a music symbol by its SMuFL code point, in a font
 named Finale Maestro, Finale Broadway, Finale Jazz, Finale Ash, Finale Legacy or
 Bravura. The reader recognises those fonts by name, with spaces removed, and
 reads the code points of SMuFL's articulations, fermatas, breath marks,
-caesuras, bowings, tremolo, trill and turn. These rows come from the SMuFL
+caesuras, bowings, tremolo, trill and turn, and of the note symbols of metronome
+marks (whole to sixteenth, and the dot). These rows come from the SMuFL
 glyph names and are not checked against any file. The legacy fonts (Maestro,
 Engraver Font Set, Broadway Copyist, Jazz) were checked against Finale 25
 files.
