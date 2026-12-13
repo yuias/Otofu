@@ -7614,6 +7614,10 @@ fn emit_system(
         staves: Vec::new(),
         marks: Vec::new(),
     };
+    // The left ink edge of the widest barline closing the system: the barline
+    // runs through the gaps between staves, so a direction set there must stop
+    // short of it, not of the paper-side edge `right`.
+    let mut closing_barline_left = right;
 
     for (staff_index, key) in staves.iter().enumerate() {
         let staff_top = top + offsets[staff_index];
@@ -7708,6 +7712,10 @@ fn emit_system(
                 stretches[index],
                 &mut spans,
             ));
+        }
+        if let Some(last) = plans.last() {
+            let form = right_barline_form(score, *key, last.index + last.span - 1, true);
+            closing_barline_left = closing_barline_left.min(right - barline_width(metrics, form));
         }
         // The words are set before the directions are placed, so that a row
         // of dynamics measures against them rather than through them; the
@@ -7949,6 +7957,12 @@ fn emit_system(
     // Before the footprints, so that every reader below sees the same lifts.
     for anchors in &mut directions {
         let followed = follow_words(metrics, anchors);
+        keep_directions_inside(
+            metrics,
+            anchors,
+            &followed,
+            closing_barline_left - SYSTEM_EDGE_GAP,
+        );
         assign_tiers(metrics, anchors, &followed);
     }
     // The needs and the fit tests of the rows read the same footprints, so
@@ -14916,6 +14930,56 @@ fn follow_words(metrics: &Metrics, anchors: &mut [DirectionAnchor]) -> Vec<(usiz
     pairs
 }
 
+/// Moves every direction drawn from a box whose box ends past `limit`, the
+/// system's closing barline less [`SYSTEM_EDGE_GAP`], left by the excess, so
+/// that it ends there. A note near the system's end carries its dynamic or
+/// words past the barline otherwise, and the barline runs through the gaps
+/// between staves where a row stands.
+///
+/// The box may go left of its measure's music start (`floor`), since words
+/// that already start there still need to move, but not further than
+/// [`COLUMN_GAP`] after the barline or the signature that opens the measure.
+/// Where it cannot fit, it ends past `limit` by the remainder. A metronome that
+/// follows its words (`followed`) moves by its words' amount, measured on the
+/// joined line, so the two stay side by side.
+fn keep_directions_inside(
+    metrics: &Metrics,
+    anchors: &mut [DirectionAnchor],
+    followed: &[(usize, usize)],
+    limit: f32,
+) {
+    let box_of = |anchor: &DirectionAnchor| {
+        direction_reference(anchor)
+            .map(|reference| direction_bounds(metrics, anchor, reference, 0.0))
+    };
+    for index in 0..anchors.len() {
+        if followed.iter().any(|&(_, metronome)| metronome == index) {
+            continue;
+        }
+        let Some(own) = box_of(&anchors[index]) else {
+            continue;
+        };
+        let metronomes: Vec<usize> = followed
+            .iter()
+            .filter(|&&(words, _)| words == index)
+            .map(|&(_, metronome)| metronome)
+            .collect();
+        let end = metronomes
+            .iter()
+            .filter_map(|&metronome| box_of(&anchors[metronome]))
+            .fold(own.right, |end, rect| end.max(rect.right));
+        let room = own.left - (anchors[index].floor - (MEASURE_START_PADDING - COLUMN_GAP));
+        let excess = (end - limit).min(room);
+        if excess <= 0.0 {
+            continue;
+        }
+        anchors[index].shift -= excess;
+        for metronome in metronomes {
+            anchors[metronome].shift -= excess;
+        }
+    }
+}
+
 /// Where a text direction's anchor stands on its text: words start at their
 /// position unless the source aligned them.
 fn text_align(align: Option<DirectionAlign>) -> TextAlign {
@@ -14931,6 +14995,10 @@ fn text_align(align: Option<DirectionAlign>) -> TextAlign {
 const TIER_GAP: f32 = 0.5;
 /// Float noise allowed when comparing box edges for overlap and clearance.
 const TIER_EPSILON: f32 = 1e-3;
+
+/// Clear space between a direction's box and the system's closing barline, in
+/// staff spaces, when [`keep_directions_inside`] moves it back from the edge.
+const SYSTEM_EDGE_GAP: f32 = 0.2;
 
 /// Gives every dynamic and line of words on each side of one staff its `lift`
 /// (see [`DirectionAnchor::lift`]).
@@ -29985,7 +30053,12 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let score = bars_of_quarters(vec![bar_ending_with(vec![piano_at_the_bar_end(None)])]);
+        // Not the last bar: a box at the system's end stops short of the
+        // closing barline by `SYSTEM_EDGE_GAP`.
+        let score = bars_of_quarters(vec![
+            bar_ending_with(vec![piano_at_the_bar_end(None)]),
+            vec![vec![], vec![], vec![], vec![]],
+        ]);
         let layout = engrave(
             &score,
             &font,
@@ -30142,9 +30215,12 @@ mod tests {
             return;
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
-        let score = bars_of_quarters(vec![bar_ending_with(vec![piano_at_the_bar_end(Some(
-            DirectionAlign::Left,
-        ))])]);
+        // Not the last bar: at the system's end a box that starts at the
+        // barline would be moved back inside the system.
+        let score = bars_of_quarters(vec![
+            bar_ending_with(vec![piano_at_the_bar_end(Some(DirectionAlign::Left))]),
+            vec![vec![], vec![], vec![], vec![]],
+        ]);
         let layout = engrave(
             &score,
             &font,
@@ -30733,6 +30809,242 @@ mod tests {
             system.right
         );
         assert_eq!(stars_past_the_edge(&layout, &metrics), []);
+    }
+
+    /// The right edge of every direction mark drawn on the first system's
+    /// first staff, with the limit they keep: the closing barline's left edge
+    /// less [`SYSTEM_EDGE_GAP`].
+    fn direction_right_edges(layout: &Layout, metrics: &Metrics) -> (Vec<f32>, f32) {
+        let (_, marks) = first_staff_marks(layout);
+        let edges = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, metrics).right)
+            .collect();
+        (
+            edges,
+            closing_barline_left(layout, metrics) - SYSTEM_EDGE_GAP,
+        )
+    }
+
+    #[test]
+    fn a_dynamic_late_in_the_last_bar_stays_inside_the_system() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        // A forte written a sixteenth after the last quarter began, shifted far
+        // enough right to leave the system.
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![written_at(
+                        DirectionKind::Dynamic("f".into()),
+                        Beats::new(1, 16),
+                        200,
+                    )],
+                ],
+            )],
+        );
+        let (edges, right) = direction_right_edges(&layout, &metrics);
+        assert_eq!(edges.len(), 1, "premise: the dynamic is drawn");
+        assert!(
+            edges[0] <= right + 1e-4,
+            "the dynamic ends at {}, its limit is {right}",
+            edges[0]
+        );
+        assert_eq!(stars_past_the_edge(&layout, &metrics), []);
+    }
+
+    #[test]
+    fn words_at_the_system_end_stay_inside_it() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![],
+                    vec![],
+                    vec![],
+                    vec![direction(
+                        words("Senza sordino, senza sordino, senza sordino, senza sordino"),
+                        Placement::Below,
+                    )],
+                ],
+            )],
+        );
+        let (edges, right) = direction_right_edges(&layout, &metrics);
+        assert_eq!(edges.len(), 1, "premise: the words are drawn");
+        assert!(
+            edges[0] <= right + 1e-4,
+            "the words end at {}, their limit is {right}",
+            edges[0]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_inside_the_system_is_not_moved() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let piano = direction(DirectionKind::Dynamic("p".into()), Placement::Below);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(1, [vec![], vec![piano], vec![], vec![]])],
+        );
+        let head = head_xs(&layout)[1];
+        let spans = dynamic_spans(&layout, &metrics);
+        assert_eq!(spans.len(), 1, "premise: the dynamic is drawn");
+        let head_middle = head + metrics.width("noteheadBlack") * 0.5;
+        assert!(
+            ((spans[0].0 + spans[0].1) * 0.5 - head_middle).abs() < 1e-3,
+            "centred on the head, span={:?} head_middle={head_middle}",
+            spans[0]
+        );
+    }
+
+    #[test]
+    fn a_hairpin_stops_short_of_a_clamped_dynamic() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let stop = written_at(
+            DirectionKind::HairpinStop { number: 1 },
+            Beats::new(1, 16),
+            0,
+        );
+        let forte = written_at(DirectionKind::Dynamic("f".into()), Beats::new(1, 16), 200);
+        let layout = engrave_bars(
+            &font,
+            vec![quarter_bar(
+                1,
+                [
+                    vec![],
+                    vec![hairpin_start(1, Hairpin::Crescendo, Placement::Below)],
+                    vec![],
+                    vec![stop, forte],
+                ],
+            )],
+        );
+        let (edges, right) = direction_right_edges(&layout, &metrics);
+        assert_eq!(edges.len(), 1, "premise: the dynamic is drawn");
+        assert!(edges[0] <= right + 1e-4, "premise: the dynamic is clamped");
+        let (_, marks) = first_staff_marks(&layout);
+        let left = marks
+            .iter()
+            .filter(|mark| mark.role() == MarkRole::Direction)
+            .map(|mark| hit::bounds(mark, &metrics).left)
+            .fold(f32::MAX, f32::min);
+        let wedges = wedge_spans(&layout);
+        assert_eq!(wedges.len(), 1, "premise: the wedge is drawn");
+        assert!(
+            wedges[0].1 <= left - HAIRPIN_GAP + 1e-3,
+            "the wedge should stop {HAIRPIN_GAP} before the dynamic, wedge={:?} dynamic_left={left}",
+            wedges[0]
+        );
+    }
+
+    /// Words standing on the event at `x`, with their music start at `floor`.
+    fn words_at_floor(text: &str, x: f32, floor: f32) -> DirectionAnchor {
+        DirectionAnchor {
+            floor,
+            ..placed_at(
+                DirectionAnchor {
+                    kind: DirectionKind::Words {
+                        text: text.into(),
+                        italic: false,
+                        bold: false,
+                        size: None,
+                    },
+                    ..words_anchor(false)
+                },
+                x,
+            )
+        }
+    }
+
+    fn box_of_anchor(metrics: &Metrics, anchor: &DirectionAnchor) -> Rect {
+        direction_bounds(
+            metrics,
+            anchor,
+            direction_reference(anchor).expect("a box direction"),
+            0.0,
+        )
+    }
+
+    #[test]
+    fn words_at_their_floor_may_move_left_of_it_to_stay_inside() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
+        let natural = box_of_anchor(&metrics, &anchors[0]);
+        keep_directions_inside(&metrics, &mut anchors, &[], natural.right - 0.2);
+        let moved = box_of_anchor(&metrics, &anchors[0]);
+        assert!(
+            (anchors[0].shift + 0.2).abs() < 1e-4,
+            "moved 0.2 left, shift={}",
+            anchors[0].shift
+        );
+        assert!((moved.right - (natural.right - 0.2)).abs() < 1e-4);
+        assert!(moved.left >= 10.0 - (MEASURE_START_PADDING - COLUMN_GAP) - 1e-4);
+
+        // Too wide for the room to the left: it stops short of the barline and
+        // ends past the edge by the remainder.
+        let mut anchors = [words_at_floor("Senza sordino", 10.0, 10.0)];
+        keep_directions_inside(&metrics, &mut anchors, &[], natural.right - 5.0);
+        let moved = box_of_anchor(&metrics, &anchors[0]);
+        assert!(
+            (moved.left - (10.0 - (MEASURE_START_PADDING - COLUMN_GAP))).abs() < 1e-4,
+            "stops {} sp left of the floor: {moved:?}",
+            MEASURE_START_PADDING - COLUMN_GAP
+        );
+    }
+
+    #[test]
+    fn a_metronome_moves_with_its_clamped_words() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let mut anchors = [words_at_floor("Moderato", 10.0, 10.0), listed_metronome(1)];
+        anchors[0].source = Source::attached(Id::UNASSIGNED, Attached::Direction, 0);
+        anchors[1] = placed_at(anchors[1].clone(), 10.0);
+        anchors[1].floor = 10.0;
+        let followed = follow_words(&metrics, &mut anchors);
+        assert_eq!(followed, [(0, 1)], "premise: the tempo follows its words");
+        let words = box_of_anchor(&metrics, &anchors[0]);
+        let tempo = box_of_anchor(&metrics, &anchors[1]);
+        assert!(tempo.left > words.right, "premise: side by side");
+        let right = tempo.right - 0.3;
+        keep_directions_inside(&metrics, &mut anchors, &followed, right);
+        let (moved_words, moved_tempo) = (
+            box_of_anchor(&metrics, &anchors[0]),
+            box_of_anchor(&metrics, &anchors[1]),
+        );
+        assert!((moved_tempo.right - right).abs() < 1e-4, "{moved_tempo:?}");
+        assert!(
+            ((moved_tempo.left - moved_words.right) - (tempo.left - words.right)).abs() < 1e-4,
+            "the gap between them is kept"
+        );
     }
 
     #[test]
