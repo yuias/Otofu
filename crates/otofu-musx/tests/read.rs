@@ -1530,6 +1530,15 @@ fn lines_entry_attached_end_lands_on_its_entry() {
 }
 
 #[test]
+fn lines_without_a_measure_mark_on_their_start_measure_are_skipped() {
+    let imported = read("lines");
+    // A dashed line on the second staff, from the second quarter of the third
+    // bar to the fourth quarter of the fourth, that no measure mark names.
+    assert!(line_events(&imported, 1, 2, 1).is_empty());
+    assert!(line_events(&imported, 1, 3, 3).is_empty());
+}
+
+#[test]
 fn lines_hidden_cross_staff_and_backwards_are_skipped() {
     let imported = read("lines");
     // Hidden: starts on the first event of the third bar.

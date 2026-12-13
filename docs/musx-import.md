@@ -346,7 +346,7 @@ source settled it.
 | A hook's direction | A negative hook length turns the end down, a positive one up. Unverified: the samples hold negative hooks only. |
 | An octave line over several voices | It covers the first chord at or after its start through the last at or before its end, in every voice of the staff, both ends included. Two-octave lines read as two octaves, though no sample has one. Unverified. |
 | Whether a line style draws a line | It does when its width is above zero; a style with no width parameters draws nothing. Inferred from musxdom's default of zero and from the samples, which split cleanly; no Finale render. Unverified. |
-| A custom line with no measure mark on its start measure | Read like any other. Hairpins are read without that check too, and whether Finale draws such a shape is unknown. Unverified. |
+| A custom line with no measure mark naming it on its start measure | Skipped, as musxdom applies shapes through those marks. The dead lines in the samples duplicate live ones (three overlapping pedal marks in one bar of 112). Hairpins are read without that check: hairpins with the same gap are read as they are, and only 2 of 34 duplicate a live one. |
 | Grace notes of a covered chord under an octave line | They move with the chord, as the engraver displaces them. Finale's own export leaves the graces before the first covered chord where they are. |
 
 ## SMuFL fonts

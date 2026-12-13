@@ -3,7 +3,7 @@
 //! hairpins and the custom lines; slurs and lyric extensions are read where
 //! their notes are.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::{Discriminant, discriminant};
 
 use otofu_model::{Beats, Direction, DirectionKind, Hairpin, LineEnd, Placement, Score};
@@ -399,9 +399,9 @@ fn placement(enigma: &Enigma, shape: &Element) -> Option<Placement> {
 
 /// Puts each custom line on the events at its two ends: its words, if the
 /// style has any, then the line; a pedal line puts the pedal down and up. A line is dropped when its style is not one the
-/// reader maps (see [`classify`]), when it is hidden, when its ends are on two
-/// staves, when an end finds no event, or when it runs backwards, which Finale
-/// does not draw.
+/// reader maps (see [`classify`]), when it is hidden, when no measure mark names
+/// it on its start measure, when its ends are on two staves, when an end finds
+/// no event, or when it runs backwards, which Finale does not draw.
 pub(crate) fn lines(
     enigma: &Enigma,
     staff_map: &StaffMap,
@@ -409,8 +409,17 @@ pub(crate) fn lines(
     scale: Option<f64>,
     score: &mut Score,
 ) {
+    // A shape that no measure mark names on its start measure is dead: musxdom
+    // applies shapes through the marks, and the dead ones duplicate live lines
+    // (112's m43 would show three "Ped."). Only lines are checked: hairpins
+    // with the same gap are read as they are, and only 2 of the 34 in the
+    // corpus duplicate a live one, so the rule would buy little there.
+    let marked: HashSet<(i32, i32)> = enigma
+        .others_of("smartShapeMeasMark")
+        .filter_map(|(&(measure, _), mark)| Some((measure, mark.small("shapeNum")?)))
+        .collect();
     let mut spans = Vec::new();
-    for (_, shape) in enigma.others_of("smartShape") {
+    for (&(number, _), shape) in enigma.others_of("smartShape") {
         if shape.text_of("shapeType") != Some("smartLine") || shape.flag("hidden") {
             continue;
         }
@@ -428,6 +437,10 @@ pub(crate) fn lines(
             continue;
         };
         if (from.0.part, from.0.staff) != (to.0.part, to.0.staff) {
+            continue;
+        }
+        let start_measure = i32::try_from(from.0.measure + 1).ok();
+        if !start_measure.is_some_and(|measure| marked.contains(&(measure, number))) {
             continue;
         }
         // Positions of measures decide; two entries of one voice in one

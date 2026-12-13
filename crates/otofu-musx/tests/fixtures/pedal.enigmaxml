@@ -152,6 +152,15 @@
       </endTermSeg>
       <lineStyleID>3</lineStyleID>
     </smartShape>
+    <smartShapeMeasMark cmper="1" inci="0">
+      <shapeNum>1</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="2" inci="0">
+      <shapeNum>2</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="0">
+      <shapeNum>3</shapeNum>
+    </smartShapeMeasMark>
   </others>
   <details>
     <gfhold cmper1="1" cmper2="1">

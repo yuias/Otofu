@@ -492,6 +492,75 @@
       </endTermSeg>
       <lineStyleID>12</lineStyleID>
     </smartShape>
+    <smartShape cmper="18">
+      <shapeType>smartLine</shapeType>
+      <startTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>3</meas>
+          <edu>1024</edu>
+        </endPt>
+      </startTermSeg>
+      <endTermSeg>
+        <endPt>
+          <inst>2</inst>
+          <meas>4</meas>
+          <edu>3072</edu>
+        </endPt>
+      </endTermSeg>
+      <lineStyleID>3</lineStyleID>
+    </smartShape>
+    <smartShapeMeasMark cmper="1" inci="0">
+      <shapeNum>1</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="1">
+      <shapeNum>7</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="2">
+      <shapeNum>9</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="3">
+      <shapeNum>11</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="1" inci="4">
+      <shapeNum>17</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="2" inci="0">
+      <shapeNum>2</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="2" inci="1">
+      <shapeNum>3</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="2" inci="2">
+      <shapeNum>16</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="0">
+      <shapeNum>4</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="1">
+      <shapeNum>5</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="2">
+      <shapeNum>10</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="3">
+      <shapeNum>12</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="4">
+      <shapeNum>13</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="3" inci="5">
+      <shapeNum>14</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="4" inci="0">
+      <shapeNum>6</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="4" inci="1">
+      <shapeNum>8</shapeNum>
+    </smartShapeMeasMark>
+    <smartShapeMeasMark cmper="4" inci="2">
+      <shapeNum>15</shapeNum>
+    </smartShapeMeasMark>
   </others>
   <details>
     <gfhold cmper1="1" cmper2="1">
