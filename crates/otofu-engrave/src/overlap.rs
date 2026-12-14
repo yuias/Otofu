@@ -110,8 +110,10 @@ struct ItemBox<'a> {
     line_y: Option<f32>,
 }
 
-/// Every overlap between the items of one staff's rows, and every item of
-/// them past its system's right edge, in page, system, staff order.
+/// Every overlap between the items of one staff's rows, or between the rows
+/// of two neighbouring staves of one part (which share the gap between the
+/// hands), and every item of them past its system's right edge, in page,
+/// system, staff order.
 ///
 /// An item is the marks of one source and role on one staff. The pieces of a
 /// line at one height are one box, so that something standing in a gap between
@@ -121,6 +123,11 @@ pub fn overlaps(layout: &Layout, metrics: &Metrics) -> Vec<Finding> {
     let mut findings = Vec::new();
     for (page_index, page) in layout.pages.iter().enumerate() {
         for (system_index, system) in page.systems.iter().enumerate() {
+            let staff_items: Vec<Vec<Item>> = system
+                .staves
+                .iter()
+                .map(|staff| items(staff, metrics))
+                .collect();
             for (staff_index, staff) in system.staves.iter().enumerate() {
                 let at = |kind, centre: f32, a, b, amount| Finding {
                     kind,
@@ -132,7 +139,12 @@ pub fn overlaps(layout: &Layout, metrics: &Metrics) -> Vec<Finding> {
                     b,
                     amount,
                 };
-                let items = items(staff, metrics);
+                let items = &staff_items[staff_index];
+                // The next staff's items, where it is of the same part.
+                let next: &[Item] = match system.staves.get(staff_index + 1) {
+                    Some(below) if below.part == staff.part => &staff_items[staff_index + 1],
+                    _ => &[],
+                };
                 for (index, item) in items.iter().enumerate() {
                     if item.class == ItemClass::Pedal {
                         // A "Ped." on its own star reads as one word.
@@ -153,7 +165,7 @@ pub fn overlaps(layout: &Layout, metrics: &Metrics) -> Vec<Finding> {
                             }
                         }
                     }
-                    for other in &items[index + 1..] {
+                    for other in items[index + 1..].iter().chain(next) {
                         if item.source.is_some() && item.source == other.source {
                             continue;
                         }
@@ -548,6 +560,41 @@ mod tests {
             findings[0].b,
             Some((ItemClass::Dynamic, "dynamicPiano".to_string()))
         );
+    }
+
+    /// The rows of two staves meet in the gap between them: within one part
+    /// their items are compared, between two parts they are not.
+    #[test]
+    fn overlap_compares_the_rows_of_two_staves_of_one_part() {
+        let font = bravura().or_else(|| {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            None
+        });
+        let Some(font) = font else { return };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let staff_of = |part, mark| StaffLayout {
+            part,
+            marks: vec![mark],
+            ..StaffLayout::default()
+        };
+        let with_parts = |lower_part| {
+            let mut layout = layout_of(Vec::new());
+            layout.pages[0].systems[0].staves = vec![
+                staff_of(
+                    0,
+                    glyph(MarkRole::Direction, "dynamicForte", 10.0, 9.0, source(1)),
+                ),
+                staff_of(
+                    lower_part,
+                    glyph(MarkRole::Direction, "dynamicPiano", 10.2, 9.0, source(2)),
+                ),
+            ];
+            overlaps(&layout, &metrics)
+        };
+        let one_part = with_parts(0);
+        assert_eq!(one_part.len(), 1, "{one_part:?}");
+        assert_eq!(one_part[0].staff, 1);
+        assert!(with_parts(1).is_empty());
     }
 
     #[test]
