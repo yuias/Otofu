@@ -69,7 +69,7 @@ pub use source::{apply_source_layout, source_layout_of};
 ///
 /// A file of an older version is migrated step by step when it is read, and one
 /// of a newer version is read as far as this build can.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// `STEPS[n - 1]` rewrites a version-`n` document into version `n + 1`'s shape.
 ///
@@ -89,6 +89,7 @@ const STEPS: [fn(&mut serde_json::Value); (VERSION - 1) as usize] = [
     unchanged,
     unchanged,
     unchanged,
+    list_verse_baselines,
 ];
 
 /// Which version of the format a document was read from, against this build's.
@@ -344,6 +345,34 @@ fn name_parts_by_id(value: &mut serde_json::Value) {
             .iter()
             .filter_map(|index| ids.get(usize::try_from(index.as_u64()?).ok()?).cloned())
             .collect();
+    }
+}
+
+/// Version 13 fixed the first verse's baseline and stepped the later verses
+/// from it by `verse_gap`; 14 lists a baseline per verse and steps only those
+/// past the list. A one-entry list places every verse where 13 did.
+fn list_verse_baselines(value: &mut serde_json::Value) {
+    let lyrics = |options: &mut serde_json::Value| {
+        let Some(lyrics) = options
+            .get_mut("lyrics")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return;
+        };
+        let list = match lyrics.remove("first_baseline") {
+            Some(depth @ serde_json::Value::Number(_)) => vec![depth],
+            _ => Vec::new(),
+        };
+        lyrics.insert("verse_baselines".to_owned(), list.into());
+    };
+    if let Some(options) = value.get_mut("options") {
+        lyrics(options);
+    }
+    if let Some(layouts) = value
+        .get_mut("part_layouts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        layouts.iter_mut().for_each(lyrics);
     }
 }
 

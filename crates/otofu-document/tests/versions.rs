@@ -121,6 +121,22 @@ fn the_step_to_version_10_names_parts_by_id() {
 }
 
 #[test]
+fn the_step_to_version_14_lists_the_first_verse_baseline() {
+    let json = Document::file_text(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v13.otofu")).unwrap(),
+    )
+    .expect("the version 13 fixture");
+    assert!(json.contains(r#""first_baseline":8.2"#));
+    let read = Document::open(&json).expect("the version 13 fixture should open");
+
+    // Verse 1 at 8.2 and verse 2 one step of 2.2 below it, as version 13 put them.
+    let lyrics = &read.document.options.lyrics;
+    assert_eq!(lyrics.verse_baselines, vec![8.2]);
+    assert_eq!(lyrics.verse_gap, 2.2);
+    assert_eq!(lyrics.fixed_depth(2), Some(8.2 + 2.2));
+}
+
+#[test]
 fn a_current_document_opens_as_current() {
     let read = Document::open(&saved_as_version(VERSION)).expect("a current document");
     assert_eq!(read.origin, Origin::Current);
