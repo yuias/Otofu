@@ -4911,83 +4911,155 @@ fn an_accidental_every_note_carries_comes_off() {
     assert_eq!(session.accidental_toggle(&[], Accidental::Sharp), None);
 }
 
-#[test]
-fn a_dot_follows_the_first_chord() {
-    let font = font_or_skip!();
-    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
-    let score = scored(vec![vec![
-        quarter_at(Step::C),
-        quarter_at(Step::D),
-        Event::Chord(Chord::single(Pitch::new(Step::E, 0, 4), triplet)),
-        Event::Chord(Chord::single(Pitch::new(Step::F, 0, 4), Duration::Measure)),
-    ]]);
-    let ids: Vec<Id> = (0..4).map(|index| chord_ids(&score, 0, index).0).collect();
-    let mut session = opened(score, font);
-
-    let dot = |event, duration| Command::SetDuration { event, duration };
-    let dotted = Duration::dotted(NoteValue::Quarter, 1);
-
-    // The first has no dot, so every chord with a written value takes one. A
-    // tuplet is kept, and a whole-measure length has no value to dot.
-    let commands = session.dot_toggle(&ids).expect("the quarters are dotted");
-    assert_eq!(
-        commands,
-        vec![
-            dot(ids[0], dotted),
-            dot(ids[1], dotted),
-            dot(
-                ids[2],
-                Duration::dotted(NoteValue::Eighth, 1).with_tuplet(TupletRatio::new(3, 2))
-            ),
-        ]
-    );
-
-    // The first has one, so the dot comes off it and off every other that has
-    // one, and a chord with none is left as it was.
-    session
-        .apply(vec![dot(ids[0], dotted)])
-        .expect("the edit applies");
-    assert_eq!(
-        session.dot_toggle(&ids[..2]),
-        Some(vec![dot(ids[0], Duration::new(NoteValue::Quarter))])
-    );
-
-    // A selection with no written value has nothing to dot.
-    assert_eq!(session.dot_toggle(&ids[3..]), None);
+/// The first bar's first voice as (is a rest, duration), which is what a
+/// change of value rewrites.
+fn rhythm(session: &Session) -> Vec<(bool, Duration)> {
+    session.score().parts[0].staves[0].measures[0].voices[0]
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::Chord(chord) => (false, chord.duration),
+            Event::Rest(rest) => (true, rest.duration),
+        })
+        .collect()
 }
 
 #[test]
-fn a_dot_comes_off_a_later_chord_while_the_first_is_dotted() {
+fn a_dot_follows_the_first_chord() {
     let font = font_or_skip!();
-    let score = scored(vec![vec![
+    let score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            quarter_at(Step::D),
+            rest_of(NoteValue::Half),
+        ],
+        vec![Event::Chord(Chord::single(
+            Pitch::new(Step::F, 0, 4),
+            Duration::Measure,
+        ))],
+    ]);
+    let ids: Vec<Id> = (0..2).map(|index| chord_ids(&score, 0, index).0).collect();
+    let whole = chord_ids(&score, 1, 0).0;
+    let mut session = opened(score, font);
+    let quarter = Duration::new(NoteValue::Quarter);
+    let dotted = Duration::dotted(NoteValue::Quarter, 1);
+
+    // The first has no dot, so both take one, and the half rest after them
+    // gives up the room.
+    let commands = session.dot_toggle(&ids).expect("the quarters are dotted");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(
+        rhythm(&session),
+        vec![(false, dotted), (false, dotted), (true, quarter)]
+    );
+
+    // The first has one, so the dot comes off it alone, and the silence it
+    // leaves stands right after it.
+    let commands = session.dot_toggle(&ids[..1]).expect("the dot comes off");
+    session.apply(commands).expect("the edit applies");
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, quarter),
+            (true, Duration::new(NoteValue::Eighth)),
+            (false, dotted),
+            (true, quarter),
+        ]
+    );
+
+    // A selection with no written value has nothing to dot.
+    assert_eq!(session.dot_toggle(&[whole]), None);
+}
+
+#[test]
+fn a_tuplet_member_takes_a_dot_as_before() {
+    let font = font_or_skip!();
+    let triplet = Duration::new(NoteValue::Eighth).with_tuplet(TupletRatio::new(3, 2));
+    let mut events: Vec<Event> = [Step::C, Step::D, Step::E]
+        .into_iter()
+        .map(|step| Event::Chord(Chord::single(Pitch::new(step, 0, 4), triplet)))
+        .collect();
+    events.extend([quarter_at(Step::F), rest_of(NoteValue::Half)]);
+    let score = scored(vec![events]);
+    let member = chord_ids(&score, 0, 1).0;
+    let session = opened(score, font);
+
+    // Set as asked, with the bar's rests left alone: the ratio is what a
+    // change inside a tuplet puts in question, not the rests.
+    assert_eq!(
+        session.dot_toggle(&[member]),
+        Some(vec![Command::SetDuration {
+            event: member,
+            duration: Duration::dotted(NoteValue::Eighth, 1).with_tuplet(TupletRatio::new(3, 2)),
+        }])
+    );
+}
+
+#[test]
+fn a_longer_value_does_not_overfill_a_bar() {
+    let font = font_or_skip!();
+    let full = scored(vec![vec![
         quarter_at(Step::C),
         quarter_at(Step::D),
         quarter_at(Step::E),
+        quarter_at(Step::F),
     ]]);
-    let ids: Vec<Id> = (0..3).map(|index| chord_ids(&score, 0, index).0).collect();
-    let mut session = opened(score, font);
+    let ids: Vec<Id> = (0..4).map(|index| chord_ids(&full, 0, index).0).collect();
+    let mut session = opened(full, font);
+    let quarter = Duration::new(NoteValue::Quarter);
 
-    let dot = |event, duration| Command::SetDuration { event, duration };
-    let dotted = Duration::dotted(NoteValue::Quarter, 1);
-    session
-        .apply(vec![dot(ids[0], dotted), dot(ids[2], dotted)])
-        .expect("the edit applies");
+    // Four quarters fill 4/4: nothing after any of them can give way.
+    assert_eq!(session.dot_toggle(&ids[..1]), None);
+    assert_eq!(session.dot_toggle(&ids[3..]), None);
+    assert_eq!(session.revaluing(&ids[1..2], NoteValue::Half), None);
 
-    // The first is dotted, so the dot comes off the later one as well; the
-    // chord between them has none to lose.
+    // A shorter value leaves a rest right after the chord.
+    let commands = session
+        .revaluing(&ids[..1], NoteValue::Eighth)
+        .expect("an eighth fits");
+    session.apply(commands).expect("the edit applies");
+    let eighth = Duration::new(NoteValue::Eighth);
     assert_eq!(
-        session.dot_toggle(&ids),
-        Some(vec![
-            dot(ids[0], Duration::new(NoteValue::Quarter)),
-            dot(ids[2], Duration::new(NoteValue::Quarter)),
-        ])
+        rhythm(&session),
+        vec![
+            (false, eighth),
+            (true, eighth),
+            (false, quarter),
+            (false, quarter),
+            (false, quarter),
+        ]
     );
 
-    // Started from an undotted chord, the selection is dotted, and a chord
-    // that already is dotted is left as it is.
+    // A rest in the middle of the bar takes up the push, and what follows it
+    // stays where it was.
+    let score = scored(vec![vec![
+        quarter_at(Step::C),
+        rest_of(NoteValue::Quarter),
+        quarter_at(Step::E),
+        quarter_at(Step::F),
+    ]]);
+    let first = chord_ids(&score, 0, 0).0;
+    let mut session = opened(score, font_or_skip!());
+    let commands = session.dot_toggle(&[first]).expect("the rest gives way");
+    session.apply(commands).expect("the edit applies");
     assert_eq!(
-        session.dot_toggle(&ids[1..]),
-        Some(vec![dot(ids[1], dotted)])
+        rhythm(&session),
+        vec![
+            (false, Duration::dotted(NoteValue::Quarter, 1)),
+            (true, eighth),
+            (false, quarter),
+            (false, quarter),
+        ]
+    );
+    session.undo().expect("undoable");
+    assert_eq!(
+        rhythm(&session),
+        vec![
+            (false, quarter),
+            (true, quarter),
+            (false, quarter),
+            (false, quarter)
+        ]
     );
 }
 
@@ -5099,19 +5171,15 @@ fn a_value_sets_chords_and_grace_groups_in_one_batch() {
     let commands = session
         .revaluing(&[chord, grace], NoteValue::Sixteenth)
         .expect("both change");
-    assert_eq!(
-        commands,
-        vec![
-            Command::SetDuration {
-                event: chord,
-                duration: Duration::new(NoteValue::Sixteenth)
-            },
-            Command::SetGraceValue {
-                grace: group,
-                value: NoteValue::Sixteenth
-            },
-        ]
-    );
+    // Rests that refill the bar come along; the two changes are what matter.
+    assert!(commands.contains(&Command::SetDuration {
+        event: chord,
+        duration: Duration::new(NoteValue::Sixteenth)
+    }));
+    assert!(commands.contains(&Command::SetGraceValue {
+        grace: group,
+        value: NoteValue::Sixteenth
+    }));
     let changed = session.apply(commands).expect("one batch applies");
     assert!(!changed.redraw.is_empty());
     assert_eq!(

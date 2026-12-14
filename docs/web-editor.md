@@ -116,6 +116,12 @@ Finale's layout.
 A grace note selects its whole grace group; a digit sets the group's value, and
 grace notes take no dot.
 
+A dot or a longer value pushes what follows later, and the plain rests after the
+chord in its bar give up the room; a shorter value leaves a rest right after the
+chord. Where the rests after it and the bar's unwritten end are not enough, the
+change is refused rather than the bar overfilled or a note written over. A bar
+in free time grows or shrinks instead.
+
 Delete takes the selected notes and rests out of the bar; what follows them in
 the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a
