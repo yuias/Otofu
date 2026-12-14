@@ -2524,9 +2524,10 @@ fn layout_lyric_baseline_gap_and_family() {
 }
 
 #[test]
-fn layout_lyric_baselines_keep_each_verses_own_depth() {
+fn layout_lyric_baselines_keep_each_lyrics_own_depth() {
     // A third verse set above the first, as Finale does for a verse sung in
-    // another passage on an earlier verse's row: -48 - 150 is 8.25 spaces.
+    // another passage on an earlier verse's row: -48 - 150 is 8.25 spaces. A
+    // section, numbered after the verses, by its own record: -48 - 100.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.enigmaxml");
     let enigma = fs::read_to_string(path).unwrap().replace(
         "  </details>",
@@ -2538,24 +2539,30 @@ fn layout_lyric_baselines_keep_each_verses_own_depth() {
       <basedisp>-150</basedisp>
       <lyricNumber>3</lyricNumber>
     </baselinesLyricsVerse>
+    <lyrDataSection entnum="1" inci="0">
+      <lyricNumber>1</lyricNumber>
+      <syll>1</syll>
+    </lyrDataSection>
+    <baselinesLyricsSection cmper1="0" cmper2="0" inci="0">
+      <basedisp>-100</basedisp>
+      <lyricNumber>1</lyricNumber>
+    </baselinesLyricsSection>
   </details>"#,
     );
     let enigma = enigma.replace(
         "  </texts>",
-        "    <verse number=\"3\">^fontid(26)^size(12)^nfx(0)la</verse>\n  </texts>",
+        r#"    <verse number="3">^fontid(26)^size(12)^nfx(0)la</verse>
+    <section number="1">^fontid(26)^size(12)^nfx(0)la</section>
+  </texts>"#,
     );
     let layout = read_enigma(&enigma).unwrap().layout;
-    let expected = [8.75, 11.0, 8.25];
-    assert_eq!(
-        layout.lyric_baselines.len(),
-        3,
-        "{:?}",
-        layout.lyric_baselines
-    );
-    for (depth, want) in layout.lyric_baselines.iter().zip(expected) {
+    let expected = [8.75, 11.0, 8.25, 148.0 / 24.0];
+    let baselines = &layout.lyric_baselines;
+    assert_eq!(baselines.len(), expected.len(), "{baselines:?}");
+    for (depth, want) in baselines.iter().zip(expected) {
         close(Some(*depth), want);
     }
-    // The stated verses give no usable step to a verse past them.
+    // The stated lyrics give no usable step to one past them.
     assert_eq!(layout.lyric_verse_gap, None);
 }
 

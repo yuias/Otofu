@@ -246,13 +246,18 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         }
     }
 
-    // Lyric baselines: per verse, the depth below the staff's top line at each
-    // (system, staff) that sings it.
-    let verses = enigma
-        .texts
-        .get("verse")
-        .and_then(|texts| texts.keys().next_back().copied())
-        .unwrap_or(0);
+    // Lyric baselines: per lyric number, the depth below the staff's top line
+    // at each (system, staff) that sings it. Verses, sections and choruses
+    // share one numbering, in that order (as the lyric reader numbers them),
+    // and each kind has baseline records of its own.
+    let highest = |tag: &str| {
+        enigma
+            .texts
+            .get(tag)
+            .and_then(|texts| texts.keys().next_back().copied())
+            .unwrap_or(0)
+    };
+    let (verses, sections) = (highest("verse"), highest("section"));
     let offsets = |tag: &str| -> HashMap<(i32, i32, i32), f64> {
         enigma
             .details_of(tag)
@@ -264,15 +269,25 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
             })
             .collect()
     };
-    let (staff_offsets, system_offsets) = (
-        offsets("baselinesLyricsVerse"),
-        offsets("baselinesSysLyricsVerse"),
-    );
+    let kinds = ["Verse", "Section", "Chorus"].map(|kind| {
+        (
+            offsets(&format!("baselinesLyrics{kind}")),
+            offsets(&format!("baselinesSysLyrics{kind}")),
+        )
+    });
+    let kind_of = |number: i32| {
+        if number <= verses {
+            (&kinds[0], number)
+        } else if number <= verses + sections {
+            (&kinds[1], number - verses)
+        } else {
+            (&kinds[2], number - verses - sections)
+        }
+    };
     let mut depths: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
     for (&(cmper, record), staves) in systems.iter().zip(&placed) {
         let measures = record.small("startMeas").unwrap_or(0)..record.small("endMeas").unwrap_or(0);
         for staff in staves {
-            // Only verses: sections and choruses are numbered after them.
             let sung: BTreeSet<i32> = score.parts[staff.addr.part].staves[staff.addr.staff]
                 .measures
                 .iter()
@@ -285,34 +300,39 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                 })
                 .flat_map(|chord| &chord.lyrics)
                 .map(|lyric| i32::from(lyric.number))
-                .filter(|number| *number <= verses)
                 .collect();
-            for verse in sung {
+            for number in sung {
+                let ((staff_offsets, system_offsets), own) = kind_of(number);
                 let offset = |offsets: &HashMap<_, f64>, first, second| {
-                    offsets.get(&(first, second, verse)).copied().unwrap_or(0.0)
+                    offsets.get(&(first, second, own)).copied().unwrap_or(0.0)
                 };
                 // The baseline starts half the bottom line down, and each of the
                 // three records moves it.
                 let position = staff.bottom / 2.0
-                    + offset(&staff_offsets, 0, 0)
-                    + offset(&staff_offsets, 0, staff.staff)
-                    + offset(&system_offsets, cmper, staff.staff);
+                    + offset(staff_offsets, 0, 0)
+                    + offset(staff_offsets, 0, staff.staff)
+                    + offset(system_offsets, cmper, staff.staff);
                 depths
-                    .entry(verse)
+                    .entry(number)
                     .or_default()
                     .push((staff.top - position) / EVPU_PER_SPACE);
             }
         }
     }
-    let medians: BTreeMap<i32, f64> = depths
+    let numbered: BTreeMap<i32, f64> = depths
         .into_iter()
-        .filter_map(|(verse, depths)| Some((verse, median(depths)?)))
+        .filter_map(|(number, depths)| Some((number, median(depths)?)))
         .collect();
-    // Finale gives each system its own rows, so a verse sung in another
-    // passage can sit on an earlier verse's row: each verse keeps its own
-    // depth rather than a step by verse number.
+    // Finale gives each system its own rows, so a lyric sung in another
+    // passage can sit on an earlier one's row: each keeps its own depth
+    // rather than a step by number.
     let lyric_baselines: Vec<f32> = (1..)
-        .map_while(|verse| medians.get(&verse).map(|depth| *depth as f32))
+        .map_while(|number| numbered.get(&number).map(|depth| *depth as f32))
+        .collect();
+    // The font and size below come from the verses' own texts.
+    let medians: BTreeMap<i32, f64> = numbered
+        .into_iter()
+        .filter(|(number, _)| *number <= verses)
         .collect();
     let lyric_verse_gap = match lyric_baselines.as_slice() {
         [first, .., last] => Some((last - first) / (lyric_baselines.len() - 1) as f32),
