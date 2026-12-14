@@ -2704,10 +2704,11 @@ impl Session {
     /// rewritten so that it still adds up.
     ///
     /// A longer chord pushes what follows it later, and the plain rests after
-    /// it in the bar take up the push, as in insert mode; a shorter one leaves
-    /// a rest right after it, so what follows keeps its place. Either way the
-    /// silence next to the change is spelled again with the rests it runs
-    /// into. The push stops at the barline: where the
+    /// it in the bar take up the push, as in insert mode; a shorter one pulls
+    /// what follows earlier, as deleting does, and the length it gave up joins
+    /// the first rests after it, or the end of the bar. Either way those rests
+    /// are spelled again, so a dot taken off undoes the dot put on. The push
+    /// stops at the barline: where the
     /// rests after a chord, and the bar's unwritten end, are too short for it,
     /// the whole batch is refused rather than the bar overfilled or a note
     /// written over. A bar in free time has no length to fill, so it just
@@ -2818,7 +2819,11 @@ impl Session {
                     run.push(event.id());
                     continue;
                 }
-                flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor);
+                // Silence given up with no rest reached yet travels on, and
+                // what follows moves earlier.
+                if !(dirty && run.is_empty() && slack > Beats::default()) {
+                    flush(&mut slack, &mut dirty, &mut run, &mut pos, &mut anchor);
+                }
                 // A tuplet member's change would leave lengths no rest spells,
                 // and the block's own ratio is the question, so it is set
                 // as asked and left out of the accounting.

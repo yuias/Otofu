@@ -4953,16 +4953,16 @@ fn a_dot_follows_the_first_chord() {
         vec![(false, dotted), (false, dotted), (true, quarter)]
     );
 
-    // The first has one, so the dot comes off it alone, and the silence it
-    // leaves stands right after it.
+    // The first has one, so the dot comes off it alone; the second moves up
+    // to meet it and the silence joins the rest at the end.
     let commands = session.dot_toggle(&ids[..1]).expect("the dot comes off");
     session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
         vec![
             (false, quarter),
-            (true, Duration::new(NoteValue::Eighth)),
             (false, dotted),
+            (true, Duration::new(NoteValue::Eighth)),
             (true, quarter),
         ]
     );
@@ -5013,7 +5013,8 @@ fn a_longer_value_does_not_overfill_a_bar() {
     assert_eq!(session.dot_toggle(&ids[3..]), None);
     assert_eq!(session.revaluing(&ids[1..2], NoteValue::Half), None);
 
-    // A shorter value leaves a rest right after the chord.
+    // A shorter value pulls what follows earlier, as deleting does, and the
+    // bar is filled up again at its end.
     let commands = session
         .revaluing(&ids[..1], NoteValue::Eighth)
         .expect("an eighth fits");
@@ -5023,10 +5024,10 @@ fn a_longer_value_does_not_overfill_a_bar() {
         rhythm(&session),
         vec![
             (false, eighth),
+            (false, quarter),
+            (false, quarter),
+            (false, quarter),
             (true, eighth),
-            (false, quarter),
-            (false, quarter),
-            (false, quarter),
         ]
     );
 
@@ -5051,7 +5052,9 @@ fn a_longer_value_does_not_overfill_a_bar() {
             (false, quarter),
         ]
     );
-    session.undo().expect("undoable");
+    // Taking the dot off gives the rest back where it was.
+    let commands = session.dot_toggle(&[first]).expect("the dot comes off");
+    session.apply(commands).expect("the edit applies");
     assert_eq!(
         rhythm(&session),
         vec![
