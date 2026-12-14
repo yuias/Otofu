@@ -32,7 +32,10 @@ What the engraver draws today.
 - Articulations, fermatas, arpeggios, tremolos (single and two-note)
 - Trills with wavy lines, mordents and turns with their accidentals
 - Dynamics, hairpins, written instructions, placed in one row per side of a
-  staff (between the hands on a grand staff); hairpins that meet leave a gap,
+  staff (between the hands on a grand staff, where the dynamics and hairpins
+  written under the upper staff and over the lower one share one row unless a
+  cross-staff beam or the staves' notes leave no common height); hairpins that
+  meet leave a gap,
   a dynamic written at a bar's end stands before the barline, and nothing on
   the row runs past the system's right edge
 - Pedal marks: bracket with retake notches, or the word and release sign

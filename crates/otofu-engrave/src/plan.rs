@@ -13087,6 +13087,7 @@ impl LyricAnchor {
 
 /// The box a dynamic is drawn in, with the event and moment it was written
 /// at, as `emit_hairpins` keeps the wedges off it.
+#[derive(Debug, Clone, Copy)]
 struct DynamicBox {
     id: Id,
     below: bool,
@@ -13440,11 +13441,15 @@ fn curve_towards_gap(from: usize, to: usize) -> Option<bool> {
     (from != to).then_some(from < to)
 }
 
-/// Puts every staff of a system's directions on a row of their own.
+/// Puts every staff of a system's directions on a row of their own, except
+/// that the rows under and over the two staves of a part may share one.
 ///
 /// Dynamics and instructions line up across a system rather than following the
 /// notes they mark up and down: a row of them reads as one stream, and a ragged
-/// one reads as several. A row therefore clears its whole staff, and the
+/// one reads as several. For the same reason the dynamics and hairpins written
+/// under a part's upper staff and over its lower one stand on one baseline
+/// wherever each still clears both staves there and none stands on another
+/// (see [`can_share_row`]). A row therefore clears its whole staff, and the
 /// neighbouring staff too, since the gap between the hands of a grand staff is
 /// exactly where a dynamic belongs. A row is one baseline, but every item on it
 /// keeps its own clearance from the ink beside it ([`direction_clearance`]).
@@ -13637,6 +13642,7 @@ fn place_directions(
     let beside_beams: Vec<(Option<f32>, Option<f32>)> = (0..anchors.len())
         .map(|index| (far_ink(index, true), far_ink(index, false)))
         .collect();
+    let mut plans: Vec<Option<RowPlan>> = vec![None; anchors.len()];
     for (index, staff_anchors) in anchors.iter().enumerate() {
         if staff_anchors.is_empty() {
             continue;
@@ -13735,6 +13741,116 @@ fn place_directions(
                 row_above_parts(metrics, &bounds),
             ),
         };
+        // How far each row may move into the gap and still clear the far
+        // staff, as `row_below` and `row_above` test it; read for a row of
+        // one part only.
+        let (lowest_under, highest_over) = match bounds.as_slice() {
+            [only] => (
+                only.next_highest.map(|limit| {
+                    let drops = side_extent(metrics, only.anchors, true, false, true);
+                    limit - drops.clearance - drops.extent
+                }),
+                only.previous_lowest.map(|limit| {
+                    let rises = side_extent(metrics, only.anchors, false, true, true);
+                    limit + rises.clearance + rises.extent
+                }),
+            ),
+            _ => (None, None),
+        };
+        plans[index] = Some(RowPlan {
+            under,
+            over,
+            squeezed_below,
+            squeezed_above,
+            lowest_under,
+            highest_over,
+        });
+    }
+
+    // The gap between the two staves of a part holds one row: a dynamic
+    // written under the upper staff and a hairpin written over the lower one
+    // read as one stream between the hands, as they are engraved. Both rows
+    // move to one baseline wherever each still clears both staves there.
+    let mut shared = vec![false; anchors.len()];
+    for gap in 0..anchors.len().saturating_sub(1) {
+        let (Some(upper), Some(lower)) = (plans[gap], plans[gap + 1]) else {
+            continue;
+        };
+        if system.staves[gap].part != system.staves[gap + 1].part
+            || upper.squeezed_below
+            || lower.squeezed_above
+            || !can_share_row(metrics, &anchors[gap], &anchors[gap + 1])
+        {
+            continue;
+        }
+        let (Some(deepest), Some(highest)) = (upper.lowest_under, lower.highest_over) else {
+            continue;
+        };
+        let (from, to) = (upper.under.max(highest), deepest.min(lower.over));
+        if from > to {
+            continue;
+        }
+        let baseline = ((upper.under + lower.over) * 0.5).clamp(from, to);
+        // A cross-staff beam in the gap is left out of both rows' bounds and
+        // dodged once they are placed, so a shared baseline that would put
+        // either row on one keeps the rows where they were.
+        // The beam's stems and the notes they join span the gap with it.
+        let beams = gap_obstacles.get(gap).map_or(&[][..], Vec::as_slice);
+        if !beams.is_empty() {
+            let mut obstacles = beams.to_vec();
+            for marks in &gap_marks[gap..=gap + 1] {
+                obstacles.extend(marks.heads.iter().chain(&marks.stems));
+            }
+            if row_meets(metrics, &anchors[gap], true, baseline, &obstacles)
+                || row_meets(metrics, &anchors[gap + 1], false, baseline, &obstacles)
+            {
+                continue;
+            }
+        }
+        plans[gap].as_mut().expect("read above").under = baseline;
+        plans[gap + 1].as_mut().expect("read above").over = baseline;
+        shared[gap] = true;
+    }
+
+    for (index, staff_anchors) in anchors.iter().enumerate() {
+        let Some(RowPlan {
+            under,
+            over,
+            squeezed_below,
+            squeezed_above,
+            ..
+        }) = plans[index]
+        else {
+            continue;
+        };
+        // The dynamics of the row this staff's row shares its gap with, where
+        // it does, for the hairpins to stop short of; taken undodged, as a
+        // dodge on a shared row is rare and moves a dynamic off the line.
+        let partner = |other: usize, other_below: bool, baseline: f32| {
+            anchors[other]
+                .iter()
+                .filter(|anchor| {
+                    anchor.below == other_below && matches!(anchor.kind, DirectionKind::Dynamic(_))
+                })
+                .filter_map(|anchor| {
+                    let reference = direction_reference(anchor)?;
+                    Some(DynamicBox {
+                        id: anchor.source.id,
+                        below: !other_below,
+                        x: anchor.x,
+                        moment: anchor.moment,
+                        drawn: direction_bounds(metrics, anchor, reference, baseline),
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut partners = Vec::new();
+        if shared[index] {
+            partners.extend(partner(index + 1, false, under));
+        }
+        if index > 0 && shared[index - 1] {
+            partners.extend(partner(index - 1, true, over));
+        }
 
         // `gap_obstacles[g]` is the gap below staff `g` (equally, above staff
         // `g + 1`), so the row below staff `index` reads its own entry and
@@ -13762,6 +13878,7 @@ fn place_directions(
             &mut placed,
             metrics,
             staff_anchors,
+            &partners,
             under,
             over,
             &obstacles_below,
@@ -13781,16 +13898,157 @@ fn place_directions(
     }
 }
 
+/// Where one staff's rows go, as `place_directions` works it out before it
+/// draws any of them.
+#[derive(Debug, Clone, Copy)]
+struct RowPlan {
+    under: f32,
+    over: f32,
+    squeezed_below: bool,
+    squeezed_above: bool,
+    /// The lowest baseline the row below may take and still clear the next
+    /// staff; `None` without a next staff or for a row of several parts.
+    lowest_under: Option<f32>,
+    /// The highest the row above may take, against the staff before.
+    highest_over: Option<f32>,
+}
+
+/// Whether the row under staff `upper` and the row over the staff below it,
+/// `lower`, can stand on one baseline: both hold something and only dynamics
+/// and hairpins, and no dynamic of one stands on a dynamic of the other or
+/// inside one of its hairpins. A hairpin ending at the other row's dynamic is
+/// fine, as the hairpin stops short of it.
+fn can_share_row(metrics: &Metrics, upper: &[DirectionAnchor], lower: &[DirectionAnchor]) -> bool {
+    let side = |anchors: &[DirectionAnchor], below: bool| -> Option<Vec<DirectionAnchor>> {
+        let row: Vec<DirectionAnchor> = anchors
+            .iter()
+            .filter(|anchor| anchor.below == below)
+            .cloned()
+            .collect();
+        let only_dynamics = row.iter().all(|anchor| {
+            matches!(
+                anchor.kind,
+                DirectionKind::Dynamic(_)
+                    | DirectionKind::HairpinStart { .. }
+                    | DirectionKind::HairpinStop { .. }
+            )
+        });
+        (!row.is_empty() && only_dynamics).then_some(row)
+    };
+    let (Some(upper), Some(lower)) = (side(upper, true), side(lower, false)) else {
+        return false;
+    };
+    let dynamics = |row: &[DirectionAnchor]| -> Vec<(f32, f32)> {
+        row.iter()
+            .filter_map(|anchor| {
+                let reference = direction_reference(anchor)?;
+                let bounds = direction_bounds(metrics, anchor, reference, 0.0);
+                Some((bounds.left, bounds.right))
+            })
+            .collect()
+    };
+    let (upper_wedges, lower_wedges) = (wedge_spans(&upper), wedge_spans(&lower));
+    // Two wedges are kept apart only within one row, so on a shared one they
+    // need the room a row leaves between its own.
+    let wedges_meet = upper_wedges.iter().any(|&(start, stop)| {
+        lower_wedges.iter().any(|&(other_start, other_stop)| {
+            start - HAIRPIN_PAIR_GAP < other_stop && other_start < stop + HAIRPIN_PAIR_GAP
+        })
+    });
+    let clashes = |ours: &[DirectionAnchor], theirs: &[DirectionAnchor]| {
+        let their_hairpins = wedge_spans(theirs);
+        dynamics(ours).into_iter().any(|(left, right)| {
+            let centre = (left + right) * 0.5;
+            dynamics(theirs)
+                .into_iter()
+                .any(|(other_left, other_right)| {
+                    left - HAIRPIN_GAP < other_right && other_left < right + HAIRPIN_GAP
+                })
+                || their_hairpins
+                    .iter()
+                    .any(|&(start, stop)| start < centre && centre < stop)
+        })
+    };
+    !wedges_meet && !clashes(&upper, &lower) && !clashes(&lower, &upper)
+}
+
+/// The spans of a row's wedges, from start to stop. A wedge with only one end
+/// on this system runs to the system's edge on the other side, which is taken
+/// as unbounded here.
+fn wedge_spans(row: &[DirectionAnchor]) -> Vec<(f32, f32)> {
+    let pairs = pair_line_ends(row, DirectionLine::Hairpin);
+    let stops: Vec<usize> = pairs.iter().filter_map(|&(_, stop)| stop).collect();
+    let lone_stops = row.iter().enumerate().filter(|(index, anchor)| {
+        matches!(anchor.kind, DirectionKind::HairpinStop { .. }) && !stops.contains(index)
+    });
+    pairs
+        .iter()
+        .map(|&(start, stop)| {
+            (
+                row[start].position(),
+                stop.map_or(f32::INFINITY, |stop| row[stop].position()),
+            )
+        })
+        .chain(lone_stops.map(|(_, anchor)| (f32::NEG_INFINITY, anchor.position())))
+        .collect()
+}
+
+/// Whether the dynamics and hairpins on one side of a staff, drawn on
+/// `baseline`, would stand on any of `obstacles`.
+fn row_meets(
+    metrics: &Metrics,
+    anchors: &[DirectionAnchor],
+    below: bool,
+    baseline: f32,
+    obstacles: &[&Mark],
+) -> bool {
+    let row: Vec<DirectionAnchor> = anchors
+        .iter()
+        .filter(|anchor| anchor.below == below)
+        .cloned()
+        .collect();
+    let (above, beneath) = metrics.vertical_extent("dynamicPiano");
+    let wedge_middle = baseline + (above + beneath) * 0.5;
+    let wedge_half = HAIRPIN_SPREAD * 0.5 + metrics.hairpin * 0.5;
+    let boxes = row
+        .iter()
+        .filter_map(|anchor| {
+            let reference = direction_reference(anchor)?;
+            Some(direction_bounds(metrics, anchor, reference, baseline))
+        })
+        .chain(wedge_spans(&row).into_iter().map(|(start, stop)| {
+            Rect::new(
+                start,
+                wedge_middle - wedge_half,
+                stop,
+                wedge_middle + wedge_half,
+            )
+        }))
+        .collect::<Vec<_>>();
+    obstacles.iter().any(|mark| {
+        let obstacle = hit::bounds(mark, metrics);
+        boxes.iter().any(|item| {
+            item.left < obstacle.right
+                && obstacle.left < item.right
+                && item.top < obstacle.bottom
+                && obstacle.top < item.bottom
+        })
+    })
+}
+
 /// Draws staff `index`'s rows at baselines `under` (below) and `over` (above,
 /// before the chord-name lift) into `placed`, as [`place_directions`] does.
 ///
 /// Placement and [`row_footprint`] both draw through this, so a footprint is
-/// the very ink a row leaves.
+/// the very ink a row leaves. `partners` are the dynamics of another staff's
+/// row that shares a baseline with one of these rows, which the hairpins keep
+/// clear of as of their own.
 #[allow(clippy::too_many_arguments)]
 fn emit_rows(
     placed: &mut Vec<Mark>,
     metrics: &Metrics,
     staff_anchors: &[DirectionAnchor],
+    partners: &[DynamicBox],
     under: f32,
     over: f32,
     obstacles_below: &[&Mark],
@@ -13823,7 +14081,7 @@ fn emit_rows(
     );
     // What `emit_hairpins` reads to keep a hairpin off the boxes of the
     // dynamics beside its ends, wherever a dodge left them.
-    let dynamic_boxes: Vec<DynamicBox> = staff_anchors
+    let mut dynamic_boxes: Vec<DynamicBox> = staff_anchors
         .iter()
         .zip(&dodged)
         .filter(|(anchor, _)| matches!(anchor.kind, DirectionKind::Dynamic(_)))
@@ -13846,6 +14104,7 @@ fn emit_rows(
             }
         })
         .collect();
+    dynamic_boxes.extend_from_slice(partners);
 
     // What `emit_dashes` reads to start a line where the words it extends
     // end, wherever a dodge left them.
@@ -14155,6 +14414,7 @@ fn footprint_of(
         &mut placed,
         metrics,
         &side,
+        &[],
         0.0,
         0.0,
         &[],
@@ -22049,6 +22309,7 @@ mod tests {
             &mut placed,
             &metrics,
             &[lifted],
+            &[],
             10.0,
             0.0,
             &[],
@@ -27944,6 +28205,171 @@ mod tests {
                 two_bars_with_rows(Clef::BASS, bass, bass_rows),
             ],
         )])
+    }
+
+    /// The baseline of each dynamic glyph drawn on `staff`, left to right.
+    fn dynamic_baselines(staff: &StaffLayout) -> Vec<f32> {
+        staff
+            .measures
+            .iter()
+            .flat_map(|measure| &measure.marks)
+            .chain(staff.marks.iter())
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Glyph(glyph) if glyph.glyph.starts_with("dynamic") => {
+                    Some(glyph.position.y)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A dynamic under the treble and one over the bass, in different bars
+    /// and at different heights of their own staves' ink, share one row when
+    /// the two staves are one part, and keep a row each when they are two.
+    #[test]
+    fn a_parts_two_staves_share_one_row_between_them() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let options = EngraveOptions::default();
+        let c3 = Pitch::new(Step::C, 0, 3);
+        let p = || direction(DirectionKind::Dynamic("p".into()), Placement::Below);
+        let f = || direction(DirectionKind::Dynamic("f".into()), Placement::Above);
+        let one_part =
+            grand_staff_over_two_bars([c3, c3], [vec![p()], vec![]], [vec![], vec![f()]]);
+        let c4 = Pitch::new(Step::C, 0, 4);
+        let two_parts = score_of(vec![
+            part_of(
+                "P1",
+                vec![two_bars_with_rows(
+                    Clef::TREBLE,
+                    [c4, c4],
+                    [vec![p()], vec![]],
+                )],
+            ),
+            part_of(
+                "P2",
+                vec![two_bars_with_rows(
+                    Clef::BASS,
+                    [c3, c3],
+                    [vec![], vec![f()]],
+                )],
+            ),
+        ]);
+        let baselines = |score: &Score| {
+            let layout = engrave(score, &font, &otofu_font::NominalText, &options);
+            let staves = &layout.pages[0].systems[0].staves;
+            (dynamic_baselines(&staves[0]), dynamic_baselines(&staves[1]))
+        };
+
+        let (upper, lower) = baselines(&two_parts);
+        assert!(
+            (upper[0] - lower[0]).abs() > 0.5,
+            "premise: apart as two parts, got {upper:?} and {lower:?}"
+        );
+        let (upper, lower) = baselines(&one_part);
+        assert_eq!((upper.len(), lower.len()), (1, 1), "{upper:?} {lower:?}");
+        assert!(
+            (upper[0] - lower[0]).abs() < 1e-3,
+            "one row in one part, got {upper:?} and {lower:?}"
+        );
+    }
+
+    /// A hairpin over the bass that ends where the treble's dynamic stands on
+    /// the shared row stops short of that dynamic.
+    #[test]
+    fn a_hairpin_stops_short_of_the_other_staffs_dynamic_on_a_shared_row() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let metrics = Metrics::new(&font, &otofu_font::NominalText);
+        let c3 = Pitch::new(Step::C, 0, 3);
+        let score = grand_staff_over_two_bars(
+            [c3, c3],
+            [
+                vec![],
+                vec![direction(
+                    DirectionKind::Dynamic("ff".into()),
+                    Placement::Below,
+                )],
+            ],
+            [
+                vec![hairpin_start(1, Hairpin::Crescendo, Placement::Above)],
+                vec![hairpin_stop(1, Placement::Above)],
+            ],
+        );
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let staves = &layout.pages[0].systems[0].staves;
+        let (upper, lower) = (dynamic_baselines(&staves[0]), &staves[1]);
+        let wedge_end = lower
+            .marks
+            .iter()
+            .filter_map(|mark| match &mark.kind {
+                MarkKind::Line(line) if line.role == MarkRole::Hairpin => {
+                    Some(line.from.x.max(line.to.x))
+                }
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        let (dynamic_left, ..) = direction_box(&staves[0], &metrics);
+        assert!(!upper.is_empty(), "premise: the dynamic is drawn");
+        assert!(wedge_end > f32::MIN, "premise: a wedge is drawn");
+        assert!(
+            wedge_end <= dynamic_left - HAIRPIN_GAP + 1e-3,
+            "the wedge ends at {wedge_end}, the dynamic starts at {dynamic_left}"
+        );
+    }
+
+    /// A wedge under the treble and one over the bass at the same time keep a
+    /// row each: on one row they would stand on each other.
+    #[test]
+    fn wedges_of_both_staves_at_one_time_keep_a_row_each() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let c3 = Pitch::new(Step::C, 0, 3);
+        let wedge = |placement| {
+            [
+                vec![hairpin_start(1, Hairpin::Crescendo, placement)],
+                vec![hairpin_stop(1, placement)],
+            ]
+        };
+        let score =
+            grand_staff_over_two_bars([c3, c3], wedge(Placement::Below), wedge(Placement::Above));
+        let layout = engrave(
+            &score,
+            &font,
+            &otofu_font::NominalText,
+            &EngraveOptions::default(),
+        );
+        let middle = |staff: &StaffLayout| {
+            let ys: Vec<f32> = staff
+                .marks
+                .iter()
+                .filter_map(|mark| match &mark.kind {
+                    MarkKind::Line(line) if line.role == MarkRole::Hairpin => {
+                        Some((line.from.y + line.to.y) * 0.5)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!ys.is_empty(), "premise: a wedge is drawn");
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        let staves = &layout.pages[0].systems[0].staves;
+        let (upper, lower) = (middle(&staves[0]), middle(&staves[1]));
+        assert!(
+            (upper - lower).abs() > 1.0,
+            "the wedges should keep two rows, got {upper} and {lower}"
+        );
     }
 
     /// The bounds of the direction marks drawn on `staff`.
