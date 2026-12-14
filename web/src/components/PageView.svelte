@@ -16,6 +16,8 @@
     capHeight,
     selected = new Set<string>(),
     hovered = undefined,
+    hoveredBar = undefined,
+    pickedBar = undefined,
     muted = undefined,
     zoom = 4,
     dragged = new Set<number>(),
@@ -42,6 +44,10 @@
     selected?: Set<string>;
     /// The one source drawn as under the pointer.
     hovered?: string;
+    /// The bar under the pointer, and the selected bar: their own segments of
+    /// the staff lines are drawn over the lines, which run the whole system.
+    hoveredBar?: BarBox;
+    pickedBar?: BarBox;
     /// A source not to draw at all, which is the text being typed over: the
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
@@ -77,6 +83,8 @@
   } = $props();
 
   type Box = { left: number; top: number; right: number; bottom: number };
+  /// A bar's box and the thickness of its staff lines.
+  type BarBox = Box & { line: number };
 
   // The page is laid out in staff spaces, so the viewBox is the page measured
   // in them and the zoom is how many screen pixels one of them takes.
@@ -315,6 +323,19 @@
       />
     {/if}
   {/each}
+  {#if hoveredBar}
+    {@render barLines(hoveredBar, 'under')}
+  {/if}
+  {#if pickedBar}
+    <rect
+      class="bar"
+      x={pickedBar.left}
+      y={pickedBar.top}
+      width={pickedBar.right - pickedBar.left}
+      height={pickedBar.bottom - pickedBar.top}
+    />
+    {@render barLines(pickedBar, 'picked')}
+  {/if}
   {#if box}
     <rect
       class="marquee"
@@ -326,6 +347,21 @@
     />
   {/if}
 </svg>
+
+{#snippet barLines(bar: BarBox, kind: string)}
+  {#each [0, 1, 2, 3, 4] as line (line)}
+    <line
+      class={kind}
+      x1={bar.left}
+      y1={bar.top + line}
+      x2={bar.right}
+      y2={bar.top + line}
+      stroke="currentColor"
+      stroke-width={bar.line}
+      shape-rendering="crispEdges"
+    />
+  {/each}
+{/snippet}
 
 <style>
   svg {
@@ -353,6 +389,10 @@
 
   .picked {
     color: var(--selected);
+  }
+
+  .bar {
+    fill: color-mix(in oklch, var(--selected) 12%, transparent);
   }
 
   .marquee {

@@ -6,6 +6,7 @@
   "status_nothing": "Nothing there",
   "status_refused": "A note cannot go there",
   "status_selected": "{count} selected",
+  "status_bar": "Measure {number}",
   "status_typing": "Typing into the {role}",
   "status_cleared": "Cleared",
   "status_retyped": "“{text}”",

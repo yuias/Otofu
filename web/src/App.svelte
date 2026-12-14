@@ -83,7 +83,28 @@
   /// One thing the selection holds: the ink it colours, the id it was read
   /// from, what was clicked on, and what the engine says it is. `nth` says which
   /// of an id's marks it is, so that Delete can tell them apart.
-  type Picked = { key: string; id: number; nth: number; role: string; reading: Reading | null };
+  /// One measure of one staff as the engine draws it (`Session::bar`).
+  type Bar = {
+    part: number;
+    staff: number;
+    measure: number;
+    number: number;
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    line: number;
+  };
+  /// `bar` is set where a click on a staff line selected that bar: the line
+  /// runs the width of its system, so its source names the whole staff.
+  type Picked = {
+    key: string;
+    id: number;
+    nth: number;
+    role: string;
+    reading: Reading | null;
+    bar?: Bar;
+  };
 
   type Box = { left: number; top: number; right: number; bottom: number };
 
@@ -111,6 +132,8 @@
   /// starting: a click that never passes `SLIP` never needs it.
   let grabbedHit: Hit | null = null;
   let hovered: string | undefined = $state(undefined);
+  /// The bar under the pointer where it rests on a staff line.
+  let hoveredBar: Bar | undefined = $state(undefined);
   /// Where a right-click landed, in page units, kept so "Edit Text" can open
   /// the editor at the same point a double-click there would.
   let contextPoint: { x: number; y: number } | null = $state(null);
@@ -278,6 +301,14 @@
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
   const selected = $derived(new Set(picks.map((pick) => pick.key)));
+  /// The held bar as the page shown draws it now: read again whenever the page
+  /// is, so an edit that moves the bar moves its highlight.
+  const pickedBar: Bar | undefined = $derived.by(() => {
+    const bar = picks.length === 1 ? picks[0].bar : undefined;
+    if (!bar || !engine || !page) return undefined;
+    const answer = engine.bar(index, bar.part, bar.staff, bar.measure);
+    return answer ? (JSON.parse(answer) as Bar) : undefined;
+  });
   // Every gesture below takes the ids of what is picked and lets the engine
   // resolve them.
   const pickedIds = $derived(JSON.stringify(picks.map((pick) => pick.id)));
@@ -682,6 +713,20 @@
     };
   }
 
+  /// The pick a hit makes: on a staff line, the bar under the point, or
+  /// nothing where the point names no bar.
+  function heldAt(hit: Hit, x: number, y: number): Picked | undefined {
+    if (hit.role !== 'StaffLine') return held(hit.source, hit.role);
+    const answer = engine?.bar_at(index, x, y);
+    if (!answer) return undefined;
+    const bar: Bar = JSON.parse(answer);
+    return {
+      ...held(hit.source, hit.role),
+      key: `bar:${bar.part}.${bar.staff}.${bar.measure}`,
+      bar,
+    };
+  }
+
   function readingOf(id: number): Reading | null {
     const what = engine?.read(id);
     return what ? JSON.parse(what) : null;
@@ -705,8 +750,15 @@
       return;
     }
     const hit: Hit = JSON.parse(answer);
-    const found = held(hit.source, hit.role);
-    if (!additive) {
+    const found = heldAt(hit, x, y);
+    if (!found) {
+      if (!additive) picks = [];
+      status = m.status_nothing();
+      return;
+    }
+    // A bar replaces what is held, Shift or not: a range of bars is not
+    // selected yet, and a bar and a note held together mean nothing.
+    if (!additive || found.bar || picks.some((pick) => pick.bar)) {
       picks = [found];
     } else if (selected.has(found.key)) {
       picks = picks.filter((pick) => pick.key !== found.key);
@@ -852,8 +904,8 @@
     // The same check `openAt` makes, and the same guard: a click that would
     // place a note is not a click that would open one for typing.
     contextTextHit = !entering && engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined;
-    const found = held(hit.source, hit.role);
-    if (!selected.has(found.key)) {
+    const found = heldAt(hit, x, y);
+    if (found && !selected.has(found.key)) {
       picks = [found];
       if (entering) announce();
       else describe();
@@ -928,7 +980,18 @@
     pending = requestAnimationFrame(() => {
       pending = 0;
       const answer = x < 0 ? null : engine?.hit(index, x, y, 3 / zoom);
-      hovered = answer ? key((JSON.parse(answer) as Hit).source) : undefined;
+      const hit: Hit | null = answer ? JSON.parse(answer) : null;
+      // On a staff line the bar under the pointer, not the staff, whose lines
+      // run the width of every system; none while entering, where a click
+      // there enters a note.
+      if (hit?.role === 'StaffLine') {
+        hovered = undefined;
+        const bar = entering ? undefined : engine?.bar_at(index, x, y);
+        hoveredBar = bar ? JSON.parse(bar) : undefined;
+      } else {
+        hovered = hit ? key(hit.source) : undefined;
+        hoveredBar = undefined;
+      }
     });
   }
 
@@ -943,6 +1006,10 @@
       return;
     }
     const only = picks[0];
+    if (only.bar) {
+      status = m.status_bar({ number: only.bar.number });
+      return;
+    }
     const role = roleName(only.role);
     if (!only.reading) {
       status = role;
@@ -1173,6 +1240,7 @@
     view = next;
     picks = [];
     hovered = undefined;
+    hoveredBar = undefined;
     typing = null;
     pages = changed.pages;
     show(0);
@@ -1641,6 +1709,8 @@
                   {capHeight}
                   {selected}
                   {hovered}
+                  {hoveredBar}
+                  {pickedBar}
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}

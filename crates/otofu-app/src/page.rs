@@ -276,6 +276,32 @@ impl PageView {
                 },
                 &colours,
             );
+            // A bar's own segment of the staff lines, over the black ones the
+            // scene drew across the whole system: hovered, then selected on top.
+            let bar_lines = |bar: otofu_session::Bar, colour: Color32| {
+                let x = |x: f32| top_left.x + x * zoom;
+                let stroke = Stroke::new((bar.line * zoom).max(1.0), colour);
+                for line in 0..5 {
+                    let y = top_left.y + (bar.top + line as f32) * zoom;
+                    painter.line_segment(
+                        [Pos2::new(x(bar.left), y), Pos2::new(x(bar.right), y)],
+                        stroke,
+                    );
+                }
+            };
+            if let Some(bar) = editor.hovered_bar() {
+                bar_lines(bar, p.hovered);
+            }
+            if let Some(bar) = editor.picked_bar() {
+                let min = top_left + vec2(bar.left, bar.top) * zoom;
+                let max = top_left + vec2(bar.right, bar.bottom) * zoom;
+                painter.rect_filled(
+                    Rect::from_min_max(min, max),
+                    CornerRadius::ZERO,
+                    p.selected.gamma_multiply(0.12),
+                );
+                bar_lines(bar, p.selected);
+            }
             if let Some(rect) = marquee {
                 painter.rect(
                     rect,

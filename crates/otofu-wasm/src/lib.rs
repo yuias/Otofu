@@ -316,6 +316,35 @@ impl Otofu {
             .transpose()
     }
 
+    /// The bar of a staff a point on a page falls in, which is what a hover
+    /// or a click on a staff line names: the staff line itself runs the width
+    /// of its system. The answer gives the bar's indices, its printed number,
+    /// its box and the staff-line thickness, in staff spaces.
+    pub fn bar_at(&self, page: usize, x: f32, y: f32) -> Result<Option<String>, JsError> {
+        self.session
+            .bar_at(page, Point::new(x, y))
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
+    /// The bar of measure `measure` on staff `staff` of part `part` (score
+    /// indices) as drawn on `page`, for drawing a held bar again after an edit
+    /// moved it; `None` where the page does not draw it.
+    pub fn bar(
+        &self,
+        page: usize,
+        part: usize,
+        staff: usize,
+        measure: usize,
+    ) -> Result<Option<String>, JsError> {
+        self.session
+            .bar(page, part, staff, measure)
+            .as_ref()
+            .map(written)
+            .transpose()
+    }
+
     /// Where in the music a point on a page falls, with nothing drawn there.
     ///
     /// The other half of a click: [`Otofu::hit`] answers what was landed on,

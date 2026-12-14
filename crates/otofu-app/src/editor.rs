@@ -9,7 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
-use otofu_session::{Changed, EntryMode, Marked, Reading, Toward};
+use otofu_session::{Bar, Changed, EntryMode, Marked, Reading, Toward};
 
 use crate::{
     actions::Action,
@@ -80,6 +80,30 @@ pub struct Pick {
     pub source: Source,
     pub role: MarkRole,
     pub reading: Option<Reading>,
+    /// The bar a click on a staff line selected: a staff line is drawn once
+    /// across its system, so its source names the whole staff, and the bar is
+    /// what the click meant.
+    pub bar: Option<BarKey>,
+}
+
+/// One measure of one staff, by the score's indices, and its printed number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarKey {
+    pub part: usize,
+    pub staff: usize,
+    pub measure: usize,
+    pub number: u32,
+}
+
+impl From<Bar> for BarKey {
+    fn from(bar: Bar) -> Self {
+        Self {
+            part: bar.part,
+            staff: bar.staff,
+            measure: bar.measure,
+            number: bar.number,
+        }
+    }
 }
 
 /// A source as the page's drawing list names it.
@@ -209,6 +233,8 @@ pub struct Editor {
     room: Option<(f32, f32)>,
     picks: Vec<Pick>,
     hovered: Option<Source>,
+    /// The bar under the pointer, where it rests on a staff line.
+    hovered_bar: Option<BarKey>,
     status: Status,
     /// Where the page should scroll to once it is next drawn, in staff
     /// spaces: the entry that navigation moved the selection to.
@@ -254,6 +280,7 @@ impl Editor {
             room: None,
             picks: Vec::new(),
             hovered: None,
+            hovered_bar: None,
             status,
             reveal: None,
             entering: false,
@@ -314,12 +341,38 @@ impl Editor {
     }
 
     /// The selection as the page's drawing list names its sources.
+    /// What is drawn in the selection colour. A selected bar is not: its
+    /// source is the whole staff's, and the page draws the bar itself
+    /// ([`Editor::picked_bar`]).
     pub fn selected(&self) -> HashSet<otofu_drawlist::Source> {
-        self.picks.iter().map(|pick| drawn(pick.source)).collect()
+        self.picks
+            .iter()
+            .filter(|pick| pick.bar.is_none())
+            .map(|pick| drawn(pick.source))
+            .collect()
     }
 
     pub fn hovered(&self) -> Option<otofu_drawlist::Source> {
         self.hovered.map(drawn)
+    }
+
+    /// The bar under the pointer, as drawn on the page shown.
+    pub fn hovered_bar(&self) -> Option<Bar> {
+        self.hovered_bar.and_then(|key| self.bar_drawn(key))
+    }
+
+    /// The selected bar, as drawn on the page shown.
+    pub fn picked_bar(&self) -> Option<Bar> {
+        match self.picks.as_slice() {
+            [only] => only.bar.and_then(|key| self.bar_drawn(key)),
+            _ => None,
+        }
+    }
+
+    fn bar_drawn(&self, key: BarKey) -> Option<Bar> {
+        self.doc
+            .session()
+            .bar(self.index, key.part, key.staff, key.measure)
     }
 
     /// Says on the status line that the view was written to `path`.
@@ -532,7 +585,21 @@ impl Editor {
             source,
             role,
             reading: self.doc.session().read(source.id),
+            bar: None,
         }
+    }
+
+    /// The pick a hit makes: on a staff line, the bar under `point`, or
+    /// `None` where the point names no bar.
+    fn pick_at(&self, target: Target, point: Point) -> Option<Pick> {
+        if target.role != MarkRole::StaffLine {
+            return Some(self.pick(target.source, target.role));
+        }
+        let bar = self.doc.session().bar_at(self.index, point)?;
+        Some(Pick {
+            bar: Some(bar.into()),
+            ..self.pick(target.source, target.role)
+        })
     }
 
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
@@ -560,8 +627,16 @@ impl Editor {
             self.status = Status::Nothing;
             return;
         };
-        let found = self.pick(target.source, target.role);
-        if !additive {
+        let Some(found) = self.pick_at(target, point) else {
+            if !additive {
+                self.picks.clear();
+            }
+            self.status = Status::Nothing;
+            return;
+        };
+        // A bar replaces what is held, Shift or not: a range of bars is not
+        // selected yet, and a bar and a note held together have no meaning.
+        if !additive || found.bar.is_some() || self.picks.iter().any(|pick| pick.bar.is_some()) {
             self.picks = vec![found];
         } else if let Some(at) = self.picks.iter().position(|p| p.source == found.source) {
             self.picks.remove(at);
@@ -593,13 +668,27 @@ impl Editor {
     }
 
     /// The pointer is at `point` on the page shown, or off it.
+    /// What the pointer rests on. On a staff line it is the bar under it
+    /// rather than the staff, whose lines run the width of every system; while
+    /// entering a bar is not shown, since a click there enters a note.
     pub fn hover(&mut self, point: Option<Point>) {
-        self.hovered = point.and_then(|point| {
-            self.doc
-                .session()
+        let session = self.doc.session();
+        let target = point.and_then(|point| {
+            session
                 .hit(self.index, point, HIT_SLACK / self.zoom)
-                .map(|target| target.source)
+                .map(|target| (target, point))
         });
+        (self.hovered, self.hovered_bar) = match target {
+            Some((target, point)) if target.role == MarkRole::StaffLine => (
+                None,
+                session
+                    .bar_at(self.index, point)
+                    .filter(|_| !self.entering)
+                    .map(BarKey::from),
+            ),
+            Some((target, _)) => (Some(target.source), None),
+            None => (None, None),
+        };
     }
 
     /// Says what the selection is, or what the next click enters.
@@ -708,10 +797,18 @@ impl Editor {
             })
             .map(|_| point);
         let Some(target) = target else { return };
-        if self.picks.iter().any(|pick| pick.source == target.source) {
+        let Some(found) = self.pick_at(target, point) else {
+            return;
+        };
+        // A right-click on something held keeps the selection it belongs to.
+        let held = match found.bar {
+            Some(_) => self.picks.contains(&found),
+            None => self.picks.iter().any(|pick| pick.source == found.source),
+        };
+        if held {
             return;
         }
-        self.picks = vec![self.pick(target.source, target.role)];
+        self.picks = vec![found];
         self.refresh_status();
     }
 
@@ -1296,5 +1393,55 @@ mod tests {
         };
         assert!(!editor.settle(&same));
         assert_eq!(editor.index(), pages - 3);
+    }
+
+    /// A hover or a click on a staff line names the bar under it, never the
+    /// whole staff; a click elsewhere drops it, and entering shows no bar.
+    #[test]
+    fn a_staff_line_hovers_and_selects_one_bar() {
+        let Ok(fonts) = Fonts::load() else {
+            eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+            return;
+        };
+        crate::i18n::Locale::En.set();
+        let settings = NewDocument {
+            measures: 4,
+            ..NewDocument::default()
+        };
+        let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));
+        let (point, index, number) = {
+            let staff = &editor.doc().session().layout().pages[0].systems[0].staves[0];
+            let second = &staff.measures[1];
+            // The fourth line near the bar's end, clear of its centred rest.
+            let point = Point::new(second.right - 1.0, staff.top + 3.0);
+            (point, second.index, second.number)
+        };
+        let target = editor
+            .doc()
+            .session()
+            .hit(0, point, 0.0)
+            .expect("premise: something under the point");
+        assert_eq!(target.role, MarkRole::StaffLine, "premise: a staff line");
+
+        editor.hover(Some(point));
+        assert_eq!(editor.hovered(), None, "the staff is not hovered");
+        let hovered = editor.hovered_bar().expect("the bar is hovered");
+        assert_eq!(hovered.measure, index);
+
+        editor.click(point, false, false);
+        assert!(
+            editor.selected().is_empty(),
+            "the staff is not drawn selected"
+        );
+        assert_eq!(editor.picked_bar().map(|bar| bar.measure), Some(index));
+        assert_eq!(editor.status(), format!("Measure {number}"));
+
+        // A click on nothing drops the bar.
+        editor.click(Point::new(-50.0, -50.0), false, false);
+        assert_eq!(editor.picked_bar(), None);
+
+        editor.perform(Action::Enter);
+        editor.hover(Some(point));
+        assert_eq!(editor.hovered_bar(), None, "no bar while entering");
     }
 }

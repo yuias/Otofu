@@ -44,6 +44,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod insert;
 
+/// Lines every staff is drawn with.
+const STAFF_LINES: usize = 5;
+
+/// One measure of one staff as drawn on a page: what a hover or a click on a
+/// staff line names. Indices are the score's; `number` is the printed one.
+/// The box runs from the measure's left to its right edge and from the top
+/// staff line to the bottom one, in staff spaces; `line` is the staff-line
+/// thickness, for drawing the bar's own segment of the lines over them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Bar {
+    pub part: usize,
+    pub staff: usize,
+    pub measure: usize,
+    pub number: u32,
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub line: f32,
+}
+
 /// What an edit did to the pages.
 ///
 /// A page is named when its geometry differs, which is not the same as the
@@ -463,7 +484,75 @@ impl Session {
         &self.layout
     }
 
+    /// The bar of a staff a point on a page falls in: the measure whose
+    /// width holds the point, on the staff whose lines are nearest it within
+    /// half a space of them. Answers `None` off every staff.
+    ///
+    /// A staff line is drawn once across its whole system, so hovering or
+    /// picking it names no measure; this is what a hover or a click on a
+    /// staff line shows and selects instead, one bar as a selection tool does.
+    pub fn bar_at(&self, page: usize, point: Point) -> Option<Bar> {
+        let page = self.layout.pages.get(page)?;
+        let span = (STAFF_LINES - 1) as f32;
+        let (system, staff) = page
+            .systems
+            .iter()
+            .filter(|system| (system.left..=system.right).contains(&point.x))
+            .flat_map(|system| system.staves.iter().map(move |staff| (system, staff)))
+            .filter(|(_, staff)| (staff.top - 0.5..=staff.top + span + 0.5).contains(&point.y))
+            .min_by(|a, b| {
+                let away = |staff: &otofu_engrave::layout::StaffLayout| {
+                    (point.y - (staff.top + span * 0.5)).abs()
+                };
+                away(a.1).total_cmp(&away(b.1))
+            })?;
+        let measure = staff
+            .measures
+            .iter()
+            .find(|measure| measure.left <= point.x && point.x < measure.right)
+            .or_else(|| staff.measures.last().filter(|_| point.x <= system.right))?;
+        Some(self.bar_of(staff, measure))
+    }
+
+    /// The bar of measure `measure` (a score index) on staff `staff` of part
+    /// `part`, as drawn on `page`, or `None` where the page does not draw it.
+    pub fn bar(&self, page: usize, part: usize, staff: usize, measure: usize) -> Option<Bar> {
+        let page = self.layout.pages.get(page)?;
+        page.systems
+            .iter()
+            .flat_map(|system| &system.staves)
+            .filter(|layout| layout.part == part && layout.staff == staff)
+            .find_map(|layout| {
+                let drawn = layout
+                    .measures
+                    .iter()
+                    .find(|drawn| drawn.index == measure)?;
+                Some(self.bar_of(layout, drawn))
+            })
+    }
+
+    fn bar_of(
+        &self,
+        staff: &otofu_engrave::layout::StaffLayout,
+        measure: &otofu_engrave::layout::MeasureLayout,
+    ) -> Bar {
+        let metrics = Metrics::with_lines(&self.font, self.text.as_ref(), &self.engraved.lines);
+        Bar {
+            part: staff.part,
+            staff: staff.staff,
+            measure: measure.index,
+            number: measure.number,
+            left: measure.left,
+            right: measure.right,
+            top: staff.top,
+            bottom: staff.top + (STAFF_LINES - 1) as f32,
+            line: metrics.staff_line,
+        }
+    }
+
     /// What in the score a point on a page lands on.
+    ///
+    /// `slack` widens every box    /// What in the score a point on a page lands on.
     ///
     /// `slack` widens every box by that much on all four sides, in staff
     /// spaces. It belongs to the caller because how far a click may miss by

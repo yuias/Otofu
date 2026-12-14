@@ -97,6 +97,11 @@ document colours.
   wholly inside it.
 - What a click hit is asked of the engine, not read from the DOM. A click on an
   accidental and a click on its notehead both select the note.
+- A staff line runs the width of its system, so hovering or clicking one names
+  the bar under the pointer instead: the bar's own segment of the lines takes
+  the hover colour, and a click (when selecting, not entering) selects that one
+  bar of that staff, which replaces anything held, Shift or not. The engine
+  answers the bar (`bar_at`) and draws it again after an edit (`bar`).
 - The selection is view state, kept in the front end as a list.
 
 ## Editing the selection

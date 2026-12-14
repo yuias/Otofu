@@ -6408,3 +6408,32 @@ fn a_part_view_shows_the_part_alone_for_export() {
     assert_eq!(shown.parts.len(), 1);
     assert_eq!(shown.parts[0].source_id, "P2");
 }
+
+/// A point on a staff line names the bar under it: the measure whose width
+/// holds the point, with its box, and the same bar looked up by its indices.
+#[test]
+fn a_point_on_a_staff_names_the_bar_under_it() {
+    let font = font_or_skip!();
+    let session = opened(imported(), font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let second = staff
+        .measures
+        .last()
+        .expect("premise: a measure on the line");
+    let point = Point::new(0.5 * (second.left + second.right), staff.top + 1.0);
+
+    let bar = session.bar_at(0, point).expect("a bar under a staff line");
+    assert_eq!(
+        (bar.part, bar.staff, bar.measure),
+        (staff.part, staff.staff, second.index)
+    );
+    assert_eq!(bar.number, second.number);
+    assert_eq!((bar.left, bar.right), (second.left, second.right));
+    assert_eq!((bar.top, bar.bottom), (staff.top, staff.top + 4.0));
+    assert!(bar.line > 0.0);
+    assert_eq!(session.bar(0, bar.part, bar.staff, bar.measure), Some(bar));
+
+    // Two spaces above the staff is off it.
+    let above = Point::new(point.x, staff.top - 2.0);
+    assert_eq!(session.bar_at(0, above), None);
+}
