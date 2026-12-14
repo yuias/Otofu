@@ -1144,7 +1144,7 @@ mod tests {
             },
             system_breaks: false,
             first_system_indent: None,
-            lyric_baseline: None,
+            lyric_baselines: Vec::new(),
             lyric_verse_gap: None,
             lyric_family: Some("Times New Roman".into()),
             lines: Default::default(),

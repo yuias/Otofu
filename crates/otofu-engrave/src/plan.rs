@@ -582,7 +582,7 @@ pub struct LyricStyle {
     /// Cap height of the syllables, in staff spaces.
     pub size: f32,
     /// Space between the staff's lowest ink and the first verse's baseline.
-    /// Where `first_baseline` fixes the verses, it is also the least distance
+    /// Where `verse_baselines` fixes the verses, it is also the least distance
     /// from the sung staff's ink beneath a verse to that verse's baseline.
     pub gap: f32,
     /// Distance from one verse's baseline to the next.
@@ -590,11 +590,14 @@ pub struct LyricStyle {
     /// Smallest gap between two syllables of different words.
     pub separation: f32,
     pub broken_word: BrokenWordHyphen,
-    /// Where a house fixes the first verse: its baseline, in staff spaces
-    /// below the staff's top line, with later verses `verse_gap` apart by verse
-    /// number. `None` stacks the verses below the staff's lowest ink.
+    /// Where a house fixes the verses: verse `n`'s baseline at index `n - 1`,
+    /// in staff spaces below the staff's top line, in any order of depth (a
+    /// source can set a verse sung in another passage on an earlier verse's
+    /// row). A verse past the list goes `verse_gap` per verse below the
+    /// deepest listed one. Empty stacks the verses below the staff's lowest
+    /// ink.
     #[serde(default)]
-    pub first_baseline: Option<f32>,
+    pub verse_baselines: Vec<f32>,
     /// The family to set lyrics in ahead of the document's text fonts, where
     /// the fonts at hand include it; `None` sets them like any other text.
     #[serde(default)]
@@ -609,9 +612,23 @@ impl Default for LyricStyle {
             verse_gap: 2.6,
             separation: 0.4,
             broken_word: BrokenWordHyphen::default(),
-            first_baseline: None,
+            verse_baselines: Vec::new(),
             family: None,
         }
+    }
+}
+
+impl LyricStyle {
+    /// Where `verse_baselines` puts `verse`, in staff spaces below the staff's
+    /// top line; `None` where the verses are stacked instead.
+    pub fn fixed_depth(&self, verse: u8) -> Option<f32> {
+        let index = usize::from(verse.max(1)) - 1;
+        if let Some(depth) = self.verse_baselines.get(index) {
+            return Some(*depth);
+        }
+        let deepest = self.verse_baselines.iter().copied().reduce(f32::max)?;
+        let past = index + 1 - self.verse_baselines.len();
+        Some(deepest + past as f32 * self.verse_gap)
     }
 }
 
@@ -7840,38 +7857,34 @@ fn emit_system(
         if pending.anchors.is_empty() && pending.carried.is_empty() {
             continue;
         }
-        match options.lyrics.first_baseline {
-            None => {
-                let first = staff_ink(staff, metrics, staff.top).1 + options.lyrics.gap;
-                emit_lyrics(
-                    &mut Marks::new(&mut staff.marks),
-                    metrics,
-                    options,
-                    &pending.anchors,
-                    &pending.carried,
-                    &pending.held_to,
-                    VerseRows::Stacked { first },
-                    music_left,
-                    right,
-                );
-            }
-            Some(depth) => {
-                // Measured on the staff as it will be drawn, like the stacked
-                // case, so a shifted chord's ink counts where it landed.
-                emit_fixed_lyrics(
-                    staff,
-                    &early_curves[index],
-                    metrics,
-                    options,
-                    &pending.anchors,
-                    &pending.carried,
-                    &pending.held_to,
-                    depth,
-                    left,
-                    music_left,
-                    right,
-                );
-            }
+        if options.lyrics.verse_baselines.is_empty() {
+            let first = staff_ink(staff, metrics, staff.top).1 + options.lyrics.gap;
+            emit_lyrics(
+                &mut Marks::new(&mut staff.marks),
+                metrics,
+                options,
+                &pending.anchors,
+                &pending.carried,
+                &pending.held_to,
+                first,
+                music_left,
+                right,
+            );
+        } else {
+            // Measured on the staff as it will be drawn, like the stacked
+            // case, so a shifted chord's ink counts where it landed.
+            emit_fixed_lyrics(
+                staff,
+                &early_curves[index],
+                metrics,
+                options,
+                &pending.anchors,
+                &pending.carried,
+                &pending.held_to,
+                left,
+                music_left,
+                right,
+            );
         }
     }
 
@@ -8681,25 +8694,6 @@ fn staff_is_sung(score: &Score, key: StaffKey) -> bool {
     })
 }
 
-/// Where the verses of one staff go on one system.
-#[derive(Debug, Clone, Copy)]
-enum VerseRows {
-    /// From `first`, one `verse_gap` apart, in the order of the verses present.
-    Stacked { first: f32 },
-    /// Verse `n` at `first + (n - 1) * verse_gap`, whichever verses are present.
-    Numbered { first: f32 },
-}
-
-impl VerseRows {
-    /// The baseline of `verse`, the `row`th of the verses present.
-    fn baseline(self, row: usize, verse: u8, verse_gap: f32) -> f32 {
-        match self {
-            Self::Stacked { first } => first + row as f32 * verse_gap,
-            Self::Numbered { first } => first + f32::from(verse.saturating_sub(1)) * verse_gap,
-        }
-    }
-}
-
 /// The verse numbers a system draws on one staff, in order. A verse held over
 /// from the previous system still takes its row here, even where nothing is
 /// sung on this one.
@@ -8724,8 +8718,8 @@ fn verses_present(anchors: &[LyricAnchor], carried: &[(u8, Carried, Source)]) ->
 /// over it.
 const FIXED_VERSE_CLEARANCE: f32 = 0.3;
 
-/// Writes the words sung under one staff with the verses fixed `depth` staff
-/// spaces below the staff's top line (`LyricStyle::first_baseline`), lowered
+/// Writes the words sung under one staff with the verses fixed where
+/// `LyricStyle::verse_baselines` puts them below the staff's top line, lowered
 /// together on this system by however far the staff's own ink under a verse
 /// needs.
 ///
@@ -8740,7 +8734,7 @@ const FIXED_VERSE_CLEARANCE: f32 = 0.3;
 /// The verses are drawn once, at their fixed places, and moved down by the
 /// shift afterwards: this runs for every drawing of every system, and drawing
 /// them twice (once to measure) doubles the text measuring. For the same reason
-/// only marks lying within that floor of the first verse's place go into the
+/// only marks lying within that floor of the highest verse's place go into the
 /// skyline, and a staff with none draws its verses and is done.
 #[allow(clippy::too_many_arguments)]
 fn emit_fixed_lyrics(
@@ -8751,7 +8745,6 @@ fn emit_fixed_lyrics(
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
     held_to: &HashMap<Source, f32>,
-    depth: f32,
     left: f32,
     music_left: f32,
     right: f32,
@@ -8761,7 +8754,17 @@ fn emit_fixed_lyrics(
     const REACH_MARGIN: f32 = 0.5;
     let style = &options.lyrics;
     let floor = style.size + FIXED_VERSE_CLEARANCE;
-    let first = staff.top + depth;
+    let verses: Vec<(u8, f32)> = verses_present(anchors, carried)
+        .into_iter()
+        .filter_map(|verse| Some((verse, staff.top + style.fixed_depth(verse)?)))
+        .collect();
+    let Some(first) = verses
+        .iter()
+        .map(|(_, baseline)| *baseline)
+        .reduce(f32::min)
+    else {
+        return;
+    };
     let bottom_line = staff.top + STAFF_SPAN;
     let columns = columns_to(right);
 
@@ -8785,8 +8788,7 @@ fn emit_fixed_lyrics(
 
     let start = staff.marks.len();
     let mut drawn = Vec::new();
-    for verse in verses_present(anchors, carried) {
-        let baseline = VerseRows::Numbered { first }.baseline(0, verse, style.verse_gap);
+    for (verse, baseline) in verses {
         let mut footprint = Skyline::new(columns);
         emit_verse(
             &mut Marks::new(&mut staff.marks),
@@ -8828,7 +8830,8 @@ fn emit_fixed_lyrics(
 
 /// Writes the words sung under one staff.
 ///
-/// Verses go where `rows` puts them, each syllable centred on the notehead it
+/// Verses go from the baseline `first` down, one `verse_gap` apart in the order
+/// of the verses present, each syllable centred on the notehead it
 /// is sung on unless the source justified it to one of the head's edges. A word broken across notes is joined by a hyphen between its
 /// syllables, and a syllable held over the notes after it by a line running out
 /// from it.
@@ -8840,12 +8843,12 @@ fn emit_lyrics(
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
     held_to: &HashMap<Source, f32>,
-    rows: VerseRows,
+    first: f32,
     music_left: f32,
     right: f32,
 ) {
     for (row, verse) in verses_present(anchors, carried).into_iter().enumerate() {
-        let baseline = rows.baseline(row, verse, options.lyrics.verse_gap);
+        let baseline = first + row as f32 * options.lyrics.verse_gap;
         emit_verse(
             marks, metrics, options, anchors, carried, held_to, verse, baseline, music_left, right,
             None,
@@ -27158,7 +27161,7 @@ mod tests {
         keep_verse: Option<u8>,
     ) -> Layout {
         let mut options = EngraveOptions::default();
-        options.lyrics.first_baseline = Some(depth);
+        options.lyrics.verse_baselines = vec![depth];
         options.lyrics.verse_gap = step;
         let mut score = score_of(vec![part_of(
             "P1",
@@ -27236,6 +27239,45 @@ mod tests {
         assert!((depths[0] - 8.0).abs() < 1e-4, "verse 1 at {}", depths[0]);
         assert!((depths[1] - 10.25).abs() < 1e-4, "verse 2 at {}", depths[1]);
         assert_lyrics_settled(&layout, &metrics, &CrossStaff::default());
+    }
+
+    /// A source can set a later verse, sung in another passage, on an earlier
+    /// verse's row: each verse goes to its own depth, and a verse past the
+    /// list one step below the deepest listed one.
+    #[test]
+    fn fixed_verses_take_each_verses_own_depth_in_any_order() {
+        let Some(font) = spacing_test_font() else {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        };
+        let g4 = Pitch::new(Step::G, 0, 4);
+        let mut score = score_of(vec![part_of(
+            "P1",
+            vec![two_bars_of_whole_notes([g4, g4], [4, 4])],
+        )]);
+        for (index, measure) in score.parts[0].staves[0].measures.iter_mut().enumerate() {
+            let Event::Chord(chord) = &mut measure.voices[0].events[0] else {
+                unreachable!("the bar holds one chord");
+            };
+            // Verses 1 and 2 in bar 1, verses 3 and 4 in bar 2.
+            chord
+                .lyrics
+                .retain(|lyric| (lyric.number <= 2) == (index == 0));
+        }
+        let mut options = EngraveOptions::default();
+        options.lyrics.verse_baselines = vec![9.4, 11.7, 8.8];
+        options.lyrics.verse_gap = 2.25;
+        let layout = engrave(&score, &font, &otofu_font::NominalText, &options);
+        let staff = &layout.pages[0].systems[0].staves[0];
+        let depths = verse_depths(staff);
+        let expected = [8.8, 9.4, 11.7, 11.7 + 2.25];
+        assert_eq!(depths.len(), expected.len(), "got {depths:?}");
+        for (depth, want) in depths.iter().zip(expected) {
+            assert!(
+                (depth - want).abs() < 1e-4,
+                "got {depths:?}, want {expected:?}"
+            );
+        }
     }
 
     #[test]
@@ -27347,7 +27389,7 @@ mod tests {
             .push(Spanner::new(SpannerKind::Slur, from, to).with_placement(Some(Placement::Below)));
         score.assign_ids();
         let mut options = EngraveOptions::default();
-        options.lyrics.first_baseline = Some(depth);
+        options.lyrics.verse_baselines = vec![depth];
         engrave(&score, font, &otofu_font::NominalText, &options)
     }
 
@@ -27418,7 +27460,7 @@ mod tests {
         };
         let metrics = Metrics::new(&font, &otofu_font::NominalText);
         let mut options = EngraveOptions::default();
-        options.lyrics.first_baseline = Some(8.0);
+        options.lyrics.verse_baselines = vec![8.0];
         options.lyrics.verse_gap = 2.25;
         let score = verse_in_bar_two_over([Pitch::new(Step::G, 0, 4), Pitch::new(Step::C, 0, 7)]);
         let layout = engrave(&score, &font, &otofu_font::NominalText, &options);

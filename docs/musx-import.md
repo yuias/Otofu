@@ -215,8 +215,9 @@ Finale's page and system layout comes in as `SourceLayout` and as
 - The first system's indent, line widths (staff line, stem, leger line, thin
   barline, hairpin and other lines), the grace-note size and the measure
   numbering (every measure, or the first of each system).
-- The lyric baseline of the first verse, the gap between verses, and the lyric
-  font family.
+- Each verse's lyric baseline, as the median over the systems that sing it
+  (Finale gives each system its own rows, so a verse sung in another passage
+  can sit on an earlier verse's row), and the lyric font family.
 - The lyric point size: the first verse used states it with `^size`, else the
   lyric font option does. It is read as printed, which is the stated size
   scaled like the staff space (the staff height, the system percentage and the

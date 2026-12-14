@@ -127,7 +127,7 @@ fn layout_numbers(layout: &SourceLayout) -> Vec<(&'static str, Option<f32>)> {
         distances,
         system_breaks: _,
         first_system_indent,
-        lyric_baseline,
+        lyric_baselines: _,
         lyric_verse_gap,
         lyric_family: _,
         lines,
@@ -178,7 +178,6 @@ fn layout_numbers(layout: &SourceLayout) -> Vec<(&'static str, Option<f32>)> {
         ("distances.part", *part),
         ("distances.top_system", *top_system),
         ("first_system_indent", *first_system_indent),
-        ("lyric_baseline", *lyric_baseline),
         ("lyric_verse_gap", *lyric_verse_gap),
         ("lines.staff_line", *staff_line),
         ("lines.stem", *stem),
@@ -230,6 +229,34 @@ fn layout_difference(
         };
         if !same {
             return Some(format!("{name}: {a:?} written, {b:?} read"));
+        }
+    }
+    // A verse past the stated ones sits a step below the deepest, so a layout
+    // read back from a score with more verses lists them where the written
+    // one leaves them to the step.
+    let depth = |layout: &SourceLayout, index: usize| {
+        let baselines = &layout.lyric_baselines;
+        baselines.get(index).copied().or_else(|| {
+            let deepest = baselines.iter().copied().reduce(f32::max)?;
+            let past = (index + 1 - baselines.len()) as f32;
+            Some(deepest + past * layout.lyric_verse_gap.unwrap_or(0.0))
+        })
+    };
+    let verses = written
+        .lyric_baselines
+        .len()
+        .max(read.lyric_baselines.len());
+    for index in 0..verses {
+        let (a, b) = (depth(written, index), depth(read, index));
+        let same = match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-3,
+            (a, b) => a.is_none() == b.is_none(),
+        };
+        if !same {
+            return Some(format!(
+                "verse {} baseline: {a:?} written, {b:?} read",
+                index + 1
+            ));
         }
     }
     if written.lyric_family != read.lyric_family {
@@ -1442,7 +1469,7 @@ fn full_layout() -> SourceLayout {
         },
         system_breaks: false,
         first_system_indent: Some(4.5),
-        lyric_baseline: Some(8.2),
+        lyric_baselines: vec![8.2],
         lyric_verse_gap: Some(2.25),
         lyric_family: Some("Example Serif".to_owned()),
         lines: SourceLineWidths {

@@ -2510,10 +2510,53 @@ fn layout_lyric_baseline_gap_and_family() {
 
     // Half the bottom line (-48) + the global and the staff offsets: -210 is
     // 8.75 spaces below the top line. Verse 2 has no staff offset: -264, 11.
-    close(layout.lyric_baseline, 8.75);
+    assert_eq!(
+        layout.lyric_baselines.len(),
+        2,
+        "{:?}",
+        layout.lyric_baselines
+    );
+    close(layout.lyric_baselines.first().copied(), 8.75);
+    close(layout.lyric_baselines.get(1).copied(), 11.0);
     close(layout.lyric_verse_gap, 2.25);
     // The text names its own font; the option names another.
     assert_eq!(layout.lyric_family.as_deref(), Some("Times New Roman"));
+}
+
+#[test]
+fn layout_lyric_baselines_keep_each_verses_own_depth() {
+    // A third verse set above the first, as Finale does for a verse sung in
+    // another passage on an earlier verse's row: -48 - 150 is 8.25 spaces.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layout.enigmaxml");
+    let enigma = fs::read_to_string(path).unwrap().replace(
+        "  </details>",
+        r#"    <lyrDataVerse entnum="1" inci="2">
+      <lyricNumber>3</lyricNumber>
+      <syll>1</syll>
+    </lyrDataVerse>
+    <baselinesLyricsVerse cmper1="0" cmper2="0" inci="2">
+      <basedisp>-150</basedisp>
+      <lyricNumber>3</lyricNumber>
+    </baselinesLyricsVerse>
+  </details>"#,
+    );
+    let enigma = enigma.replace(
+        "  </texts>",
+        "    <verse number=\"3\">^fontid(26)^size(12)^nfx(0)la</verse>\n  </texts>",
+    );
+    let layout = read_enigma(&enigma).unwrap().layout;
+    let expected = [8.75, 11.0, 8.25];
+    assert_eq!(
+        layout.lyric_baselines.len(),
+        3,
+        "{:?}",
+        layout.lyric_baselines
+    );
+    for (depth, want) in layout.lyric_baselines.iter().zip(expected) {
+        close(Some(*depth), want);
+    }
+    // The stated verses give no usable step to a verse past them.
+    assert_eq!(layout.lyric_verse_gap, None);
 }
 
 #[test]

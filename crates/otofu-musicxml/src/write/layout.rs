@@ -57,7 +57,7 @@ pub(super) fn defaults(xml: &mut Xml, layout: &SourceLayout) {
         distances,
         system_breaks: _,
         first_system_indent: _,
-        lyric_baseline: _,
+        lyric_baselines: _,
         lyric_verse_gap: _,
         lyric_family,
         lines,
@@ -201,7 +201,7 @@ pub(super) fn first_print(xml: &mut Xml, layout: &SourceLayout) {
         distances: _,
         system_breaks: _,
         first_system_indent,
-        lyric_baseline: _,
+        lyric_baselines: _,
         lyric_verse_gap: _,
         lyric_family: _,
         lines: _,
@@ -251,12 +251,21 @@ pub(super) fn staff_size(layout: &SourceLayout, ratio: Option<u16>) -> Option<St
 }
 
 /// Where a verse's syllables sit below the staff, as the `default-y` of a
-/// lyric: the baseline and the step between verses, in tenths. Without a
-/// baseline the layout places nothing, and without a step the verses share one.
+/// lyric, in tenths: the verse's own baseline, or for a verse past the stated
+/// ones the step per verse below the deepest of them. Without baselines the
+/// layout places nothing, and without a step such a verse shares the deepest
+/// row.
 pub(super) fn lyric_default_y(layout: &SourceLayout, verse: u8) -> Option<String> {
-    let baseline = f64::from(layout.lyric_baseline?);
-    let step = f64::from(layout.lyric_verse_gap.unwrap_or(0.0));
-    let depth = baseline + f64::from(verse.saturating_sub(1)) * step;
+    let baselines = &layout.lyric_baselines;
+    let index = usize::from(verse.max(1)) - 1;
+    let depth = match baselines.get(index) {
+        Some(depth) => f64::from(*depth),
+        None => {
+            let deepest = f64::from(baselines.iter().copied().reduce(f32::max)?);
+            let step = f64::from(layout.lyric_verse_gap.unwrap_or(0.0));
+            deepest + (index + 1 - baselines.len()) as f64 * step
+        }
+    };
     Some(decimal(-depth * 10.0))
 }
 

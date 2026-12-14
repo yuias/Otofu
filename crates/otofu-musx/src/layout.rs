@@ -308,13 +308,17 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         .into_iter()
         .filter_map(|(verse, depths)| Some((verse, median(depths)?)))
         .collect();
-    let lyric_baseline = medians.values().next().map(|depth| *depth as f32);
-    let lyric_verse_gap = medians
-        .values()
-        .next()
-        .zip(medians.values().next_back())
-        .filter(|_| medians.len() > 1)
-        .map(|(first, last)| ((last - first) / (medians.len() - 1) as f64) as f32);
+    // Finale gives each system its own rows, so a verse sung in another
+    // passage can sit on an earlier verse's row: each verse keeps its own
+    // depth rather than a step by verse number.
+    let lyric_baselines: Vec<f32> = (1..)
+        .map_while(|verse| medians.get(&verse).map(|depth| *depth as f32))
+        .collect();
+    let lyric_verse_gap = match lyric_baselines.as_slice() {
+        [first, .., last] => Some((last - first) / (lyric_baselines.len() - 1) as f32),
+        _ => None,
+    }
+    .filter(|gap| (0.5..=10.0).contains(gap));
     let font_name = |id: i32| {
         enigma
             .other("fontName", id, 0)
@@ -513,7 +517,7 @@ pub(crate) fn read(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
         },
         system_breaks: systems.len() > 1,
         first_system_indent,
-        lyric_baseline,
+        lyric_baselines,
         lyric_verse_gap,
         lyric_family,
         lines,

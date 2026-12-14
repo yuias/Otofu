@@ -82,10 +82,13 @@ pub struct SourceLayout {
     /// How far the score's first system is set in from the left page margin,
     /// in staff spaces.
     pub first_system_indent: Option<f32>,
-    /// The first verse's baseline below the staff's top line, in staff spaces.
-    pub lyric_baseline: Option<f32>,
-    /// The step from one verse's baseline to the next, in staff spaces; `None`
-    /// below two verses.
+    /// Each verse's baseline below the staff's top line, in staff spaces:
+    /// verse `n` at index `n - 1`, from verse 1 without a gap. Empty where the
+    /// file places no verse. Not in verse order of depth: a source can set a
+    /// later verse sung in another passage on an earlier verse's row.
+    pub lyric_baselines: Vec<f32>,
+    /// The step to a verse past `lyric_baselines`, in staff spaces; `None`
+    /// below two verses or where the stated verses give no usable step.
     pub lyric_verse_gap: Option<f32>,
     /// The family the lyrics are set in.
     pub lyric_family: Option<String>,

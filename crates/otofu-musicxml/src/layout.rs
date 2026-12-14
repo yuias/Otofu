@@ -37,7 +37,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
     // tenths of a staff space, so they need no scale.
     let distances = read_distances(root);
     let first_system_indent = read_first_system_indent(root);
-    let (lyric_baseline, lyric_verse_gap) = read_verse_baselines(root);
+    let (lyric_baselines, lyric_verse_gap) = read_verse_baselines(root);
     let lines = read_line_widths(root);
     let grace_size = read_grace_size(root);
     let staff_scale = read_staff_scale(root);
@@ -46,7 +46,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         return SourceLayout {
             distances,
             first_system_indent,
-            lyric_baseline,
+            lyric_baselines,
             lyric_verse_gap,
             lines,
             grace_size,
@@ -67,7 +67,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
             lyric_family,
             distances,
             first_system_indent,
-            lyric_baseline,
+            lyric_baselines,
             lyric_verse_gap,
             lines,
             grace_size,
@@ -106,7 +106,7 @@ pub(crate) fn read_source_layout(root: &Element) -> SourceLayout {
         distances,
         system_breaks: false,
         first_system_indent,
-        lyric_baseline,
+        lyric_baselines,
         lyric_verse_gap,
         lyric_family,
         lines,
@@ -483,16 +483,16 @@ fn read_first_system_indent(root: &Element) -> Option<f32> {
         .or_else(|| root.child("defaults").and_then(margin))
 }
 
-/// Where the source puts its verses: the first verse's baseline and the step
-/// to the next, in staff spaces below the staff's top line; see
-/// [`SourceLayout::lyric_baseline`] and [`SourceLayout::lyric_verse_gap`].
+/// Where the source puts its verses: each verse's baseline and the step to a
+/// verse past them, in staff spaces below the staff's top line; see
+/// [`SourceLayout::lyric_baselines`] and [`SourceLayout::lyric_verse_gap`].
 ///
 /// A file written by an exporter that places every syllable states one
 /// `default-y` per verse, so the median per verse is that value, and a stray
 /// syllable the user dragged elsewhere does not move the verse. Verse numbers
 /// follow the lyric reader: the `number` attribute, else the lyric's position
 /// among the note's `<lyric>` children.
-fn read_verse_baselines(root: &Element) -> (Option<f32>, Option<f32>) {
+fn read_verse_baselines(root: &Element) -> (Vec<f32>, Option<f32>) {
     let mut verses: BTreeMap<u8, Vec<f32>> = BTreeMap::new();
     for note in root
         .children("part")
@@ -522,14 +522,12 @@ fn read_verse_baselines(root: &Element) -> (Option<f32>, Option<f32>) {
     let medians: Vec<f32> = (1..=u8::MAX)
         .map_while(|number| verses.remove(&number).and_then(median))
         .collect();
-    let baseline = medians.first().map(|tenths| tenths / 10.0);
-    let gap = match (medians.first(), medians.last()) {
-        (Some(first), Some(last)) if medians.len() >= 2 => {
-            Some((last - first) / (medians.len() - 1) as f32 / 10.0)
-        }
+    let gap = match medians.as_slice() {
+        [first, .., last] => Some((last - first) / (medians.len() - 1) as f32 / 10.0),
         _ => None,
     };
-    (baseline, gap.filter(|gap| (0.5..=10.0).contains(gap)))
+    let baselines = medians.iter().map(|tenths| tenths / 10.0).collect();
+    (baselines, gap.filter(|gap| (0.5..=10.0).contains(gap)))
 }
 
 /// A distance element's value in staff spaces, `None` unless it parses to a

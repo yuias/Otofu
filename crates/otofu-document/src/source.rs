@@ -111,9 +111,10 @@ pub fn apply_source_layout(options: &mut EngraveOptions, layout: &SourceLayout) 
     }
     // Fixes the verses where the source drew them; the engraver still lowers a
     // verse where the sung staff's own ink under it needs Otofu's clearance.
-    // A single verse leaves the step between verses as it was.
-    if let Some(depth) = layout.lyric_baseline {
-        options.lyrics.first_baseline = Some(depth);
+    // The step only places a verse past the stated ones, so a source that
+    // gives none leaves it as it was.
+    if !layout.lyric_baselines.is_empty() {
+        options.lyrics.verse_baselines = layout.lyric_baselines.clone();
         if let Some(step) = layout.lyric_verse_gap {
             options.lyrics.verse_gap = step;
         }
@@ -201,9 +202,9 @@ pub fn source_layout_of(options: &EngraveOptions) -> SourceLayout {
         },
         system_breaks: false,
         first_system_indent: Some(part_names.first_indent),
-        lyric_baseline: lyrics.first_baseline,
-        // `apply_source_layout` takes the step only along with a baseline.
-        lyric_verse_gap: lyrics.first_baseline.map(|_| lyrics.verse_gap),
+        lyric_baselines: lyrics.verse_baselines.clone(),
+        // `apply_source_layout` takes the step only along with the baselines.
+        lyric_verse_gap: (!lyrics.verse_baselines.is_empty()).then_some(lyrics.verse_gap),
         lyric_family: lyrics.family.clone(),
         lines: SourceLineWidths {
             staff_line: lines.staff_line,
@@ -298,7 +299,7 @@ mod tests {
             distances: Default::default(),
             system_breaks: false,
             first_system_indent: None,
-            lyric_baseline: None,
+            lyric_baselines: Vec::new(),
             lyric_verse_gap: None,
             lyric_family: None,
             lines: Default::default(),
@@ -345,12 +346,12 @@ mod tests {
     fn source_verse_baselines_replace_the_ink_rule() {
         let mut options = EngraveOptions::default();
         let layout = SourceLayout {
-            lyric_baseline: Some(8.2),
+            lyric_baselines: vec![8.2],
             lyric_verse_gap: Some(2.25),
             ..Default::default()
         };
         apply_source_layout(&mut options, &layout);
-        assert_eq!(options.lyrics.first_baseline, Some(8.2));
+        assert_eq!(options.lyrics.verse_baselines, vec![8.2]);
         assert_eq!(options.lyrics.verse_gap, 2.25);
     }
 
@@ -462,7 +463,7 @@ mod tests {
                 top_system: None,
             },
             first_system_indent: Some(5.0),
-            lyric_baseline: Some(8.0),
+            lyric_baselines: vec![8.0],
             lines: SourceLineWidths {
                 staff_line: Some(0.1),
                 ..Default::default()
@@ -474,7 +475,7 @@ mod tests {
         assert_eq!(options.system.staff_gap, 7.0);
         assert_eq!(options.system.part_gap, 8.0);
         assert_eq!(options.part_names.first_indent, 5.0);
-        assert_eq!(options.lyrics.first_baseline, Some(8.0));
+        assert_eq!(options.lyrics.verse_baselines, vec![8.0]);
         assert_eq!(options.lines.staff_line, Some(0.1));
     }
 
@@ -570,12 +571,12 @@ mod tests {
         let mut options = EngraveOptions::default();
         let before = options.lyrics.verse_gap;
         let layout = SourceLayout {
-            lyric_baseline: Some(9.7),
+            lyric_baselines: vec![9.7],
             lyric_verse_gap: None,
             ..Default::default()
         };
         apply_source_layout(&mut options, &layout);
-        assert_eq!(options.lyrics.first_baseline, Some(9.7));
+        assert_eq!(options.lyrics.verse_baselines, vec![9.7]);
         assert_eq!(options.lyrics.verse_gap, before);
     }
 
@@ -767,7 +768,7 @@ mod tests {
             },
             system_breaks: true,
             first_system_indent: Some(4.5),
-            lyric_baseline: Some(8.2),
+            lyric_baselines: vec![8.2],
             lyric_verse_gap: Some(2.25),
             lyric_family: Some("Example Serif".into()),
             lines: SourceLineWidths {
@@ -807,7 +808,7 @@ mod tests {
         assert!(close(back.staff.space_mm, options.staff.space_mm));
         assert!(close(back.lyrics.size, options.lyrics.size));
         assert_eq!(back.lyrics.family, options.lyrics.family);
-        assert_eq!(back.lyrics.first_baseline, options.lyrics.first_baseline);
+        assert_eq!(back.lyrics.verse_baselines, options.lyrics.verse_baselines);
         assert!(close(back.lyrics.verse_gap, options.lyrics.verse_gap));
         let (a, b) = (back.system, options.system);
         assert!(close(a.gap, b.gap) && close(a.max_gap, b.max_gap));

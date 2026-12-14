@@ -620,15 +620,30 @@ fn verse_baselines_are_the_median_default_y_of_each_verse() {
         .collect();
     let notes: Vec<&[&str]> = notes.iter().map(Vec::as_slice).collect();
     let layout = layout_of(&score_with_lyrics("", &notes));
-    assert_eq!(layout.lyric_baseline, Some(8.2));
+    assert_eq!(layout.lyric_baselines, vec![8.2, 10.4, 12.7]);
     assert_eq!(layout.lyric_verse_gap, Some(2.25));
+}
+
+#[test]
+fn each_verse_keeps_its_own_baseline_in_any_order_of_depth() {
+    // Verse 3, sung in another passage, set on verse 1's row.
+    let notes = [
+        lyric(Some(1), Some(-94)),
+        lyric(Some(2), Some(-117)),
+        lyric(Some(3), Some(-88)),
+    ];
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let layout = layout_of(&score_with_lyrics("", &[&notes]));
+    assert_eq!(layout.lyric_baselines, vec![9.4, 11.7, 8.8]);
+    // The stated verses give no usable step to a verse past them.
+    assert_eq!(layout.lyric_verse_gap, None);
 }
 
 #[test]
 fn a_single_verse_sets_no_verse_gap() {
     let one = lyric(Some(1), Some(-97));
     let layout = layout_of(&score_with_lyrics("", &[&[&one]]));
-    assert_eq!(layout.lyric_baseline, Some(9.7));
+    assert_eq!(layout.lyric_baselines, vec![9.7]);
     assert_eq!(layout.lyric_verse_gap, None);
 }
 
@@ -636,7 +651,7 @@ fn a_single_verse_sets_no_verse_gap() {
 fn lyrics_without_default_y_set_nothing() {
     let bare = lyric(Some(1), None);
     let layout = layout_of(&score_with_lyrics("", &[&[&bare]]));
-    assert_eq!(layout.lyric_baseline, None);
+    assert!(layout.lyric_baselines.is_empty());
     assert_eq!(layout.lyric_verse_gap, None);
 }
 
@@ -644,7 +659,7 @@ fn lyrics_without_default_y_set_nothing() {
 fn a_lyric_above_the_staff_is_ignored() {
     let above = lyric(Some(1), Some(25));
     let layout = layout_of(&score_with_lyrics("", &[&[&above]]));
-    assert_eq!(layout.lyric_baseline, None);
+    assert!(layout.lyric_baselines.is_empty());
     assert_eq!(layout.lyric_verse_gap, None);
 }
 
@@ -653,7 +668,7 @@ fn an_unnumbered_lyric_counts_by_its_position() {
     let first = lyric(None, Some(-80));
     let second = lyric(None, Some(-105));
     let layout = layout_of(&score_with_lyrics("", &[&[&first, &second]]));
-    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_baselines, vec![8.0, 10.5]);
     assert_eq!(layout.lyric_verse_gap, Some(2.5));
 }
 
@@ -663,7 +678,7 @@ fn a_verse_gap_needs_consecutive_verses_from_the_first() {
     let first = lyric(Some(1), Some(-80));
     let third = lyric(Some(3), Some(-130));
     let layout = layout_of(&score_with_lyrics("", &[&[&first, &third]]));
-    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_baselines, vec![8.0]);
     assert_eq!(layout.lyric_verse_gap, None);
 }
 
@@ -672,14 +687,14 @@ fn verse_baselines_need_no_scale() {
     let first = lyric(Some(1), Some(-80));
     let second = lyric(Some(2), Some(-100));
     let layout = layout_of(&score_with_lyrics("", &[&[&first, &second]]));
-    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_baselines, vec![8.0, 10.0]);
     assert_eq!(layout.lyric_verse_gap, Some(2.0));
     assert_eq!(layout.staff_space_mm, None);
 
     // Also past a `<defaults>` whose scaling is unusable.
     let defaults = format!("<defaults>{}</defaults>", scaling("6.35", "0"));
     let layout = layout_of(&score_with_lyrics(&defaults, &[&[&first, &second]]));
-    assert_eq!(layout.lyric_baseline, Some(8.0));
+    assert_eq!(layout.lyric_baselines, vec![8.0, 10.0]);
     assert_eq!(layout.lyric_verse_gap, Some(2.0));
 }
 
