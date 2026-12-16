@@ -80,10 +80,7 @@
     type View,
   } from './lib/commands';
 
-  /// One thing the selection holds: the ink it colours, the id it was read
-  /// from, what was clicked on, and what the engine says it is. `nth` says which
-  /// of an id's marks it is, so that Delete can tell them apart.
-  /// One measure of one staff as the engine draws it (`Session::bar`).
+  /// One measure of one staff as the engine draws it (`Session::bar_at`).
   type Bar = {
     part: number;
     staff: number;
@@ -95,15 +92,27 @@
     bottom: number;
     line: number;
   };
-  /// `bar` is set where a click on a staff line selected that bar: the line
-  /// runs the width of its system, so its source names the whole staff.
+  type BarAt = Pick<Bar, 'part' | 'staff' | 'measure'>;
+  /// A block of bars, from the one clicked first to the one it was extended
+  /// to, or every staff between their measures for a `stack`.
+  type BarRange = { from: BarAt; to: BarAt; stack: boolean };
+  /// A selected block of bars, with its printed numbers and the notes and rests
+  /// in it as the score stands.
+  type PickedBars = { range: BarRange; first: number; last: number; ids: number[] };
+  /// One thing the selection holds: the ink it colours, the id it was read
+  /// from, what was clicked on, and what the engine says it is. `nth` says which
+  /// of an id's marks it is, so that Delete can tell them apart.
+  ///
+  /// `bars` is set where a click on a staff line selected bars: the line runs
+  /// the width of its system, so its source names the whole staff. A pick with
+  /// bars is the only one held.
   type Picked = {
     key: string;
     id: number;
     nth: number;
     role: string;
     reading: Reading | null;
-    bar?: Bar;
+    bars?: PickedBars;
   };
 
   type Box = { left: number; top: number; right: number; bottom: number };
@@ -301,32 +310,33 @@
   // Every piece of ink drawn for one thing carries the same source, so one
   // class colours all of them and nothing is drawn again.
   const selected = $derived(new Set(picks.map((pick) => pick.key)));
-  /// The held bar as the page shown draws it now: read again whenever the page
-  /// is, so an edit that moves the bar moves its highlight.
-  const pickedBar: Bar | undefined = $derived.by(() => {
-    const bar = picks.length === 1 ? picks[0].bar : undefined;
-    if (!bar || !engine || !page) return undefined;
-    const answer = engine.bar(index, bar.part, bar.staff, bar.measure);
-    return answer ? (JSON.parse(answer) as Bar) : undefined;
+  /// The held block of bars, where that is what is selected.
+  const heldBars: PickedBars | undefined = $derived(picks[0]?.bars);
+  /// Its bars as the page shown draws them now: read again whenever the page
+  /// is, so an edit that moves the bars moves their highlight.
+  const pickedBars: Bar[] = $derived.by(() => {
+    if (!heldBars || !engine || !page) return [];
+    return JSON.parse(engine.bars_in(index, JSON.stringify(heldBars.range)));
   });
   // Every gesture below takes the ids of what is picked and lets the engine
-  // resolve them.
-  const pickedIds = $derived(JSON.stringify(picks.map((pick) => pick.id)));
+  // resolve them. Selected bars are the notes and rests in them.
+  const ids = $derived(heldBars?.ids ?? [...new Set(picks.map((pick) => pick.id))]);
+  const pickedIds = $derived(JSON.stringify(ids));
   // What the picks resolve to — a note answers for its chord, and two notes of
   // one chord are one stem and one duration. A grace group is its own list
   // because its value is set by a different command: a grace takes no dots and
   // joins no tuplet.
   //
-  // Reads `picks` rather than `pickedIds`: an undo leaves the same ids picked
+  // Reads `ids` rather than `pickedIds`: an undo leaves the same ids picked
   // but may have removed what they name, and an unchanged string would not
   // ask the engine again. `settle` assigns `picks` after every edit.
   const holding: Held = $derived.by(() => {
-    const answer = engine?.held(JSON.stringify(picks.map((pick) => pick.id)));
+    const answer = engine?.held(JSON.stringify(ids));
     return answer ? JSON.parse(answer) : { notes: [], chords: [], graces: [], rests: [] };
   });
   // Read like `holding`, for the same reason.
   const marked: Marked = $derived.by(() => {
-    const answer = engine?.marked(JSON.stringify(picks.map((pick) => pick.id)));
+    const answer = engine?.marked(JSON.stringify(ids));
     return answer ? JSON.parse(answer) : { breath: false, cue: false, fingering: null };
   });
   const notes = $derived(holding.notes);
@@ -713,18 +723,23 @@
     };
   }
 
+  /// The pick of a block of bars, made from the staff line that was clicked, or
+  /// nothing where the pages draw none of it.
+  function heldBarsOf(source: Source, range: BarRange): Picked | undefined {
+    const answer = engine?.bars_held(JSON.stringify(range));
+    if (!answer) return undefined;
+    return { ...held(source, 'StaffLine'), key: 'bars', bars: { range, ...JSON.parse(answer) } };
+  }
+
   /// The pick a hit makes: on a staff line, the bar under the point, or
   /// nothing where the point names no bar.
   function heldAt(hit: Hit, x: number, y: number): Picked | undefined {
     if (hit.role !== 'StaffLine') return held(hit.source, hit.role);
     const answer = engine?.bar_at(index, x, y);
     if (!answer) return undefined;
-    const bar: Bar = JSON.parse(answer);
-    return {
-      ...held(hit.source, hit.role),
-      key: `bar:${bar.part}.${bar.staff}.${bar.measure}`,
-      bar,
-    };
+    const { part, staff, measure }: Bar = JSON.parse(answer);
+    const at = { part, staff, measure };
+    return heldBarsOf(hit.source, { from: at, to: at, stack: false });
   }
 
   function readingOf(id: number): Reading | null {
@@ -756,10 +771,14 @@
       status = m.status_nothing();
       return;
     }
-    // A bar replaces what is held, Shift or not: a range of bars is not
-    // selected yet, and a bar and a note held together mean nothing.
-    if (!additive || found.bar || picks.some((pick) => pick.bar)) {
-      picks = [found];
+    const extended =
+      additive && found.bars && heldBars
+        ? heldBarsOf(hit.source, { ...heldBars.range, to: found.bars.range.to })
+        : undefined;
+    // Bars and notes are not held together: what a command would act on twice,
+    // or not at all, could not be told from the page.
+    if (!additive || found.bars || heldBars) {
+      picks = [extended ?? found];
     } else if (selected.has(found.key)) {
       picks = picks.filter((pick) => pick.key !== found.key);
     } else {
@@ -823,7 +842,24 @@
     grabbedHit = null;
   }
 
-  /// Opens the text under a double-click for typing.
+  /// A double-click, after the clicks it is made of: on a staff line, selects
+  /// the bar on every staff; on text, opens it for typing.
+  function doubleAt(x: number, y: number) {
+    const answer = entering ? null : engine?.hit(index, x, y, 3 / zoom);
+    const hit: Hit | null = answer ? JSON.parse(answer) : null;
+    const stacked =
+      hit?.role === 'StaffLine' && heldBars
+        ? heldBarsOf(hit.source, { ...heldBars.range, stack: true })
+        : undefined;
+    if (!stacked) {
+      openAt(x, y);
+      return;
+    }
+    picks = [stacked];
+    describe();
+  }
+
+  /// Opens the text at a point for typing.
   ///
   /// The engine says whether there is text there at all and what it says: a
   /// measure number and a dynamic are drawn from something other than a
@@ -905,11 +941,27 @@
     // place a note is not a click that would open one for typing.
     contextTextHit = !entering && engine.wording(hit.source.id, hit.source.nth, hit.role) !== undefined;
     const found = heldAt(hit, x, y);
-    if (found && !selected.has(found.key)) {
+    if (found && !holds(found, hit)) {
       picks = [found];
       if (entering) announce();
       else describe();
     }
+  }
+
+  /// Whether what a right-click found is part of the selection: for selected
+  /// bars, their staff lines and the notes and rests in them.
+  function holds(found: Picked, hit: Hit): boolean {
+    if (!heldBars) return selected.has(found.key);
+    if (found.bars) {
+      const { part, staff, measure } = found.bars.range.to;
+      return pickedBars.some(
+        (bar) => bar.part === part && bar.staff === staff && bar.measure === measure,
+      );
+    }
+    return (
+      !engine?.attached(hit.source.nth) &&
+      [notes, chords, graces, holding.rests].some((each) => each.includes(found.id))
+    );
   }
 
   /// Puts what was typed into the score, or nothing where it is unchanged.
@@ -959,7 +1011,7 @@
     const gathered: Hit[] = JSON.parse(
       engine.within(index, box.left, box.top, box.right, box.bottom),
     );
-    const gathering = additive ? [...picks] : [];
+    const gathering = additive && !heldBars ? [...picks] : [];
     const seen = new Set(gathering.map((pick) => pick.key));
     for (const hit of gathered) {
       const found = held(hit.source, hit.role);
@@ -1006,8 +1058,9 @@
       return;
     }
     const only = picks[0];
-    if (only.bar) {
-      status = m.status_bar({ number: only.bar.number });
+    if (only.bars) {
+      const { first, last } = only.bars;
+      status = first === last ? m.status_bar({ number: first }) : m.status_bars({ first, last });
       return;
     }
     const role = roleName(only.role);
@@ -1093,6 +1146,9 @@
       partViews = JSON.parse(engine.partViews());
     }
     pages = changed.pages;
+    // Its box is where the bar stood before the edit; the next move of the
+    // pointer finds what is under it now.
+    hoveredBar = undefined;
     if (index >= pages) {
       index = pages - 1;
     }
@@ -1103,7 +1159,12 @@
     redoable = engine?.canRedo() ?? false;
     // The ids survive an edit and an undo alike, so the selection stands; what
     // they now read as does not, and an undone step has to say so.
-    picks = picks.map((pick) => ({ ...pick, reading: readingOf(pick.id) }));
+    picks = picks.flatMap((pick) => {
+      if (!pick.bars) return [{ ...pick, reading: readingOf(pick.id) }];
+      // An undo can take away the bars an entry appended.
+      const answer = engine?.bars_held(JSON.stringify(pick.bars.range));
+      return answer ? [{ ...pick, bars: { ...pick.bars, ...JSON.parse(answer) } }] : [];
+    });
     describe();
     if (engine && engine.revision() !== savedRevision) autosave?.edited();
   }
@@ -1124,6 +1185,11 @@
   /// selects next.
   function erase() {
     if (!engine || picks.length === 0) return;
+    // The bars stay selected, as places rather than what filled them.
+    if (heldBars) {
+      carryOut(engine.deletion(pickedIds));
+      return;
+    }
     const marks = engine.erasure(
       JSON.stringify(picks.map((pick) => [{ id: pick.id, nth: pick.nth }, pick.role])),
     );
@@ -1141,8 +1207,7 @@
       else describe();
       return;
     }
-    const ids = [...new Set(picks.map((pick) => pick.id))];
-    const answer = engine.deletion(JSON.stringify(ids));
+    const answer = engine.deletion(pickedIds);
     if (!answer) return;
     edit(JSON.parse(answer));
     picks = [];
@@ -1159,8 +1224,11 @@
   /// leaving the gesture with nothing held.
   function restToggle() {
     if (!engine || picks.length === 0) return;
-    const ids = [...new Set(picks.map((pick) => pick.id))];
-    const answer = engine.restToggle(JSON.stringify(ids));
+    if (heldBars) {
+      carryOut(engine.restToggle(pickedIds));
+      return;
+    }
+    const answer = engine.restToggle(pickedIds);
     if (!answer) return;
     const changed = edit(JSON.parse(answer));
     if (!changed) return;
@@ -1195,7 +1263,11 @@
   /// finds nowhere to go — past the end of the score, say.
   function navigate(toward: string) {
     if (!engine || picks.length === 0) return;
-    const anchor = picks[picks.length - 1].id;
+    // From selected bars, the side the move leaves them by.
+    const anchor = heldBars
+      ? heldBars.ids.at(toward === 'Next' || toward === 'NextMeasure' ? -1 : 0)
+      : picks[picks.length - 1].id;
+    if (anchor === undefined) return;
     const answer = engine.adjacent(anchor, toward);
     if (!answer) return;
     const id: number = JSON.parse(answer);
@@ -1710,7 +1782,7 @@
                   {selected}
                   {hovered}
                   {hoveredBar}
-                  {pickedBar}
+                  {pickedBars}
                   {zoom}
                   dragged={draggedNotes}
                   {dragSteps}
@@ -1718,7 +1790,7 @@
                   onpick={pickAt}
                   onsweep={sweepIn}
                   onhover={hoverAt}
-                  onopen={openAt}
+                  onopen={doubleAt}
                   oncontext={contextAt}
                   {ongrab}
                   {ondrag}

@@ -16,7 +16,9 @@ use otofu_model::{
     StemDirection, Step, Syllabic, TREMOLO_PAIR_RATIO, TimeSignature, Tremolo, TupletRatio, Voice,
     VoiceRef,
 };
-use otofu_session::{Entry, EntryMode, Erasure, Marked, PartView, Reading, Session, Toward, View};
+use otofu_session::{
+    BarAt, BarRange, Entry, EntryMode, Erasure, Marked, PartView, Reading, Session, Toward, View,
+};
 use std::collections::BTreeSet;
 
 fn font() -> Option<SmuflFont> {
@@ -6481,7 +6483,7 @@ fn a_part_view_shows_the_part_alone_for_export() {
 }
 
 /// A point on a staff line names the bar under it: the measure whose width
-/// holds the point, with its box, and the same bar looked up by its indices.
+/// holds the point, with its box, and the range of that one bar draws it.
 #[test]
 fn a_point_on_a_staff_names_the_bar_under_it() {
     let font = font_or_skip!();
@@ -6502,9 +6504,97 @@ fn a_point_on_a_staff_names_the_bar_under_it() {
     assert_eq!((bar.left, bar.right), (second.left, second.right));
     assert_eq!((bar.top, bar.bottom), (staff.top, staff.top + 4.0));
     assert!(bar.line > 0.0);
-    assert_eq!(session.bar(0, bar.part, bar.staff, bar.measure), Some(bar));
+    assert_eq!(session.bars_in(0, &BarRange::one(bar.into())), [bar]);
 
     // Two spaces above the staff is off it.
     let above = Point::new(point.x, staff.top - 2.0);
     assert_eq!(session.bar_at(0, above), None);
+}
+
+fn bar_at(part: usize, measure: usize) -> BarAt {
+    BarAt {
+        part,
+        staff: 0,
+        measure,
+    }
+}
+
+/// The measures of the notes and rests `range` holds, by part.
+fn places(session: &Session, range: &BarRange) -> Vec<(usize, usize)> {
+    let held = session.bars_held(range).expect("the range is drawn");
+    held.ids
+        .iter()
+        .map(|&id| match session.score().locate(id) {
+            Some(Located::Note { event, .. } | Located::Rest(event)) => (event.part, event.measure),
+            found => panic!("neither a note nor a rest: {found:?}"),
+        })
+        .collect()
+}
+
+/// A range holds the same bars whichever corner it began at, runs on over a
+/// system break, and takes every staff once it is a stack.
+#[test]
+fn a_range_of_bars_holds_what_lies_between_its_corners() {
+    let font = font_or_skip!();
+    let session = opened(cello_resting(60, 61..=61), font);
+    let systems = &session.layout().pages[0].systems;
+    let next = systems[1].staves[0].measures[0].index;
+    assert!(next >= 2, "premise: a second system");
+
+    let mut range = BarRange {
+        from: bar_at(1, next + 1),
+        to: bar_at(1, next - 2),
+        stack: false,
+    };
+    let cello: Vec<_> = (next - 2..=next + 1).map(|at| (1, at)).collect();
+    assert_eq!(places(&session, &range), cello);
+    let held = session.bars_held(&range).expect("drawn");
+    assert_eq!(
+        (held.first, held.last),
+        (next as u32 - 1, next as u32 + 2),
+        "printed numbers"
+    );
+    let drawn = session.bars_in(0, &range);
+    assert_eq!(
+        drawn.iter().map(|bar| bar.measure).collect::<Vec<_>>(),
+        (next - 2..=next + 1).collect::<Vec<_>>()
+    );
+    assert!(drawn[1].top < drawn[2].top, "one box in each system");
+
+    let both: Vec<_> = (0..2)
+        .flat_map(|part| (next - 2..=next + 1).map(move |at| (part, at)))
+        .collect();
+    range.stack = true;
+    assert_eq!(places(&session, &range), both);
+    range.stack = false;
+    range.to.part = 0;
+    assert_eq!(places(&session, &range), both);
+
+    let gone = BarRange::one(bar_at(0, 60));
+    assert_eq!(session.bars_held(&gone), None);
+    assert!(session.bars_in(0, &gone).is_empty());
+}
+
+/// In a part's own view a stack is that part alone, and a gathered rest is all
+/// the bars it stands for, whichever of them the range reaches.
+#[test]
+fn a_range_in_a_part_view_takes_a_gathered_rest_whole() {
+    let font = font_or_skip!();
+    let score = cello_resting(6, 1..=4);
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+
+    let range = BarRange {
+        from: bar_at(1, 4),
+        to: bar_at(1, 2),
+        stack: true,
+    };
+    assert_eq!(
+        places(&session, &range),
+        (0..=4).map(|at| (1, at)).collect::<Vec<_>>()
+    );
+    let held = session.bars_held(&range).expect("drawn");
+    assert_eq!((held.first, held.last), (1, 5));
+    assert_eq!(session.bars_in(0, &range).len(), 2);
 }

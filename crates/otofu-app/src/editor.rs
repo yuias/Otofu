@@ -9,7 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
-use otofu_session::{Bar, Changed, EntryMode, Marked, Reading, Toward};
+use otofu_session::{Bar, BarAt, BarRange, Changed, EntryMode, HeldBars, Marked, Reading, Toward};
 
 use crate::{
     actions::Action,
@@ -75,35 +75,22 @@ fn entry_mode_name(mode: EntryMode) -> &'static str {
 
 /// One thing the selection holds: what was clicked on and what the engine
 /// says it is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub source: Source,
     pub role: MarkRole,
     pub reading: Option<Reading>,
-    /// The bar a click on a staff line selected: a staff line is drawn once
-    /// across its system, so its source names the whole staff, and the bar is
-    /// what the click meant.
-    pub bar: Option<BarKey>,
+    /// The bars selected from a click on a staff line: a staff line is drawn
+    /// once across its system, so its source names the whole staff, and the
+    /// bar is what the click meant. A pick with bars is the only one held.
+    pub bars: Option<PickedBars>,
 }
 
-/// One measure of one staff, by the score's indices, and its printed number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BarKey {
-    pub part: usize,
-    pub staff: usize,
-    pub measure: usize,
-    pub number: u32,
-}
-
-impl From<Bar> for BarKey {
-    fn from(bar: Bar) -> Self {
-        Self {
-            part: bar.part,
-            staff: bar.staff,
-            measure: bar.measure,
-            number: bar.number,
-        }
-    }
+/// A selected block of bars, and what it holds in the score as it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickedBars {
+    pub range: BarRange,
+    pub held: HeldBars,
 }
 
 /// A source as the page's drawing list names it.
@@ -234,7 +221,7 @@ pub struct Editor {
     picks: Vec<Pick>,
     hovered: Option<Source>,
     /// The bar under the pointer, where it rests on a staff line.
-    hovered_bar: Option<BarKey>,
+    hovered_bar: Option<BarAt>,
     status: Status,
     /// Where the page should scroll to once it is next drawn, in staff
     /// spaces: the entry that navigation moved the selection to.
@@ -340,14 +327,14 @@ impl Editor {
         &self.picks
     }
 
-    /// The selection as the page's drawing list names its sources.
-    /// What is drawn in the selection colour. A selected bar is not: its
-    /// source is the whole staff's, and the page draws the bar itself
-    /// ([`Editor::picked_bar`]).
+    /// The selection as the page's drawing list names its sources, which is
+    /// what is drawn in the selection colour. Selected bars are not in it:
+    /// their source is the whole staff's, and the page draws the bars
+    /// themselves ([`Editor::picked_bars`]).
     pub fn selected(&self) -> HashSet<otofu_drawlist::Source> {
         self.picks
             .iter()
-            .filter(|pick| pick.bar.is_none())
+            .filter(|pick| pick.bars.is_none())
             .map(|pick| drawn(pick.source))
             .collect()
     }
@@ -358,21 +345,24 @@ impl Editor {
 
     /// The bar under the pointer, as drawn on the page shown.
     pub fn hovered_bar(&self) -> Option<Bar> {
-        self.hovered_bar.and_then(|key| self.bar_drawn(key))
-    }
-
-    /// The selected bar, as drawn on the page shown.
-    pub fn picked_bar(&self) -> Option<Bar> {
-        match self.picks.as_slice() {
-            [only] => only.bar.and_then(|key| self.bar_drawn(key)),
-            _ => None,
-        }
-    }
-
-    fn bar_drawn(&self, key: BarKey) -> Option<Bar> {
+        let range = BarRange::one(self.hovered_bar?);
         self.doc
             .session()
-            .bar(self.index, key.part, key.staff, key.measure)
+            .bars_in(self.index, &range)
+            .into_iter()
+            .next()
+    }
+
+    /// The selected bars drawn on the page shown.
+    pub fn picked_bars(&self) -> Vec<Bar> {
+        self.bars().map_or_else(Vec::new, |bars| {
+            self.doc.session().bars_in(self.index, &bars.range)
+        })
+    }
+
+    /// The selected block of bars, where that is what is held.
+    fn bars(&self) -> Option<&PickedBars> {
+        self.picks.first()?.bars.as_ref()
     }
 
     /// Says on the status line that the view was written to `path`.
@@ -537,8 +527,12 @@ impl Editor {
     }
 
     /// The ids of what is picked, each once: a note's notehead and its
-    /// accidental are separate picks of one id.
+    /// accidental are separate picks of one id. Selected bars are the notes
+    /// and rests in them.
     fn ids(&self) -> Vec<Id> {
+        if let Some(bars) = self.bars() {
+            return bars.held.ids.clone();
+        }
         let mut ids = Vec::new();
         for pick in &self.picks {
             if !ids.contains(&pick.source.id) {
@@ -585,8 +579,18 @@ impl Editor {
             source,
             role,
             reading: self.doc.session().read(source.id),
-            bar: None,
+            bars: None,
         }
+    }
+
+    /// The pick of a block of bars, made from the staff line `target` that was
+    /// clicked, or `None` where the pages draw none of it.
+    fn pick_bars(&self, target: Target, range: BarRange) -> Option<Pick> {
+        let held = self.doc.session().bars_held(&range)?;
+        Some(Pick {
+            bars: Some(PickedBars { range, held }),
+            ..self.pick(target.source, target.role)
+        })
     }
 
     /// The pick a hit makes: on a staff line, the bar under `point`, or
@@ -596,14 +600,12 @@ impl Editor {
             return Some(self.pick(target.source, target.role));
         }
         let bar = self.doc.session().bar_at(self.index, point)?;
-        Some(Pick {
-            bar: Some(bar.into()),
-            ..self.pick(target.source, target.role)
-        })
+        self.pick_bars(target, BarRange::one(bar.into()))
     }
 
     /// A click at `point` on the page shown, in staff spaces. Shift adds to
-    /// the selection what is hit, or takes it away where it is held already.
+    /// the selection what is hit, or takes it away where it is held already;
+    /// on a staff line it extends the selected bars to the bar clicked.
     /// While entering, `alternate` (Option or Alt) makes this one click use the
     /// other entry mode; selecting ignores it.
     pub fn click(&mut self, point: Point, additive: bool, alternate: bool) {
@@ -634,10 +636,20 @@ impl Editor {
             self.status = Status::Nothing;
             return;
         };
-        // A bar replaces what is held, Shift or not: a range of bars is not
-        // selected yet, and a bar and a note held together have no meaning.
-        if !additive || found.bar.is_some() || self.picks.iter().any(|pick| pick.bar.is_some()) {
-            self.picks = vec![found];
+        let extended = match (&found.bars, self.bars()) {
+            (Some(to), Some(from)) if additive => self.pick_bars(
+                target,
+                BarRange {
+                    to: to.range.to,
+                    ..from.range
+                },
+            ),
+            _ => None,
+        };
+        // Bars and notes are not held together: what a command would act on
+        // twice, or not at all, could not be told from the page.
+        if !additive || found.bars.is_some() || self.bars().is_some() {
+            self.picks = vec![extended.unwrap_or(found)];
         } else if let Some(at) = self.picks.iter().position(|p| p.source == found.source) {
             self.picks.remove(at);
         } else {
@@ -653,7 +665,7 @@ impl Editor {
         if self.entering {
             return;
         }
-        let mut gathered = if additive {
+        let mut gathered = if additive && self.bars().is_none() {
             std::mem::take(&mut self.picks)
         } else {
             Vec::new()
@@ -667,8 +679,8 @@ impl Editor {
         self.describe();
     }
 
-    /// The pointer is at `point` on the page shown, or off it.
-    /// What the pointer rests on. On a staff line it is the bar under it
+    /// The pointer is at `point` on the page shown, or off it. On a staff line
+    /// what it rests on is the bar under it
     /// rather than the staff, whose lines run the width of every system; while
     /// entering a bar is not shown, since a click there enters a note.
     pub fn hover(&mut self, point: Option<Point>) {
@@ -684,7 +696,7 @@ impl Editor {
                 session
                     .bar_at(self.index, point)
                     .filter(|_| !self.entering)
-                    .map(BarKey::from),
+                    .map(BarAt::from),
             ),
             Some((target, _)) => (Some(target.source), None),
             None => (None, None),
@@ -800,10 +812,22 @@ impl Editor {
         let Some(found) = self.pick_at(target, point) else {
             return;
         };
-        // A right-click on something held keeps the selection it belongs to.
-        let held = match found.bar {
-            Some(_) => self.picks.contains(&found),
-            None => self.picks.iter().any(|pick| pick.source == found.source),
+        // A right-click on something held keeps the selection it belongs to:
+        // for selected bars, their staff lines and the notes and rests in them.
+        let held = match (&found.bars, self.bars()) {
+            (Some(bar), Some(_)) => self
+                .picked_bars()
+                .iter()
+                .any(|held| BarAt::from(*held) == bar.range.to),
+            (None, Some(_)) => {
+                let held = self.held();
+                let id = found.source.id;
+                found.source.attachment().is_none()
+                    && [held.notes, held.chords, held.graces, held.rests]
+                        .iter()
+                        .any(|held| held.contains(&id))
+            }
+            _ => self.picks.iter().any(|pick| pick.source == found.source),
         };
         if held {
             return;
@@ -817,7 +841,32 @@ impl Editor {
         self.context_text.is_some()
     }
 
-    /// A double-click at `point` on the page shown: opens the text there for
+    /// A double-click at `point` on the page shown, after the clicks it is
+    /// made of: on a staff line, selects the bar on every staff; on text, opens
+    /// it for typing.
+    pub fn double_click(&mut self, point: Point) {
+        let target = self
+            .doc
+            .session()
+            .hit(self.index, point, HIT_SLACK / self.zoom)
+            .filter(|target| target.role == MarkRole::StaffLine && !self.entering);
+        let stacked = target.zip(self.bars()).and_then(|(target, bars)| {
+            let range = BarRange {
+                stack: true,
+                ..bars.range
+            };
+            self.pick_bars(target, range)
+        });
+        match stacked {
+            Some(stacked) => {
+                self.picks = vec![stacked];
+                self.describe();
+            }
+            None => self.open_text(point),
+        }
+    }
+
+    /// Opens the text at `point` on the page shown for
     /// typing, if the point is over text a person wrote. A measure number and
     /// a dynamic are drawn from something other than a string, and a source
     /// alone cannot tell a chord's lyric from its words, so the session is
@@ -966,9 +1015,13 @@ impl Editor {
     /// Moves the selection to the entry next to its last pick, showing the
     /// page it is on. Nothing changes where there is nowhere to go.
     fn navigate(&mut self, toward: Toward) {
-        let Some(anchor) = self.picks.last().map(|pick| pick.source.id) else {
-            return;
+        // From selected bars, the side the move leaves them by.
+        let anchor = match (self.bars(), toward) {
+            (Some(bars), Toward::Next | Toward::NextMeasure) => bars.held.ids.last().copied(),
+            (Some(bars), _) => bars.held.ids.first().copied(),
+            (None, _) => self.picks.last().map(|pick| pick.source.id),
         };
+        let Some(anchor) = anchor else { return };
         let session = self.doc.session();
         let Some(id) = session.adjacent(anchor, toward) else {
             return;
@@ -1000,9 +1053,20 @@ impl Editor {
         // The ids survive an edit and an undo alike, so the selection stands;
         // what they now read as does not.
         let session = self.doc.session();
-        for pick in &mut self.picks {
+        self.picks.retain_mut(|pick| {
             pick.reading = session.read(pick.source.id);
-        }
+            let Some(bars) = &mut pick.bars else {
+                return true;
+            };
+            // An undo can take away the bars an entry appended.
+            match session.bars_held(&bars.range) {
+                Some(held) => {
+                    bars.held = held;
+                    true
+                }
+                None => false,
+            }
+        });
         self.describe();
         moved || changed.redraw.contains(&self.index)
     }
@@ -1168,6 +1232,15 @@ impl Editor {
                 let commands = self.doc.session().revaluing(&self.ids(), value);
                 self.carry_out(commands)
             }
+            // The bars stay selected, as places rather than what filled them.
+            Action::Delete | Action::Rest if self.bars().is_some() => {
+                let (session, ids) = (self.doc.session(), self.ids());
+                let commands = match action {
+                    Action::Delete => session.deletion(&ids),
+                    _ => session.rest_toggle(&ids),
+                };
+                self.carry_out(commands)
+            }
             Action::Delete => {
                 let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();
                 match self.doc.session().erasure(&picks) {
@@ -1313,6 +1386,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use otofu_drawlist::PageSize;
+    use otofu_model::{Event, Instrument};
     use otofu_session::NewDocument;
 
     use super::*;
@@ -1395,6 +1469,15 @@ mod tests {
         assert_eq!(editor.index(), pages - 3);
     }
 
+    /// The selected bars drawn on the page shown, as staff and measure.
+    fn picked(editor: &Editor) -> Vec<(usize, usize)> {
+        editor
+            .picked_bars()
+            .iter()
+            .map(|bar| (bar.staff, bar.measure))
+            .collect()
+    }
+
     /// A hover or a click on a staff line names the bar under it, never the
     /// whole staff; a click elsewhere drops it, and entering shows no bar.
     #[test]
@@ -1433,15 +1516,81 @@ mod tests {
             editor.selected().is_empty(),
             "the staff is not drawn selected"
         );
-        assert_eq!(editor.picked_bar().map(|bar| bar.measure), Some(index));
+        assert_eq!(picked(&editor), [(0, index)]);
         assert_eq!(editor.status(), format!("Measure {number}"));
 
         // A click on nothing drops the bar.
         editor.click(Point::new(-50.0, -50.0), false, false);
-        assert_eq!(editor.picked_bar(), None);
+        assert_eq!(picked(&editor), []);
 
         editor.perform(Action::Enter);
         editor.hover(Some(point));
         assert_eq!(editor.hovered_bar(), None, "no bar while entering");
+    }
+
+    /// Shift extends the selected bars, a double-click takes every staff, and
+    /// the commands act on what the bars hold and leave them selected.
+    #[test]
+    fn selected_bars_extend_and_take_commands() {
+        let Ok(fonts) = Fonts::load() else {
+            eprintln!("skipping: no Bravura found; run scripts/fetch-assets.sh");
+            return;
+        };
+        crate::i18n::Locale::En.set();
+        let settings = NewDocument {
+            measures: 4,
+            instrument: Instrument::Piano,
+            ..NewDocument::default()
+        };
+        let mut editor = Editor::new(Doc::new_blank(&settings, &fonts));
+        let on = |editor: &Editor, staff: usize, measure: usize| {
+            let staff = &editor.doc().session().layout().pages[0].systems[0].staves[staff];
+            // Clear of the centred rest and of the final barline.
+            Point::new(staff.measures[measure].right - 2.5, staff.top + 3.0)
+        };
+
+        editor.click(on(&editor, 0, 2), false, false);
+        editor.click(on(&editor, 0, 1), true, false);
+        assert_eq!(picked(&editor), [(0, 1), (0, 2)]);
+        assert_eq!(editor.status(), "Measures 2–3");
+        // The first bar clicked stays put.
+        editor.click(on(&editor, 1, 3), true, false);
+        assert_eq!(picked(&editor), [(0, 2), (0, 3), (1, 2), (1, 3)]);
+
+        editor.click(on(&editor, 0, 1), false, false);
+        editor.double_click(on(&editor, 0, 1));
+        assert_eq!(picked(&editor), [(0, 1), (1, 1)]);
+        // Extending keeps every staff.
+        editor.click(on(&editor, 0, 2), true, false);
+        assert_eq!(picked(&editor), [(0, 1), (0, 2), (1, 1), (1, 2)]);
+        editor.context(on(&editor, 1, 2));
+        assert_eq!(picked(&editor).len(), 4, "a right-click inside keeps them");
+
+        let kinds = |editor: &Editor| -> Vec<Vec<bool>> {
+            let staves = &editor.doc().session().score().parts[0].staves;
+            let chord = |measure: &otofu_model::Measure| {
+                matches!(measure.voices[0].events[..], [Event::Chord(_)])
+            };
+            staves
+                .iter()
+                .map(|staff| staff.measures.iter().map(chord).collect())
+                .collect()
+        };
+        let inside = vec![vec![false, true, true, false]; 2];
+        let blank = vec![vec![false; 4]; 2];
+        editor.perform(Action::Rest);
+        assert_eq!(kinds(&editor), inside);
+        let before = editor.held().notes;
+        editor.perform(Action::Up);
+        assert_eq!(editor.held().notes, before, "the same bars are held");
+        editor.perform(Action::Delete);
+        assert_eq!(kinds(&editor), blank);
+        assert_eq!(picked(&editor).len(), 4, "cleared bars stay selected");
+        editor.perform(Action::Undo);
+        assert_eq!(kinds(&editor), inside);
+        assert_eq!(editor.held().notes, before);
+
+        editor.context(on(&editor, 0, 0));
+        assert_eq!(picked(&editor), [(0, 0)], "a right-click outside replaces");
     }
 }

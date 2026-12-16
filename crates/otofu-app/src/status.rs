@@ -102,8 +102,12 @@ pub fn describe(picks: &[Pick]) -> String {
             count => trf(Msg::StatusSelected, &[("count", &count.to_string())]),
         };
     };
-    if let Some(bar) = only.bar {
-        return trf(Msg::StatusBar, &[("number", &bar.number.to_string())]);
+    if let Some(bars) = &only.bars {
+        let (first, last) = (bars.held.first.to_string(), bars.held.last.to_string());
+        return match first == last {
+            true => trf(Msg::StatusBar, &[("number", &first)]),
+            false => trf(Msg::StatusBars, &[("first", &first), ("last", &last)]),
+        };
     }
     let role = named("role", &only.role);
     let what = match only.reading {

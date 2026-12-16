@@ -100,8 +100,13 @@ document colours.
 - A staff line runs the width of its system, so hovering or clicking one names
   the bar under the pointer instead: the bar's own segment of the lines takes
   the hover colour, and a click (when selecting, not entering) selects that one
-  bar of that staff, which replaces anything held, Shift or not. The engine
-  answers the bar (`bar_at`) and draws it again after an edit (`bar`).
+  bar of that staff. Shift-click on a staff line extends the selection to the
+  bar clicked, over staves, systems and pages alike; a double-click takes the
+  bar on every staff, and extending that keeps every staff. A gathered rest
+  counts as all the bars it stands for. Bars and notes are not selected
+  together: either replaces the other, Shift or not. The engine answers the bar
+  (`bar_at`), what a range holds (`bars_held`) and the boxes to draw
+  (`bars_in`), the last two again after every edit.
 - The selection is view state, kept in the front end as a list.
 
 ## Editing the selection
@@ -128,6 +133,10 @@ the bar moves earlier and rests fill the bar up again at its end. A rest
 already at the end of a bar is that fill, so deleting it changes nothing. In a
 tuplet a deleted note becomes a rest in place, and a bar in free time gets
 shorter instead of refilled.
+
+Selected bars stand for every note and rest in them, so the same keys and menu
+items act on all of those. Delete leaves each bar a whole-bar rest, which takes
+over the bar's dynamics and words, and the bars stay selected.
 
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.

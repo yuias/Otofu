@@ -224,7 +224,7 @@ impl PageView {
                 } else {
                     editor.click(to_page(here), shift, alt);
                     if response.double_clicked() {
-                        editor.open_text(to_page(here));
+                        editor.double_click(to_page(here));
                     }
                 }
             } else if !primary {
@@ -292,7 +292,7 @@ impl PageView {
             if let Some(bar) = editor.hovered_bar() {
                 bar_lines(bar, p.hovered);
             }
-            if let Some(bar) = editor.picked_bar() {
+            for bar in editor.picked_bars() {
                 let min = top_left + vec2(bar.left, bar.top) * zoom;
                 let max = top_left + vec2(bar.right, bar.bottom) * zoom;
                 painter.rect_filled(

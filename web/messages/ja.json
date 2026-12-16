@@ -7,6 +7,7 @@
   "status_refused": "そこには音符を入力できません",
   "status_selected": "{count} 個を選択",
   "status_bar": "{number} 小節目",
+  "status_bars": "{first}〜{last} 小節目",
   "status_typing": "{role}を入力中",
   "status_cleared": "消去しました",
   "status_retyped": "「{text}」",

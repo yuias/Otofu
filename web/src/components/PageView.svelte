@@ -17,7 +17,7 @@
     selected = new Set<string>(),
     hovered = undefined,
     hoveredBar = undefined,
-    pickedBar = undefined,
+    pickedBars = [],
     muted = undefined,
     zoom = 4,
     dragged = new Set<number>(),
@@ -44,10 +44,10 @@
     selected?: Set<string>;
     /// The one source drawn as under the pointer.
     hovered?: string;
-    /// The bar under the pointer, and the selected bar: their own segments of
+    /// The bar under the pointer, and the selected bars: their own segments of
     /// the staff lines are drawn over the lines, which run the whole system.
     hoveredBar?: BarBox;
-    pickedBar?: BarBox;
+    pickedBars?: BarBox[];
     /// A source not to draw at all, which is the text being typed over: the
     /// editor stands where it was, and two copies of a title would show.
     muted?: string;
@@ -326,16 +326,16 @@
   {#if hoveredBar}
     {@render barLines(hoveredBar, 'under')}
   {/if}
-  {#if pickedBar}
+  {#each pickedBars as bar (bar)}
     <rect
       class="bar"
-      x={pickedBar.left}
-      y={pickedBar.top}
-      width={pickedBar.right - pickedBar.left}
-      height={pickedBar.bottom - pickedBar.top}
+      x={bar.left}
+      y={bar.top}
+      width={bar.right - bar.left}
+      height={bar.bottom - bar.top}
     />
-    {@render barLines(pickedBar, 'picked')}
-  {/if}
+    {@render barLines(bar, 'picked')}
+  {/each}
   {#if box}
     <rect
       class="marquee"
@@ -351,7 +351,7 @@
 {#snippet barLines(bar: BarBox, kind: string)}
   {#each [0, 1, 2, 3, 4] as line (line)}
     <line
-      class={kind}
+      class={['bar-line', kind]}
       x1={bar.left}
       y1={bar.top + line}
       x2={bar.right}
@@ -389,6 +389,13 @@
 
   .picked {
     color: var(--selected);
+  }
+
+  /* Drawn again on every click, so a press that landed on them would lose its
+     element before the release, and the browser would drop the double-click. */
+  .bar,
+  .bar-line {
+    pointer-events: none;
   }
 
   .bar {

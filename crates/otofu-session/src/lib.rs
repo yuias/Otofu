@@ -40,9 +40,18 @@ use otofu_model::{
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod insert;
+
+/// A drawn bar of a [`BarRange`], and the score's measures it stands for:
+/// several for a gathered rest.
+struct Covered<'a> {
+    page: usize,
+    staff: &'a otofu_engrave::layout::StaffLayout,
+    measure: &'a otofu_engrave::layout::MeasureLayout,
+    span: std::ops::Range<usize>,
+}
 
 /// Lines every staff is drawn with.
 const STAFF_LINES: usize = 5;
@@ -63,6 +72,57 @@ pub struct Bar {
     pub top: f32,
     pub bottom: f32,
     pub line: f32,
+}
+
+/// One measure of one staff, by the score's indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarAt {
+    pub part: usize,
+    pub staff: usize,
+    pub measure: usize,
+}
+
+impl From<Bar> for BarAt {
+    fn from(bar: Bar) -> Self {
+        Self {
+            part: bar.part,
+            staff: bar.staff,
+            measure: bar.measure,
+        }
+    }
+}
+
+/// A block of bars: every measure between two bars' on every staff between
+/// theirs, whichever of the two comes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BarRange {
+    /// The bar the selection began at, which stays put when it is extended.
+    pub from: BarAt,
+    pub to: BarAt,
+    /// Every staff shown rather than those between the two bars'. Kept apart
+    /// from the bars, so that extending the range keeps every staff in it.
+    pub stack: bool,
+}
+
+impl BarRange {
+    pub fn one(bar: BarAt) -> Self {
+        Self {
+            from: bar,
+            to: bar,
+            stack: false,
+        }
+    }
+}
+
+/// What a [`BarRange`] holds in the score as it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldBars {
+    /// The printed numbers of its first and last measures.
+    pub first: u32,
+    pub last: u32,
+    /// Every note, grace note and rest in it, staff by staff, for the gestures
+    /// that take a selection's ids.
+    pub ids: Vec<Id>,
 }
 
 /// What an edit did to the pages.
@@ -514,21 +574,102 @@ impl Session {
         Some(self.bar_of(staff, measure))
     }
 
-    /// The bar of measure `measure` (a score index) on staff `staff` of part
-    /// `part`, as drawn on `page`, or `None` where the page does not draw it.
-    pub fn bar(&self, page: usize, part: usize, staff: usize, measure: usize) -> Option<Bar> {
-        let page = self.layout.pages.get(page)?;
-        page.systems
+    /// The bars of `range` drawn on `page`, a box for each on every staff.
+    pub fn bars_in(&self, page: usize, range: &BarRange) -> Vec<Bar> {
+        self.covered(range)
+            .into_iter()
+            .filter(|bar| bar.page == page)
+            .map(|bar| self.bar_of(bar.staff, bar.measure))
+            .collect()
+    }
+
+    /// What `range` holds, or `None` where the pages draw nothing of it: an
+    /// undo took its measures away, say.
+    pub fn bars_held(&self, range: &BarRange) -> Option<HeldBars> {
+        let covered = self.covered(range);
+        let number = |bar: &Covered, at: usize| {
+            self.score.parts[bar.staff.part].staves[bar.staff.staff].measures[at].number
+        };
+        let first = covered.iter().min_by_key(|bar| bar.span.start)?;
+        let last = covered.iter().max_by_key(|bar| bar.span.end)?;
+        let (first, last) = (
+            number(first, first.span.start),
+            number(last, last.span.end - 1),
+        );
+        let mut spans: Vec<_> = covered
             .iter()
-            .flat_map(|system| &system.staves)
-            .filter(|layout| layout.part == part && layout.staff == staff)
-            .find_map(|layout| {
-                let drawn = layout
+            .map(|bar| (bar.staff.part, bar.staff.staff, bar.span.clone()))
+            .collect();
+        // Staff by staff, where the layout goes system by system.
+        spans.sort_by_key(|(part, staff, span)| (*part, *staff, span.start));
+        let mut ids = Vec::new();
+        for (part, staff, span) in spans {
+            let measures = &self.score.parts[part].staves[staff].measures;
+            for event in measures[span]
+                .iter()
+                .flat_map(|measure| &measure.voices)
+                .flat_map(|voice| &voice.events)
+            {
+                match event {
+                    Event::Chord(chord) => {
+                        let graces = chord.graces.iter().flat_map(|group| &group.notes);
+                        ids.extend(graces.chain(&chord.notes).map(|note| note.id));
+                    }
+                    Event::Rest(rest) => ids.push(rest.id),
+                }
+            }
+        }
+        Some(HeldBars { first, last, ids })
+    }
+
+    /// Every drawn bar of `range`. A gathered rest is in it where any measure
+    /// it stands for is, and a staff left out of a system is not, since
+    /// nothing shows that it would be edited.
+    fn covered(&self, range: &BarRange) -> Vec<Covered<'_>> {
+        let key = |bar: &BarAt| (bar.part, bar.staff);
+        let (top, bottom) = (
+            key(&range.from).min(key(&range.to)),
+            key(&range.from).max(key(&range.to)),
+        );
+        let first = range.from.measure.min(range.to.measure);
+        let last = range.from.measure.max(range.to.measure);
+
+        let systems: Vec<_> = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, held)| held.systems.iter().map(move |system| (page, system)))
+            .collect();
+        // Every staff of a system is drawn with the same measures.
+        let start = |at: usize| Some(systems.get(at)?.1.staves.first()?.measures.first()?.index);
+        let mut covered = Vec::new();
+        for (at, (page, system)) in systems.iter().enumerate() {
+            for staff in &system.staves {
+                let row = (staff.part, staff.staff);
+                if !range.stack && !(top..=bottom).contains(&row) {
+                    continue;
+                }
+                // A staff may hold fewer measures than the system draws.
+                let len = self.score.parts[staff.part].staves[staff.staff]
                     .measures
-                    .iter()
-                    .find(|drawn| drawn.index == measure)?;
-                Some(self.bar_of(layout, drawn))
-            })
+                    .len();
+                let end = start(at + 1).unwrap_or(len);
+                for (nth, measure) in staff.measures.iter().enumerate() {
+                    let next = staff.measures.get(nth + 1).map_or(end, |next| next.index);
+                    let next = next.min(len);
+                    if measure.index <= last && first < next && measure.index < next {
+                        covered.push(Covered {
+                            page: *page,
+                            staff,
+                            measure,
+                            span: measure.index..next,
+                        });
+                    }
+                }
+            }
+        }
+        covered
     }
 
     fn bar_of(
@@ -551,8 +692,6 @@ impl Session {
     }
 
     /// What in the score a point on a page lands on.
-    ///
-    /// `slack` widens every box    /// What in the score a point on a page lands on.
     ///
     /// `slack` widens every box by that much on all four sides, in staff
     /// spaces. It belongs to the caller because how far a click may miss by
@@ -2328,31 +2467,71 @@ impl Session {
     ///
     /// An id that names nothing a gesture touches is dropped.
     pub fn held(&self, ids: &[Id]) -> Held {
-        fn once(list: &mut Vec<Id>, id: Id) {
-            if !list.contains(&id) {
-                list.push(id);
+        enum Kind {
+            Note { chord: Id },
+            GraceNote { group: Id },
+            Chord,
+            Grace,
+            Rest,
+        }
+
+        // Looked up in one pass over the score: front ends ask on every frame,
+        // and a block of bars holds too many ids to search for one at a time.
+        let wanted: HashSet<Id> = ids.iter().copied().collect();
+        let mut kinds: HashMap<Id, Kind> = HashMap::new();
+        let mut found = |id: Id, kind: Kind| {
+            if wanted.contains(&id) {
+                kinds.insert(id, kind);
+            }
+        };
+        for event in self
+            .score
+            .parts
+            .iter()
+            .filter(|_| !wanted.is_empty())
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| &staff.measures)
+            .flat_map(|measure| &measure.voices)
+            .flat_map(|voice| &voice.events)
+        {
+            match event {
+                Event::Chord(chord) => {
+                    found(chord.id, Kind::Chord);
+                    for held in &chord.notes {
+                        found(held.id, Kind::Note { chord: chord.id });
+                    }
+                    for group in &chord.graces {
+                        found(group.id, Kind::Grace);
+                        for held in &group.notes {
+                            found(held.id, Kind::GraceNote { group: group.id });
+                        }
+                    }
+                }
+                Event::Rest(rest) => found(rest.id, Kind::Rest),
             }
         }
 
         let mut held = Held::default();
+        let mut seen = HashSet::new();
+        let mut once = |list: &mut Vec<Id>, id: Id| {
+            if seen.insert(id) {
+                list.push(id);
+            }
+        };
         for &id in ids {
-            match self.read(id) {
-                Some(Reading::Note { chord, grace, .. }) => {
+            match kinds.get(&id) {
+                Some(Kind::Note { chord }) => {
                     once(&mut held.notes, id);
-                    if let Some(chord) = chord {
-                        once(&mut held.chords, chord);
-                    }
-                    if let Some(grace) = grace {
-                        once(&mut held.graces, grace);
-                    }
+                    once(&mut held.chords, *chord);
                 }
-                Some(Reading::Chord { .. }) => once(&mut held.chords, id),
-                Some(Reading::Grace { .. }) => once(&mut held.graces, id),
-                None => {
-                    if let Some(Located::Rest(_)) = self.score.locate(id) {
-                        once(&mut held.rests, id);
-                    }
+                Some(Kind::GraceNote { group }) => {
+                    once(&mut held.notes, id);
+                    once(&mut held.graces, *group);
                 }
+                Some(Kind::Chord) => once(&mut held.chords, id),
+                Some(Kind::Grace) => once(&mut held.graces, id),
+                Some(Kind::Rest) => once(&mut held.rests, id),
+                None => {}
             }
         }
         held

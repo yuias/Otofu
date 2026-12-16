@@ -36,7 +36,7 @@ use otofu_engrave::EngraveOptions;
 use otofu_engrave::layout::{MarkRole, Source};
 use otofu_font::{FontLibrary, SmuflFont, TextFont};
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape};
-use otofu_session::{EntryMode, NewDocument, Session, View};
+use otofu_session::{BarRange, EntryMode, NewDocument, Session, View};
 use serde::{
     Serialize,
     de::{DeserializeOwned, IntoDeserializer},
@@ -328,18 +328,21 @@ impl Otofu {
             .transpose()
     }
 
-    /// The bar of measure `measure` on staff `staff` of part `part` (score
-    /// indices) as drawn on `page`, for drawing a held bar again after an edit
-    /// moved it; `None` where the page does not draw it.
-    pub fn bar(
-        &self,
-        page: usize,
-        part: usize,
-        staff: usize,
-        measure: usize,
-    ) -> Result<Option<String>, JsError> {
+    /// The bars of a range drawn on `page`, each as [`Otofu::bar_at`] answers
+    /// one. `range` is JSON: `{from, to, stack}`, its corners
+    /// `{part, staff, measure}` in either order, `stack` for every staff.
+    pub fn bars_in(&self, page: usize, range: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        written(self.session.bars_in(page, &range))
+    }
+
+    /// What a range of bars holds: `{first, last, ids}`, its first and last
+    /// printed numbers and the notes and rests in it. Answers nothing where
+    /// the pages no longer draw any of it.
+    pub fn bars_held(&self, range: &str) -> Result<Option<String>, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
         self.session
-            .bar(page, part, staff, measure)
+            .bars_held(&range)
             .as_ref()
             .map(written)
             .transpose()
