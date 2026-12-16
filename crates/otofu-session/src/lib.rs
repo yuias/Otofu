@@ -1313,13 +1313,27 @@ impl Session {
         let mut note_removals: BTreeSet<Id> = BTreeSet::new();
         let mut grace_edits: BTreeMap<Id, Vec<Grace>> = BTreeMap::new();
 
+        let mut whole_counts: BTreeMap<(usize, usize, usize, usize), usize> = BTreeMap::new();
+        for (at, _) in by_event.iter().filter(|(_, sel)| sel.whole) {
+            *whole_counts
+                .entry((at.part, at.staff, at.measure, at.voice))
+                .or_default() += 1;
+        }
+
         for (at, sel) in &by_event {
             let Some(event) = self.score.event(*at) else {
                 continue;
             };
             if sel.whole {
                 let key = (at.part, at.staff, at.measure, at.voice);
-                if is_tuplet_member(event) {
+                // With the whole voice going, no tuplet is left for a member
+                // to hold its place in, a rest of one included.
+                let emptied = whole_counts[&key]
+                    == self.score.parts[at.part].staves[at.staff].measures[at.measure].voices
+                        [at.voice]
+                        .events
+                        .len();
+                if is_tuplet_member(event) && !emptied {
                     match event {
                         // Already what deleting it would produce.
                         Event::Rest(_) => {}
@@ -1398,8 +1412,9 @@ impl Session {
 
         // Deleting either chord of a two-chord tremolo — or both at once —
         // breaks the pair: `is_tuplet_member` puts a pair's chords through
-        // `tuplet_by_voice`, never `whole_by_voice`, so every touched slot is
-        // found there. A chord going in this batch has its stored clone
+        // `tuplet_by_voice`, so every touched slot is found there, except in a
+        // voice emptied outright, which leaves nothing of a pair to repair.
+        // A chord going in this batch has its stored clone
         // brought down to its sounding value before `plan_voice` ever turns
         // it into a rest; a chord left standing gets the same by command,
         // and loses the flag naming the departed one its other half.
@@ -1978,10 +1993,16 @@ impl Session {
         let all_gone =
             (0..events.len()).all(|idx| plain_removed.contains(&idx) || tuplet.contains_key(&idx));
         if all_gone {
-            // A voice past its first disappears outright; the first is
-            // refilled so the bar it stands in keeps its length. `Free` has
-            // no length to refill to, so it disappears the same way.
-            if voice.number != 1 || free {
+            // A voice past the bar's first disappears outright; the first is
+            // refilled so the bar it stands in keeps its length. The first is
+            // the lowest numbered rather than number 1: MusicXML numbers the
+            // voices of a piano's lower staff from 5. `Free` has no length to
+            // refill to, so it disappears the same way.
+            let past_first = measure
+                .voices
+                .iter()
+                .any(|other| other.number < voice.number && !other.events.is_empty());
+            if past_first || free {
                 // A change in this voice still governs every voice of the
                 // staff from its onset on; dropping it silently along with
                 // the voice would switch what a surviving voice reads at and

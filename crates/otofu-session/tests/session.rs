@@ -6598,3 +6598,77 @@ fn a_range_in_a_part_view_takes_a_gathered_rest_whole() {
     assert_eq!((held.first, held.last), (1, 5));
     assert_eq!(session.bars_in(0, &range).len(), 2);
 }
+
+/// Clearing a bar leaves one whole-bar rest whatever it held: a second voice
+/// goes, and so does a triplet with a rest in it.
+#[test]
+fn clearing_a_bar_leaves_one_whole_bar_rest() {
+    let font = font_or_skip!();
+    let (f, g, a) = triplet_fga();
+    let Event::Chord(middle) = &g else {
+        unreachable!()
+    };
+    let g = Event::Rest(Rest::new(middle.duration));
+    let quarters = || [Step::C, Step::D, Step::E].map(quarter_at);
+    let mut score = scored(vec![
+        quarters().into_iter().chain([f, g, a]).collect(),
+        quarters()
+            .into_iter()
+            .chain([quarter_at(Step::F)])
+            .collect(),
+    ]);
+    let mut second = Voice::new(2);
+    second.events = quarters()
+        .into_iter()
+        .chain([quarter_at(Step::F)])
+        .collect();
+    score.parts[0].staves[0].measures[0].voices.push(second);
+    score.assign_ids();
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let held = session
+        .bars_held(&BarRange::one(bar_at(0, 0)))
+        .expect("drawn");
+    let commands = session.deletion(&held.ids).expect("the bar is full");
+    session.apply(commands).expect("the batch applies");
+
+    let measures = &session.score().parts[0].staves[0].measures;
+    assert_eq!(measures[0].voices.len(), 1);
+    let events = &measures[0].voices[0].events;
+    assert!(matches!(&events[..], [Event::Rest(_)]), "{events:?}");
+    assert_eq!(events[0].duration(), Duration::Measure);
+    assert_eq!(measures[1].voices[0].events.len(), 4, "the next bar stays");
+
+    session.undo().expect("undoable");
+    assert_restored(session.score(), &before);
+}
+
+/// A staff whose voices are not numbered from 1, as MusicXML numbers a piano's
+/// lower staff, keeps a rest in a cleared bar as any other does.
+#[test]
+fn clearing_a_bar_refills_its_lowest_numbered_voice() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![
+        [Step::C, Step::D, Step::E, Step::F].map(quarter_at).into(),
+    ]);
+    let voices = &mut score.parts[0].staves[0].measures[0].voices;
+    voices[0].number = 5;
+    let mut second = voices[0].clone();
+    second.number = 6;
+    voices.push(second);
+    for event in &mut voices[1].events {
+        *event = quarter_at(Step::A);
+    }
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let held = session
+        .bars_held(&BarRange::one(bar_at(0, 0)))
+        .expect("drawn");
+    let commands = session.deletion(&held.ids).expect("the bar is full");
+    session.apply(commands).expect("the batch applies");
+    let voices = &session.score().parts[0].staves[0].measures[0].voices;
+    assert_eq!(voices.iter().map(|v| v.number).collect::<Vec<_>>(), [5]);
+    assert!(matches!(&voices[0].events[..], [Event::Rest(_)]));
+}
