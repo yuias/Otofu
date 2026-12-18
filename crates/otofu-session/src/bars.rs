@@ -6,8 +6,12 @@
 //! say what to select afterwards.
 
 use super::{BarAt, BarRange, Mint, Session};
-use otofu_model::{Barline, Command, Duration, Event, Id, Measure, Rest, Voice};
+use otofu_model::{
+    Accidental, Barline, Beats, Command, Direction, DirectionKind, Duration, Event, Id, Key,
+    Measure, Placement, Rest, Score, SpannerKind, TimeSignature, Voice,
+};
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 /// What a command on selected bars takes, and what to select once it is
@@ -75,6 +79,21 @@ impl Session {
                         count: Some(bars + count as u32),
                     });
                 }
+            }
+        }
+
+        // A tie cannot run over the new bars. Its second note no longer takes
+        // its alteration from the first, so it prints it itself.
+        let places = places(&self.score);
+        for (tie, note, sign) in cut_ties(&self.score, &places, |from, to| {
+            from.measure < at && at <= to.measure
+        }) {
+            commands.push(Command::RemoveSpanner { id: tie });
+            if sign.is_some() {
+                commands.push(Command::SetAccidental {
+                    note,
+                    accidental: sign,
+                });
             }
         }
 
@@ -195,5 +214,611 @@ impl Session {
         }
         commands.extend(moved);
         commands
+    }
+}
+
+/// Where a staff's bar is in the score.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    part: usize,
+    staff: usize,
+    measure: usize,
+}
+
+/// The bar that holds each chord, rest, grace and note.
+fn places(score: &Score) -> HashMap<Id, Place> {
+    let mut places = HashMap::new();
+    for (part, held) in score.parts.iter().enumerate() {
+        for (staff, held) in held.staves.iter().enumerate() {
+            for (measure, held) in held.measures.iter().enumerate() {
+                let place = Place {
+                    part,
+                    staff,
+                    measure,
+                };
+                let events = held.voices.iter().flat_map(|voice| &voice.events);
+                for id in events.flat_map(Event::ids) {
+                    places.insert(id, place);
+                }
+            }
+        }
+    }
+    places
+}
+
+/// The ties `cut` says are cut, each with the note it led to and the sign that
+/// note needs once nothing carries its alteration over: a tied note prints no
+/// accidental of its own, even where the key does not hold its alteration.
+fn cut_ties(
+    score: &Score,
+    places: &HashMap<Id, Place>,
+    cut: impl Fn(Place, Place) -> bool,
+) -> Vec<(Id, Id, Option<Accidental>)> {
+    let mut cuts = Vec::new();
+    for part in &score.parts {
+        for tie in part.spanners.iter().filter(|s| s.kind == SpannerKind::Tie) {
+            let (Some(&from), Some(&to)) = (places.get(&tie.from), places.get(&tie.to)) else {
+                continue;
+            };
+            if !cut(from, to) {
+                continue;
+            }
+            let staff = &score.parts[to.part].staves[to.staff];
+            let key = staff.measures[..=to.measure]
+                .iter()
+                .rev()
+                .find_map(|measure| measure.attributes.key.clone())
+                .unwrap_or(Key::C_MAJOR);
+            let sign = staff.measures[to.measure]
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .filter_map(|event| match event {
+                    Event::Chord(chord) => Some(chord),
+                    Event::Rest(_) => None,
+                })
+                .flat_map(|chord| {
+                    chord
+                        .graces
+                        .iter()
+                        .flat_map(|grace| &grace.notes)
+                        .chain(&chord.notes)
+                })
+                .find(|note| note.id == tie.to)
+                .filter(|note| note.accidental.is_none())
+                .and_then(|note| note.pitch())
+                .filter(|pitch| pitch.alter_quarters != key.alteration(pitch.step) * 2)
+                // A microtone has no accidental to print.
+                .filter(|pitch| pitch.alter_quarters % 2 == 0)
+                .and_then(|pitch| Accidental::from_alter(pitch.alter_quarters / 2));
+            cuts.push((tie.id, tie.to, sign));
+        }
+    }
+    cuts
+}
+
+/// What has to change so that nothing is left running into a bar that is gone.
+#[cfg_attr(not(test), expect(dead_code))]
+#[derive(Debug, Default)]
+struct Separated {
+    /// Curves with an end in a bar that is not kept.
+    curves: Vec<Id>,
+    /// Kept events, with their directions less the halves of cut lines.
+    directions: Vec<(Id, Vec<Direction>)>,
+    /// Notes whose tie was cut, with the sign they now need.
+    accidentals: Vec<(Id, Accidental)>,
+}
+
+/// Cuts what crosses an edge between the bars `kept` (given part, staff and
+/// measure) names and the rest.
+///
+/// Lines are paired as the engraver draws them, so what is taken off is what
+/// would be drawn as a stub: each start takes the first unused stop of its
+/// kind and number after it. A pair with both ends kept, or neither, stays as
+/// it is, whatever lies between; a mark that pairs with nothing is not ours to
+/// touch.
+#[cfg_attr(not(test), expect(dead_code))]
+fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool) -> Separated {
+    /// A direction on its event, in the order the engraver collects them.
+    struct Mark<'a> {
+        event: &'a Event,
+        index: usize,
+        kept: bool,
+        measure: usize,
+        moment: Beats,
+        direction: &'a Direction,
+    }
+
+    /// The line a kind opens or closes: which of hairpin, dashes and bracket,
+    /// its number, and whether it opens.
+    fn line(kind: &DirectionKind) -> Option<(u8, u8, bool)> {
+        match *kind {
+            DirectionKind::HairpinStart { number, .. } => Some((0, number, true)),
+            DirectionKind::HairpinStop { number } => Some((0, number, false)),
+            DirectionKind::DashesStart { number } => Some((1, number, true)),
+            DirectionKind::DashesStop { number } => Some((1, number, false)),
+            DirectionKind::BracketStart { number, .. } => Some((2, number, true)),
+            DirectionKind::BracketStop { number, .. } => Some((2, number, false)),
+            _ => None,
+        }
+    }
+
+    let places = places(score);
+    let keeps = |place: Place| kept(place.part, place.staff, place.measure);
+
+    let curves = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.spanners)
+        .filter(|curve| {
+            [curve.from, curve.to]
+                .iter()
+                .filter_map(|id| places.get(id))
+                .any(|&place| !keeps(place))
+        })
+        .map(|curve| curve.id)
+        .collect();
+    let accidentals = cut_ties(score, &places, |from, to| !keeps(from) && keeps(to))
+        .into_iter()
+        .filter_map(|(_, note, sign)| Some((note, sign?)))
+        .collect();
+
+    // `None` takes the direction off; `Some` writes it again as another kind.
+    let mut edits: HashMap<(Id, usize), Option<DirectionKind>> = HashMap::new();
+    let mut touched: BTreeMap<Id, &Event> = BTreeMap::new();
+    for (part_at, part) in score.parts.iter().enumerate() {
+        for (staff_at, staff) in part.staves.iter().enumerate() {
+            let sung =
+                staff.measures.iter().any(|measure| {
+                    measure.voices.iter().flat_map(|voice| &voice.events).any(
+                        |event| matches!(event, Event::Chord(chord) if !chord.lyrics.is_empty()),
+                    )
+                });
+            let mut marks = Vec::new();
+            let mut time = TimeSignature::new(4, 4);
+            for (measure_at, measure) in staff.measures.iter().enumerate() {
+                if let Some(stated) = &measure.attributes.time {
+                    time = stated.clone();
+                }
+                let kept = kept(part_at, staff_at, measure_at);
+                for voice in &measure.voices {
+                    let mut onset = Beats::from_integer(0);
+                    for event in &voice.events {
+                        for (index, direction) in event.directions().iter().enumerate() {
+                            marks.push(Mark {
+                                event,
+                                index,
+                                kept,
+                                measure: measure_at,
+                                moment: onset + direction.offset,
+                                direction,
+                            });
+                        }
+                        onset += event.whole_notes(&time);
+                    }
+                }
+            }
+
+            // Hairpins pair in the order they are collected, dashes and
+            // brackets in the order they sound.
+            let mut taken_off = Vec::new();
+            for family in 0..3 {
+                let mut ends: Vec<(usize, u8, bool)> = marks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, mark)| match line(&mark.direction.kind) {
+                        Some((kind, number, opens)) if kind == family => Some((at, number, opens)),
+                        _ => None,
+                    })
+                    .collect();
+                if family != 0 {
+                    ends.sort_by_key(|&(at, ..)| (marks[at].measure, marks[at].moment));
+                }
+                let mut used = vec![false; ends.len()];
+                for (at, &(start, number, opens)) in ends.iter().enumerate() {
+                    if !opens {
+                        continue;
+                    }
+                    let Some(stop) = (at + 1..ends.len())
+                        .find(|&other| !used[other] && ends[other].1 == number && !ends[other].2)
+                    else {
+                        continue;
+                    };
+                    used[stop] = true;
+                    let stop = ends[stop].0;
+                    if marks[start].kept != marks[stop].kept {
+                        taken_off.push(if marks[start].kept { start } else { stop });
+                    }
+                }
+            }
+            for at in taken_off {
+                edits.insert((marks[at].event.id(), marks[at].index), None);
+            }
+
+            // A pedal is its down, its changes and its up, on one side of the
+            // staff. A down ends the pedal still open, unless it is written at
+            // the same moment, which is one pedal written twice.
+            for side in [false, true] {
+                let mut pedals: Vec<Vec<usize>> = Vec::new();
+                let mut open: Option<Vec<usize>> = None;
+                for (at, mark) in marks.iter().enumerate() {
+                    let below = mark
+                        .direction
+                        .placement
+                        .map_or(!sung, |placement| placement == Placement::Below);
+                    if below != side {
+                        continue;
+                    }
+                    match mark.direction.kind {
+                        DirectionKind::PedalDown { .. } => match &mut open {
+                            Some(pedal)
+                                if (marks[pedal[0]].measure, marks[pedal[0]].moment)
+                                    == (mark.measure, mark.moment) =>
+                            {
+                                pedal.push(at);
+                            }
+                            _ => pedals.extend(open.replace(vec![at])),
+                        },
+                        DirectionKind::PedalChange => {
+                            if let Some(pedal) = &mut open {
+                                pedal.push(at);
+                            }
+                        }
+                        DirectionKind::PedalUp => {
+                            if let Some(mut pedal) = open.take() {
+                                pedal.push(at);
+                                pedals.push(pedal);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                pedals.extend(open);
+
+                for pedal in pedals {
+                    let marks_kept: Vec<usize> =
+                        pedal.iter().copied().filter(|&at| marks[at].kept).collect();
+                    if marks_kept.is_empty() || marks_kept.len() == pedal.len() {
+                        continue;
+                    }
+                    let [first, .., last] = marks_kept[..] else {
+                        // Alone, a down, an up or a retake says nothing.
+                        edits.insert(
+                            (marks[marks_kept[0]].event.id(), marks[marks_kept[0]].index),
+                            None,
+                        );
+                        continue;
+                    };
+                    let id = |at: usize| (marks[at].event.id(), marks[at].index);
+                    // What comes first is a down and what comes last is an up,
+                    // so a retake that has become either is written as one.
+                    let DirectionKind::PedalDown { line } = marks[pedal[0]].direction.kind else {
+                        unreachable!("a pedal opens with a down");
+                    };
+                    if marks[first].direction.kind == DirectionKind::PedalChange {
+                        edits.insert(id(first), Some(DirectionKind::PedalDown { line }));
+                    }
+                    if marks[last].direction.kind == DirectionKind::PedalChange
+                        && pedal.last() != Some(&last)
+                    {
+                        edits.insert(id(last), Some(DirectionKind::PedalUp));
+                    }
+                }
+            }
+            for mark in &marks {
+                if edits.contains_key(&(mark.event.id(), mark.index)) {
+                    touched.insert(mark.event.id(), mark.event);
+                }
+            }
+        }
+    }
+
+    let directions = touched
+        .into_iter()
+        .map(|(id, event)| {
+            let written = event
+                .directions()
+                .iter()
+                .enumerate()
+                .filter_map(|(index, direction)| match edits.get(&(id, index)) {
+                    None => Some(direction.clone()),
+                    Some(None) => None,
+                    Some(Some(kind)) => Some(Direction {
+                        kind: kind.clone(),
+                        ..direction.clone()
+                    }),
+                })
+                .collect();
+            (id, written)
+        })
+        .collect();
+
+    Separated {
+        curves,
+        directions,
+        accidentals,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otofu_model::{
+        Chord, Hairpin, LineEnd, Note, NoteValue, Part, Pitch, Spanner, Staff, Step,
+    };
+
+    fn direction(kind: DirectionKind) -> Direction {
+        Direction {
+            kind,
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        }
+    }
+
+    fn chord(pitches: &[Pitch]) -> Chord {
+        let mut chord = Chord::single(pitches[0], Duration::new(NoteValue::Whole));
+        chord
+            .notes
+            .extend(pitches[1..].iter().map(|&pitch| Note::new(pitch)));
+        chord
+    }
+
+    /// One part, one staff: a whole-note chord in each bar, carrying the
+    /// directions listed for it.
+    fn staff_of(bars: Vec<Vec<DirectionKind>>) -> Score {
+        let measures = bars
+            .into_iter()
+            .enumerate()
+            .map(|(at, kinds)| {
+                let mut chord = chord(&[Pitch::new(Step::C, 0, 4)]);
+                chord.directions = kinds.into_iter().map(direction).collect();
+                let mut measure = Measure::new(at as u32 + 1);
+                measure.voices.push(Voice {
+                    number: 1,
+                    events: vec![Event::Chord(chord)],
+                });
+                measure
+            })
+            .collect();
+        let mut score = Score {
+            parts: vec![Part {
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            }],
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    fn event(score: &Score, bar: usize) -> &Chord {
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[bar].voices[0].events[0]
+        else {
+            unreachable!("every bar holds one chord");
+        };
+        chord
+    }
+
+    /// What `separate` leaves of the directions of each bar it names.
+    fn written(score: &Score, separated: &Separated) -> Vec<(usize, Vec<DirectionKind>)> {
+        let mut bars: Vec<_> = separated
+            .directions
+            .iter()
+            .map(|(id, directions)| {
+                let bar = (0..score.parts[0].staves[0].measures.len())
+                    .find(|&bar| event(score, bar).id == *id)
+                    .expect("the event is in the score");
+                let kinds = directions.iter().map(|d| d.kind.clone()).collect();
+                (bar, kinds)
+            })
+            .collect();
+        bars.sort_by_key(|(bar, _)| *bar);
+        bars
+    }
+
+    fn hairpin(start: bool) -> DirectionKind {
+        if start {
+            DirectionKind::HairpinStart {
+                number: 1,
+                shape: Hairpin::Crescendo,
+            }
+        } else {
+            DirectionKind::HairpinStop { number: 1 }
+        }
+    }
+
+    fn outside(block: Range<usize>) -> impl Fn(usize, usize, usize) -> bool {
+        move |_, _, measure| !block.contains(&measure)
+    }
+
+    #[test]
+    fn separate_takes_the_kept_half_of_a_hairpin() {
+        let score = staff_of(vec![
+            vec![],
+            vec![hairpin(true)],
+            vec![],
+            vec![hairpin(false)],
+        ]);
+
+        let before = separate(&score, outside(2..4));
+        assert_eq!(written(&score, &before), [(1, vec![])]);
+        let after = separate(&score, |_, _, measure| measure >= 2);
+        assert_eq!(written(&score, &after), [(3, vec![])]);
+    }
+
+    #[test]
+    fn separate_leaves_a_line_around_the_block() {
+        let score = staff_of(vec![
+            vec![hairpin(true)],
+            vec![],
+            vec![],
+            vec![hairpin(false)],
+            vec![DirectionKind::DashesStart { number: 1 }],
+            vec![DirectionKind::PedalDown { line: false }],
+            vec![DirectionKind::HairpinStop { number: 2 }],
+        ]);
+
+        // The hairpin goes over the block, and what pairs with nothing is not
+        // ours: a start never closed, a pedal never released, a stray stop.
+        let separated = separate(&score, outside(1..3));
+        assert!(separated.directions.is_empty());
+        assert!(separated.curves.is_empty());
+        assert!(separate(&score, |_, _, _| true).directions.is_empty());
+        let nothing = separate(&score, |_, _, _| false);
+        assert!(nothing.directions.is_empty());
+    }
+
+    #[test]
+    fn separate_shortens_a_pedal_with_changes() {
+        let down = DirectionKind::PedalDown { line: true };
+        let change = DirectionKind::PedalChange;
+        let up = DirectionKind::PedalUp;
+        let score = staff_of(vec![
+            vec![down.clone()],
+            vec![change.clone()],
+            vec![change.clone()],
+            vec![up.clone()],
+        ]);
+
+        // The first retake kept becomes the down, in the pedal's own shape.
+        let cut = separate(&score, outside(0..1));
+        assert_eq!(written(&score, &cut), [(1, vec![down.clone()])]);
+        // The last retake kept becomes the up.
+        let cut = separate(&score, outside(2..4));
+        assert_eq!(written(&score, &cut), [(1, vec![up.clone()])]);
+        // Both ends kept: it stays, however much goes between.
+        assert!(separate(&score, outside(1..3)).directions.is_empty());
+        // One mark alone is no pedal.
+        let cut = separate(&score, outside(0..3));
+        assert_eq!(written(&score, &cut), [(3, vec![])]);
+        let cut = separate(&score, outside(1..4));
+        assert_eq!(written(&score, &cut), [(0, vec![])]);
+        // Only two retakes left are a down and an up.
+        let cut = separate(&score, |_, _, measure| (1..3).contains(&measure));
+        assert_eq!(written(&score, &cut), [(1, vec![down]), (2, vec![up])]);
+    }
+
+    #[test]
+    fn separate_names_curves_with_an_end_inside() {
+        let mut score = staff_of(vec![vec![]; 4]);
+        let chords: Vec<Id> = (0..4).map(|bar| event(&score, bar).id).collect();
+        let slur =
+            |from: usize, to: usize| Spanner::new(SpannerKind::Slur, chords[from], chords[to]);
+        score.parts[0].spanners = vec![slur(0, 2), slur(1, 2), slur(0, 3)];
+        score.assign_ids();
+        let ids: Vec<Id> = score.parts[0].spanners.iter().map(|s| s.id).collect();
+
+        let separated = separate(&score, outside(1..3));
+        assert_eq!(separated.curves, [ids[0], ids[1]]);
+        // Copy keeps the block: only a curve with both ends in it survives.
+        let copied = separate(&score, |_, _, measure| (1..3).contains(&measure));
+        assert_eq!(copied.curves, [ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn separate_prints_the_accidental_of_a_cut_tie() {
+        let f_sharp = Pitch::new(Step::F, 1, 4);
+        let a = Pitch::new(Step::A, 0, 4);
+        let mut score = staff_of(vec![vec![]; 4]);
+        // F sharp tied through four bars, and an A tied from bar 2 to bar 3
+        // inside a chord with it.
+        let measures = &mut score.parts[0].staves[0].measures;
+        for (bar, measure) in measures.iter_mut().enumerate() {
+            let notes: &[Pitch] = if bar >= 2 { &[f_sharp, a] } else { &[f_sharp] };
+            measure.voices[0].events = vec![Event::Chord(chord(notes))];
+        }
+        score.assign_ids();
+        let notes: Vec<Vec<Id>> = (0..4)
+            .map(|bar| {
+                event(&score, bar)
+                    .notes
+                    .iter()
+                    .map(|note| note.id)
+                    .collect()
+            })
+            .collect();
+        let tie = |from: Id, to: Id| Spanner::new(SpannerKind::Tie, from, to);
+        score.parts[0].spanners = vec![
+            tie(notes[0][0], notes[1][0]),
+            tie(notes[1][0], notes[2][0]),
+            tie(notes[2][0], notes[3][0]),
+            tie(notes[2][1], notes[3][1]),
+        ];
+        score.assign_ids();
+
+        // Bar 1 goes: bar 2 no longer carries the sharp over, and bar 1 is
+        // gone with its own tie.
+        let separated = separate(&score, outside(1..2));
+        assert_eq!(separated.accidentals, [(notes[2][0], Accidental::Sharp)]);
+        assert_eq!(separated.curves.len(), 2);
+        // A note that prints one already, or reads as the key does, needs
+        // nothing.
+        let mut printed = score.clone();
+        let Event::Chord(chord) = &mut printed.parts[0].staves[0].measures[2].voices[0].events[0]
+        else {
+            unreachable!();
+        };
+        chord.notes[0].accidental = Some(Accidental::Sharp);
+        assert!(separate(&printed, outside(1..2)).accidentals.is_empty());
+        let mut in_g = score.clone();
+        in_g.parts[0].staves[0].measures[0].attributes.key = Some(Key::Fifths(1));
+        assert!(separate(&in_g, outside(1..2)).accidentals.is_empty());
+        // Both notes of the chord lose their tie, but only the one that differs
+        // from the key is written: the A is natural.
+        let cut = separate(&score, outside(2..3));
+        assert_eq!(cut.accidentals, [(notes[3][0], Accidental::Sharp)]);
+        assert_eq!(cut.curves.len(), 3);
+    }
+
+    #[test]
+    fn separate_pairs_ends_as_they_are_drawn() {
+        let score = staff_of(vec![
+            vec![hairpin(true)],
+            vec![hairpin(false)],
+            vec![hairpin(true)],
+            vec![hairpin(false)],
+        ]);
+        // Bars 1 and 2 go: each stop belongs to the start before it, so the
+        // outer start and stop are halves of two cut lines, not one line.
+        let cut = separate(&score, outside(1..3));
+        assert_eq!(written(&score, &cut), [(0, vec![]), (3, vec![])]);
+
+        // A start that opens while another of its number is open does not close
+        // it: the first stop belongs to the first start, as it is drawn.
+        let score = staff_of(vec![
+            vec![hairpin(true)],
+            vec![hairpin(true)],
+            vec![hairpin(false)],
+        ]);
+        let cut = separate(&score, outside(1..2));
+        assert!(cut.directions.is_empty());
+        let cut = separate(&score, outside(0..1));
+        assert_eq!(written(&score, &cut), [(2, vec![])]);
+
+        // Lines of other kinds or numbers do not pair, and a bracket pairs by
+        // number alone.
+        let bracket = |number, start| {
+            if start {
+                DirectionKind::BracketStart {
+                    number,
+                    end: LineEnd::None,
+                }
+            } else {
+                DirectionKind::BracketStop {
+                    number,
+                    end: LineEnd::None,
+                }
+            }
+        };
+        let score = staff_of(vec![
+            vec![bracket(1, true), DirectionKind::DashesStart { number: 1 }],
+            vec![bracket(2, false), DirectionKind::DashesStop { number: 1 }],
+            vec![bracket(1, false)],
+        ]);
+        let cut = separate(&score, outside(1..2));
+        assert_eq!(written(&score, &cut), [(0, vec![bracket(1, true)])]);
     }
 }

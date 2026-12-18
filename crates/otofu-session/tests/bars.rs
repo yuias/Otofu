@@ -4,8 +4,8 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Barline, Chord, Clef, Duration, Event, Id, Key, Measure, NoteValue, Part, Pitch, Score, Staff,
-    Step, TimeSignature, Voice,
+    Accidental, Barline, Chord, Clef, Duration, Event, Id, Key, Measure, Note, NoteValue, Part,
+    Pitch, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::BTreeSet;
@@ -328,6 +328,76 @@ fn insert_stops_renumbering_at_a_restart() {
         .expect("a bar is selected");
     applied(&mut session, &edit);
     assert_eq!(numbers(session.score(), 0), [1, 2, 3, 4, 1, 2, 3]);
+}
+
+#[test]
+fn insert_cuts_a_tie_over_the_new_bars() {
+    let font = font_or_skip!();
+    let f_sharp = Pitch::new(Step::F, 1, 4);
+    let a = Pitch::new(Step::A, 0, 4);
+    let chord_of = |pitches: &[Pitch]| {
+        let mut chord = Chord::single(pitches[0], Duration::new(NoteValue::Whole));
+        chord
+            .notes
+            .extend(pitches[1..].iter().map(|&pitch| Note::new(pitch)));
+        Event::Chord(chord)
+    };
+    let mut bars = numbered(4);
+    for (bar, pitches) in [
+        (1, vec![f_sharp, a]),
+        (2, vec![f_sharp, a]),
+        (3, vec![f_sharp]),
+    ] {
+        bars[bar].voices[0].events = vec![chord_of(&pitches)];
+    }
+    let mut score = score_of(vec![bars]);
+    let notes: Vec<Vec<Id>> = (1..4)
+        .map(|bar| {
+            let Event::Chord(chord) = &score.parts[0].staves[0].measures[bar].voices[0].events[0]
+            else {
+                unreachable!("every bar holds a chord");
+            };
+            chord.notes.iter().map(|note| note.id).collect()
+        })
+        .collect();
+    let tie = |from: Id, to: Id| Spanner::new(SpannerKind::Tie, from, to);
+    // Two notes of one chord tied across the edge, and one of them on into
+    // the bar after.
+    score.parts[0].spanners = vec![
+        tie(notes[0][0], notes[1][0]),
+        tie(notes[0][1], notes[1][1]),
+        tie(notes[1][0], notes[2][0]),
+    ];
+    score.assign_ids();
+    let kept = score.parts[0].spanners[2];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .insert_bars(&range(0, 1, 1), true)
+        .expect("a bar is selected");
+    applied(&mut session, &edit);
+
+    let score = session.score();
+    assert_eq!(
+        score.parts[0].spanners,
+        [kept],
+        "only the link inside stays"
+    );
+    let sign = |bar: usize, at: usize| {
+        let Event::Chord(chord) = &score.parts[0].staves[0].measures[bar].voices[0].events[0]
+        else {
+            unreachable!("a played bar holds a chord");
+        };
+        chord.notes[at].accidental
+    };
+    // The bar the tie led to is now the one after the new one.
+    assert_eq!(sign(3, 0), Some(Accidental::Sharp));
+    assert_eq!(sign(3, 1), None, "an A needs none in C major");
+    assert_eq!(sign(4, 0), None, "the tie into it is still there");
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
 }
 
 #[test]
