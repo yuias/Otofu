@@ -348,6 +348,22 @@ impl Otofu {
             .transpose()
     }
 
+    /// Adds as many empty bars as `range` holds, before it or after it, on
+    /// every staff. Answers `{"Ok": {commands, select}}`, the batch for `apply`
+    /// and the range to select once it is applied, or `{"Err": reason}` where
+    /// nothing can be done.
+    pub fn insert_bars(&self, range: &str, after: bool) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        written(self.session.insert_bars(&range, after))
+    }
+
+    /// Takes the bars of `range` out of the score on every staff. Answers as
+    /// [`Otofu::insert_bars`] does.
+    pub fn remove_bars(&self, range: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        written(self.session.remove_bars(&range))
+    }
+
     /// Where in the music a point on a page falls, with nothing drawn there.
     ///
     /// The other half of a click: [`Otofu::hit`] answers what was landed on,

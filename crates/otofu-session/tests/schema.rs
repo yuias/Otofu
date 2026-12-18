@@ -13,7 +13,10 @@ use otofu_model::{
     Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
     Score, Step,
 };
-use otofu_session::{Changed, Entry, Held, NewDocument, PartView, Reading, Session, View};
+use otofu_session::{
+    BarAt, BarEdit, BarRange, BarRefusal, Changed, Entry, Held, NewDocument, PartView, Reading,
+    Session, View,
+};
 
 fn font() -> Option<SmuflFont> {
     let assets = otofu_font::assets_dir()?;
@@ -365,4 +368,58 @@ fn a_view_crosses_as_the_model_names_it() {
         serde_json::from_str::<Vec<PartView>>(&json).expect("and readable"),
         parts
     );
+}
+
+#[test]
+fn a_bar_edit_crosses_as_ok() {
+    let at = |measure| BarAt {
+        part: 0,
+        staff: 1,
+        measure,
+    };
+    let edit = BarEdit {
+        commands: vec![Command::SetAccidental {
+            note: Id::UNASSIGNED,
+            accidental: None,
+        }],
+        select: Some(BarRange {
+            from: at(2),
+            to: at(3),
+            stack: false,
+        }),
+    };
+    // The answer is a `Result`, which is how a refusal reaches the browser as
+    // data rather than as an exception.
+    let json = serde_json::to_string(&Ok::<_, BarRefusal>(edit)).expect("an edit is writable");
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"Ok":{"commands":[{"SetAccidental":{"note":0,"accidental":null}}],"#,
+            r#""select":{"from":{"part":0,"staff":1,"measure":2},"#,
+            r#""to":{"part":0,"staff":1,"measure":3},"stack":false}}}"#
+        )
+    );
+
+    let nothing = BarEdit {
+        commands: Vec::new(),
+        select: None,
+    };
+    let json = serde_json::to_string(&Ok::<_, BarRefusal>(nothing)).expect("writable");
+    assert_eq!(json, r#"{"Ok":{"commands":[],"select":null}}"#);
+}
+
+#[test]
+fn a_bar_refusal_crosses_as_err() {
+    let json = serde_json::to_string(&Err::<BarEdit, _>(BarRefusal::EveryBar))
+        .expect("a refusal is writable");
+    assert_eq!(json, r#"{"Err":"EveryBar"}"#);
+    for (refusal, name) in [
+        (BarRefusal::Uneven, "Uneven"),
+        (BarRefusal::NotBars, "NotBars"),
+        (BarRefusal::Metre, "Metre"),
+        (BarRefusal::Gone, "Gone"),
+    ] {
+        let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");
+        assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
+    }
 }

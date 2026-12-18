@@ -58,6 +58,8 @@
     spelled,
     HEADS,
     type Accidental,
+    type BarAnswer,
+    type BarRange,
     type Changed,
     type Command,
     type EngraveOptions,
@@ -92,10 +94,6 @@
     bottom: number;
     line: number;
   };
-  type BarAt = Pick<Bar, 'part' | 'staff' | 'measure'>;
-  /// A block of bars, from the one clicked first to the one it was extended
-  /// to, or every staff between their measures for a `stack`.
-  type BarRange = { from: BarAt; to: BarAt; stack: boolean };
   /// A selected block of bars, with its printed numbers and the notes and rests
   /// in it as the score stands.
   type PickedBars = { range: BarRange; first: number; last: number; ids: number[] };
@@ -1126,11 +1124,14 @@
   /// Sends a batch and draws again only what it says differs.
   ///
   /// A gesture over a selection is one batch, so one undo puts all of it back.
-  function edit(commands: Command[]): Changed | null {
+  ///
+  /// `select` replaces the range of the held bars, or drops them for `null`,
+  /// before `settle` reads the old range against the changed score.
+  function edit(commands: Command[], select?: BarRange | null): Changed | null {
     if (!engine || commands.length === 0) return null;
     try {
       const changed: Changed = JSON.parse(engine.apply(JSON.stringify(commands)));
-      settle(changed);
+      settle(changed, select);
       return changed;
     } catch (error) {
       status = `${error}`;
@@ -1138,7 +1139,7 @@
     }
   }
 
-  function settle(changed: Changed) {
+  function settle(changed: Changed, select?: BarRange | null) {
     // A re-engraving can reorder the text fonts, and a part can be renamed
     // through its header or by an undo, so both lists are read again.
     if (engine) {
@@ -1157,6 +1158,11 @@
     }
     undoable = engine?.canUndo() ?? false;
     redoable = engine?.canRedo() ?? false;
+    // The numbers and ids of the bars are read below, once the range is the
+    // new one.
+    if (select !== undefined && heldBars) {
+      picks = select ? [{ ...picks[0], bars: { ...heldBars, range: select } }] : [];
+    }
     // The ids survive an edit and an undo alike, so the selection stands; what
     // they now read as does not, and an undone step has to say so.
     picks = picks.flatMap((pick) => {
@@ -1213,6 +1219,36 @@
     picks = [];
     if (entering) announce();
     else describe();
+  }
+
+  /// Puts empty bars beside the held ones, or takes them out of the score,
+  /// where Delete only empties them. The engine answers a refusal as data.
+  function editBars(what: 'before' | 'after' | 'remove') {
+    if (!engine || !heldBars || entering) return;
+    const range = JSON.stringify(heldBars.range);
+    const answer: BarAnswer = JSON.parse(
+      what === 'remove' ? engine.remove_bars(range) : engine.insert_bars(range, what === 'after'),
+    );
+    if ('Ok' in answer) {
+      edit(answer.Ok.commands, answer.Ok.select);
+      return;
+    }
+    switch (answer.Err) {
+      case 'EveryBar':
+        status = m.status_every_bar();
+        break;
+      case 'Uneven':
+        status = m.status_uneven_bars();
+        break;
+      case 'NotBars':
+        status = m.status_not_bars();
+        break;
+      case 'Metre':
+        status = m.status_bars_metre();
+        break;
+      case 'Gone':
+        break;
+    }
   }
 
   /// Swaps every selected note, chord and rest for the other kind — a chord
@@ -1521,6 +1557,14 @@
       erase();
       return;
     }
+    // Both keys mean something to the browser, so they are left alone where
+    // there are no bars to act on.
+    if (action === 'insertBars' || action === 'removeBars') {
+      if (!heldBars || entering) return;
+      event.preventDefault();
+      editBars(action === 'insertBars' ? 'after' : 'remove');
+      return;
+    }
     if (action === 'rest') {
       event.preventDefault();
       restToggle();
@@ -1800,8 +1844,15 @@
               </ContextMenu.Trigger>
               <ContextMenu.Portal>
                 <ContextMenu.Content class="menu" onCloseAutoFocus={focusPage}>
+                  {#if heldBars}
+                    {@render menuItem(m.ctx_insert_before(), () => editBars('before'))}
+                    {@render menuItem(m.ctx_insert_after(), () => editBars('after'), keysFor('insertBars'))}
+                    {@render menuItem(m.ctx_remove_bars(), () => editBars('remove'), keysFor('removeBars'))}
+                    <ContextMenu.Separator class="menu-separator" />
+                  {/if}
                   {#if canDelete}
-                    {@render menuItem(m.ctx_delete(), erase, keysFor('delete'))}
+                    <!-- Delete only empties selected bars; the group above takes them out. -->
+                    {@render menuItem(heldBars ? m.ctx_clear_bars() : m.ctx_delete(), erase, keysFor('delete'))}
                   {/if}
                   {#if canRestToggle}
                     {@render menuItem(m.ctx_rest(), restToggle, keysFor('rest'))}

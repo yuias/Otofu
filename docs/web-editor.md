@@ -138,6 +138,17 @@ Selected bars stand for every note and rest in them, so the same keys and menu
 items act on all of those. Delete leaves each bar a whole-bar rest, which takes
 over the bar's dynamics and words, and the bars stay selected.
 
+With bars selected, the first group of the page menu inserts as many empty
+bars as are selected, before them (menu only) or after them (primary+B), on
+every staff, and selects the new bars. Delete Measures (primary+Delete or
+primary+Backspace) takes the bars out of the score on every staff, whichever
+staves were selected, and selects nothing. The menu then calls Delete "Clear
+Measures", since that is all the Delete key does to bars. A score keeps at
+least one bar, and staves with different numbers of bars are refused; both say
+so in the status line. Primary is Command on a Mac and Ctrl elsewhere. The keys
+do nothing, and are left to the browser, where no bars are selected, while a
+text field has the focus, and while entering.
+
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.
 
