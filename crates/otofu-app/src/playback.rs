@@ -3,7 +3,9 @@
 
 use otofu_audio::{Output, PlayError, Player, Start, State};
 use otofu_playback::{Moment, PartSound, Performance, Tick, part_sound, perform, played_order};
-use otofu_session::{Session, View};
+use otofu_session::{Playhead, Session, View};
+
+use crate::editor::Editor;
 
 /// The player and what the app remembers about it.
 pub struct Playback {
@@ -21,6 +23,30 @@ struct Run {
     view: View,
     /// The last tick heard, for a device that is lost before it can be asked.
     heard: Tick,
+    following: Following,
+}
+
+/// Whether the page follows the playhead, and what it takes to tell the
+/// user's turning and scrolling from its own.
+struct Following {
+    on: bool,
+    /// The page shown when the last frame ended. Only the user changes it
+    /// between two frames, because following sets it as it turns the page.
+    shown: Option<usize>,
+    /// Whether the playhead was on the shown page then. The page is followed
+    /// again when the playhead arrives there, not while it is there already,
+    /// or a scroll would end at once.
+    together: bool,
+}
+
+/// What the page draws over itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    pub playhead: Playhead,
+    /// False for the line that marks where the last run stopped.
+    pub playing: bool,
+    /// Whether the page scrolls to keep the line in view.
+    pub follow: bool,
 }
 
 /// Where the last run ended, as a moment of the score so that it survives an
@@ -100,8 +126,67 @@ impl Playback {
             revision: session.revision(),
             view: session.view(),
             heard: from,
+            following: Following {
+                on: true,
+                shown: None,
+                together: false,
+            },
         });
         Ok(())
+    }
+
+    /// The moment the line stands at, and whether the music is playing there.
+    fn current(&self) -> Option<(Moment, bool)> {
+        match (&self.run, &self.stopped) {
+            (Some(run), _) => run
+                .performance
+                .moment_at(run.heard)
+                .map(|(_, moment)| (moment, true)),
+            (None, Some(stopped)) => Some((stopped.moment.clone(), false)),
+            (None, None) => None,
+        }
+    }
+
+    /// The line to draw: where the music is, or where it stopped. `None`
+    /// where there is no such moment, or the view draws none of it.
+    pub fn line(&self, session: &Session) -> Option<Line> {
+        let (moment, playing) = self.current()?;
+        Some(Line {
+            playhead: session.playhead(moment.measure, moment.onset)?,
+            playing,
+            follow: self.run.as_ref().is_some_and(|run| run.following.on),
+        })
+    }
+
+    /// Called every frame before the page is drawn. Shows the playhead's page
+    /// while following, and ends the following when the user turned the page
+    /// or scrolled since the last frame. `scrolled` is what the page saw.
+    pub fn follow(&mut self, editor: &mut Editor, scrolled: bool) {
+        let Some(run) = &mut self.run else { return };
+        let session = editor.doc().session();
+        let head = run
+            .performance
+            .moment_at(run.heard)
+            .and_then(|(_, moment)| session.playhead(moment.measure, moment.onset));
+        let shown = editor.index();
+        let on_shown = head.is_some_and(|head| head.page == shown);
+        let following = &mut run.following;
+        let turned = following.shown.is_some_and(|before| before != shown);
+        if scrolled {
+            following.on = false;
+        } else if turned {
+            // Turning to the page the music is on is not leaving it.
+            following.on = on_shown;
+        } else if on_shown && !following.together {
+            following.on = true;
+        }
+        if let (true, Some(head)) = (following.on, head)
+            && head.page != shown
+        {
+            editor.show(head.page);
+        }
+        following.shown = Some(editor.index());
+        following.together = head.is_some_and(|head| head.page == editor.index());
     }
 
     /// Stops playing and keeps where it stopped.

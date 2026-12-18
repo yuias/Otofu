@@ -222,6 +222,11 @@ impl App {
         self.playback.as_ref().map(Playback::playing)
     }
 
+    /// The line the page draws, where there is one.
+    pub fn line(&self) -> Option<playback::Line> {
+        self.playback.as_ref()?.line(self.editor.doc().session())
+    }
+
     /// Keeps recovery copies in `dir` and offers the ones left there by an
     /// Otofu that did not close. Without a slot of its own the app keeps no
     /// copies and offers none.
@@ -662,6 +667,10 @@ impl eframe::App for App {
             if let Some(seconds) = update.repaint_after {
                 ctx.request_repaint_after(Duration::from_secs_f64(seconds));
             }
+            // The line moves a little every frame.
+            if playback.playing() {
+                ctx.request_repaint();
+            }
         }
         // After every way an action can arrive, so that an item turned off by
         // this frame's edit does not swallow its key in the next one.
@@ -727,9 +736,20 @@ impl eframe::App for App {
         status::show(ui, &self.editor.status(), &hints);
         let work = style::palette_of(ui).work;
         let paper = self.prefs.paper;
+        // After the bar, whose page buttons are the user's turns, and before
+        // the page, which draws what this settles.
+        if let Some(playback) = &mut self.playback {
+            playback.follow(&mut self.editor, self.page.scrolled());
+        }
+        let line = self
+            .playback
+            .as_ref()
+            .and_then(|playback| playback.line(self.editor.doc().session()));
         let shown = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(work))
-            .show(ui, |ui| self.page.show(ui, &mut self.editor, paper));
+            .show(ui, |ui| {
+                self.page.show(ui, &mut self.editor, paper, line.as_ref())
+            });
         let workspace = shown.response.rect;
         if let Some(action) = shown.inner {
             let ctx = ui.ctx().clone();

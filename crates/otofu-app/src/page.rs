@@ -12,6 +12,7 @@ use crate::{
     editor::Editor,
     i18n::tr,
     menu::{self, Entry, Kind},
+    playback::Line,
     prefs::Paper,
     scene::{Highlight, PageColours, PageFonts, Scene},
     style::{self, MenuItem, menu_body, menu_item, menu_separator, page_shadows, palette_of},
@@ -31,6 +32,13 @@ const SLIP: f32 = 4.0;
 /// One line or space of pitch is this much of a staff space, which is what a
 /// drag moves a note by.
 const STEP: f32 = 0.5;
+/// The playhead's width in points, the same at any zoom.
+const PLAYHEAD_WIDTH: f32 = 2.0;
+/// How much of the accent the playhead keeps while it stands still.
+const PLAYHEAD_STOPPED: f32 = 0.4;
+/// What is kept in view above and below a followed system, in staff spaces:
+/// the notes, dynamics and lyrics that stand outside its staves.
+const SYSTEM_MARGIN: f32 = 4.0;
 
 /// The colour of the paper on screen, the same in either theme.
 pub fn paper_colour(paper: Paper) -> Color32 {
@@ -67,6 +75,14 @@ pub struct PageView {
     /// The text field over the ink being typed over.
     field: Field,
     sheet: Option<Rect>,
+    /// How many times a scene was built, for the tests that look for a page
+    /// rebuilt on every frame.
+    builds: usize,
+    /// Whether the user scrolled in the last frame, by wheel, trackpad or
+    /// scroll bar, or asked for a scroll by moving the selection.
+    scrolled: bool,
+    /// The playhead as last painted, in screen points.
+    painted: Option<([Pos2; 2], Stroke)>,
 }
 
 impl PageView {
@@ -82,12 +98,37 @@ impl PageView {
         self.sheet
     }
 
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Whether the user scrolled in the last frame. The scrolling that the
+    /// page does to follow the playhead is not the user's.
+    pub fn scrolled(&self) -> bool {
+        self.scrolled
+    }
+
+    /// Where the playhead was painted: its two ends and its stroke.
+    pub fn painted_playhead(&self) -> Option<([Pos2; 2], Stroke)> {
+        self.painted
+    }
+
     /// Fills the `Ui` with the workspace, and tells the editor how large it
     /// is so that a fitted zoom follows the window.
     ///
+    /// `line` is the playhead to draw over the page. It is not part of the
+    /// scene, so a moving line rebuilds nothing.
+    ///
     /// Returns what the page menu was asked for, if anything.
-    pub fn show(&mut self, ui: &mut Ui, editor: &mut Editor, paper: Paper) -> Option<Action> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor,
+        paper: Paper,
+        line: Option<&Line>,
+    ) -> Option<Action> {
         let p = palette_of(ui);
+        self.painted = None;
         let room = ui.available_size();
         // The web measures the content box of `main`, inside its padding, and
         // the editor's gutter comes off that again. Fitting to the same box
@@ -115,6 +156,7 @@ impl PageView {
                 zoom,
                 pixels_per_point: ppp,
             });
+            self.builds += 1;
         }
         let built = self.built.as_ref().expect("the scene was built above");
 
@@ -129,8 +171,13 @@ impl PageView {
         };
         let dark = ui.visuals().dark_mode;
         let mut asked = None;
+        // Read before the scroll area takes it. With a modifier held the wheel
+        // zooms in egui and leaves this zero.
+        let wheel = ui.input(|input| input.smooth_scroll_delta != egui::Vec2::ZERO)
+            && ui.rect_contains_pointer(ui.max_rect());
+        let mut moved_selection = false;
         // A page wider than the window is reached by scrolling to the right.
-        ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+        let area = ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             let content = vec2(
                 room.x.max(PAD_SIDE * 2.0 + size.x),
                 PAD_TOP + size.y + PAD_BOTTOM,
@@ -240,10 +287,33 @@ impl PageView {
                     from.distance(*here) >= SLIP && !editor.entering() && !self.grabbed
                 })
                 .map(|(from, here)| Rect::from_two_pos(from, here));
+            // A rect taller than the window is cut to its top: egui would
+            // otherwise show its bottom, or nothing of it.
+            let reveal = |ui: &Ui, rect: Rect| {
+                let tall = ui.clip_rect().height();
+                ui.scroll_to_rect(
+                    Rect::from_min_size(rect.min, vec2(rect.width(), rect.height().min(tall))),
+                    None,
+                );
+            };
             if let Some(rect) = editor.take_reveal() {
                 let min = top_left + vec2(rect.left, rect.top) * zoom;
                 let max = top_left + vec2(rect.right, rect.bottom) * zoom;
-                ui.scroll_to_rect(Rect::from_min_max(min, max), None);
+                reveal(ui, Rect::from_min_max(min, max));
+                moved_selection = true;
+            }
+            // The line's own x, so that a page wider than the window follows
+            // it sideways too. Nothing moves while the system is in view.
+            if let Some(line) = line.filter(|line| line.follow && line.playhead.page == index) {
+                let x = top_left.x + line.playhead.x * zoom;
+                reveal(
+                    ui,
+                    Rect::from_x_y_ranges(
+                        x..=x,
+                        top_left.y + (line.playhead.system.top - SYSTEM_MARGIN) * zoom
+                            ..=top_left.y + (line.playhead.system.bottom + SYSTEM_MARGIN) * zoom,
+                    ),
+                );
             }
 
             // The menu is worked out from what the right-click settled.
@@ -311,8 +381,32 @@ impl PageView {
                     StrokeKind::Inside,
                 );
             }
+            // Painted only, so the notes under it keep their clicks and hover.
+            if let Some(line) = line.filter(|line| line.playhead.page == index) {
+                let head = line.playhead;
+                // On a pixel edge, so that the width is the same at any zoom.
+                let x = ((top_left.x + head.x * zoom) * ppp).round() / ppp;
+                let ends = [
+                    Pos2::new(x, top_left.y + head.top * zoom),
+                    Pos2::new(x, top_left.y + head.bottom * zoom),
+                ];
+                let colour = if line.playing {
+                    p.accent
+                } else {
+                    p.accent.gamma_multiply(PLAYHEAD_STOPPED)
+                };
+                let stroke = Stroke::new(PLAYHEAD_WIDTH, colour);
+                painter.line_segment(ends, stroke);
+                self.painted = Some((ends, stroke));
+            }
             self.field.show(ui, editor, top_left, zoom, colours.paper);
         });
+        // The scroll bars are known only to the area.
+        let dragging = ui
+            .ctx()
+            .dragged_id()
+            .is_some_and(|id| [area.id.with(0_usize), area.id.with(1_usize)].contains(&id));
+        self.scrolled = wheel || moved_selection || dragging;
         asked
     }
 }
