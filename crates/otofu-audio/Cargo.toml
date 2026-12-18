@@ -8,7 +8,11 @@ rust-version.workspace = true
 [dependencies]
 otofu-playback.workspace = true
 nod-engine.workspace = true
+nod-audio-io.workspace = true
+nod-plugin.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-nod-audio-io.workspace = true
 otofu-model.workspace = true
+nod-audio-null.workspace = true
+assert_no_alloc.workspace = true

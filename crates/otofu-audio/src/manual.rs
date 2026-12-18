@@ -1,0 +1,247 @@
+//! A backend whose callback the test runs itself, and a sine instrument, so
+//! that a player can be driven without a device or a clock.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use nod_audio_io::{
+    AudioBackend, AudioCallback, DeviceId, DeviceInfo, Error, OutputStream, ProcessData,
+    StreamInfo, StreamRequest,
+};
+use nod_engine::{EngineConfig, SineSynth};
+use otofu_playback::PartSound;
+
+use crate::{Instruments, Loaded, Output, PlayError};
+
+const CHANNELS: usize = 2;
+const RATE: u32 = 48_000;
+const BUFFER_FRAMES: u32 = 256;
+
+struct Shared {
+    /// The default device; none when `None`.
+    device: Option<DeviceInfo>,
+    output_latency_frames: u32,
+    fail_open: bool,
+    fail_start: bool,
+    callback: Option<Box<dyn AudioCallback>>,
+    /// Streams that exist, started or not.
+    streams: usize,
+    opened: usize,
+}
+
+/// The backend. Clones share one state, so a test keeps a handle after it gave
+/// the backend to the player.
+#[derive(Clone)]
+pub struct Manual {
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl Default for Manual {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn device(id: &str) -> DeviceInfo {
+    DeviceInfo {
+        id: DeviceId(id.to_string()),
+        name: id.to_string(),
+        output_channels: CHANNELS,
+        input_channels: 0,
+        sample_rates: vec![RATE],
+        current_sample_rate: RATE,
+        buffer_frame_range: (BUFFER_FRAMES, BUFFER_FRAMES),
+        current_buffer_frames: BUFFER_FRAMES,
+    }
+}
+
+impl Manual {
+    /// One default device, "manual", at 48 kHz with buffers of 256 frames and
+    /// no latency.
+    pub fn new() -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(Shared {
+                device: Some(device("manual")),
+                output_latency_frames: 0,
+                fail_open: false,
+                fail_start: false,
+                callback: None,
+                streams: 0,
+                opened: 0,
+            })),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The default device from now on: one with this id, or none.
+    pub fn set_default_device(&self, id: Option<&str>) {
+        self.lock().device = id.map(device);
+    }
+
+    /// The latency that streams opened from now on report.
+    pub fn set_output_latency(&self, frames: u32) {
+        self.lock().output_latency_frames = frames;
+    }
+
+    pub fn fail_open(&self, fail: bool) {
+        self.lock().fail_open = fail;
+    }
+
+    pub fn fail_start(&self, fail: bool) {
+        self.lock().fail_start = fail;
+    }
+
+    /// Streams opened so far.
+    pub fn opened(&self) -> usize {
+        self.lock().opened
+    }
+
+    /// Streams that exist now.
+    pub fn streams(&self) -> usize {
+        self.lock().streams
+    }
+
+    /// A stream is started: callbacks can be run.
+    pub fn running(&self) -> bool {
+        self.lock().callback.is_some()
+    }
+
+    /// Runs one callback of `frames` frames in `output`, which holds
+    /// `frames * channels` samples. Allocates nothing. False without a started
+    /// stream.
+    pub fn run_into(&self, output: &mut [f32], frames: usize, channels: usize) -> bool {
+        let mut shared = self.lock();
+        let Some(callback) = shared.callback.as_mut() else {
+            return false;
+        };
+        callback.process(ProcessData::new(output, frames, channels));
+        true
+    }
+}
+
+impl AudioBackend for Manual {
+    fn name(&self) -> &'static str {
+        "manual"
+    }
+
+    fn output_devices(&self) -> Result<Vec<DeviceInfo>, Error> {
+        Ok(self.lock().device.iter().cloned().collect())
+    }
+
+    fn default_output_device(&self) -> Result<Option<DeviceInfo>, Error> {
+        Ok(self.lock().device.clone())
+    }
+
+    fn open_output(
+        &self,
+        id: &DeviceId,
+        _request: &StreamRequest,
+    ) -> Result<Box<dyn OutputStream>, Error> {
+        let mut shared = self.lock();
+        if shared.fail_open || shared.device.as_ref().is_none_or(|device| device.id != *id) {
+            return Err(Error::DeviceNotFound(id.clone()));
+        }
+        shared.streams += 1;
+        shared.opened += 1;
+        Ok(Box::new(Stream {
+            shared: Arc::clone(&self.shared),
+            info: StreamInfo {
+                sample_rate: RATE,
+                buffer_frames: BUFFER_FRAMES,
+                max_frames: BUFFER_FRAMES as usize,
+                channels: CHANNELS,
+                output_latency_frames: shared.output_latency_frames,
+                input_channels: 0,
+                input_latency_frames: 0,
+            },
+        }))
+    }
+}
+
+struct Stream {
+    shared: Arc<Mutex<Shared>>,
+    info: StreamInfo,
+}
+
+impl Stream {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl OutputStream for Stream {
+    fn info(&self) -> &StreamInfo {
+        &self.info
+    }
+
+    fn start(&mut self, callback: Box<dyn AudioCallback>) -> Result<(), Error> {
+        let mut shared = self.lock();
+        if shared.fail_start {
+            return Err(Error::Backend {
+                op: "start",
+                code: -1,
+            });
+        }
+        if shared.callback.is_some() {
+            return Err(Error::InvalidState("a stream is already started"));
+        }
+        shared.callback = Some(callback);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), Error> {
+        // Dropped here, on the caller's thread and without the lock, as the
+        // trait promises.
+        let callback = self.lock().callback.take();
+        drop(callback);
+        Ok(())
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.stop();
+        self.lock().streams -= 1;
+    }
+}
+
+/// A sine synth for every unit; counts how often it was asked to load.
+#[derive(Clone, Default)]
+pub struct Sines {
+    loads: Arc<AtomicUsize>,
+}
+
+impl Sines {
+    pub fn loads(&self) -> usize {
+        self.loads.load(Ordering::Relaxed)
+    }
+}
+
+impl Instruments for Sines {
+    fn load(&mut self, _parts: &[PartSound], _config: &EngineConfig) -> Result<Loaded, PlayError> {
+        self.loads.fetch_add(1, Ordering::Relaxed);
+        Ok(Loaded {
+            node: Box::new(SineSynth::new()),
+            instance: None,
+        })
+    }
+}
+
+/// An output of the manual backend and sine tones, with the handles to drive
+/// and watch them.
+pub fn output() -> (Output, Manual, Sines) {
+    let manual = Manual::new();
+    let sines = Sines::default();
+    let output = Output {
+        backend: Box::new(manual.clone()),
+        instruments: Box::new(sines.clone()),
+    };
+    (output, manual, sines)
+}

@@ -1,0 +1,844 @@
+//! The player, driven by hand: the manual backend runs a callback when the test
+//! says so, and the clock is a number the test passes in.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(debug_assertions)]
+use assert_no_alloc::AllocDisabler;
+use assert_no_alloc::assert_no_alloc;
+use nod_audio_null::NullBackend;
+use nod_engine::{Block, BlockMut, EngineConfig, Node, ProcessContext, scale_up};
+use nod_plugin::{EditorFrame, PluginClass, PluginInstance, PluginState};
+use otofu_audio::manual::{self, Manual, Sines};
+use otofu_audio::{Instruments, Loaded, Output, PlayError, Player, Start, State};
+use otofu_model::Id;
+use otofu_playback::{Key, PPQ, PartSound, Performance, PlayedNote, Tempo, Tick};
+
+// Any allocation inside `assert_no_alloc` aborts the test run.
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOCATOR: AllocDisabler = AllocDisabler;
+
+const ALL: &dyn Fn(usize, usize) -> bool = &|_, _| true;
+const PIANO: [PartSound; 1] = [PartSound { program: 0 }];
+/// A quarter note at 120 to the minute, in samples at 48 kHz.
+const QUARTER: u64 = 24_000;
+const BUFFER: usize = 256;
+
+fn note(key: u8, velocity: u8, start: Tick, length: Tick) -> PlayedNote {
+    PlayedNote {
+        id: Id::default(),
+        part: 0,
+        staff: 0,
+        key: Key::Pitch(key),
+        velocity,
+        start,
+        length,
+    }
+}
+
+fn performance_at(quarters_per_minute: f64, notes: Vec<PlayedNote>, length: Tick) -> Performance {
+    Performance {
+        bars: Vec::new(),
+        notes,
+        tempos: vec![Tempo {
+            at: 0,
+            quarters_per_minute,
+        }],
+        length,
+    }
+}
+
+fn performance(notes: Vec<PlayedNote>, length: Tick) -> Performance {
+    performance_at(120.0, notes, length)
+}
+
+/// One quarter note.
+fn quarter() -> Performance {
+    performance(vec![note(69, 100, 0, PPQ)], PPQ)
+}
+
+fn start(performance: &Performance, from: Tick) -> Start<'_> {
+    Start {
+        performance,
+        sounds: &PIANO,
+        audible: ALL,
+        from,
+        speed: 1.0,
+    }
+}
+
+fn rig() -> (Player, Manual, Sines) {
+    let (output, manual, sines) = manual::output();
+    (Player::new(output), manual, sines)
+}
+
+/// Runs one stereo callback, as the audio thread would: nothing may allocate.
+fn run(manual: &Manual, frames: usize) -> Vec<f32> {
+    let mut output = vec![f32::NAN; frames * 2];
+    let ran = assert_no_alloc(|| manual.run_into(&mut output, frames, 2));
+    assert!(ran, "no stream is running");
+    output
+}
+
+fn run_many(manual: &Manual, callbacks: usize) {
+    for _ in 0..callbacks {
+        run(manual, BUFFER);
+    }
+}
+
+fn peak(output: &[f32]) -> f32 {
+    output
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+/// What one sine note of `velocity` peaks at with a main gain of 1. The synth
+/// keeps 0.2 of headroom.
+fn unity(velocity: u8) -> f32 {
+    0.2 * scale_up(u32::from(velocity), 7, 16) as f32 / 65535.0
+}
+
+#[test]
+fn nothing_opens_before_play() {
+    let (mut player, manual, sines) = rig();
+    assert_eq!(player.state(0.0), State::Stopped);
+    assert_eq!(player.poll(0.0), None);
+    player.stop();
+    player.close();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (0, 0, 0)
+    );
+
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (1, 1, 1)
+    );
+    assert!(manual.running());
+}
+
+#[test]
+fn the_first_callback_holds_sound_at_the_settled_level() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    let first = peak(&run(&manual, BUFFER));
+    run_many(&manual, 8);
+    let later = peak(&run(&manual, BUFFER));
+
+    // The main gain would ramp down from 1.0 if it were sent with Play.
+    let settled = unity(100) * 0.5;
+    assert!(
+        (first - settled).abs() < settled * 0.02,
+        "{first} {settled}"
+    );
+    assert!(
+        (later - settled).abs() < settled * 0.02,
+        "{later} {settled}"
+    );
+}
+
+#[test]
+fn a_callback_after_stop_fades_to_silence() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    player.stop();
+    assert_eq!(player.state(0.0), State::Stopped);
+
+    let faded = run(&manual, BUFFER);
+    assert!(peak(&faded) > 0.0);
+    // The synth's release is 5 ms, which is 240 frames.
+    assert_eq!(peak(&faded[2 * (BUFFER - 8)..]), 0.0);
+    assert_eq!(peak(&run(&manual, BUFFER)), 0.0);
+}
+
+#[test]
+fn heard_is_from_before_the_first_callback_and_trails_by_the_latency() {
+    let (mut player, manual, _) = rig();
+    manual.set_output_latency(1000);
+    let piece = performance(vec![note(69, 100, 0, 2 * PPQ)], 2 * PPQ);
+    player.play(start(&piece, PPQ), 0.0).unwrap();
+    assert_eq!(player.state(0.0), State::Playing { heard: PPQ });
+
+    // Still short of the latency of a buffer and 1000 frames.
+    run_many(&manual, 1);
+    assert_eq!(player.state(0.0), State::Playing { heard: PPQ });
+
+    run_many(&manual, 9);
+    let rendered = 10 * BUFFER as u64;
+    let latency = BUFFER as u64 + 1000;
+    // At 120 a tick is 6.25 samples.
+    let heard = PPQ + ((rendered - latency) as f64 / 6.25).round() as u64;
+    assert_eq!(player.state(0.0), State::Playing { heard });
+    assert_eq!(QUARTER as f64 / PPQ as f64, 6.25);
+}
+
+#[test]
+fn the_performance_ends_at_its_length() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 93);
+    assert!(matches!(player.state(0.0), State::Playing { heard } if heard < PPQ));
+
+    run_many(&manual, 2);
+    assert_eq!(player.state(0.0), State::Ended);
+    assert_eq!(player.state(0.0), State::Ended);
+    // The note ended with the song.
+    assert_eq!(peak(&run(&manual, BUFFER)), 0.0);
+
+    // Playing again after the end works.
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert_eq!(player.state(0.0), State::Playing { heard: 0 });
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+    player.stop();
+    assert_eq!(player.state(0.0), State::Stopped);
+}
+
+#[test]
+fn speed_shortens_the_wait_for_the_end() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player
+        .play(
+            Start {
+                speed: 2.0,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    run_many(&manual, 46);
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    run_many(&manual, 2);
+    assert_eq!(player.state(0.0), State::Ended);
+}
+
+#[test]
+fn a_play_from_the_middle_starts_there() {
+    let piece = performance(vec![note(60, 40, 0, PPQ), note(72, 120, PPQ, PPQ)], 2 * PPQ);
+    let (mut from_start, manual_start, _) = rig();
+    from_start.play(start(&piece, 0), 0.0).unwrap();
+    let quiet = peak(&run(&manual_start, BUFFER));
+
+    let (mut from_middle, manual_middle, _) = rig();
+    from_middle.play(start(&piece, PPQ), 0.0).unwrap();
+    assert_eq!(from_middle.state(0.0), State::Playing { heard: PPQ });
+    let loud = peak(&run(&manual_middle, BUFFER));
+    assert!((quiet - unity(40) * 0.5).abs() < unity(40) * 0.5 * 0.02);
+    assert!((loud - unity(120) * 0.5).abs() < unity(120) * 0.5 * 0.02);
+
+    run_many(&manual_middle, 92);
+    assert!(matches!(from_middle.state(0.0), State::Playing { .. }));
+    run_many(&manual_middle, 2);
+    assert_eq!(from_middle.state(0.0), State::Ended);
+}
+
+#[test]
+fn a_play_while_playing_restarts() {
+    let (mut player, manual, sines) = rig();
+    let piece = performance(vec![note(60, 40, 0, PPQ), note(72, 120, PPQ, PPQ)], 2 * PPQ);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 10);
+    player.play(start(&piece, PPQ), 0.1).unwrap();
+    assert_eq!(player.state(0.1), State::Playing { heard: PPQ });
+    // The first callback also holds the fade of the note that was sounding.
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+    assert_eq!(player.state(0.1), State::Playing { heard: PPQ });
+    let settled = peak(&run(&manual, BUFFER));
+    assert!((settled - unity(120) * 0.5).abs() < unity(120) * 0.5 * 0.02);
+
+    // One stream, one load.
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn a_play_directly_after_stop_starts_over() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 20);
+    player.stop();
+    player.play(start(&piece, 0), 0.1).unwrap();
+    assert_eq!(player.state(0.1), State::Playing { heard: 0 });
+
+    // Both commands land in one callback: the old note fades while the new
+    // starts, so the level is that of the new note from the second callback.
+    run_many(&manual, 1);
+    let second = peak(&run(&manual, BUFFER));
+    assert!((second - unity(100) * 0.5).abs() < unity(100) * 0.5 * 0.02);
+    run_many(&manual, 2);
+    // 1024 frames rendered, a buffer of them not yet heard, at 6.25 samples a tick.
+    assert_eq!(player.state(0.1), State::Playing { heard: 123 });
+}
+
+#[test]
+fn a_stop_before_the_first_callback_stays_silent() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    player.stop();
+    assert_eq!(player.state(0.0), State::Stopped);
+    for _ in 0..3 {
+        assert_eq!(peak(&run(&manual, BUFFER)), 0.0);
+    }
+    assert_eq!(player.state(0.0), State::Stopped);
+
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn a_play_from_the_end_or_of_nothing_has_ended() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    let empty = performance(Vec::new(), 0);
+
+    // Nothing is opened for it.
+    player.play(start(&piece, PPQ), 0.0).unwrap();
+    assert_eq!(player.state(0.0), State::Ended);
+    player.play(start(&empty, 0), 0.0).unwrap();
+    assert_eq!(player.state(0.0), State::Ended);
+    assert_eq!((manual.opened(), sines.loads()), (0, 0));
+    assert_eq!(player.poll(0.0), None);
+
+    // A running piece stops.
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    player.play(start(&piece, PPQ + 1), 0.0).unwrap();
+    assert_eq!(player.state(0.0), State::Ended);
+    // The first callback holds the fade of the notes that were sounding.
+    run_many(&manual, 1);
+    assert_eq!(peak(&run(&manual, BUFFER)), 0.0);
+
+    // And the next play is heard.
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn a_start_one_tick_before_the_end_of_a_very_fast_play_has_ended() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    // At 100 times the speed a tick is a sixteenth of a sample, so the last tick
+    // and the end are one sample, and the engine would never reach its stop.
+    player
+        .play(
+            Start {
+                speed: 100.0,
+                ..start(&piece, PPQ - 1)
+            },
+            0.0,
+        )
+        .unwrap();
+    assert_eq!(player.state(0.0), State::Ended);
+    assert!(!manual.running());
+}
+
+#[test]
+fn a_restart_after_the_idle_stop_loads_no_instrument_again() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 2);
+    assert_eq!(player.poll(0.5), Some(0.1));
+
+    player.stop();
+    // The idle time starts at the first call that sees the stop.
+    assert_eq!(player.poll(1.0), Some(10.0));
+    assert_eq!(player.poll(5.0), Some(6.0));
+    assert!(manual.running());
+    assert_eq!(player.poll(11.0), None);
+    assert!(!manual.running());
+    assert_eq!(manual.streams(), 1);
+    assert_eq!(player.poll(12.0), None);
+
+    player.play(start(&piece, 0), 12.0).unwrap();
+    assert!(manual.running());
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+    assert_eq!((manual.opened(), sines.loads()), (1, 1));
+    assert_eq!(player.poll(12.5), Some(0.1));
+}
+
+#[test]
+fn an_ended_piece_also_idles_out() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 95);
+    // `poll` notices the end by itself.
+    assert_eq!(player.poll(1.0), Some(10.0));
+    assert_eq!(player.state(1.0), State::Ended);
+    assert_eq!(player.poll(11.0), None);
+    assert!(!manual.running());
+}
+
+#[test]
+fn a_changed_default_device_reopens() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    player.stop();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert_eq!((manual.opened(), sines.loads()), (1, 1));
+
+    player.stop();
+    manual.set_default_device(Some("headphones"));
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (2, 1, 2)
+    );
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn another_list_of_sounds_reopens() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+
+    let flute = [PartSound { program: 73 }];
+    player
+        .play(
+            Start {
+                sounds: &flute,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (2, 1, 2)
+    );
+
+    // 16 parts take two units.
+    let many = vec![PartSound { program: 0 }; 16];
+    player
+        .play(
+            Start {
+                sounds: &many,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    assert_eq!(
+        (manual.opened(), manual.streams(), sines.loads()),
+        (3, 1, 4)
+    );
+}
+
+#[test]
+fn no_device_gives_an_error_and_a_later_play_works() {
+    let (mut player, manual, sines) = rig();
+    let piece = quarter();
+    manual.set_default_device(None);
+    assert!(matches!(
+        player.play(start(&piece, 0), 0.0),
+        Err(PlayError::NoDevice)
+    ));
+    assert_eq!(player.state(0.0), State::Stopped);
+    assert_eq!(player.poll(0.0), None);
+    assert_eq!((manual.opened(), sines.loads()), (0, 0));
+
+    manual.set_default_device(Some("manual"));
+    manual.fail_open(true);
+    assert!(matches!(
+        player.play(start(&piece, 0), 0.0),
+        Err(PlayError::Device(_))
+    ));
+    assert_eq!(manual.streams(), 0);
+
+    manual.fail_open(false);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn a_device_that_vanishes_while_playing_ends_the_play_with_an_error() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 2);
+    manual.set_default_device(None);
+    assert!(matches!(
+        player.play(start(&piece, 0), 0.0),
+        Err(PlayError::NoDevice)
+    ));
+    assert_eq!(player.state(0.0), State::Stopped);
+    assert_eq!(manual.streams(), 0);
+}
+
+#[test]
+fn a_stream_that_will_not_start_leaves_the_player_able_to_play() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    manual.fail_start(true);
+    assert!(matches!(
+        player.play(start(&piece, 0), 0.0),
+        Err(PlayError::Device(_))
+    ));
+    assert_eq!(manual.streams(), 0);
+    assert_eq!(player.state(0.0), State::Stopped);
+
+    manual.fail_start(false);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn playing_is_lost_when_callbacks_stop() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    assert!(matches!(player.state(0.5), State::Playing { .. }));
+    // One second after the first look, callbacks have come: look again.
+    assert!(matches!(player.state(1.0), State::Playing { .. }));
+    assert!(matches!(player.state(1.5), State::Playing { .. }));
+    assert_eq!(player.state(2.0), State::Lost);
+    assert_eq!(player.state(2.0), State::Lost);
+
+    // A new play opens the device again.
+    player.play(start(&piece, 0), 3.0).unwrap();
+    assert_eq!((manual.opened(), manual.streams()), (2, 1));
+    run_many(&manual, 2);
+    assert!(matches!(player.state(3.5), State::Playing { .. }));
+}
+
+#[test]
+fn a_device_that_never_called_is_lost_too() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(matches!(player.state(0.9), State::Playing { .. }));
+    assert_eq!(player.state(1.0), State::Lost);
+
+    // Stop closes it, and a later play opens a new one.
+    player.stop();
+    assert_eq!((player.state(1.0), manual.streams()), (State::Stopped, 0));
+    player.play(start(&piece, 0), 2.0).unwrap();
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn callbacks_of_other_sizes_are_handled() {
+    let (mut player, manual, _) = rig();
+    let piece = performance(vec![note(69, 100, 0, 4 * PPQ)], 4 * PPQ);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    for frames in [BUFFER, 1, 64, 1000, 4096, 0, BUFFER] {
+        let output = run(&manual, frames);
+        assert!(output.iter().all(|sample| sample.is_finite()));
+    }
+    assert!(peak(&run(&manual, 1000)) > 0.0);
+
+    // A buffer of another channel count is left silent, not handed to the engine.
+    let mut output = vec![f32::NAN; 100 * 3];
+    assert!(assert_no_alloc(|| manual.run_into(&mut output, 100, 3)));
+    assert_eq!(peak(&output), 0.0);
+    let mut short = vec![f32::NAN; 10];
+    assert!(assert_no_alloc(|| manual.run_into(&mut short, 100, 2)));
+    assert_eq!(peak(&short), 0.0);
+
+    assert!(matches!(player.state(0.0), State::Playing { .. }));
+    assert!(peak(&run(&manual, BUFFER)) > 0.0);
+}
+
+#[test]
+fn poll_says_when_it_needs_a_call() {
+    let (mut player, manual, _) = rig();
+    let piece = quarter();
+    assert_eq!(player.poll(0.0), None);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert_eq!(player.poll(0.0), Some(0.1));
+    run_many(&manual, 1);
+    assert_eq!(player.poll(0.1), Some(0.1));
+
+    player.stop();
+    assert_eq!(player.poll(2.0), Some(10.0));
+    assert_eq!(player.poll(3.0), Some(9.0));
+    assert_eq!(player.poll(12.0), None);
+    assert_eq!(player.poll(13.0), None);
+
+    // Closed, there is nothing to wait for either.
+    player.play(start(&piece, 0), 20.0).unwrap();
+    player.close();
+    assert_eq!(player.poll(20.0), None);
+    assert_eq!(manual.streams(), 0);
+    assert_eq!(player.state(20.0), State::Stopped);
+}
+
+#[test]
+fn the_null_backend_restarts_after_the_idle_stop_without_loading_again() {
+    let sines = Sines::default();
+    let mut player = Player::new(Output {
+        backend: Box::new(NullBackend::new()),
+        instruments: Box::new(sines.clone()),
+    });
+    let piece = quarter();
+    // The stream's thread runs at its own pace, so nothing here depends on how
+    // many callbacks it has made.
+    for _ in 0..2 {
+        player.play(start(&piece, 0), 0.0).unwrap();
+        player.stop();
+        assert_eq!(player.poll(0.0), Some(10.0));
+        assert_eq!(player.poll(10.0), None);
+        assert_eq!(sines.loads(), 1);
+    }
+    player.close();
+}
+
+/// What the probes saw. A node or an instance dropped while something it
+/// depends on is still alive sets `misordered`.
+#[derive(Default)]
+struct Probe {
+    misordered: AtomicBool,
+    nodes: AtomicUsize,
+    instances: AtomicUsize,
+    calls: AtomicUsize,
+    /// The call of `load` that fails, counted from 0.
+    fail_on: AtomicUsize,
+}
+
+struct ProbeNode {
+    probe: Arc<Probe>,
+    manual: Manual,
+}
+
+impl Node for ProbeNode {
+    fn process(&mut self, _: &ProcessContext, _: &Block<'_>, output: &mut BlockMut<'_>) {
+        for channel in 0..output.channels() {
+            output.channel_mut(channel).fill(0.0);
+        }
+    }
+}
+
+impl Drop for ProbeNode {
+    fn drop(&mut self) {
+        if self.manual.streams() != 0 {
+            self.probe.misordered.store(true, Ordering::Relaxed);
+        }
+        self.probe.nodes.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct ProbeInstance {
+    probe: Arc<Probe>,
+    manual: Manual,
+    class: PluginClass,
+}
+
+impl Drop for ProbeInstance {
+    fn drop(&mut self) {
+        if self.manual.streams() != 0 || self.probe.nodes.load(Ordering::Relaxed) != 0 {
+            self.probe.misordered.store(true, Ordering::Relaxed);
+        }
+        self.probe.instances.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn unsupported<T>() -> Result<T, nod_plugin::Error> {
+    Err(nod_plugin::Error::Unsupported("probe".to_string()))
+}
+
+impl PluginInstance for ProbeInstance {
+    fn class(&self) -> &PluginClass {
+        &self.class
+    }
+    fn activate(&mut self, _: &EngineConfig) -> Result<Box<dyn Node>, nod_plugin::Error> {
+        unsupported()
+    }
+    fn deactivate(&mut self) -> Result<(), nod_plugin::Error> {
+        Ok(())
+    }
+    fn latency_frames(&self) -> u32 {
+        0
+    }
+    fn has_editor(&self) -> bool {
+        false
+    }
+    fn open_editor(&mut self, _: Box<dyn EditorFrame>) -> Result<(), nod_plugin::Error> {
+        unsupported()
+    }
+    fn close_editor(&mut self) {}
+    fn get_state(&self) -> Result<PluginState, nod_plugin::Error> {
+        Ok(PluginState::default())
+    }
+    fn set_state(&mut self, _: &PluginState) -> Result<(), nod_plugin::Error> {
+        Ok(())
+    }
+    fn take_edited(&mut self) -> bool {
+        false
+    }
+    fn has_audio_input(&self) -> bool {
+        false
+    }
+    fn take_restart(&mut self) -> bool {
+        false
+    }
+    fn set_bypass(&mut self, _: bool) -> bool {
+        false
+    }
+    fn take_bypass(&mut self) -> Option<bool> {
+        None
+    }
+}
+
+struct Probed {
+    probe: Arc<Probe>,
+    manual: Manual,
+}
+
+impl Instruments for Probed {
+    fn load(&mut self, _: &[PartSound], _: &EngineConfig) -> Result<Loaded, PlayError> {
+        let call = self.probe.calls.fetch_add(1, Ordering::Relaxed);
+        if call == self.probe.fail_on.load(Ordering::Relaxed) {
+            return Err(PlayError::Instrument("probe".to_string()));
+        }
+        self.probe.nodes.fetch_add(1, Ordering::Relaxed);
+        self.probe.instances.fetch_add(1, Ordering::Relaxed);
+        Ok(Loaded {
+            node: Box::new(ProbeNode {
+                probe: Arc::clone(&self.probe),
+                manual: self.manual.clone(),
+            }),
+            instance: Some(Box::new(ProbeInstance {
+                probe: Arc::clone(&self.probe),
+                manual: self.manual.clone(),
+                class: PluginClass {
+                    id: "probe".to_string(),
+                    name: "probe".to_string(),
+                    vendor: String::new(),
+                    categories: String::new(),
+                    is_instrument: true,
+                },
+            })),
+        })
+    }
+}
+
+fn probed() -> (Player, Manual, Arc<Probe>) {
+    let manual = Manual::new();
+    let probe = Arc::new(Probe {
+        fail_on: AtomicUsize::new(usize::MAX),
+        ..Probe::default()
+    });
+    let player = Player::new(Output {
+        backend: Box::new(manual.clone()),
+        instruments: Box::new(Probed {
+            probe: Arc::clone(&probe),
+            manual: manual.clone(),
+        }),
+    });
+    (player, manual, probe)
+}
+
+/// Nothing of the engine is left, and nothing was dropped out of order.
+fn assert_released(probe: &Probe, manual: &Manual) {
+    assert_eq!(manual.streams(), 0);
+    assert_eq!(probe.nodes.load(Ordering::Relaxed), 0);
+    assert_eq!(probe.instances.load(Ordering::Relaxed), 0);
+    assert!(!probe.misordered.load(Ordering::Relaxed));
+}
+
+#[test]
+fn the_stream_goes_before_the_engine_and_the_engine_before_the_instruments() {
+    let (mut player, manual, probe) = probed();
+    let piece = quarter();
+    let many = vec![PartSound { program: 0 }; 16];
+
+    player
+        .play(
+            Start {
+                sounds: &many,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    run_many(&manual, 2);
+    assert_eq!(probe.nodes.load(Ordering::Relaxed), 2);
+    player.close();
+    assert_released(&probe, &manual);
+
+    // Once more through an idle stop and a drop of the player itself.
+    player
+        .play(
+            Start {
+                sounds: &many,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    player.stop();
+    player.poll(0.0);
+    player.poll(10.0);
+    drop(player);
+    assert_released(&probe, &manual);
+}
+
+#[test]
+fn a_load_that_fails_half_way_releases_what_was_made() {
+    let (mut player, manual, probe) = probed();
+    let piece = quarter();
+    let many = vec![PartSound { program: 0 }; 16];
+    probe.fail_on.store(1, Ordering::Relaxed);
+    let error = player
+        .play(
+            Start {
+                sounds: &many,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap_err();
+    assert!(matches!(error, PlayError::Instrument(_)));
+    assert_released(&probe, &manual);
+    assert_eq!(player.state(0.0), State::Stopped);
+    assert_eq!(player.poll(0.0), None);
+
+    probe.fail_on.store(usize::MAX, Ordering::Relaxed);
+    player
+        .play(
+            Start {
+                sounds: &many,
+                ..start(&piece, 0)
+            },
+            0.0,
+        )
+        .unwrap();
+    assert!(manual.running());
+    assert_eq!(probe.nodes.load(Ordering::Relaxed), 2);
+    drop(player);
+    assert_released(&probe, &manual);
+}
+
+#[test]
+fn a_stream_that_fails_to_start_releases_everything_in_order() {
+    let (mut player, manual, probe) = probed();
+    let piece = quarter();
+    manual.fail_start(true);
+    assert!(player.play(start(&piece, 0), 0.0).is_err());
+    assert_released(&probe, &manual);
+
+    manual.fail_start(false);
+    manual.fail_open(true);
+    assert!(player.play(start(&piece, 0), 0.0).is_err());
+    assert_released(&probe, &manual);
+
+    manual.fail_open(false);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    assert!(manual.running());
+}

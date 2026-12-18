@@ -2407,6 +2407,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nod-audio-null"
+version = "0.1.0"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+dependencies = [
+ "nod-audio-io",
+]
+
+[[package]]
 name = "nod-engine"
 version = "0.1.0"
 source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
@@ -2423,6 +2431,16 @@ name = "nod-midi-io"
 version = "0.1.0"
 source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nod-plugin"
+version = "0.1.0"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+dependencies = [
+ "nod-engine",
+ "raw-window-handle",
  "thiserror 2.0.21",
 ]
 
@@ -2940,10 +2958,14 @@ dependencies = [
 name = "otofu-audio"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
  "nod-audio-io",
+ "nod-audio-null",
  "nod-engine",
+ "nod-plugin",
  "otofu-model",
  "otofu-playback",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

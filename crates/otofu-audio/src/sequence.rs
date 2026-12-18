@@ -27,6 +27,18 @@ pub(crate) fn place(part: usize, key: Key) -> (usize, u8) {
     (unit, channel)
 }
 
+/// The tempo map that `sequence` plays by. The player keeps a copy to turn the
+/// engine's position back into ticks, because the sequence itself moves into
+/// the engine.
+pub(crate) fn tempo_map(performance: &Performance, speed: f64, sample_rate: u32) -> TempoMap {
+    let tempos: Vec<(u64, f64)> = performance
+        .tempos
+        .iter()
+        .map(|tempo| (tempo.at, tempo.quarters_per_minute * speed))
+        .collect();
+    TempoMap::new(&tempos, PPQ, sample_rate)
+}
+
 /// The engine's sequence for the notes of `performance` whose part and staff
 /// `audible` accepts. Each note is addressed to `NodeKey(unit)` of its part.
 ///
@@ -39,12 +51,7 @@ pub fn sequence(
     speed: f64,
     sample_rate: u32,
 ) -> Sequence {
-    let tempos: Vec<(u64, f64)> = performance
-        .tempos
-        .iter()
-        .map(|tempo| (tempo.at, tempo.quarters_per_minute * speed))
-        .collect();
-    let tempo = TempoMap::new(&tempos, PPQ, sample_rate);
+    let tempo = tempo_map(performance, speed, sample_rate);
 
     // Notes come sorted by start, and rounding keeps that order in samples.
     let mut events = Vec::with_capacity(performance.notes.len());
