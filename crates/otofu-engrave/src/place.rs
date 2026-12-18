@@ -23,7 +23,7 @@ use otofu_drawlist::Point;
 use otofu_model::Beats;
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{MeasureLayout, PageLayout, StaffLayout};
+use crate::layout::{Column, MeasureLayout, PageLayout, StaffLayout};
 use crate::staffpos::{self, STAFF_LINES};
 
 /// How far above and below a staff a click still belongs to it.
@@ -104,8 +104,8 @@ fn position(staff: &StaffLayout, y: f32) -> i32 {
     staffpos::TOP_POSITION - (2.0 * (y - staff.top)).round() as i32
 }
 
-/// The moments either side of an `x` within a measure.
-fn moment(measure: &MeasureLayout, x: f32) -> (Beats, Beats, f32) {
+/// The moments of a measure, and where the last gap of the bar runs out.
+fn moments(measure: &MeasureLayout) -> (&[Column], f32) {
     // A column at the measure's end is where the bar stops rather than a
     // moment within it: an empty bar is given one so that it has a width, and
     // a multi-measure rest so that it stretches. Columns are in onset order,
@@ -118,10 +118,16 @@ fn moment(measure: &MeasureLayout, x: f32) -> (Beats, Beats, f32) {
         Some(at) => &measure.columns[..at],
         None => &measure.columns[..],
     };
-    // Where the last gap of the bar runs out. The end column stands where a
-    // note would if one were written there; failing that it is the barline,
-    // which is the padding further out than any note reaches.
+    // The end column stands where a note would if one were written there;
+    // failing that it is the barline, which is the padding further out than
+    // any note reaches.
     let edge = end.map_or(measure.right, |at| measure.columns[at].x);
+    (moments, edge)
+}
+
+/// The moments either side of an `x` within a measure.
+fn moment(measure: &MeasureLayout, x: f32) -> (Beats, Beats, f32) {
+    let (moments, edge) = moments(measure);
 
     let Some(first) = moments.first() else {
         // Nothing sounds here, so the whole bar is one gap. Reading a point in
@@ -151,6 +157,49 @@ fn moment(measure: &MeasureLayout, x: f32) -> (Beats, Beats, f32) {
         measure.length.max(last.onset),
         across(last.x, edge, x),
     )
+}
+
+/// Where `onset` stands on the page: the way back from [`moment`], through the
+/// same columns.
+///
+/// Between two moments it is proportional to time, which is a guess the page
+/// does not contradict: crowded notes stand where their ink needs them, but a
+/// line moving across the gap still never goes back. `length` is where the
+/// bar's last gap ends, the measure's own for one bar and a multiple of it for
+/// a gathered rest, whose one column pair stretches across all of its bars.
+/// Before the first moment it stands at that moment, and past `length` at the
+/// end of the bar.
+pub fn x_at(measure: &MeasureLayout, onset: Beats, length: Beats) -> f32 {
+    let (moments, edge) = moments(measure);
+    let Some(first) = moments.first() else {
+        return measure.left + (edge - measure.left) * share(Beats::default(), length, onset);
+    };
+    if onset <= first.onset {
+        return first.x;
+    }
+    // Clamped to the segment's far end, which rounding may overshoot by a
+    // step and so make the line go back at the next segment.
+    let along = |from: Column, to_x: f32, to: Beats| {
+        (from.x + (to_x - from.x) * share(from.onset, to, onset)).min(to_x.max(from.x))
+    };
+    for pair in moments.windows(2) {
+        if onset < pair[1].onset {
+            return along(pair[0], pair[1].x, pair[1].onset);
+        }
+    }
+    let last = *moments.last().expect("there is a first");
+    along(last, edge, length.max(last.onset))
+}
+
+/// How far `onset` is from `from` to `to`, from zero to one. Worked out in
+/// floats since the difference of two odd fractions may not fit an integer.
+fn share(from: Beats, to: Beats, onset: Beats) -> f32 {
+    let value = |beats: Beats| *beats.numer() as f32 / *beats.denom() as f32;
+    let span = value(to) - value(from);
+    if span <= 0.0 {
+        return 1.0;
+    }
+    ((value(onset) - value(from)) / span).clamp(0.0, 1.0)
 }
 
 fn across(from: f32, to: f32, x: f32) -> f32 {

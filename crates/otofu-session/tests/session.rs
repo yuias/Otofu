@@ -6672,3 +6672,216 @@ fn clearing_a_bar_refills_its_lowest_numbered_voice() {
     assert_eq!(voices.iter().map(|v| v.number).collect::<Vec<_>>(), [5]);
     assert!(matches!(&voices[0].events[..], [Event::Rest(_)]));
 }
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// A bar of quarter notes, four of them in the metre `scored` gives.
+fn four_quarters() -> Vec<Event> {
+    [Step::C, Step::D, Step::E, Step::F]
+        .into_iter()
+        .map(quarter_at)
+        .collect()
+}
+
+#[test]
+fn playhead_stands_at_its_column() {
+    let font = font_or_skip!();
+    let whole_rest = Event::Rest(Rest::new(Duration::Measure));
+    let session = opened(scored(vec![four_quarters(), vec![whole_rest]]), font);
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+
+    let bar = &staff.measures[0];
+    let first = session.playhead(0, Beats::default()).expect("drawn");
+    assert_eq!(first.page, 0);
+    assert_eq!(first.x, bar.columns[0].x);
+    assert!(
+        first.x > bar.left + 3.0,
+        "the music starts after the clef and the metre"
+    );
+    assert_eq!((first.top, first.bottom), (staff.top, staff.top + 4.0));
+    let system = &session.layout().pages[0].systems[0];
+    assert_eq!(
+        (first.system.left, first.system.right),
+        (system.left, system.right)
+    );
+    let middle = session.playhead(0, Beats::new(1, 2)).expect("drawn");
+    assert_eq!(middle.x, bar.columns[2].x);
+
+    // The rest's symbol stands in the middle of the bar, its moment at the
+    // left of the music.
+    let bar = &staff.measures[1];
+    let symbol = bar
+        .marks
+        .iter()
+        .find_map(|mark| match &mark.kind {
+            MarkKind::Glyph(glyph) if glyph.role == MarkRole::Rest => Some(glyph.position.x),
+            _ => None,
+        })
+        .expect("a whole rest is drawn");
+    let start = session.playhead(1, Beats::default()).expect("drawn");
+    assert_eq!(start.x, bar.columns[0].x);
+    assert!(start.x < symbol - 3.0, "{} against {symbol}", start.x);
+}
+
+#[test]
+fn playhead_moves_between_columns() {
+    let font = font_or_skip!();
+    // The second bar is a pickup-like short one: a single quarter.
+    let session = opened(
+        scored(vec![four_quarters(), vec![quarter_at(Step::C)]]),
+        font,
+    );
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let at = |measure: usize, onset: Beats| session.playhead(measure, onset).expect("drawn").x;
+
+    let bar = &staff.measures[0];
+    let c = |nth: usize| bar.columns[nth].x;
+    assert!(near(at(0, Beats::new(3, 8)), 0.5 * (c(1) + c(2))));
+    assert!(near(at(0, Beats::new(1, 8)), 0.5 * (c(0) + c(1))));
+    // After the last note the line runs on to the end of the bar, where the
+    // column of the next note would stand.
+    assert!(near(at(0, Beats::new(7, 8)), 0.5 * (c(3) + c(4))));
+    assert_eq!(at(0, Beats::from_integer(1)), c(4));
+    // Past the end it stays there rather than running into the next bar.
+    assert_eq!(at(0, Beats::from_integer(3)), c(4));
+
+    let short = &staff.measures[1];
+    assert!(near(
+        at(1, Beats::new(1, 8)),
+        0.5 * (short.columns[0].x + short.columns[1].x)
+    ));
+    assert_eq!(at(1, Beats::new(1, 4)), short.columns[1].x);
+}
+
+#[test]
+fn playhead_finds_system_and_page() {
+    let font = font_or_skip!();
+    let session = opened(cello_resting(120, 0..=0), font);
+    let pages = &session.layout().pages;
+    assert!(pages.len() >= 2, "premise: a second page");
+    assert!(pages[0].systems.len() >= 2, "premise: a second system");
+
+    let opening = |page: usize, system: usize| {
+        let system = &pages[page].systems[system];
+        let first = &system.staves[0].measures[0];
+        let head = session
+            .playhead(first.index, Beats::default())
+            .expect("drawn");
+        (system, first, head)
+    };
+    for (page, system) in [(0, 1), (1, 0)] {
+        let (system, first, head) = opening(page, system);
+        assert_eq!(head.page, page);
+        assert_eq!(head.x, first.columns[0].x);
+        assert!(head.x > first.left, "after the clef and key");
+        let (top, last) = (&system.staves[0], system.staves.last().expect("a staff"));
+        assert_eq!(head.top, top.top);
+        assert_eq!(head.bottom, last.top + 4.0);
+        assert_eq!(head.system.right, system.right);
+    }
+    // The last bar of the first system stays with it.
+    let (_, second, _) = opening(0, 1);
+    let before = session
+        .playhead(second.index - 1, Beats::new(1, 2))
+        .expect("drawn");
+    assert_eq!(before.top, pages[0].systems[0].staves[0].top);
+
+    assert!(session.playhead(119, Beats::default()).is_some());
+    assert_eq!(session.playhead(120, Beats::default()), None);
+    assert_eq!(session.playhead(usize::MAX, Beats::default()), None);
+
+    // A system without the resting part has only the other staff to span.
+    let mut options = EngraveOptions::default();
+    options.system.hide_empty = HideEmptyStaves::Always;
+    let session = opened_with(hidden_staff_score(), font_or_skip!(), options);
+    let measure = hidden_system_measure_index(session.layout());
+    let head = session.playhead(measure, Beats::default()).expect("drawn");
+    let system = session
+        .layout()
+        .pages
+        .iter()
+        .flat_map(|page| &page.systems)
+        .find(|system| system.staves[0].measures[0].index == measure)
+        .expect("the system");
+    assert_eq!(system.staves.len(), 1);
+    assert_eq!(
+        (head.top, head.bottom),
+        (system.staves[0].top, system.staves[0].top + 4.0)
+    );
+}
+
+#[test]
+fn playhead_crosses_a_gathered_rest() {
+    let font = font_or_skip!();
+    let score = cello_resting(6, 1..=4);
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    assert_eq!(staff.measures.len(), 3, "bars 1 to 4 are one rest");
+    let (start, end) = {
+        let columns = &staff.measures[0].columns;
+        (columns[0].x, columns[1].x)
+    };
+    let at = |measure: usize, onset: Beats| session.playhead(measure, onset).expect("drawn");
+
+    assert_eq!(at(0, Beats::default()).x, start);
+    let third = at(2, Beats::new(1, 2)).x;
+    assert!(near(third, start + 0.625 * (end - start)), "{third}");
+    assert!(near(at(3, Beats::from_integer(1)).x, end));
+    // The staff of the cello alone is what the line spans.
+    assert_eq!(at(2, Beats::default()).top, staff.top);
+    assert_eq!(at(2, Beats::default()).bottom, staff.top + 4.0);
+
+    // The bars after the rest are drawn at positions of their own.
+    assert_eq!(at(4, Beats::default()).x, staff.measures[1].columns[0].x);
+    assert_eq!(at(5, Beats::default()).x, staff.measures[2].columns[0].x);
+}
+
+#[test]
+fn playhead_never_goes_back_within_a_bar() {
+    let font = font_or_skip!();
+    let mut graced = quarter_at(Step::D);
+    let Event::Chord(chord) = &mut graced else {
+        unreachable!()
+    };
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::C, 0, 5), NoteValue::Eighth));
+    let mut changed = quarter_at(Step::E);
+    *changed.clef_change_mut() = Some(Clef::BASS);
+    let hidden_lead = Event::Rest(Rest::new(Duration::new(NoteValue::Quarter)));
+    let mut bars = vec![
+        vec![quarter_at(Step::C), graced, changed, quarter_at(Step::F)],
+        vec![
+            hidden_lead,
+            quarter_at(Step::A),
+            Event::Rest(Rest::new(Duration::new(NoteValue::Half))),
+        ],
+        vec![Event::Rest(Rest::new(Duration::Measure))],
+    ];
+    // Enough bars for a second system, whose first bar has a clef and key
+    // before its music.
+    bars.extend((0..30).map(|_| four_quarters()));
+    let session = opened(scored(bars), font);
+    assert!(session.layout().pages[0].systems.len() >= 2, "premise");
+
+    let sixty_fourths = (-4..=80).map(|step| Beats::new(step, 64));
+    for system in &session.layout().pages[0].systems {
+        for bar in &system.staves[0].measures {
+            let mut before = f32::MIN;
+            for onset in sixty_fourths.clone() {
+                let x = session.playhead(bar.index, onset).expect("drawn").x;
+                assert!(x >= before, "bar {} went back at {onset}", bar.index);
+                assert!(
+                    (bar.left..=bar.right).contains(&x),
+                    "bar {} left its own width at {onset}: {x}",
+                    bar.index
+                );
+                before = x;
+            }
+        }
+    }
+}

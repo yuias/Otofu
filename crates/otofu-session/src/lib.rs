@@ -57,6 +57,19 @@ struct Covered<'a> {
     span: std::ops::Range<usize>,
 }
 
+/// Where a moment of the score stands on the pages shown: the line a playhead
+/// is drawn as. `system` is the box of the system it is in, which is what
+/// scrolling to it reveals.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Playhead {
+    pub page: usize,
+    pub x: f32,
+    /// The first staff's top line and the last staff's bottom line.
+    pub top: f32,
+    pub bottom: f32,
+    pub system: Rect,
+}
+
 /// Lines every staff is drawn with.
 const STAFF_LINES: usize = 5;
 
@@ -585,6 +598,61 @@ impl Session {
             .filter(|bar| bar.page == page)
             .map(|bar| self.bar_of(bar.staff, bar.measure))
             .collect()
+    }
+
+    /// Where `onset` of `measure` stands in the view shown, or `None` where
+    /// the pages draw no such measure.
+    ///
+    /// Onset zero is the left of the music, after a system's clef and key. A
+    /// gathered rest is one drawn bar, so the line crosses it in proportion
+    /// to the measures passed. An onset past the bar's end stands at its end.
+    pub fn playhead(&self, measure: usize, onset: Beats) -> Option<Playhead> {
+        if measure >= self.score.measure_count() {
+            return None;
+        }
+        // Every staff of a system is drawn with the same measures.
+        let start = |system: &otofu_engrave::layout::SystemLayout| {
+            Some(system.staves.first()?.measures.first()?.index)
+        };
+        let systems = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, held)| held.systems.iter().map(move |system| (page, system)))
+            .filter_map(|(page, system)| Some((page, system, start(system)?)));
+        let mut held = None;
+        let mut end = self.score.measure_count();
+        for (page, system, first) in systems {
+            if first > measure {
+                end = first;
+                break;
+            }
+            held = Some((page, system));
+        }
+        let (page, system) = held?;
+        let staff = system.staves.first()?;
+        let nth = staff
+            .measures
+            .iter()
+            .rposition(|drawn| drawn.index <= measure)?;
+        let drawn = &staff.measures[nth];
+        let next = staff.measures.get(nth + 1).map_or(end, |next| next.index);
+
+        // Measures after the first of a gathered rest add whole bars.
+        let bars = Beats::from_integer((measure - drawn.index) as i64);
+        let length = drawn.length * Beats::from_integer((next - drawn.index) as i64);
+        let x = place::x_at(drawn, drawn.length * bars + onset, length);
+
+        let last = system.staves.last()?;
+        let (top, bottom) = (staff.top, last.top + (STAFF_LINES - 1) as f32);
+        Some(Playhead {
+            page,
+            x,
+            top,
+            bottom,
+            system: Rect::new(system.left, top, system.right, bottom),
+        })
     }
 
     /// What `range` holds, or `None` where the pages draw nothing of it: an
