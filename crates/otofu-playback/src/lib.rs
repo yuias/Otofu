@@ -2,11 +2,13 @@
 //!
 //! The crate depends on the model only, so a front end of any kind can use it.
 
+mod notes;
 mod order;
 mod sounds;
 
-use otofu_model::Beats;
+use otofu_model::{Beats, Id, Score};
 
+use order::ticks;
 pub use order::{bar_lengths, played_order};
 pub use sounds::{PartSound, drum_key, part_sound};
 
@@ -30,4 +32,124 @@ pub struct PlayedBar {
     pub measure: usize,
     pub start: Tick,
     pub length: Tick,
+}
+
+/// A MIDI note number, or a General MIDI drum key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Key {
+    Pitch(u8),
+    Drum(u8),
+}
+
+/// One note as played. A chain of tied notes is one of these, from the start of
+/// the first to the end of the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayedNote {
+    /// The written note, or for a chain the first of them.
+    pub id: Id,
+    pub part: usize,
+    /// The staff the note's voice is on, whatever staff the chord is drawn on.
+    pub staff: usize,
+    pub key: Key,
+    pub velocity: u8,
+    pub start: Tick,
+    pub length: Tick,
+}
+
+/// The tempo from a tick on, in quarter notes per minute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tempo {
+    pub at: Tick,
+    pub quarters_per_minute: f64,
+}
+
+/// What a score sounds like: its bars in the order played, their notes and the
+/// tempo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Performance {
+    /// In playing order, without gaps.
+    pub bars: Vec<PlayedBar>,
+    /// Sorted by start.
+    pub notes: Vec<PlayedNote>,
+    /// Sorted; the first is at 0.
+    pub tempos: Vec<Tempo>,
+    /// Where the last bar ends.
+    pub length: Tick,
+}
+
+/// Plays the measures in `order`, each time it names them. A measure the score
+/// does not have is left out.
+///
+/// Every part and staff is performed, so that a player can leave some out
+/// without performing again.
+pub fn perform(score: &Score, order: &[usize]) -> Performance {
+    let lengths = bar_lengths(score);
+    let mut bars = Vec::with_capacity(order.len());
+    let mut length: Tick = 0;
+    for &measure in order {
+        let Some(&bar_length) = lengths.get(measure) else {
+            continue;
+        };
+        bars.push(PlayedBar {
+            measure,
+            start: length,
+            length: bar_length,
+        });
+        length = length.saturating_add(bar_length);
+    }
+    let notes = notes::played_notes(score, &bars);
+    Performance {
+        bars,
+        notes,
+        tempos: vec![Tempo {
+            at: 0,
+            quarters_per_minute: 120.0,
+        }],
+        length,
+    }
+}
+
+impl Performance {
+    /// The index in `bars` and the moment at a tick. The end of the last bar
+    /// and anything after it is no moment of the score, and a bar with no
+    /// length holds none.
+    pub fn moment_at(&self, at: Tick) -> Option<(usize, Moment)> {
+        let index = self
+            .bars
+            .partition_point(|bar| bar.start <= at)
+            .checked_sub(1)?;
+        let bar = &self.bars[index];
+        let within = at - bar.start;
+        if within >= bar.length {
+            return None;
+        }
+        let onset = Beats::new(i64::try_from(within).ok()?, 4 * PPQ as i64);
+        Some((
+            index,
+            Moment {
+                measure: bar.measure,
+                onset,
+            },
+        ))
+    }
+
+    /// The tick of a moment. With several passes: the pass at `near` (an index
+    /// in `bars`) if it plays that measure, else the first one after it, else
+    /// the last before. A measure that is never played has none. An onset past
+    /// the end of the bar is its end.
+    pub fn tick_of(&self, moment: Moment, near: usize) -> Option<Tick> {
+        let plays = |bar: &PlayedBar| bar.measure == moment.measure;
+        let index = self
+            .bars
+            .iter()
+            .skip(near)
+            .position(plays)
+            .map(|found| near + found)
+            .or_else(|| self.bars.iter().take(near).rposition(plays))?;
+        let bar = &self.bars[index];
+        Some(
+            bar.start
+                .saturating_add(ticks(moment.onset).min(bar.length)),
+        )
+    }
 }

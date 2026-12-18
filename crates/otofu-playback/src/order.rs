@@ -149,7 +149,7 @@ fn is_whole_rest(voice: &Voice) -> bool {
 }
 
 /// Whole notes to ticks, rounded once.
-fn ticks(length: Beats) -> Tick {
+pub(crate) fn ticks(length: Beats) -> Tick {
     let (numer, denom) = (i128::from(*length.numer()), i128::from(*length.denom()));
     if numer <= 0 {
         return 0;

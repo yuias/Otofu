@@ -410,10 +410,11 @@ pub fn part_sound(score: &Score, part: usize) -> PartSound {
 
 /// The General MIDI drum key of a note of the part at `part`.
 ///
-/// `position` is the display step and octave read as in a treble clef, which is
-/// how an unpitched note keeps it; a pitched note under a percussion clef gives
-/// its written step and octave. A head or position the table does not know
-/// leaves the part's name to decide, and then a snare drum.
+/// `position` is the step and octave of the place the note is drawn at, as
+/// read in a treble clef, which is how an unpitched note keeps it. A pitched
+/// note under a percussion clef is not drawn at its own pitch, so the caller
+/// converts it first. A head or position the table does not know leaves the
+/// part's name to decide, and then a snare drum.
 pub fn drum_key(
     score: &Score,
     part: usize,
