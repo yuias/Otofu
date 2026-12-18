@@ -1,0 +1,9 @@
+[package]
+name = "otofu-playback"
+description = "Turns a score into the order, timing and notes of a performance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-model.workspace = true

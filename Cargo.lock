@@ -3035,6 +3035,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "otofu-playback"
+version = "0.1.0"
+dependencies = [
+ "otofu-model",
+]
+
+[[package]]
 name = "otofu-quantise"
 version = "0.1.0"
 dependencies = [
