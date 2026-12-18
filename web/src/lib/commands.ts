@@ -217,14 +217,15 @@ export type BarAt = { part: number; staff: number; measure: number };
 export type BarRange = { from: BarAt; to: BarAt; stack: boolean };
 
 /// What a command on bars sends, and the range to select once it is applied:
-/// the new bars after an insert, nothing after a removal.
+/// the new bars after an insert, the pasted ones after a paste, nothing after
+/// a removal.
 export type BarEdit = { commands: Command[]; select: BarRange | null };
 
 /// Why a command on bars did nothing. `Gone` is a range the pages no longer
 /// draw, which says nothing worth showing.
 export type BarRefusal = 'EveryBar' | 'Uneven' | 'NotBars' | 'Metre' | 'Gone';
 
-/// What `Otofu.insert_bars` and `Otofu.remove_bars` answer.
+/// What `Otofu.insert_bars`, `Otofu.remove_bars` and `Otofu.paste_bars` answer.
 export type BarAnswer = { Ok: BarEdit } | { Err: BarRefusal };
 
 /// How an entered note treats what stands where it goes: Insert moves the

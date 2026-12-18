@@ -138,16 +138,43 @@ Selected bars stand for every note and rest in them, so the same keys and menu
 items act on all of those. Delete leaves each bar a whole-bar rest, which takes
 over the bar's dynamics and words, and the bars stay selected.
 
-With bars selected, the first group of the page menu inserts as many empty
-bars as are selected, before them (menu only) or after them (primary+B), on
-every staff, and selects the new bars. Delete Measures (primary+Delete or
-primary+Backspace) takes the bars out of the score on every staff, whichever
-staves were selected, and selects nothing. The menu then calls Delete "Clear
-Measures", since that is all the Delete key does to bars. A score keeps at
-least one bar, and staves with different numbers of bars are refused; both say
-so in the status line. Primary is Command on a Mac and Ctrl elsewhere. The keys
-do nothing, and are left to the browser, where no bars are selected, while a
-text field has the focus, and while entering.
+With bars selected, the first group of the page menu is Cut, Copy and Paste
+(primary+X, C and V), and the second inserts as many empty bars as are
+selected, before them (menu only) or after them (primary+B), on every staff,
+and selects the new bars. Delete Measures (primary+Delete or primary+Backspace)
+takes the bars out of the score on every staff, whichever staves were selected,
+and selects nothing. The menu then calls Delete "Clear Measures", since that is
+all the Delete key does to bars. A score keeps at least one bar, and staves
+with different numbers of bars are refused; both say so in the status line.
+Primary is Command on a Mac and Ctrl elsewhere. The keys do nothing, and are
+left to the browser, where no bars are selected, while a text field has the
+focus, and while entering. The clipboard keys are the browser's own: the page
+handles its copy, cut and paste events, and the menu items use the clipboard
+API.
+
+Copy puts the selected bars on the system clipboard as text, so they paste into
+another document or tab. Cut is Copy followed by Clear Measures in one undo
+step, and the bars stay selected; nothing is taken out if the text did not
+reach the clipboard. When the browser refuses the menu's Copy, the status line
+says the clipboard is not available, but the text is kept for this tab. The
+menu's Paste uses that text where the browser refuses to let the page read the
+clipboard, and says the same where there is none. Paste replaces what is in the
+bars from the first selected one, on the staves from the top selected one
+downwards (a copy of more staves than there are below loses the rest), puts in
+as many bars as were copied, and adds bars at the end of the score where they
+run out. The pasted bars are selected, and one undo reverses the paste. To
+insert a copy rather than replace, insert empty bars and paste into them.
+
+What belongs to the place stays: barlines, repeats, endings, key, metre, bar
+numbers, rehearsal marks, metronome marks, segno and coda are neither copied
+nor replaced. Clef changes inside the copied bars come along; the clef the copy
+opens in does not. Slurs, hairpins and other lines are copied only where both
+ends are in the copied bars. Accidentals are written again where the key
+differs or the part transposes differently, and a note keeps its sound between
+transposing parts. A paste is refused, with a message and no change, when the
+text is not a copy of bars in this file-format version, when a copied bar is
+not as long as the bar it would go in (4/4 matches 2/2; free time matches only
+free time), or when the staves have different numbers of bars.
 
 Each key press is sent as one batch over the whole selection, so one undo
 reverses it.

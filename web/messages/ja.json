@@ -14,6 +14,7 @@
   "status_every_bar": "すべての小節は削除できません",
   "status_uneven_bars": "譜表ごとに小節数が違うため実行できません",
   "status_not_bars": "貼り付ける小節がコピーされていません",
+  "status_clipboard": "クリップボードを利用できません",
   "status_bars_metre": "コピーした小節と拍子が違います",
   "status_saved": "{name} として保存しました",
   "status_exported": "{name} を書き出しました",

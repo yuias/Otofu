@@ -14,6 +14,7 @@
   "status_every_bar": "A score keeps at least one measure",
   "status_uneven_bars": "The staves differ in their number of measures",
   "status_not_bars": "No copied measures to paste",
+  "status_clipboard": "The clipboard is not available",
   "status_bars_metre": "The copied measures are in a different metre",
   "status_saved": "Saved as {name}",
   "status_exported": "Exported {name}",

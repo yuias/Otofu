@@ -1226,9 +1226,16 @@
   function editBars(what: 'before' | 'after' | 'remove') {
     if (!engine || !heldBars || entering) return;
     const range = JSON.stringify(heldBars.range);
-    const answer: BarAnswer = JSON.parse(
-      what === 'remove' ? engine.remove_bars(range) : engine.insert_bars(range, what === 'after'),
+    barsDone(
+      JSON.parse(
+        what === 'remove' ? engine.remove_bars(range) : engine.insert_bars(range, what === 'after'),
+      ),
     );
+  }
+
+  /// Applies what a command on bars answered and selects the bars it names,
+  /// or says why there was nothing to apply.
+  function barsDone(answer: BarAnswer) {
     if ('Ok' in answer) {
       edit(answer.Ok.commands, answer.Ok.select);
       return;
@@ -1249,6 +1256,73 @@
       case 'Gone':
         break;
     }
+  }
+
+  /// What the held bars last put on the clipboard. The page menu falls back to
+  /// it where the browser will not let the page read the clipboard.
+  let lastCopied: string | undefined;
+
+  /// Puts the bars `text` holds over the held ones. Reads what is held now,
+  /// since the text can arrive after an await.
+  function pasteBars(text: string) {
+    if (!engine || !heldBars || entering || !takesInput(null)) return;
+    barsDone(JSON.parse(engine.paste_bars(JSON.stringify(heldBars.range), text)));
+  }
+
+  /// The page's own clipboard events, fired by the browser for the keys.
+  /// Anything but held bars is left to the browser, so a field still copies
+  /// and pastes its own text.
+  function clipped(event: ClipboardEvent) {
+    if (!engine || !heldBars || entering || !event.clipboardData) return;
+    // The target of a clipboard event falls back to the body, so the focused
+    // element is asked as well: a menu or a control holding focus keeps it.
+    if (!takesInput(event.target) || !takesInput(document.activeElement)) return;
+    if (event.type === 'paste') {
+      event.preventDefault();
+      pasteBars(event.clipboardData.getData('text/plain'));
+      return;
+    }
+    const text = engine.copy_bars(JSON.stringify(heldBars.range));
+    if (!text) return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', text);
+    lastCopied = text;
+    // Only what was copied is taken out, and the bars stay selected.
+    if (event.type === 'cut') erase();
+  }
+
+  /// Copy and Cut of the page menu, which have no event to write to.
+  async function copyBars(cut: boolean) {
+    if (!engine || !heldBars || entering) return;
+    const range = JSON.stringify(heldBars.range);
+    const text = engine.copy_bars(range);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // A copy stays usable within this tab; a cut takes nothing out of the
+      // score that is not on the clipboard.
+      if (!cut) lastCopied = text;
+      status = m.status_clipboard();
+      return;
+    }
+    lastCopied = text;
+    // The selection may have moved while the browser asked.
+    if (cut && takesInput(null) && !entering && JSON.stringify(heldBars?.range) === range) erase();
+  }
+
+  /// Paste of the page menu: the system clipboard, or what this tab copied
+  /// last where the browser refuses to let the page read it.
+  async function pasteFromMenu() {
+    const text = await (async () => {
+      try {
+        return await navigator.clipboard.readText();
+      } catch {
+        return lastCopied;
+      }
+    })();
+    if (text === undefined) status = m.status_clipboard();
+    else pasteBars(text);
   }
 
   /// Swaps every selected note, chord and rest for the other kind — a chord
@@ -1480,16 +1554,24 @@
     if (answer) settle(JSON.parse(answer));
   }
 
-  function typed(event: KeyboardEvent) {
+  /// Whether the window may act on a key or a clipboard event aimed at
+  /// `target`.
+  function takesInput(target: EventTarget | null): boolean {
     // A dialog takes the whole window; it is not a moment to edit the music
     // behind it. Nor is an open text editor, whose own field the guard below
     // would let some keys past.
-    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return;
-    if (!engine) return;
+    if (creating || infoOpen || layoutOpen || versionOpen || recoverOpen || midiOpen || pdfOpen || quantOpen || mappingOpen || typing) return false;
+    if (!engine) return false;
     // The window hears every key, including the ones meant for the controls:
-    // a field and an open menu take all of them.
+    // a field and an open menu take all of them. A selection can make a text
+    // node the target of a clipboard event.
+    const element = target instanceof Element ? target : (target as Node | null)?.parentElement;
+    return !element?.closest('input, select, textarea, [role="menu"], [role="dialog"]');
+  }
+
+  function typed(event: KeyboardEvent) {
+    if (!takesInput(event.target)) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('input, select, textarea, [role="menu"], [role="dialog"]')) return;
 
     const action = actionFor(event);
     if (!action) return;
@@ -1716,7 +1798,7 @@
   }
 </script>
 
-<svelte:window onkeydown={typed} />
+<svelte:window onkeydown={typed} oncopy={clipped} oncut={clipped} onpaste={clipped} />
 
 {#snippet menuItem(label: string, run: () => void, keys: string[] = [])}
   <!-- Run once the menu has closed and handed focus back, the same as
@@ -1848,6 +1930,10 @@
               <ContextMenu.Portal>
                 <ContextMenu.Content class="menu" onCloseAutoFocus={focusPage}>
                   {#if heldBars}
+                    {@render menuItem(m.ctx_cut(), () => void copyBars(true), keysFor('cut'))}
+                    {@render menuItem(m.ctx_copy(), () => void copyBars(false), keysFor('copy'))}
+                    {@render menuItem(m.ctx_paste(), () => void pasteFromMenu(), keysFor('paste'))}
+                    <ContextMenu.Separator class="menu-separator" />
                     {@render menuItem(m.ctx_insert_before(), () => editBars('before'))}
                     {@render menuItem(m.ctx_insert_after(), () => editBars('after'), keysFor('insertBars'))}
                     {@render menuItem(m.ctx_remove_bars(), () => editBars('remove'), keysFor('removeBars'))}

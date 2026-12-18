@@ -364,6 +364,21 @@ impl Otofu {
         written(self.session.remove_bars(&range))
     }
 
+    /// The bars of `range` as text for the clipboard, which another document
+    /// can paste. Answers nothing where the pages no longer draw the range.
+    pub fn copy_bars(&self, range: &str) -> Result<Option<String>, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        Ok(self.session.copy_bars(&range))
+    }
+
+    /// Puts the bars `text` holds over the bars from the first one `range`
+    /// covers. Answers as [`Otofu::insert_bars`] does; text that is not a copy
+    /// of bars is a refusal, not an error.
+    pub fn paste_bars(&self, range: &str, text: &str) -> Result<String, JsError> {
+        let range: BarRange = serde_json::from_str(range).map_err(refused)?;
+        written(self.session.paste_bars(&range, text))
+    }
+
     /// Where in the music a point on a page falls, with nothing drawn there.
     ///
     /// The other half of a click: [`Otofu::hit`] answers what was landed on,

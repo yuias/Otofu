@@ -10,8 +10,8 @@ use otofu_engrave::hit::Target;
 use otofu_engrave::{EngraveOptions, Layout};
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Beats, Command, Duration, Event, Id, Instrument, NotePlacement, NoteValue, Pitch,
-    Score, Step,
+    Accidental, Beats, Chord, Command, Duration, Event, Id, Instrument, Measure, NotePlacement,
+    NoteValue, Part, Pitch, Score, Staff, Step, Voice,
 };
 use otofu_session::{
     BarAt, BarEdit, BarRange, BarRefusal, Changed, Entry, Held, NewDocument, PartView, Reading,
@@ -421,5 +421,80 @@ fn a_bar_refusal_crosses_as_err() {
     ] {
         let json = serde_json::to_string(&Err::<BarEdit, _>(refusal)).expect("writable");
         assert_eq!(json, format!(r#"{{"Err":"{name}"}}"#));
+    }
+}
+
+/// One staff of `count` bars, each a whole note, in one part.
+fn whole_note_bars(count: u32) -> Score {
+    let bars = (1..=count)
+        .map(|number| {
+            let mut measure = Measure::new(number);
+            let mut voice = Voice::new(1);
+            voice.events.push(Event::Chord(Chord::single(
+                Pitch::new(Step::C, 0, 4),
+                Duration::new(NoteValue::Whole),
+            )));
+            measure.voices.push(voice);
+            measure
+        })
+        .collect();
+    let mut score = Score {
+        parts: vec![Part {
+            source_id: "P1".into(),
+            staves: vec![Staff::new(bars)],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A range of one staff, as the page sends it.
+fn range_json(first: usize, last: usize) -> String {
+    let at = |measure| format!(r#"{{"part":0,"staff":0,"measure":{measure}}}"#);
+    format!(
+        r#"{{"from":{},"to":{},"stack":false}}"#,
+        at(first),
+        at(last)
+    )
+}
+
+#[test]
+fn clip_text_pastes_after_crossing() {
+    let mut session = opened(whole_note_bars(5), font_or_skip!());
+
+    // What the shell does: the range arrives as JSON and the text as a string
+    // that went through the clipboard.
+    let copied: BarRange = serde_json::from_str(&range_json(0, 1)).expect("a range reads");
+    let text = session.copy_bars(&copied).expect("the bars are drawn");
+    let text: String =
+        serde_json::from_str(&serde_json::to_string(&text).expect("text is writable"))
+            .expect("and readable");
+
+    let target: BarRange = serde_json::from_str(&range_json(3, 3)).expect("a range reads");
+    let answer = serde_json::to_string(&session.paste_bars(&target, &text)).expect("writable");
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("the answer is JSON");
+    let edit = &answer["Ok"];
+    assert!(edit["commands"].as_array().is_some_and(|c| !c.is_empty()));
+    // The two copied bars are put in from the selected one, and selected.
+    assert_eq!(edit["select"]["from"]["measure"], 3);
+    assert_eq!(edit["select"]["to"]["measure"], 4);
+    assert_eq!(edit["select"]["stack"], false);
+
+    // The commands cross back as the batch `apply` takes.
+    let commands: Vec<Command> =
+        serde_json::from_value(edit["commands"].clone()).expect("the batch reads");
+    session.apply(commands).expect("the batch applies");
+}
+
+#[test]
+fn other_text_is_no_clip() {
+    let session = opened(whole_note_bars(2), font_or_skip!());
+    let target: BarRange = serde_json::from_str(&range_json(0, 0)).expect("a range reads");
+    // Text of any other kind: empty, words, JSON that is not a clip.
+    for text in ["", "a line of words", r#"{"parts":[]}"#] {
+        let answer = serde_json::to_string(&session.paste_bars(&target, text)).expect("writable");
+        assert_eq!(answer, r#"{"Err":"NotBars"}"#, "for {text:?}");
     }
 }
