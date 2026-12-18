@@ -177,9 +177,131 @@ impl Session {
                     }
                 }
 
-                // The ending moves up to the bar that is last now.
+                let gone = &held.measures[a..b];
+                let before = a.checked_sub(1).map(|bar| &held.measures[bar]);
+                let next = held.measures.get(b);
+
+                // A repeat or ending that loses only one of its two ends is
+                // closed or opened on the bar beside the block, since the editor
+                // has no tool to write it again. A repeat closing with nothing
+                // to open it goes back to the start, so it is carried alike.
+                let mut repeat_signs = gone.iter().flat_map(|bar| {
+                    [
+                        (bar.left_barline == Some(Barline::RepeatStart)).then_some((true, bar)),
+                        (bar.right_barline == Barline::RepeatEnd).then_some((false, bar)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                });
+                let first_sign = repeat_signs.next();
+                let last_sign = repeat_signs.last().or(first_sign);
+                let mut closed = false;
+                if let Some((false, bar)) = first_sign
+                    && let Some(before) = before
+                    && before.right_barline != Barline::RepeatEnd
+                {
+                    commands.push(Command::SetRightBarline {
+                        measure: before.id,
+                        barline: Barline::RepeatEnd,
+                    });
+                    commands.push(Command::SetRepeatTimes {
+                        measure: before.id,
+                        times: bar.repeat_times,
+                    });
+                    closed = true;
+                }
+                if let Some((true, _)) = last_sign
+                    && let Some(next) = next
+                    && next.left_barline != Some(Barline::RepeatStart)
+                {
+                    commands.push(Command::SetLeftBarline {
+                        measure: next.id,
+                        barline: Some(Barline::RepeatStart),
+                    });
+                }
+
+                // An ending's start sits at a bar's left and its stop at the
+                // right, so a bar reads start then stop.
+                let mut ending_marks = gone.iter().flat_map(|bar| {
+                    [
+                        bar.ending_start.as_ref().map(|start| (Some(start), None)),
+                        bar.ending_stop.map(|stop| (None, Some(stop))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                });
+                let first_mark = ending_marks.next();
+                let last_mark = ending_marks.last().or(first_mark);
+                if let Some((None, Some(stop))) = first_mark
+                    && let Some(before) = before
+                    && before.ending_stop.is_none()
+                {
+                    commands.push(Command::SetEnding {
+                        measure: before.id,
+                        start: before.ending_start.clone(),
+                        stop: Some(stop),
+                    });
+                }
+                if let Some((Some(start), None)) = last_mark
+                    && let Some(next) = next
+                    && next.ending_start.is_none()
+                {
+                    commands.push(Command::SetEnding {
+                        measure: next.id,
+                        start: Some(start.clone()),
+                        stop: next.ending_stop,
+                    });
+                }
+
+                // The first bar never starts with a break of its own.
+                if let Some(next) = next {
+                    let source_break = next.source_break.or(if before.is_some() {
+                        gone.iter().rev().find_map(|bar| bar.source_break)
+                    } else {
+                        None
+                    });
+                    let staff_size = next
+                        .staff_size
+                        .or_else(|| gone.iter().rev().find_map(|bar| bar.staff_size));
+                    if (source_break, staff_size) != (next.source_break, next.staff_size) {
+                        commands.push(Command::SetMeasureLayout {
+                            measure: next.id,
+                            source_break,
+                            staff_size,
+                        });
+                    }
+                }
+
+                // A declared rest cut by the block loses the bars it covered,
+                // and one begun inside it goes on from the bar after.
+                for (start, bar) in held.measures.iter().enumerate() {
+                    let Some(count) = bar.multiple_rest else {
+                        continue;
+                    };
+                    let end = start + count as usize;
+                    if start < a && end > a {
+                        let lost = end.min(b) - a;
+                        commands.push(Command::SetMultipleRest {
+                            measure: bar.id,
+                            count: Some(count - lost as u32),
+                        });
+                    } else if (a..b).contains(&start)
+                        && end > b
+                        && let Some(next) = next
+                        && next.multiple_rest.is_none()
+                    {
+                        commands.push(Command::SetMultipleRest {
+                            measure: next.id,
+                            count: Some((end - b) as u32),
+                        });
+                    }
+                }
+
+                // The ending moves up to the bar that is last now, unless a
+                // repeat closes there.
                 if b == len
                     && held.measures[b - 1].right_barline == Barline::Final
+                    && !closed
                     && matches!(
                         held.measures[a - 1].right_barline,
                         Barline::Regular | Barline::Double

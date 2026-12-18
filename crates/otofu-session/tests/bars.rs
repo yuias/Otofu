@@ -4,8 +4,9 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Accidental, Barline, Chord, Clef, Duration, Event, Id, Key, Measure, Note, NoteValue, Part,
-    Pitch, Score, Spanner, SpannerKind, Staff, Step, TimeSignature, Voice,
+    Accidental, Barline, Chord, Clef, Duration, EndingStop, Event, Id, Key, Measure, Note,
+    NoteValue, Part, Pitch, Score, SourceBreak, Spanner, SpannerKind, Staff, Step, TimeSignature,
+    Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::BTreeSet;
@@ -819,4 +820,252 @@ fn remove_a_gathered_rest_takes_all_its_bars() {
 
     session.undo().expect("one step undoes it");
     assert_eq!(session.score(), &before);
+}
+
+fn bars(session: &Session, part: usize) -> &[Measure] {
+    &session.score().parts[part].staves[0].measures
+}
+
+/// Removes `first..=last` of part 0 in one batch and returns the session as it
+/// stands, with what it was before.
+fn removed(score: Score, first: usize, last: usize) -> (Session, Score) {
+    let before = score.clone();
+    let mut session = opened(score, font().expect("checked by the caller"));
+    let edit = session
+        .remove_bars(&range(0, first, last))
+        .expect("bars are selected");
+    applied(&mut session, &edit);
+    (session, before)
+}
+
+fn undone(mut session: Session, before: &Score) {
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), before);
+}
+
+#[test]
+fn carry_a_repeat_start_to_the_next_bar() {
+    let _ = font_or_skip!();
+    let mut opening = numbered(6);
+    opening[2].left_barline = Some(Barline::RepeatStart);
+    // The bar after already opens a section: it keeps it.
+    let mut doubled = numbered(6);
+    doubled[2].left_barline = Some(Barline::RepeatStart);
+    doubled[3].left_barline = Some(Barline::RepeatStart);
+    // Nothing follows the block, so there is nothing to carry it to.
+    let mut last = numbered(6);
+    last[5].left_barline = Some(Barline::RepeatStart);
+    let score = score_of(vec![opening, doubled]);
+
+    let (session, before) = removed(score, 2, 2);
+    let left = |part: usize| -> Vec<Option<Barline>> {
+        bars(&session, part)
+            .iter()
+            .map(|bar| bar.left_barline)
+            .collect()
+    };
+    let start = Some(Barline::RepeatStart);
+    assert_eq!(left(0), [None, None, start, None, None]);
+    assert_eq!(left(1), [None, None, start, None, None]);
+    undone(session, &before);
+
+    let (session, before) = removed(score_of(vec![last]), 5, 5);
+    assert_eq!(bars(&session, 0).len(), 5);
+    assert!(
+        bars(&session, 0)
+            .iter()
+            .all(|bar| bar.left_barline.is_none())
+    );
+    undone(session, &before);
+}
+
+#[test]
+fn carry_a_repeat_end_and_its_times_back() {
+    let _ = font_or_skip!();
+    let mut closing = numbered(6);
+    closing[3].right_barline = Barline::RepeatEnd;
+    closing[3].repeat_times = Some(3);
+    // The bar before already closes a section: it keeps its own times.
+    let mut doubled = numbered(6);
+    doubled[2].right_barline = Barline::RepeatEnd;
+    doubled[2].repeat_times = Some(2);
+    doubled[3].right_barline = Barline::RepeatEnd;
+    doubled[3].repeat_times = Some(3);
+    // One bar both closes a section and opens the next: both ends come along.
+    let mut both = numbered(6);
+    both[3].right_barline = Barline::RepeatEnd;
+    both[3].repeat_times = Some(4);
+    both[4].left_barline = Some(Barline::RepeatStart);
+    let score = score_of(vec![closing, doubled, both]);
+
+    let (session, before) = removed(score.clone(), 3, 4);
+    let right = |part: usize| -> Vec<(Barline, Option<u8>)> {
+        bars(&session, part)
+            .iter()
+            .map(|bar| (bar.right_barline, bar.repeat_times))
+            .collect()
+    };
+    assert_eq!(right(0)[2], (Barline::RepeatEnd, Some(3)));
+    assert_eq!(right(0)[3], (Barline::Regular, None));
+    assert_eq!(right(1)[2], (Barline::RepeatEnd, Some(2)));
+    assert_eq!(right(2)[2], (Barline::RepeatEnd, Some(4)));
+    // The bar that closed one section and opened the next gives each end to a
+    // neighbour.
+    assert_eq!(
+        bars(&session, 2)[3].left_barline,
+        Some(Barline::RepeatStart)
+    );
+    undone(session, &before);
+
+    // Only the closing end goes with a single bar; the next bar still opens.
+    let (session, before) = removed(score.clone(), 3, 3);
+    assert_eq!(bars(&session, 2)[2].right_barline, Barline::RepeatEnd);
+    assert_eq!(
+        bars(&session, 2)[3].left_barline,
+        Some(Barline::RepeatStart)
+    );
+    undone(session, &before);
+
+    // A closing repeat on the first bars has no bar before it to go to.
+    let (session, before) = removed(score, 0, 3);
+    assert_eq!(bars(&session, 0).len(), 2);
+    assert!(
+        bars(&session, 0)
+            .iter()
+            .all(|bar| bar.right_barline == Barline::Regular && bar.repeat_times.is_none())
+    );
+    undone(session, &before);
+}
+
+#[test]
+fn carry_a_repeat_end_in_place_of_the_final_barline() {
+    let _ = font_or_skip!();
+    let mut ended = numbered(6);
+    ended[4].right_barline = Barline::RepeatEnd;
+    ended[4].repeat_times = Some(2);
+    ended[5].right_barline = Barline::Final;
+    let (session, before) = removed(score_of(vec![ended]), 4, 5);
+    let bar = &bars(&session, 0)[3];
+    assert_eq!(
+        (bar.right_barline, bar.repeat_times),
+        (Barline::RepeatEnd, Some(2))
+    );
+    undone(session, &before);
+}
+
+#[test]
+fn carry_nothing_for_a_whole_section() {
+    let _ = font_or_skip!();
+    let mut sections = numbered(6);
+    sections[2].left_barline = Some(Barline::RepeatStart);
+    sections[2].ending_start = Some(vec![1]);
+    sections[3].right_barline = Barline::RepeatEnd;
+    sections[3].repeat_times = Some(3);
+    sections[3].ending_stop = Some(EndingStop::Hooked);
+    let score = score_of(vec![sections]);
+
+    let (session, before) = removed(score, 2, 3);
+    let mut kept = before.parts[0].staves[0].measures.clone();
+    kept.drain(2..4);
+    for bar in &mut kept[2..] {
+        bar.number -= 2;
+    }
+    assert_eq!(bars(&session, 0), kept);
+    undone(session, &before);
+}
+
+#[test]
+fn carry_an_ending_start_and_stop() {
+    let _ = font_or_skip!();
+    let mut brackets = numbered(7);
+    brackets[2].ending_start = Some(vec![1]);
+    brackets[3].ending_stop = Some(EndingStop::Hooked);
+    brackets[4].ending_start = Some(vec![2]);
+    brackets[5].ending_stop = Some(EndingStop::Open);
+    // The bar before already has a stop, and the bar after a start.
+    let mut kept = brackets.clone();
+    kept[2].ending_stop = Some(EndingStop::Open);
+    kept[5].ending_start = Some(vec![3]);
+    let score = score_of(vec![brackets, kept]);
+
+    let (session, before) = removed(score, 3, 4);
+    let ending = |part: usize, bar: usize| {
+        let bar = &bars(&session, part)[bar];
+        (bar.ending_start.clone(), bar.ending_stop)
+    };
+    assert_eq!(ending(0, 2), (Some(vec![1]), Some(EndingStop::Hooked)));
+    assert_eq!(ending(0, 3), (Some(vec![2]), Some(EndingStop::Open)));
+    assert_eq!(ending(1, 2), (Some(vec![1]), Some(EndingStop::Open)));
+    assert_eq!(ending(1, 3), (Some(vec![3]), Some(EndingStop::Open)));
+    undone(session, &before);
+}
+
+#[test]
+fn carry_a_staff_size_and_a_break() {
+    let _ = font_or_skip!();
+    let mut sized = numbered(6);
+    sized[1].source_break = Some(SourceBreak::System);
+    sized[1].staff_size = Some(9000);
+    sized[2].source_break = Some(SourceBreak::Page);
+    // The bar after has a size of its own, and keeps it.
+    let mut own = sized.clone();
+    own[3].staff_size = Some(8000);
+    let score = score_of(vec![sized, own]);
+
+    let (session, before) = removed(score.clone(), 1, 2);
+    let layout = |session: &Session, part: usize, bar: usize| {
+        let bar = &bars(session, part)[bar];
+        (bar.source_break, bar.staff_size)
+    };
+    assert_eq!(
+        layout(&session, 0, 1),
+        (Some(SourceBreak::Page), Some(9000))
+    );
+    assert_eq!(
+        layout(&session, 1, 1),
+        (Some(SourceBreak::Page), Some(8000))
+    );
+    assert_eq!(layout(&session, 0, 0), (None, None));
+    undone(session, &before);
+
+    // The first bar never starts with a break, but its size carries on.
+    let (session, before) = removed(score, 0, 2);
+    assert_eq!(layout(&session, 0, 0), (None, Some(9000)));
+    undone(session, &before);
+}
+
+#[test]
+fn carry_a_declared_rests_remainder() {
+    let _ = font_or_skip!();
+    let mut resting: Vec<Measure> = (1..=8).map(Measure::new).collect();
+    resting[2].multiple_rest = Some(4);
+    // Another staff declares nothing there.
+    let score = score_of(vec![resting, numbered(8)]);
+    let declared = |session: &Session| -> Vec<(usize, u32)> {
+        bars(session, 0)
+            .iter()
+            .enumerate()
+            .filter_map(|(at, bar)| bar.multiple_rest.map(|count| (at, count)))
+            .collect()
+    };
+
+    // A cut from the end of the rest: it is shorter by the bars that went.
+    let (session, before) = removed(score.clone(), 5, 6);
+    assert_eq!(declared(&session), [(2, 3)]);
+    undone(session, &before);
+
+    // A cut across its middle and beyond it.
+    let (session, before) = removed(score.clone(), 4, 7);
+    assert_eq!(declared(&session), [(2, 2)]);
+    undone(session, &before);
+
+    // The declaring bar goes: the bar after the block declares what is left.
+    let (session, before) = removed(score.clone(), 1, 3);
+    assert_eq!(declared(&session), [(1, 2)]);
+    undone(session, &before);
+
+    // Nothing is left of it after the block.
+    let (session, before) = removed(score, 2, 5);
+    assert_eq!(declared(&session), []);
+    undone(session, &before);
 }
