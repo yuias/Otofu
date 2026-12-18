@@ -175,6 +175,7 @@ see [docs/formats.md](docs/formats.md).
 - [MIDI import](docs/midi-import.md)
 - [Finale import](docs/musx-import.md)
 - [Save format versions](docs/document-versions.md)
+- [Playback](docs/playback.md)
 - [Web editor](docs/web-editor.md)
 - [Desktop app style](docs/app-style.md)
 

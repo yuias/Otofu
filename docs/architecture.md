@@ -16,7 +16,8 @@ way:
 - Playback is split in two. `otofu-playback` works out the order, timing and
   notes of a performance from the model alone, so it builds for the browser.
   `otofu-audio` hands a performance to the `nod` audio engine and is not an
-  engine crate: no engine crate depends on it or on `nod`.
+  engine crate: no engine crate depends on it or on `nod`. See
+  [playback.md](playback.md).
 
 ## The browser build
 
