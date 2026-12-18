@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::score::Key;
+use crate::score::{Key, Transpose};
 
 /// A diatonic step name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -163,6 +163,32 @@ impl Pitch {
     }
 }
 
+impl Pitch {
+    /// Moves this pitch the way a written note moves under `by`: the letter
+    /// follows the diatonic distance and the alteration keeps the chromatic
+    /// distance exact, quarter-tones included.
+    ///
+    /// Where that needs more than a double accidental, the note is spelled
+    /// again by [`Pitch::from_midi`] under `key`, as a pitch heard in that
+    /// key would be written. A quarter-tone is rounded to its semitone there.
+    pub fn transposed(self, by: Transpose, key: &Key) -> Self {
+        let octaves = i32::from(by.octave_change);
+        let position = self.diatonic_position() + i32::from(by.diatonic) + 7 * octaves;
+        let step = Step::from_diatonic_index(position);
+        let octave = position.div_euclid(7).clamp(i8::MIN.into(), i8::MAX.into()) as i8;
+
+        let natural = |pitch: Self| Self::altered(pitch.step, 0, pitch.octave).midi_number();
+        let quarters = 2 * natural(self)
+            + i32::from(self.alter_quarters)
+            + 2 * (i32::from(by.chromatic) + 12 * octaves);
+        let alter = quarters - 2 * natural(Self::new(step, 0, octave));
+        match i8::try_from(alter) {
+            Ok(alter) if alter.abs() <= 4 => Self::altered(step, alter, octave),
+            _ => Self::from_midi(quarters.div_euclid(2).clamp(0, 127) as u8, key),
+        }
+    }
+}
+
 /// The accidental drawn in front of a notehead.
 ///
 /// This is a notational choice, not a consequence of the pitch's alteration:
@@ -289,6 +315,62 @@ mod tests {
         assert_eq!(
             Pitch::from_midi(72, &Key::Fifths(-1)),
             Pitch::new(Step::C, 0, 5)
+        );
+    }
+
+    #[test]
+    fn a_pitch_moves_with_its_spelling() {
+        let major_second_up = Transpose {
+            chromatic: 2,
+            diatonic: 1,
+            octave_change: 0,
+        };
+        let key = Key::C_MAJOR;
+        // The letter follows the interval, across an octave boundary too.
+        assert_eq!(
+            Pitch::new(Step::B, -1, 3).transposed(major_second_up, &key),
+            Pitch::new(Step::C, 0, 4)
+        );
+        assert_eq!(
+            Pitch::new(Step::B, 0, 4).transposed(major_second_up, &key),
+            Pitch::new(Step::C, 1, 5)
+        );
+        let octave_down = Transpose {
+            octave_change: -1,
+            ..Transpose::default()
+        };
+        assert_eq!(
+            Pitch::new(Step::E, 1, 4).transposed(octave_down, &key),
+            Pitch::new(Step::E, 1, 3)
+        );
+        // A quarter-tone stays one.
+        assert_eq!(
+            Pitch::altered(Step::F, 1, 4).transposed(major_second_up, &key),
+            Pitch::altered(Step::G, 1, 4)
+        );
+    }
+
+    #[test]
+    fn a_pitch_past_a_double_accidental_is_respelled() {
+        let augmented_unison = Transpose {
+            chromatic: 1,
+            diatonic: 0,
+            octave_change: 0,
+        };
+        let f_double_sharp = Pitch::new(Step::F, 2, 4);
+        // F triple sharp has no spelling here; the key picks the black key's.
+        assert_eq!(
+            f_double_sharp.transposed(augmented_unison, &Key::C_MAJOR),
+            Pitch::new(Step::G, 1, 4)
+        );
+        assert_eq!(
+            f_double_sharp.transposed(augmented_unison, &Key::Fifths(-1)),
+            Pitch::new(Step::A, -1, 4)
+        );
+        // A double accidental is still kept as it is.
+        assert_eq!(
+            Pitch::new(Step::E, 1, 4).transposed(augmented_unison, &Key::C_MAJOR),
+            Pitch::new(Step::E, 2, 4)
         );
     }
 }

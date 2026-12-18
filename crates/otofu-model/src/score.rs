@@ -1859,6 +1859,34 @@ pub struct Transpose {
     pub octave_change: i8,
 }
 
+impl Transpose {
+    /// What a written note has to move by to keep its sound when it goes from
+    /// a part transposing by `from` to one transposing by `to`: a flute line
+    /// given to a B flat clarinet moves up a tone. `None` where nothing moves.
+    ///
+    /// The octave change is folded into the other two, so that two ways of
+    /// writing one transposition are the same here.
+    pub fn between(from: Option<Self>, to: Option<Self>) -> Option<Self> {
+        let total = |of: Option<Self>| {
+            let of = of.unwrap_or_default();
+            (
+                i32::from(of.chromatic) + 12 * i32::from(of.octave_change),
+                i32::from(of.diatonic) + 7 * i32::from(of.octave_change),
+            )
+        };
+        let ((chromatic, diatonic), (to_chromatic, to_diatonic)) = (total(from), total(to));
+        // A transposition is a few dozen semitones; the clamp only keeps
+        // nonsense read from a file from overflowing.
+        let fit = |value: i32| value.clamp(i8::MIN.into(), i8::MAX.into()) as i8;
+        let by = Self {
+            chromatic: fit(chromatic - to_chromatic),
+            diatonic: fit(diatonic - to_diatonic),
+            octave_change: 0,
+        };
+        (by != Self::default()).then_some(by)
+    }
+}
+
 /// One instrument or performer's music.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Part {
@@ -3938,6 +3966,84 @@ mod tests {
         assert_eq!(harmony.bass, None);
         assert_eq!(harmony.degrees, vec![]);
         assert_eq!(read.offset, Beats::from_integer(0));
+    }
+
+    #[test]
+    fn flute_to_b_flat_clarinet_goes_up_a_tone() {
+        let clarinet = Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        };
+        let by = Transpose::between(None, Some(clarinet)).expect("the parts differ");
+        assert_eq!(
+            by,
+            Transpose {
+                chromatic: 2,
+                diatonic: 1,
+                octave_change: 0,
+            }
+        );
+        let flute = Part::default();
+        let clarinet_part = Part {
+            transpose: Some(clarinet),
+            ..Part::default()
+        };
+        // F sharp is spelled G sharp, and the two sound alike.
+        let written = Pitch::new(Step::F, 1, 4);
+        let moved = written.transposed(by, &Key::C_MAJOR);
+        assert_eq!(moved, Pitch::new(Step::G, 1, 4));
+        assert_eq!(clarinet_part.sounding(moved), flute.sounding(written));
+        // And back again.
+        assert_eq!(
+            Transpose::between(Some(clarinet), None),
+            Some(Transpose {
+                chromatic: -2,
+                diatonic: -1,
+                octave_change: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn between_equal_parts_is_none() {
+        let clarinet = Transpose {
+            chromatic: -2,
+            diatonic: -1,
+            octave_change: 0,
+        };
+        assert_eq!(Transpose::between(None, None), None);
+        assert_eq!(Transpose::between(Some(clarinet), Some(clarinet)), None);
+        assert_eq!(Transpose::between(None, Some(Transpose::default())), None);
+        // Two ways of writing one transposition: a tone down and an octave
+        // down, as one number or as two.
+        let as_one = Transpose {
+            chromatic: -14,
+            diatonic: -8,
+            octave_change: 0,
+        };
+        let as_two = Transpose {
+            octave_change: -1,
+            ..clarinet
+        };
+        assert_eq!(Transpose::between(Some(as_one), Some(as_two)), None);
+    }
+
+    #[test]
+    fn between_moves_an_octave_alone() {
+        let guitar = Transpose {
+            octave_change: -1,
+            ..Transpose::default()
+        };
+        let by = Transpose::between(None, Some(guitar)).expect("the parts differ");
+        let written = Pitch::new(Step::E, -1, 4);
+        let moved = written.transposed(by, &Key::C_MAJOR);
+        assert_eq!(moved, Pitch::new(Step::E, -1, 5));
+        let part = Part {
+            transpose: Some(guitar),
+            ..Part::default()
+        };
+        assert_eq!(part.sounding(moved), Part::default().sounding(written));
     }
 
     #[test]
