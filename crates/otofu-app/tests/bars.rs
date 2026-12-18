@@ -1,0 +1,504 @@
+//! Insert and delete on selected bars, driven through the window's key events
+//! and the page menu as a user would.
+
+mod ui_font;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use eframe::egui::{
+    self, Event, Key, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2,
+};
+use egui_kittest::{Harness, kittest::Queryable};
+use otofu_app::{
+    App,
+    actions::Action,
+    assets::Fonts,
+    doc::Doc,
+    editor::Editor,
+    i18n::{Locale, Msg, tr},
+    menu::{Entry, context},
+    prefs::Prefs,
+    style,
+};
+use otofu_drawlist::{Point, Rect};
+use otofu_engrave::layout::MarkRole;
+use otofu_model::{Command, Event as Music, Id, Instrument, NoteValue};
+use otofu_session::{EntryMode, NewDocument, Reading};
+
+const WINDOW: egui::Vec2 = vec2(1280.0, 800.0);
+
+const PRIMARY: Modifiers = if cfg!(target_os = "macos") {
+    Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    }
+} else {
+    Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    }
+};
+
+/// The language is one setting of the process, which a test that reads the
+/// status in Japanese must not share with the others while they run.
+static LANGUAGE: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    LANGUAGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A window over a piano score of four bars, or `None` where the fonts have
+/// not been fetched.
+fn window() -> Option<Harness<'static, App>> {
+    let fonts = match Fonts::load() {
+        Ok(fonts) if ui_font::ui_font().is_some() => fonts,
+        _ => {
+            eprintln!("skipping: no fonts found; run scripts/fetch-assets.sh");
+            return None;
+        }
+    };
+    let ui_fonts = ui_font::ui_font().expect("checked where the fonts were loaded");
+    Locale::En.set();
+    let mut harness = Harness::builder()
+        .with_size(WINDOW)
+        .with_pixels_per_point(2.0)
+        .with_theme(Theme::Light)
+        .with_context_setup(move |ctx| style::install(ctx, &ui_fonts))
+        .allow_missing_glyphs()
+        .wgpu()
+        .build_eframe(move |_| {
+            let settings = NewDocument {
+                measures: 4,
+                instrument: Instrument::Piano,
+                ..NewDocument::default()
+            };
+            let mut app = App::new(Fonts::load().expect("loaded above"), Prefs::default());
+            app.editor = Editor::new(Doc::new_blank(&settings, &fonts));
+            app
+        });
+    harness.run();
+    Some(harness)
+}
+
+/// Undo is a menu accelerator on macOS, so the platform takes its key; the
+/// action is what the menu would send.
+fn undo(harness: &mut Harness<'_, App>) {
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Undo);
+    harness.run();
+}
+
+fn press(harness: &mut Harness<'_, App>, key: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        harness.event(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
+    harness.run();
+}
+
+/// A point on the staff line of a bar, clear of its rest and of what a test
+/// enters.
+fn on_bar(harness: &Harness<'_, App>, staff: usize, measure: usize) -> Point {
+    let bar = &harness.state().editor.doc().session().layout().pages[0].systems[0].staves[staff]
+        .measures[measure];
+    let top = harness.state().editor.doc().session().layout().pages[0].systems[0].staves[staff].top;
+    Point::new(bar.right - 2.5, top + 3.0)
+}
+
+/// Where a point of the page, in staff spaces, is on the screen.
+fn screen(harness: &Harness<'_, App>, at: Point) -> Pos2 {
+    let sheet = harness.state().page.sheet().expect("the page was drawn");
+    sheet.min + vec2(at.x, at.y) * harness.state().editor.zoom()
+}
+
+/// Right-clicks a bar and chooses `item` from the page menu that opens.
+fn choose(harness: &mut Harness<'_, App>, staff: usize, measure: usize, item: Msg) {
+    let at = screen(harness, on_bar(harness, staff, measure));
+    harness.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        harness.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::MenuItem, tr(item))
+        .click();
+    harness.run();
+}
+
+/// Selects the bars `first..=last` of the top staff.
+fn select(harness: &mut Harness<'_, App>, first: usize, last: usize) {
+    let (from, to) = (on_bar(harness, 0, first), on_bar(harness, 0, last));
+    let editor = &mut harness.state_mut().editor;
+    editor.click(from, false, false);
+    if last != first {
+        editor.click(to, true, false);
+    }
+    harness.run();
+}
+
+fn lengths(harness: &Harness<'_, App>) -> Vec<usize> {
+    let score = harness.state().editor.doc().session().score();
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .map(|staff| staff.measures.len())
+        .collect()
+}
+
+fn revision(harness: &Harness<'_, App>) -> u64 {
+    harness.state().editor.doc().session().revision()
+}
+
+fn picked(harness: &Harness<'_, App>) -> Vec<(usize, usize)> {
+    let mut bars: Vec<_> = harness
+        .state()
+        .editor
+        .picked_bars()
+        .iter()
+        .map(|bar| (bar.staff, bar.measure))
+        .collect();
+    bars.sort_unstable();
+    bars
+}
+
+fn held_rests(harness: &Harness<'_, App>) -> Vec<Id> {
+    harness.state().editor.held().rests
+}
+
+fn chords(harness: &Harness<'_, App>) -> usize {
+    let score = harness.state().editor.doc().session().score();
+    score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| &staff.measures)
+        .flat_map(|measure| &measure.voices)
+        .flat_map(|voice| &voice.events)
+        .filter(|event| matches!(event, Music::Chord(_)))
+        .count()
+}
+
+/// Enters a quarter note in bar `measure` of the top staff and returns its id.
+fn enter_note(harness: &mut Harness<'_, App>, measure: usize) -> Id {
+    let session = harness.state().editor.doc().session();
+    let staff = &session.layout().pages[0].systems[0].staves[0];
+    let bar = &staff.measures[measure];
+    let point = Point::new(bar.left + (bar.right - bar.left) * 0.3, staff.top + 2.0);
+    let entry = session
+        .placing(0, point, NoteValue::Quarter, None, EntryMode::Overwrite)
+        .expect("the point is on the staff");
+    let changed = harness
+        .state_mut()
+        .editor
+        .doc_mut()
+        .session_mut()
+        .apply(entry.commands)
+        .expect("the bar takes the note");
+    harness.state_mut().editor.settle(&changed);
+    harness.run();
+    *changed
+        .added
+        .iter()
+        .find(|&&id| {
+            matches!(
+                harness.state().editor.doc().session().read(id),
+                Some(Reading::Note { .. })
+            )
+        })
+        .expect("a note was entered")
+}
+
+/// What the page menu offers an item for, as the page would draw it.
+fn menu_item(harness: &Harness<'_, App>, action: Action) -> Option<Msg> {
+    context(&harness.state().editor)
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Item(item) if item.action == action => Some(item.text),
+            _ => None,
+        })
+}
+
+#[test]
+fn inserting_selects_the_new_bars() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 2);
+    let before = held_rests(&harness);
+    assert_eq!(before.len(), 2, "premise: a rest in each of two bars");
+    // Only the top staff is selected.
+    assert_eq!(picked(&harness), [(0, 1), (0, 2)]);
+
+    // The key inserts after, as many bars as are selected, on every staff.
+    press(&mut harness, Key::B, PRIMARY);
+    assert_eq!(lengths(&harness), [6, 6]);
+    assert_eq!(picked(&harness), [(0, 3), (0, 4)]);
+    let after = held_rests(&harness);
+    assert!(
+        after.iter().all(|id| !before.contains(id)),
+        "the new bars are held, not the old ones"
+    );
+
+    // The menu's Insert Before puts them in front of the ones now selected: a
+    // right-click on a selected bar keeps the selection the menu acts on.
+    choose(&mut harness, 0, 4, Msg::CtxInsertBefore);
+    assert_eq!(lengths(&harness), [8, 8]);
+    assert_eq!(picked(&harness), [(0, 3), (0, 4)]);
+    assert!(
+        held_rests(&harness)
+            .iter()
+            .all(|id| !before.contains(id) && !after.contains(id)),
+        "the newest bars are held"
+    );
+
+    // One undo for each.
+    undo(&mut harness);
+    assert_eq!(lengths(&harness), [6, 6]);
+    undo(&mut harness);
+    assert_eq!(lengths(&harness), [4, 4]);
+}
+
+#[test]
+fn removing_clears_the_selection_and_undo_restores() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 2);
+    let drawn = held_rests(&harness);
+
+    // Both of the key's bindings take the bars out.
+    for key in [Key::Delete, Key::Backspace] {
+        press(&mut harness, key, PRIMARY);
+        assert_eq!(lengths(&harness), [2, 2], "{key:?}");
+        assert!(!harness.state().editor.holds_bars(), "{key:?}");
+        assert_eq!(picked(&harness), [], "{key:?}");
+        assert!(held_rests(&harness).is_empty(), "{key:?}");
+
+        // Nothing is selected, so a second press does not take bars nobody chose.
+        press(&mut harness, key, PRIMARY);
+        assert_eq!(lengths(&harness), [2, 2], "{key:?} again");
+
+        undo(&mut harness);
+        assert_eq!(lengths(&harness), [4, 4], "{key:?} undone");
+        select(&mut harness, 1, 2);
+        assert_eq!(held_rests(&harness), drawn, "{key:?} undone");
+    }
+
+    // The menu's Delete Measures is the same command.
+    choose(&mut harness, 0, 2, Msg::CtxRemoveBars);
+    assert_eq!(lengths(&harness), [2, 2]);
+    assert_eq!(picked(&harness), []);
+}
+
+#[test]
+fn removing_every_bar_says_why() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 0, 3);
+    assert_eq!(
+        held_rests(&harness).len(),
+        4,
+        "premise: the top staff's bars"
+    );
+    let last = on_bar(&harness, 0, 3);
+    harness.state_mut().editor.double_click(last);
+    harness.run();
+    assert_eq!(
+        picked(&harness).len(),
+        8,
+        "premise: every bar of both staves"
+    );
+
+    press(&mut harness, Key::Delete, PRIMARY);
+    assert_eq!(lengths(&harness), [4, 4]);
+    assert!(!harness.state().editor.doc().session().can_undo());
+    assert!(harness.state().editor.holds_bars(), "the selection stands");
+    assert_eq!(
+        harness.state().editor.status(),
+        "A score keeps at least one measure"
+    );
+
+    // The refusal is worded when it is read, so the language can change.
+    Locale::Ja.set();
+    let japanese = harness.state().editor.status();
+    Locale::En.set();
+    assert_eq!(japanese, "すべての小節は削除できません");
+}
+
+#[test]
+fn delete_still_only_empties_the_bars() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 1);
+    assert_eq!(chords(&harness), 1, "premise: a note in the second bar");
+
+    select(&mut harness, 1, 2);
+    assert!(!held_rests(&harness).is_empty());
+
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let key = if modifiers.shift {
+            Key::Backspace
+        } else {
+            Key::Delete
+        };
+        press(&mut harness, key, modifiers);
+        assert_eq!(lengths(&harness), [4, 4], "{key:?}");
+        assert_eq!(chords(&harness), 0, "{key:?} emptied the bar");
+        assert!(
+            harness.state().editor.holds_bars(),
+            "{key:?} keeps the bars"
+        );
+        assert_eq!(picked(&harness), [(0, 1), (0, 2)], "{key:?}");
+        undo(&mut harness);
+        assert_eq!(chords(&harness), 1, "{key:?} undone");
+        select(&mut harness, 1, 2);
+    }
+}
+
+#[test]
+fn the_menu_offers_bar_commands_for_bars_only() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let bar_actions = [
+        Action::InsertBarsBefore,
+        Action::InsertBarsAfter,
+        Action::RemoveBars,
+    ];
+    let offered = |harness: &Harness<'_, App>| {
+        context(&harness.state().editor)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) if bar_actions.contains(&item.action) => Some(item.action),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert!(offered(&harness).is_empty(), "nothing is selected");
+
+    // A note picked by itself is not a bar.
+    let note = enter_note(&mut harness, 0);
+    let head = {
+        let page = harness.state().editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        harness
+            .state()
+            .editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.source.id == note && target.role == MarkRole::Notehead)
+            .expect("the note is drawn")
+    };
+    let at = Point::new(
+        (head.rect.left + head.rect.right) / 2.0,
+        (head.rect.top + head.rect.bottom) / 2.0,
+    );
+    harness.state_mut().editor.click(at, false, false);
+    harness.run();
+    assert!(!harness.state().editor.held().notes.is_empty());
+    assert!(offered(&harness).is_empty(), "a note is not a bar");
+    assert_eq!(menu_item(&harness, Action::Delete), Some(Msg::CtxDelete));
+
+    select(&mut harness, 1, 2);
+    assert_eq!(offered(&harness), bar_actions);
+    // The group comes first, and Delete says what it does to bars.
+    let entries = context(&harness.state().editor);
+    assert!(matches!(
+        &entries[0],
+        Entry::Item(item) if item.action == Action::InsertBarsBefore
+    ));
+    assert_eq!(menu_item(&harness, Action::Delete), Some(Msg::CtxClearBars));
+    // Before has no key; the other two show theirs.
+    let keys = |action: Action| action.keys(cfg!(target_os = "macos"));
+    assert!(keys(Action::InsertBarsBefore).is_empty());
+    assert!(!keys(Action::InsertBarsAfter).is_empty());
+    assert!(!keys(Action::RemoveBars).is_empty());
+
+    // Entering drops the selection, and the commands with it.
+    harness.state_mut().editor.perform(Action::Enter);
+    harness.run();
+    assert!(offered(&harness).is_empty(), "entering holds no bars");
+    press(&mut harness, Key::B, PRIMARY);
+    press(&mut harness, Key::Delete, PRIMARY);
+    assert_eq!(
+        lengths(&harness),
+        [4, 4],
+        "the keys do nothing while entering"
+    );
+}
+
+#[test]
+fn the_keys_leave_a_title_being_typed() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    let mut info = harness.state().editor.doc().session().info().clone();
+    info.title = Some("Title".to_owned());
+    let changed = harness
+        .state_mut()
+        .editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetInfo { info }])
+        .expect("a title can be set");
+    harness.state_mut().editor.settle(&changed);
+    harness.run();
+    let title = {
+        let editor = &harness.state().editor;
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.role == MarkRole::Heading)
+            .map(|target| {
+                Point::new(
+                    (target.rect.left + target.rect.right) / 2.0,
+                    (target.rect.top + target.rect.bottom) / 2.0,
+                )
+            })
+    };
+    let title = title.expect("premise: the score draws its title");
+    harness.state_mut().editor.double_click(title);
+    harness.run();
+    assert!(
+        harness.state().editor.typing().is_some(),
+        "the title opened"
+    );
+    // Bars selected under the open field, which has the keyboard.
+    select(&mut harness, 1, 2);
+    assert!(harness.state().editor.holds_bars());
+    assert!(harness.state().editor.typing().is_some());
+
+    let was = revision(&harness);
+    for key in [Key::B, Key::Delete, Key::Backspace] {
+        press(&mut harness, key, PRIMARY);
+        assert_eq!(lengths(&harness), [4, 4], "{key:?}");
+        assert!(harness.state().editor.holds_bars(), "{key:?}");
+        assert_eq!(revision(&harness), was, "{key:?}");
+    }
+}

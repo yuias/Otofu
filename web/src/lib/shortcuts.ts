@@ -26,6 +26,8 @@ export type Action =
   | 'natural'
   | 'deselect'
   | 'delete'
+  | 'insertBars'
+  | 'removeBars'
   | 'rest'
   | 'head'
   | 'stem'

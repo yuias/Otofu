@@ -36,6 +36,10 @@ pub enum Action {
     Natural,
     Deselect,
     Delete,
+    /// Adds as many empty bars after the selected ones as are selected.
+    InsertBarsAfter,
+    /// Takes the selected bars out of the score, which Delete does not.
+    RemoveBars,
     Rest,
     Head,
     Stem,
@@ -54,6 +58,8 @@ pub enum Action {
     Quit,
 
     // Only menus and buttons reach these.
+    /// Insert Measures Before, which has no key.
+    InsertBarsBefore,
     ImportMusicXml,
     ImportMidi,
     ExportPdf,
@@ -107,6 +113,8 @@ impl Action {
             "natural" => Action::Natural,
             "deselect" => Action::Deselect,
             "delete" => Action::Delete,
+            "insertBars" => Action::InsertBarsAfter,
+            "removeBars" => Action::RemoveBars,
             "rest" => Action::Rest,
             "head" => Action::Head,
             "stem" => Action::Stem,
@@ -301,5 +309,67 @@ fn label(code: &str) -> String {
                 _ => code.to_owned(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn bar_commands_have_keys() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        let cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        let none = egui::Modifiers::NONE;
+        for (mac, primary) in [(false, ctrl), (true, cmd)] {
+            let keyed = |key, modifiers| pressed(&[press(key, modifiers)], mac, false);
+            assert_eq!(
+                keyed(egui::Key::B, primary),
+                [Action::InsertBarsAfter],
+                "primary+B"
+            );
+            assert_eq!(
+                keyed(egui::Key::Delete, primary),
+                [Action::RemoveBars],
+                "primary+Delete"
+            );
+            assert_eq!(
+                keyed(egui::Key::Backspace, primary),
+                [Action::RemoveBars],
+                "primary+Backspace"
+            );
+        }
+        // Without the primary key Delete still only empties the bars.
+        assert_eq!(
+            pressed(&[press(egui::Key::Delete, none)], false, false),
+            [Action::Delete]
+        );
+        assert!(pressed(&[press(egui::Key::B, none)], false, false).is_empty());
+        assert_eq!(Action::InsertBarsAfter.keys(false), ["Ctrl", "B"]);
+        assert_eq!(Action::RemoveBars.keys(true), ["⌘", "⌦"]);
+        assert!(Action::InsertBarsBefore.keys(true).is_empty());
+        assert_eq!(
+            Action::from_name("insertBars"),
+            Some(Action::InsertBarsAfter)
+        );
+        assert_eq!(Action::from_name("removeBars"), Some(Action::RemoveBars));
     }
 }

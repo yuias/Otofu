@@ -36,6 +36,17 @@
     "why": "Finale's Simple Entry offers both keys for the same gesture, since a laptop keyboard without a Delete key still has Backspace.",
     "bindings": [{ "code": "Delete" }, { "code": "Backspace", "shift": true }]
   },
+  "insertBars": {
+    "why": "Inserts after the selected bars; B is free in both editors. Inserting before has no key.",
+    "bindings": [{ "code": "KeyB", "primary": true }]
+  },
+  "removeBars": {
+    "why": "Delete stays the key that only empties bars, so taking them out of the score needs the primary key as well. Both keys, since a laptop keyboard may lack Delete.",
+    "bindings": [
+      { "code": "Delete", "primary": true },
+      { "code": "Backspace", "primary": true }
+    ]
+  },
   "rest": {
     "why": "Finale's Simple Entry key for swapping a note and a rest in place.",
     "bindings": [{ "code": "KeyR" }]

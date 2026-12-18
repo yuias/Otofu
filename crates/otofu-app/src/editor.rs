@@ -9,7 +9,9 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
-use otofu_session::{Bar, BarAt, BarRange, Changed, EntryMode, HeldBars, Marked, Reading, Toward};
+use otofu_session::{
+    Bar, BarAt, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading, Toward,
+};
 
 use crate::{
     actions::Action,
@@ -64,6 +66,8 @@ enum Status {
     Retyped(String),
     /// What the engine refused, in its own words.
     Failed(String),
+    /// Why a command on the selected bars did nothing.
+    BarsRefused(BarRefusal),
 }
 
 fn entry_mode_name(mode: EntryMode) -> &'static str {
@@ -360,6 +364,11 @@ impl Editor {
         })
     }
 
+    /// Whether a block of bars is what is selected.
+    pub fn holds_bars(&self) -> bool {
+        self.bars().is_some()
+    }
+
     /// The selected block of bars, where that is what is held.
     fn bars(&self) -> Option<&PickedBars> {
         self.picks.first()?.bars.as_ref()
@@ -418,6 +427,15 @@ impl Editor {
             Status::Cleared => tr(Msg::StatusCleared).to_owned(),
             Status::Retyped(text) => trf(Msg::StatusRetyped, &[("text", text)]),
             Status::Failed(message) => message.clone(),
+            Status::BarsRefused(refusal) => tr(match refusal {
+                BarRefusal::EveryBar => Msg::StatusEveryBar,
+                BarRefusal::Uneven => Msg::StatusUnevenBars,
+                BarRefusal::NotBars => Msg::StatusNotBars,
+                BarRefusal::Metre => Msg::StatusBarsMetre,
+                // `perform` never stores this one, since it says nothing.
+                BarRefusal::Gone => Msg::StatusNothing,
+            })
+            .to_owned(),
         }
     }
 
@@ -1240,6 +1258,41 @@ impl Editor {
                     _ => session.rest_toggle(&ids),
                 };
                 self.carry_out(commands)
+            }
+            Action::InsertBarsBefore | Action::InsertBarsAfter | Action::RemoveBars
+                if self.bars().is_some() =>
+            {
+                let range = self.bars().expect("guarded").range;
+                let session = self.doc.session();
+                let edit = match action {
+                    Action::RemoveBars => session.remove_bars(&range),
+                    _ => session.insert_bars(&range, action == Action::InsertBarsAfter),
+                };
+                match edit {
+                    Ok(edit) => {
+                        let changed = self.carry_out(Some(edit.commands));
+                        if changed.is_some() {
+                            // Before `settle`, which would otherwise read the old
+                            // range and select bars that slid into its place.
+                            match edit.select {
+                                Some(select) => {
+                                    if let Some(bars) =
+                                        self.picks.first_mut().and_then(|p| p.bars.as_mut())
+                                    {
+                                        bars.range = select;
+                                    }
+                                }
+                                None => self.picks.clear(),
+                            }
+                        }
+                        changed
+                    }
+                    Err(BarRefusal::Gone) => None,
+                    Err(refusal) => {
+                        self.status = Status::BarsRefused(refusal);
+                        None
+                    }
+                }
             }
             Action::Delete => {
                 let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();
