@@ -1,0 +1,594 @@
+//! Bars copied to text, and the text read back.
+//!
+//! A clip is a [`Score`] of just the copied staves and bars, so that
+//! serialising it, its curves and `otofu_document::repair` need nothing of
+//! their own.
+
+use super::bars::separate;
+use super::{BarAt, BarRange, Session};
+use otofu_document::{VERSION, repair};
+use otofu_model::{
+    Accidental, Beats, Clef, Direction, DirectionKind, Duration, Event, Id, Part, Rest, Score,
+    Staff, Voice,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+use crate::BarRefusal;
+
+#[derive(Serialize, Deserialize)]
+struct Clip {
+    /// `otofu_document::VERSION` of the build that copied. Also marks the text
+    /// as a clip.
+    #[serde(rename = "otofu-bars")]
+    version: u32,
+    /// Only the copied staves, in their parts, holding only the copied
+    /// measures.
+    score: Score,
+}
+
+/// Marks that belong to where they were written, so a paste leaves the ones
+/// already there.
+fn of_the_place(kind: &DirectionKind) -> bool {
+    matches!(
+        kind,
+        DirectionKind::Rehearsal { .. }
+            | DirectionKind::Metronome { .. }
+            | DirectionKind::Segno
+            | DirectionKind::Coda
+    )
+}
+
+impl Clip {
+    /// Reads copied text back, in the order a `.otofu` file is read: parse,
+    /// version, deserialise, repair. The text is external data, so anything
+    /// that is not a clip of this build's format is [`BarRefusal::NotBars`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "paste is the caller"))]
+    fn read(text: &str) -> Result<Self, BarRefusal> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|_| BarRefusal::NotBars)?;
+        if value.get("otofu-bars").and_then(serde_json::Value::as_u64) != Some(u64::from(VERSION)) {
+            return Err(BarRefusal::NotBars);
+        }
+        let mut clip: Self = serde_json::from_value(value).map_err(|_| BarRefusal::NotBars)?;
+
+        let parts = &clip.score.parts;
+        let mut lengths = parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .map(|staff| staff.measures.len());
+        let uniform = lengths
+            .next()
+            .is_some_and(|first| first > 0 && lengths.all(|len| len == first));
+        if !uniform || parts.iter().any(|part| part.staves.is_empty()) {
+            return Err(BarRefusal::NotBars);
+        }
+
+        // `repair` mints from the counter, which a file does not carry, so it
+        // is recovered first or a repeated id could be handed out again.
+        clip.score.assign_ids();
+        repair(&mut clip.score);
+        Ok(clip)
+    }
+}
+
+impl Session {
+    /// The staves `range` takes in the view shown, as (part, staff) in score
+    /// order: those between its corners, or all of them for a stacked range.
+    /// A staff the layout leaves out of its systems is counted, since the
+    /// bars are there to be copied all the same.
+    fn rows(&self, range: &BarRange) -> Vec<(usize, usize)> {
+        let key = |bar: &BarAt| (bar.part, bar.staff);
+        let top = key(&range.from).min(key(&range.to));
+        let bottom = key(&range.from).max(key(&range.to));
+        self.score
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| self.engraved.parts.covers(part.id))
+            .flat_map(|(at, part)| (0..part.staves.len()).map(move |staff| (at, staff)))
+            .filter(|row| range.stack || (top..=bottom).contains(row))
+            .collect()
+    }
+
+    /// The bars `range` covers on the staves it takes, as text another
+    /// document can paste. `None` where the range is not drawn any more or the
+    /// staves differ in length.
+    pub fn copy_bars(&self, range: &BarRange) -> Option<String> {
+        let span = self.span(range)?;
+        self.even_len()?;
+        let rows = self.rows(range);
+        if rows.is_empty() {
+            return None;
+        }
+
+        let separated = separate(&self.score, |part, staff, measure| {
+            rows.contains(&(part, staff)) && span.contains(&measure)
+        });
+        let cut: HashSet<Id> = separated.curves.into_iter().collect();
+        let directions: HashMap<Id, Vec<Direction>> = separated.directions.into_iter().collect();
+        let signs: HashMap<Id, Accidental> = separated.accidentals.into_iter().collect();
+
+        let mut parts = Vec::new();
+        for (part_at, held) in self.score.parts.iter().enumerate() {
+            let mut staves = Vec::new();
+            for (staff_at, staff) in held.staves.iter().enumerate() {
+                if !rows.contains(&(part_at, staff_at)) {
+                    continue;
+                }
+                let mut measures = staff.measures[span.clone()].to_vec();
+
+                // The first bar states what it would have inherited, so that
+                // the clip reads the same wherever it is put.
+                let force = self.in_force(part_at, staff_at, span.start)?;
+                let first = &mut measures[0].attributes;
+                first.clef = Some(force.clef);
+                first.key = Some(force.key);
+                first.time = Some(force.time.clone());
+
+                let mut clef = force.clef;
+                let mut time = force.time;
+                for (nth, measure) in measures.iter_mut().enumerate() {
+                    if let Some(stated) = &measure.attributes.time {
+                        time = stated.clone();
+                    }
+                    // A clef equal to the one already in force says nothing.
+                    match measure.attributes.clef {
+                        Some(stated) if nth > 0 && stated == clef => {
+                            measure.attributes.clef = None;
+                        }
+                        Some(stated) => clef = stated,
+                        None => {}
+                    }
+                    let mut repeated: Vec<(Beats, Clef)> = Vec::new();
+                    for (onset, change) in measure.clef_changes(&time) {
+                        if change == clef {
+                            repeated.push((onset, change));
+                        } else {
+                            clef = change;
+                        }
+                    }
+
+                    for voice in &mut measure.voices {
+                        let mut onset = Beats::from_integer(0);
+                        for event in &mut voice.events {
+                            let length = event.whole_notes(&time);
+                            if let Some(written) = directions.get(&event.id()) {
+                                *event.directions_mut() = written.clone();
+                            }
+                            event
+                                .directions_mut()
+                                .retain(|direction| !of_the_place(&direction.kind));
+                            if let Some(change) = event.clef_change()
+                                && repeated.contains(&(onset, change))
+                            {
+                                *event.clef_change_mut() = None;
+                            }
+                            if let Event::Chord(chord) = event {
+                                let graces = chord.graces.iter_mut().flat_map(|g| &mut g.notes);
+                                for note in graces.chain(&mut chord.notes) {
+                                    if let Some(&sign) = signs.get(&note.id) {
+                                        note.accidental = Some(sign);
+                                    }
+                                }
+                            }
+                            onset += length;
+                        }
+                    }
+
+                    if measure.voices.is_empty() {
+                        measure.voices.push(Voice {
+                            number: 1,
+                            events: vec![Event::Rest(Rest::new(Duration::Measure))],
+                        });
+                    }
+                }
+                staves.push(Staff {
+                    id: staff.id,
+                    measures,
+                });
+            }
+            if staves.is_empty() {
+                continue;
+            }
+            parts.push(Part {
+                staves,
+                spanners: held
+                    .spanners
+                    .iter()
+                    .filter(|curve| !cut.contains(&curve.id))
+                    .cloned()
+                    .collect(),
+                ..held.clone()
+            });
+        }
+
+        // Groups name parts by position, which a clip no longer shares.
+        let mut score = Score {
+            next_id: self.score.next_id,
+            parts,
+            ..Score::default()
+        };
+        score.assign_ids();
+        let clip = Clip {
+            version: VERSION,
+            score,
+        };
+        Some(serde_json::to_string(&clip).expect("a score is plain data"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::View;
+    use otofu_document::{Document, lint};
+    use otofu_engrave::EngraveOptions;
+    use otofu_font::{NominalText, SmuflFont};
+    use otofu_model::{
+        Chord, Enclosure, Hairpin, Key, Measure, NoteValue, Pitch, Spanner, SpannerKind, Step,
+        TimeSignature,
+    };
+
+    macro_rules! session_or_skip {
+        ($score:expr) => {{
+            let Some(assets) = otofu_font::assets_dir() else {
+                eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+                return;
+            };
+            let font = SmuflFont::load_bravura(&assets).expect("assets are there but unreadable");
+            Session::open(
+                Document::new($score, EngraveOptions::default()),
+                font,
+                Box::new(NominalText),
+            )
+        }};
+    }
+
+    fn pitch(step: Step, alter: i8) -> Pitch {
+        Pitch::new(step, alter, 4)
+    }
+
+    fn whole(pitch: Pitch) -> Event {
+        Event::Chord(Chord::single(pitch, Duration::new(NoteValue::Whole)))
+    }
+
+    /// A bar holding one whole note in voice 1.
+    fn played(number: u32) -> Measure {
+        let mut measure = Measure::new(number);
+        let mut voice = Voice::new(1);
+        voice.events.push(whole(pitch(Step::C, 0)));
+        measure.voices.push(voice);
+        measure
+    }
+
+    fn bars(count: u32) -> Vec<Measure> {
+        (1..=count).map(played).collect()
+    }
+
+    /// One part per entry, each with one staff.
+    fn parts_of(staves: Vec<Vec<Measure>>) -> Score {
+        let mut score = Score {
+            parts: staves
+                .into_iter()
+                .map(|measures| Part {
+                    staves: vec![Staff::new(measures)],
+                    ..Part::default()
+                })
+                .collect(),
+            ..Score::default()
+        };
+        score.assign_ids();
+        score
+    }
+
+    fn range(part: usize, staff: usize, first: usize, last: usize) -> BarRange {
+        let at = |measure| BarAt {
+            part,
+            staff,
+            measure,
+        };
+        BarRange {
+            from: at(first),
+            to: at(last),
+            stack: false,
+        }
+    }
+
+    fn read(text: &str) -> Score {
+        Clip::read(text).expect("the text is a clip").score
+    }
+
+    fn events(measure: &Measure) -> Vec<&Event> {
+        measure
+            .voices
+            .iter()
+            .flat_map(|voice| &voice.events)
+            .collect()
+    }
+
+    #[test]
+    fn clip_states_what_was_in_force() {
+        let mut staff = bars(7);
+        staff[0].attributes.key = Some(Key::Fifths(1));
+        staff[0].attributes.time = Some(TimeSignature::new(3, 4));
+        // The clef changes inside bar 1, and bar 2 does not state it.
+        *staff[1].voices[0].events[0].clef_change_mut() = Some(Clef::BASS);
+        // Bar 3 states the clef already in force, bar 4 changes it, bar 5
+        // changes it back inside the bar and bar 6 repeats that.
+        staff[3].attributes.clef = Some(Clef::BASS);
+        staff[4].attributes.clef = Some(Clef::TREBLE);
+        *staff[5].voices[0].events[0].clef_change_mut() = Some(Clef::TREBLE);
+        let session = session_or_skip!(parts_of(vec![staff]));
+
+        let text = session
+            .copy_bars(&range(0, 0, 2, 5))
+            .expect("bars are drawn");
+        let clip = read(&text);
+        let copied = &clip.parts[0].staves[0].measures;
+
+        assert_eq!(copied.len(), 4);
+        let first = &copied[0].attributes;
+        assert_eq!(first.clef, Some(Clef::BASS));
+        assert_eq!(first.key, Some(Key::Fifths(1)));
+        assert_eq!(first.time, Some(TimeSignature::new(3, 4)));
+        assert_eq!(copied[1].attributes.clef, None);
+        assert_eq!(copied[2].attributes.clef, Some(Clef::TREBLE));
+        assert_eq!(copied[3].attributes.clef, None);
+        assert_eq!(events(&copied[3])[0].clef_change(), None);
+        assert!(lint(&clip).is_empty());
+    }
+
+    #[test]
+    fn clip_keeps_curves_inside_and_drops_cut_ones() {
+        let mut score = parts_of(vec![bars(5)]);
+        // A second staff below the first, in the same part, and F sharp in the
+        // first two bars of the first.
+        score.parts[0].staves.push(Staff::new(bars(5)));
+        for bar in [0, 1] {
+            score.parts[0].staves[0].measures[bar].voices[0].events =
+                vec![whole(pitch(Step::F, 1))];
+        }
+        score.assign_ids();
+
+        let chord = |staff: usize, bar: usize| {
+            score.parts[0].staves[staff].measures[bar].voices[0].events[0].id()
+        };
+        let slur = |from, to| Spanner::new(SpannerKind::Slur, from, to);
+        let note = |bar: usize| match &score.parts[0].staves[0].measures[bar].voices[0].events[0] {
+            Event::Chord(chord) => chord.notes[0].id,
+            Event::Rest(_) => unreachable!("the bar holds a chord"),
+        };
+        let spanners = vec![
+            slur(chord(0, 1), chord(0, 2)),
+            // Runs out of the copy, and to a staff that is not in it.
+            slur(chord(0, 2), chord(0, 4)),
+            slur(chord(0, 1), chord(1, 1)),
+            // Carries the sharp into the copy from the bar before it.
+            Spanner::new(SpannerKind::Tie, note(0), note(1)),
+        ];
+        score.parts[0].spanners = spanners;
+        score.assign_ids();
+
+        // A hairpin opened in the copy and closed after it.
+        let hairpin = |kind| Direction {
+            kind,
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        };
+        let open = DirectionKind::HairpinStart {
+            number: 1,
+            shape: Hairpin::Crescendo,
+        };
+        let close = DirectionKind::HairpinStop { number: 1 };
+        for (bar, kind) in [(2, open), (4, close)] {
+            score.parts[0].staves[0].measures[bar].voices[0].events[0]
+                .directions_mut()
+                .push(hairpin(kind));
+        }
+        let session = session_or_skip!(score);
+
+        let text = session
+            .copy_bars(&range(0, 0, 1, 3))
+            .expect("bars are drawn");
+        let clip = read(&text);
+
+        assert_eq!(clip.parts.len(), 1);
+        assert_eq!(clip.parts[0].staves.len(), 1);
+        let kept: Vec<_> = clip.parts[0].spanners.iter().map(|c| c.kind).collect();
+        assert_eq!(kept, [SpannerKind::Slur]);
+        let copied = &clip.parts[0].staves[0].measures;
+        assert!(events(&copied[1])[0].directions().is_empty());
+        // The sharp the tie carried over is printed now that it is cut.
+        let Event::Chord(first) = events(&copied[0])[0] else {
+            unreachable!("the bar holds a chord");
+        };
+        assert_eq!(first.notes[0].accidental, Some(Accidental::Sharp));
+        assert!(lint(&clip).is_empty());
+    }
+
+    #[test]
+    fn clip_takes_hidden_staves_between_the_corners() {
+        let mut middle = bars(4);
+        for measure in &mut middle {
+            measure.hidden_in_source = true;
+            measure.voices.clear();
+        }
+        let session = session_or_skip!(parts_of(vec![bars(4), middle, bars(4), bars(4)]));
+        let top_to_third = range(0, 0, 1, 2);
+        let top_to_third = BarRange {
+            to: BarAt {
+                part: 2,
+                ..top_to_third.to
+            },
+            ..top_to_third
+        };
+
+        // The layout leaves the empty staff out, so the selection never
+        // reaches it, and the copy still has it between its neighbours.
+        let drawn: HashSet<_> = session
+            .covered(&top_to_third)
+            .iter()
+            .map(|bar| bar.staff.part)
+            .collect();
+        assert_eq!(drawn, HashSet::from([0, 2]));
+        let clip = read(&session.copy_bars(&top_to_third).expect("bars are drawn"));
+        assert_eq!(clip.parts.len(), 3);
+        assert!(
+            clip.parts
+                .iter()
+                .all(|part| part.staves[0].measures.len() == 2)
+        );
+        // The bars it holds are rests, since nothing was written in them.
+        assert!(matches!(
+            events(&clip.parts[1].staves[0].measures[0])[..],
+            [Event::Rest(_)]
+        ));
+
+        // Showing one part takes its staves alone, whatever else is selected.
+        let mut part_view = session;
+        let id = part_view.score().parts[3].id;
+        part_view.set_view(View::Part(id)).expect("the part exists");
+        let mut all = range(3, 0, 0, 3);
+        all.stack = true;
+        let clip = read(&part_view.copy_bars(&all).expect("bars are drawn"));
+        assert_eq!(clip.parts.len(), 1);
+        assert_eq!(clip.parts[0].id, id);
+        assert_eq!(clip.parts[0].staves[0].measures.len(), 4);
+    }
+
+    #[test]
+    fn clip_leaves_marks_of_the_place() {
+        let mark = |kind| Direction {
+            kind,
+            placement: None,
+            source_height: None,
+            offset: Beats::from_integer(0),
+            shift: 0,
+            align: None,
+        };
+        let kept = DirectionKind::Dynamic("p".to_owned());
+        let mut staff = bars(2);
+        staff[0].voices[0].events[0].directions_mut().extend([
+            mark(DirectionKind::Rehearsal {
+                text: "A".to_owned(),
+                enclosure: Enclosure::Rectangle,
+            }),
+            mark(DirectionKind::Metronome {
+                beat: NoteValue::Quarter,
+                dots: 0,
+                per_minute: "96".to_owned(),
+                parentheses: false,
+            }),
+            mark(DirectionKind::Segno),
+            mark(kept.clone()),
+            mark(DirectionKind::Coda),
+        ]);
+        let session = session_or_skip!(parts_of(vec![staff]));
+
+        let clip = read(
+            &session
+                .copy_bars(&range(0, 0, 0, 1))
+                .expect("bars are drawn"),
+        );
+
+        let copied = &clip.parts[0].staves[0].measures[0];
+        let marks: Vec<_> = events(copied)[0]
+            .directions()
+            .iter()
+            .map(|d| &d.kind)
+            .collect();
+        assert_eq!(marks, [&kept]);
+    }
+
+    #[test]
+    fn clip_refuses_other_text_and_versions() {
+        let session = session_or_skip!(parts_of(vec![bars(3)]));
+        let text = session
+            .copy_bars(&range(0, 0, 0, 1))
+            .expect("bars are drawn");
+        assert!(Clip::read(&text).is_ok());
+
+        let value: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+        let changed = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut other = value.clone();
+            edit(&mut other);
+            other.to_string()
+        };
+        let version = u64::from(VERSION);
+        let refused = [
+            String::new(),
+            "bars".to_owned(),
+            "[]".to_owned(),
+            "null".to_owned(),
+            "{\"otofu-bars\":".to_owned(),
+            text[..text.len() / 2].to_owned(),
+            // A whole document, which is not a copy of bars.
+            Document::new(session.score().clone(), EngraveOptions::default()).to_json(),
+            changed(&|clip| clip["otofu-bars"] = (version + 1).into()),
+            changed(&|clip| clip["otofu-bars"] = (version - 1).into()),
+            changed(&|clip| clip["otofu-bars"] = version.to_string().into()),
+            changed(&|clip| {
+                clip.as_object_mut()
+                    .expect("an object")
+                    .remove("otofu-bars");
+            }),
+            changed(&|clip| clip["score"] = serde_json::Value::Null),
+            // Staves of different lengths, an empty one, and none at all.
+            changed(&|clip| {
+                let part = clip["score"]["parts"][0].clone();
+                clip["score"]["parts"]
+                    .as_array_mut()
+                    .expect("parts")
+                    .push(part);
+                clip["score"]["parts"][1]["staves"][0]["measures"]
+                    .as_array_mut()
+                    .expect("measures")
+                    .pop();
+            }),
+            changed(&|clip| {
+                clip["score"]["parts"][0]["staves"][0]["measures"] = Vec::<u8>::new().into()
+            }),
+            changed(&|clip| clip["score"]["parts"][0]["staves"] = Vec::<u8>::new().into()),
+            changed(&|clip| clip["score"]["parts"] = Vec::<u8>::new().into()),
+        ];
+        for text in refused {
+            assert_eq!(
+                Clip::read(&text).err(),
+                Some(BarRefusal::NotBars),
+                "{}",
+                text.chars().take(80).collect::<String>()
+            );
+        }
+    }
+
+    #[test]
+    fn clip_repairs_an_empty_chord() {
+        let session = session_or_skip!(parts_of(vec![bars(3)]));
+        let text = session
+            .copy_bars(&range(0, 0, 0, 2))
+            .expect("bars are drawn");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+        let bars = &mut value["score"]["parts"][0]["staves"][0]["measures"];
+
+        // A chord with no notes, a note id used twice, and a curve to nothing.
+        let held = bars[0]["voices"][0]["events"][0]["Chord"]["id"].clone();
+        bars[0]["voices"][0]["events"][0]["Chord"]["notes"] = Vec::<u8>::new().into();
+        let twice = bars[1]["voices"][0]["events"][0]["Chord"]["id"].clone();
+        bars[2]["voices"][0]["events"][0]["Chord"]["id"] = twice;
+        value["score"]["parts"][0]["spanners"] = serde_json::json!([
+            {"id": 888_888, "kind": "Slur", "from": held, "to": 999_999}
+        ]);
+
+        let clip = read(&value.to_string());
+
+        let measures = &clip.parts[0].staves[0].measures;
+        assert!(matches!(events(&measures[0])[..], [Event::Rest(_)]));
+        assert!(clip.parts[0].spanners.is_empty());
+        assert_ne!(events(&measures[1])[0].id(), events(&measures[2])[0].id());
+        assert!(lint(&clip).is_empty());
+    }
+}

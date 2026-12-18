@@ -12,7 +12,7 @@ otofu-engrave.workspace = true
 otofu-font.workspace = true
 otofu-model.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 otofu-musicxml.workspace = true
-serde_json.workspace = true

@@ -43,6 +43,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod bars;
+mod clip;
 mod insert;
 
 pub use bars::{BarEdit, BarRefusal};

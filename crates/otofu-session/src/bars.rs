@@ -348,7 +348,7 @@ impl Session {
 
     /// The measures `range` covers: from the first one drawn in it to the end
     /// of the last, a gathered rest counting as every bar it stands for.
-    fn span(&self, range: &BarRange) -> Option<Range<usize>> {
+    pub(super) fn span(&self, range: &BarRange) -> Option<Range<usize>> {
         let covered = self.covered(range);
         let start = covered.iter().map(|bar| bar.span.start).min()?;
         let end = covered.iter().map(|bar| bar.span.end).max()?;
@@ -357,7 +357,7 @@ impl Session {
 
     /// How many measures every staff has, or `None` where they differ or there
     /// is no staff.
-    fn even_len(&self) -> Option<usize> {
+    pub(super) fn even_len(&self) -> Option<usize> {
         let mut lengths = self
             .score
             .parts
@@ -526,13 +526,13 @@ fn cut_ties(
 
 /// What has to change so that nothing is left running into a bar that is gone.
 #[derive(Debug, Default)]
-struct Separated {
+pub(super) struct Separated {
     /// Curves with an end in a bar that is not kept.
-    curves: Vec<Id>,
+    pub(super) curves: Vec<Id>,
     /// Kept events, with their directions less the halves of cut lines.
-    directions: Vec<(Id, Vec<Direction>)>,
+    pub(super) directions: Vec<(Id, Vec<Direction>)>,
     /// Notes whose tie was cut, with the sign they now need.
-    accidentals: Vec<(Id, Accidental)>,
+    pub(super) accidentals: Vec<(Id, Accidental)>,
 }
 
 /// Cuts what crosses an edge between the bars `kept` (given part, staff and
@@ -543,7 +543,7 @@ struct Separated {
 /// kind and number after it. A pair with both ends kept, or neither, stays as
 /// it is, whatever lies between; a mark that pairs with nothing is not ours to
 /// touch.
-fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool) -> Separated {
+pub(super) fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool) -> Separated {
     /// A direction on its event, in the order the engraver collects them.
     struct Mark<'a> {
         event: &'a Event,
