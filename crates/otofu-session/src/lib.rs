@@ -34,15 +34,18 @@ use otofu_font::{SmuflFont, TextMetrics};
 use otofu_model::{
     Accidental, Articulation, BeamAction, Beats, Blank, BreathShape, Chord, Clef, ClefShape,
     Command, Direction, DirectionKind, Duration, EditError, Event, EventAt, Fingering, Grace, Id,
-    Instrument, Key, Located, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Part,
-    Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Step, TREMOLO_PAIR_RATIO,
-    TimeSignature, TupletRatio, VoiceRef,
+    Instrument, Key, Located, Lyric, Measure, MeasureAttributes, Note, NotePlacement, NoteValue,
+    NoteheadShape, Part, Pitch, Rest, Score, ScoreInfo, SpannerKind, StemDirection, Step,
+    TREMOLO_PAIR_RATIO, TimeSignature, TupletRatio, VoiceRef,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod bars;
 mod insert;
+
+pub use bars::{BarEdit, BarRefusal};
 
 /// A drawn bar of a [`BarRange`], and the score's measures it stands for:
 /// several for a gathered rest.
@@ -3481,28 +3484,26 @@ impl Session {
     /// engraver's `resolve_attributes` exactly, so the two agree on where a
     /// following measure's prefix clef comes from.
     fn in_force(&self, part: usize, staff: usize, measure: usize) -> Option<InForce> {
+        let mut force = self.entering(part, staff, measure)?;
+        // A measure past the end states nothing.
+        if let Some(written) = self.score.parts[part].staves[staff].measures.get(measure) {
+            force.state(&written.attributes);
+        }
+        Some(force)
+    }
+
+    /// What a measure inherits, before anything it states itself.
+    fn entering(&self, part: usize, staff: usize, measure: usize) -> Option<InForce> {
         let staff = self.score.parts.get(part)?.staves.get(staff)?;
         let mut force = InForce {
             clef: Clef::TREBLE,
             key: Key::C_MAJOR,
             time: TimeSignature::new(4, 4),
         };
-        for (index, written) in staff.measures.iter().take(measure + 1).enumerate() {
-            if let Some(clef) = written.attributes.clef {
-                force.clef = clef;
-            }
-            if let Some(key) = &written.attributes.key {
-                force.key = key.clone();
-            }
-            if let Some(time) = &written.attributes.time {
-                force.time = time.clone();
-            }
-            // Only an earlier measure's changes carry into this one's start;
-            // `measure`'s own are read mid-measure by `clef_at`, not folded
-            // into what stands at its opening.
-            if index < measure
-                && let Some((_, clef)) = written.clef_changes(&force.time).last()
-            {
+        for written in staff.measures.iter().take(measure) {
+            force.state(&written.attributes);
+            // The change is read under the metre the measure itself states.
+            if let Some((_, clef)) = written.clef_changes(&force.time).last() {
                 force.clef = *clef;
             }
         }
@@ -3866,6 +3867,21 @@ struct InForce {
     clef: Clef,
     key: Key,
     time: TimeSignature,
+}
+
+impl InForce {
+    /// Takes what a measure states, leaving what it inherits.
+    fn state(&mut self, attributes: &MeasureAttributes) {
+        if let Some(clef) = attributes.clef {
+            self.clef = clef;
+        }
+        if let Some(key) = &attributes.key {
+            self.key = key.clone();
+        }
+        if let Some(time) = &attributes.time {
+            self.time = time.clone();
+        }
+    }
 }
 
 /// The written beam markers a voice needs so that every group is whole, for
