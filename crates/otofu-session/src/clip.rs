@@ -8,8 +8,9 @@ use super::bars::separate;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Measure,
-    MeasureAttributes, Part, Rest, Score, Spanner, Staff, TimeSignature, Voice,
+    Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Key, Measure,
+    MeasureAttributes, NotePlacement, Part, Rest, Score, Spanner, SpannerKind, Staff,
+    TimeSignature, Transpose, Voice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -220,7 +221,9 @@ impl Session {
     /// covers, on the staves from its top one downwards. What belongs to the
     /// place, from barlines to rehearsal marks, stays; the rest of the bars is
     /// replaced under new ids. What runs past the last bar goes in new bars,
-    /// added on every staff.
+    /// added on every staff. Where a bar's key or its part's transposition
+    /// differs from the copy's, the notes keep their sound and the bar's
+    /// accidentals are written again under the key in force there.
     pub fn paste_bars(&self, range: &BarRange, text: &str) -> Result<BarEdit, BarRefusal> {
         let clip = Clip::read(text)?;
         let at = self.span(range).ok_or(BarRefusal::Gone)?.start;
@@ -234,42 +237,71 @@ impl Session {
             stack: true,
             ..*range
         });
-        let pairs: Vec<(&Staff, (usize, usize))> = clip
+        let pairs: Vec<(&Staff, Option<Transpose>, (usize, usize))> = clip
             .score
             .parts
             .iter()
-            .flat_map(|part| &part.staves)
+            .flat_map(|part| part.staves.iter().map(|staff| (staff, part.transpose)))
             .zip(view.into_iter().skip_while(|&row| row != top))
+            .map(|((staff, transpose), row)| (staff, transpose, row))
             .collect();
-        let count = pairs.first().map_or(0, |(staff, _)| staff.measures.len());
+        let count = pairs.first().map_or(0, |(staff, ..)| staff.measures.len());
 
-        // Each bar is read under the metre in force where it lands; bars past
-        // the end go on in the last one's.
+        // Each bar is read under the metre and key in force where it lands;
+        // bars past the end go on in the last one's. Where the key or the
+        // part's transposition differs from the copy's, the bar is written
+        // again under that key, which is what `rewrites` holds.
         let free = |time: &TimeSignature| matches!(time, TimeSignature::Free);
         let mut times = Vec::new();
-        for &(staff, (part, row)) in &pairs {
+        let mut rewrites: Vec<Vec<Option<Key>>> = Vec::new();
+        for &(staff, transpose, (part, row)) in &pairs {
             let target = &self.score.parts[part].staves[row];
+            let moves = Transpose::between(transpose, self.score.parts[part].transpose).is_some();
+            // Some imports write a drum staff with pitched notes, where the
+            // pitch only says which line the drum is on.
+            let drums = self
+                .in_force(part, row, at)
+                .is_some_and(|force| force.clef == Clef::PERCUSSION);
             let mut was = TimeSignature::new(4, 4);
-            let mut now = self.entering(part, row, at).ok_or(BarRefusal::Gone)?.time;
+            let mut was_key = Key::C_MAJOR;
+            let entering = self.entering(part, row, at).ok_or(BarRefusal::Gone)?;
+            let (mut now, mut now_key) = (entering.time, entering.key);
             let mut bars = Vec::new();
+            let mut keys = Vec::new();
             for (nth, bar) in staff.measures.iter().enumerate() {
                 if let Some(stated) = &bar.attributes.time {
                     was = stated.clone();
                 }
-                if let Some(stated) = target
-                    .measures
-                    .get(at + nth)
-                    .and_then(|bar| bar.attributes.time.as_ref())
-                {
+                if let Some(stated) = &bar.attributes.key {
+                    was_key = stated.clone();
+                }
+                let place = target.measures.get(at + nth).map(|bar| &bar.attributes);
+                if let Some(stated) = place.and_then(|bar| bar.time.as_ref()) {
                     now = stated.clone();
+                }
+                if let Some(stated) = place.and_then(|bar| bar.key.as_ref()) {
+                    now_key = stated.clone();
                 }
                 if free(&was) != free(&now) || was.measure_length() != now.measure_length() {
                     return Err(BarRefusal::Metre);
                 }
                 bars.push(now.clone());
+                keys.push((!drums && (moves || was_key != now_key)).then(|| now_key.clone()));
             }
             times.push(bars);
+            rewrites.push(keys);
         }
+
+        // A note a tie leads into prints no accidental of its own when the
+        // bars are written again; one whose tie was cut at the copy does.
+        let continued: HashSet<Id> = clip
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.spanners)
+            .filter(|curve| curve.kind == SpannerKind::Tie)
+            .map(|curve| curve.to)
+            .collect();
 
         // The bars past the end are made first, from the same ids, so that a
         // command later in the batch can name them.
@@ -288,7 +320,7 @@ impl Session {
         }
 
         // What crosses the block's edge goes before its bars can be replaced.
-        let rows: HashSet<(usize, usize)> = pairs.iter().map(|&(_, row)| row).collect();
+        let rows: HashSet<(usize, usize)> = pairs.iter().map(|&(.., row)| row).collect();
         commands.extend(
             separate(&self.score, |part, staff, measure| {
                 !(rows.contains(&(part, staff)) && block.contains(&measure))
@@ -298,8 +330,11 @@ impl Session {
 
         // Each old id with its new one and the part it was pasted into.
         let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
-        for (&(staff, (part, row)), times) in pairs.iter().zip(&times) {
+        for ((&(staff, transpose, (part, row)), times), rewrites) in
+            pairs.iter().zip(&times).zip(&rewrites)
+        {
             let target = &self.score.parts[part].staves[row];
+            let by = Transpose::between(transpose, self.score.parts[part].transpose);
             let old_bars: Vec<&Measure> = block
                 .clone()
                 .map(|bar| {
@@ -345,6 +380,41 @@ impl Session {
                 }
 
                 let mut voices = bar.voices.clone();
+                if let Some(key) = &rewrites[nth] {
+                    let mut written = Measure {
+                        voices,
+                        ..Measure::default()
+                    };
+                    for event in written
+                        .voices
+                        .iter_mut()
+                        .flat_map(|voice| &mut voice.events)
+                    {
+                        if let Some(by) = by {
+                            for direction in event.directions_mut() {
+                                if let DirectionKind::Harmony(harmony) = &mut direction.kind {
+                                    *harmony = harmony.transposed(by);
+                                }
+                            }
+                        }
+                        let Event::Chord(chord) = event else {
+                            continue;
+                        };
+                        let graces = chord.graces.iter_mut().flat_map(|grace| &mut grace.notes);
+                        for note in graces.chain(&mut chord.notes) {
+                            // An unpitched note has no pitch to move.
+                            if let (Some(by), NotePlacement::Pitched(pitch)) =
+                                (by, &mut note.placement)
+                            {
+                                *pitch = pitch.transposed(by, key);
+                            }
+                            // A reminder in brackets was for the old key.
+                            note.accidental_parentheses = false;
+                        }
+                    }
+                    written.write_accidentals(key, &times[nth], &continued);
+                    voices = written.voices;
+                }
                 for voice in &mut voices {
                     let number = i16::from(voice.number) + shift;
                     voice.number = u8::try_from(number).unwrap_or(u8::MAX);
@@ -424,7 +494,7 @@ impl Session {
             staff,
             measure,
         };
-        let (first, last) = (pairs[0].1, pairs[pairs.len() - 1].1);
+        let (first, last) = (pairs[0].2, pairs[pairs.len() - 1].2);
         Ok(BarEdit {
             commands,
             select: Some(BarRange {

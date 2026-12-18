@@ -4,12 +4,13 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, Event, Grace,
-    Hairpin, Id, Key, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
-    Step, TimeSignature, Voice,
+    Accidental, Barline, Beats, Chord, ChordKind, Clef, Direction, DirectionKind, Duration,
+    Enclosure, Event, Grace, Hairpin, Harmony, HarmonyNote, Id, Key, Measure, Note, NotePlacement,
+    NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step, TimeSignature,
+    Transpose, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 macro_rules! assets_or_skip {
     () => {
@@ -163,7 +164,8 @@ fn mark(kind: DirectionKind, offset: Beats) -> Direction {
 fn paste_replaces_in_one_undo() {
     assets_or_skip!();
     let mut bars = numbered(6);
-    bars[3].attributes.key = Some(Key::Fifths(2));
+    // One sharp, which neither copied note (C, D) has to be written against.
+    bars[3].attributes.key = Some(Key::Fifths(1));
     bars[4].right_barline = Barline::Double;
     let mut session = opened(score_of(vec![bars]));
     let before = session.score().clone();
@@ -186,7 +188,7 @@ fn paste_replaces_in_one_undo() {
         assert_eq!(now.attributes, target.attributes);
         assert_eq!(now.right_barline, target.right_barline);
     }
-    assert_eq!(bar(score, 0, 3).attributes.key, Some(Key::Fifths(2)));
+    assert_eq!(bar(score, 0, 3).attributes.key, Some(Key::Fifths(1)));
     assert_eq!(bar(score, 0, 4).right_barline, Barline::Double);
     for untouched in [0, 1, 2, 5] {
         assert_eq!(bar(score, 0, untouched), bar(&before, 0, untouched));
@@ -1024,5 +1026,426 @@ fn paste_ignores_the_opening_clef() {
     pasted(&mut session, &range(0, 1, 1), &text);
     assert_eq!(bar(session.score(), 0, 1).attributes.clef, None);
     session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+/// A bar of quarter notes in voice 1.
+fn quarters(number: u32, pitches: [Pitch; 4]) -> Measure {
+    let mut measure = Measure::new(number);
+    let mut voice = Voice::new(1);
+    for pitch in pitches {
+        voice.events.push(Event::Chord(Chord::single(
+            pitch,
+            Duration::new(NoteValue::Quarter),
+        )));
+    }
+    measure.voices.push(voice);
+    measure
+}
+
+/// What the first note of each event prints, in order.
+fn signs(measure: &Measure) -> Vec<Option<Accidental>> {
+    events(measure)
+        .into_iter()
+        .map(|event| chord_of(event).notes[0].accidental)
+        .collect()
+}
+
+/// A tie between the first notes of two events, which the accidentals of the
+/// bars then read as one note.
+fn tie(score: &mut Score, part: usize, from: (usize, usize), to: (usize, usize)) {
+    let note = |(bar, event): (usize, usize)| {
+        let staff = &score.parts[part].staves[0];
+        chord_of(&staff.measures[bar].voices[0].events[event]).notes[0].id
+    };
+    let curve = Spanner::new(SpannerKind::Tie, note(from), note(to));
+    score.parts[part].spanners.push(curve);
+    score.assign_ids();
+}
+
+/// Writes the printed accidentals of every staff as an editor would have.
+fn signed(mut score: Score) -> Score {
+    score.assign_ids();
+    for part in &mut score.parts {
+        let tied: HashSet<Id> = part
+            .spanners
+            .iter()
+            .filter(|curve| curve.kind == SpannerKind::Tie)
+            .map(|curve| curve.to)
+            .collect();
+        for staff in &mut part.staves {
+            staff.write_accidentals(&tied);
+        }
+    }
+    score
+}
+
+#[test]
+fn paste_into_another_key_rewrites_accidentals() {
+    assets_or_skip!();
+    let f = |alter| Pitch::new(Step::F, alter, 4);
+    let g_sharp = Pitch::new(Step::G, 1, 4);
+    let c = pitch(Step::C);
+    // C major: the second bar's first note is tied from the first bar's last.
+    let mut source = score_of(vec![vec![
+        quarters(1, [f(1), f(0), f(0), g_sharp]),
+        quarters(2, [g_sharp, f(1), f(0), f(1)]),
+        quarters(3, [c; 4]),
+    ]]);
+    tie(&mut source, 0, (0, 3), (1, 0));
+    let from = opened(signed(source));
+    let [sharp, natural] = [Some(Accidental::Sharp), Some(Accidental::Natural)];
+    assert_eq!(
+        signs(bar(from.score(), 0, 0)),
+        [sharp, natural, None, sharp]
+    );
+    assert_eq!(
+        signs(bar(from.score(), 0, 1)),
+        [None, sharp, natural, sharp]
+    );
+
+    // G major, with a tie from the last bar of the block into the next bar.
+    let target = || {
+        let mut bars: Vec<_> = (1..=6).map(|at| quarters(at, [c; 4])).collect();
+        bars[0].attributes.key = Some(Key::Fifths(1));
+        bars[3].voices[0].events[3] =
+            Event::Chord(Chord::single(g_sharp, Duration::new(NoteValue::Quarter)));
+        bars[4].voices[0].events[0] = bars[3].voices[0].events[3].clone();
+        let mut score = score_of(vec![bars]);
+        tie(&mut score, 0, (3, 3), (4, 0));
+        opened(signed(score))
+    };
+    let mut session = target();
+    let before = session.score().clone();
+    assert_eq!(signs(bar(&before, 0, 4))[0], None);
+
+    let text = from.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    // F sharp is in the key now and F natural is not; the tied note prints
+    // nothing, as before.
+    let score = session.score();
+    assert_eq!(signs(bar(score, 0, 2)), [None, natural, None, sharp]);
+    assert_eq!(signs(bar(score, 0, 3)), [None, None, natural, sharp]);
+    // The bar after the block is left alone but for the tie into it, which
+    // went with the replaced bar.
+    assert_eq!(score.parts[0].spanners.len(), 1);
+    let mut after = signs(bar(&before, 0, 4));
+    after[0] = sharp;
+    assert_eq!(signs(bar(score, 0, 4)), after);
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+
+    // A tie cut at the copy prints its note again.
+    let mut session = target();
+    let text = from.copy_bars(&range(0, 1, 1)).expect("bars are drawn");
+    pasted(&mut session, &range(0, 2, 2), &text);
+    assert_eq!(
+        signs(bar(session.score(), 0, 2)),
+        [sharp, None, natural, sharp]
+    );
+}
+
+#[test]
+fn paste_in_the_same_key_keeps_a_courtesy_accidental() {
+    assets_or_skip!();
+    let f = pitch(Step::F);
+    let g = pitch(Step::G);
+    let a = pitch(Step::A);
+    // A reminder natural in brackets, in each bar.
+    let mut source = score_of(vec![vec![
+        quarters(1, [f, f, g, g]),
+        quarters(2, [f, g, a, a]),
+    ]]);
+    for (at, event) in [(0, 1), (1, 1)] {
+        let note = &mut source.parts[0].staves[0].measures[at].voices[0].events[event];
+        let Event::Chord(chord) = note else {
+            unreachable!("the bar holds chords");
+        };
+        chord.notes[0].accidental = Some(Accidental::Natural);
+        chord.notes[0].accidental_parentheses = true;
+    }
+    let from = opened(source);
+    let text = from.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    // The second bar of the block is in D major, which the copy was not.
+    let mut bars: Vec<_> = (1..=5)
+        .map(|at| quarters(at, [pitch(Step::C); 4]))
+        .collect();
+    bars[3].attributes.key = Some(Key::Fifths(2));
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    let score = session.score();
+    assert_eq!(shape(bar(score, 0, 2)), shape(bar(from.score(), 0, 0)));
+    let natural = Some(Accidental::Natural);
+    assert_eq!(signs(bar(score, 0, 2)), [None, natural, None, None]);
+
+    // F is sharp there, so it needs the natural, and the reminder on G is not
+    // needed and not kept.
+    let rewritten = bar(score, 0, 3);
+    assert_eq!(signs(rewritten), [natural, None, None, None]);
+    assert!(
+        events(rewritten)
+            .iter()
+            .all(|event| !chord_of(event).notes[0].accidental_parentheses)
+    );
+    assert_eq!(bar(score, 0, 4), bar(&before, 0, 4));
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+/// A drum staff read from Finale holds pitched notes, which name lines and not
+/// sounds, so a key prints nothing on it.
+#[test]
+fn paste_on_a_drum_staff_writes_no_accidentals() {
+    assets_or_skip!();
+    let drums = [Step::F, Step::C, Step::F, Step::C].map(pitch);
+    let mut bars: Vec<_> = (1..=4).map(|at| quarters(at, drums)).collect();
+    bars[0].attributes.clef = Some(Clef::PERCUSSION);
+    bars[2].attributes.key = Some(Key::Fifths(2));
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+    let text = session.copy_bars(&range(0, 0, 0)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    assert_eq!(shape(bar(session.score(), 0, 2)), shape(bar(&before, 0, 0)));
+    assert_eq!(signs(bar(session.score(), 0, 2)), [None; 4]);
+}
+
+/// Parts of a flute, a B flat clarinet in D major and a guitar sounding an
+/// octave down, each with `bars` bars of quarter notes, the flute's first ones
+/// given.
+fn transposing(mut flute: Vec<Measure>, bars: usize) -> Score {
+    let blank = |key: Option<Key>| {
+        let mut staff: Vec<_> = (1..=bars as u32)
+            .map(|at| quarters(at, [pitch(Step::C); 4]))
+            .collect();
+        staff[0].attributes.key = key;
+        staff
+    };
+    let rest = blank(None).split_off(flute.len());
+    flute.extend(rest);
+    let mut score = score_of(vec![flute, blank(Some(Key::Fifths(2))), blank(None)]);
+    score.parts[1].transpose = Some(Transpose {
+        chromatic: -2,
+        diatonic: -1,
+        octave_change: 0,
+    });
+    score.parts[2].transpose = Some(Transpose {
+        chromatic: 0,
+        diatonic: 0,
+        octave_change: -1,
+    });
+    score
+}
+
+/// Two flute bars with a grace, a quarter-tone and an unpitched note.
+fn flute_bars() -> Vec<Measure> {
+    let at = |step, alter| Pitch::new(step, alter, 4);
+    let mut bars = vec![
+        quarters(
+            1,
+            [
+                at(Step::C, 0),
+                at(Step::F, 1),
+                Pitch::new(Step::B, -1, 3),
+                at(Step::E, 0),
+            ],
+        ),
+        quarters(
+            2,
+            [
+                Pitch::altered(Step::F, 1, 4),
+                at(Step::C, 0),
+                at(Step::G, 0),
+                at(Step::A, 0),
+            ],
+        ),
+    ];
+    let Event::Chord(first) = &mut bars[0].voices[0].events[0] else {
+        unreachable!("the bar holds chords");
+    };
+    first
+        .graces
+        .push(Grace::single(at(Step::D, 1), NoteValue::Eighth));
+    let Event::Chord(drum) = &mut bars[1].voices[0].events[1] else {
+        unreachable!("the bar holds chords");
+    };
+    drum.notes[0] = Note::placed(NotePlacement::Unpitched {
+        display: Some((Step::C, 5)),
+    });
+    bars
+}
+
+/// Every note of a bar, each chord's graces before it.
+fn notes_in(measure: &Measure) -> Vec<&Note> {
+    events(measure)
+        .into_iter()
+        .flat_map(|event| {
+            let chord = chord_of(event);
+            chord
+                .graces
+                .iter()
+                .flat_map(|grace| &grace.notes)
+                .chain(&chord.notes)
+        })
+        .collect()
+}
+
+#[test]
+fn paste_between_transposing_parts_keeps_the_sound() {
+    assets_or_skip!();
+    let from = opened(signed(transposing(flute_bars(), 5)));
+    let text = from.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+    let mut session = opened(signed(transposing(flute_bars(), 5)));
+    let before = session.score().clone();
+
+    for part in [1, 2] {
+        pasted(&mut session, &range(part, 2, 2), &text);
+        let score = session.score();
+        let target = &score.parts[part];
+        let source = &from.score().parts[0];
+        for nth in 0..2 {
+            let then = notes_in(bar(from.score(), 0, nth));
+            let now = notes_in(bar(score, part, 2 + nth));
+            assert_eq!(then.len(), now.len());
+            for (then, now) in then.into_iter().zip(now) {
+                match (then.pitch(), now.pitch()) {
+                    (Some(then), Some(now)) => {
+                        assert_eq!(target.sounding(now), source.sounding(then));
+                        // Octave-only: the spelling stays and the octave moves.
+                        if part == 2 {
+                            assert_eq!(
+                                now,
+                                Pitch::altered(then.step, then.alter_quarters, then.octave + 1)
+                            );
+                        }
+                    }
+                    // A drum is not moved.
+                    (None, None) => assert_eq!(then.placement, now.placement),
+                    _ => panic!("a note changed from pitched to unpitched"),
+                }
+            }
+        }
+        assert_ids_unique(score);
+
+        if part == 1 {
+            // D major: the spelling follows the interval, the key decides what
+            // is printed. C is natural there, and the grace is E sharp.
+            let first = bar(score, part, 2);
+            let pitches: Vec<_> = notes_in(first).iter().filter_map(|n| n.pitch()).collect();
+            let at = |step, alter, octave| Pitch::new(step, alter, octave);
+            assert_eq!(
+                pitches,
+                [
+                    at(Step::E, 1, 4),
+                    at(Step::D, 0, 4),
+                    at(Step::G, 1, 4),
+                    at(Step::C, 0, 4),
+                    at(Step::F, 1, 4),
+                ]
+            );
+            let printed: Vec<_> = notes_in(first).iter().map(|note| note.accidental).collect();
+            let [sharp, natural] = [Some(Accidental::Sharp), Some(Accidental::Natural)];
+            assert_eq!(printed, [sharp, None, sharp, natural, None]);
+            // A half-sharp stays a half-sharp, with no glyph to print.
+            let half = notes_in(bar(score, part, 3))[0];
+            assert_eq!(half.pitch(), Some(Pitch::altered(Step::G, 1, 4)));
+            assert_eq!(half.accidental, None);
+        }
+
+        session.undo().expect("one step undoes it");
+        assert_eq!(session.score(), &before);
+    }
+}
+
+#[test]
+fn paste_moves_chord_names() {
+    assets_or_skip!();
+    let name = |step, alter, bass: Option<(Step, i8)>| {
+        mark(
+            DirectionKind::Harmony(Harmony {
+                root: HarmonyNote { step, alter },
+                kind: ChordKind::MajorSeventh,
+                text: Some("maj7".to_owned()),
+                bass: bass.map(|(step, alter)| HarmonyNote { step, alter }),
+                degrees: Vec::new(),
+            }),
+            Beats::from_integer(0),
+        )
+    };
+    let mut flute = flute_bars();
+    // B flat over D, then F sharp.
+    flute[0].voices[0].events[0]
+        .directions_mut()
+        .push(name(Step::B, -1, Some((Step::D, 0))));
+    flute[0].voices[0].events[1]
+        .directions_mut()
+        .push(name(Step::F, 1, None));
+    let from = opened(signed(transposing(flute, 5)));
+    let text = from.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+    let names = |score: &Score, part: usize, at: usize| -> Vec<Harmony> {
+        events(bar(score, part, at))
+            .iter()
+            .flat_map(|event| event.directions().iter())
+            .filter_map(|direction| match &direction.kind {
+                DirectionKind::Harmony(harmony) => Some(harmony.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let source = names(from.score(), 0, 0);
+    assert_eq!(source.len(), 2);
+
+    let mut session = opened(signed(transposing(flute_bars(), 5)));
+    let before = session.score().clone();
+
+    // Up a tone for the clarinet; the quality and the text come along.
+    pasted(&mut session, &range(1, 2, 2), &text);
+    let moved = names(session.score(), 1, 2);
+    let note = |step, alter| HarmonyNote { step, alter };
+    assert_eq!(moved[0].root, note(Step::C, 0));
+    assert_eq!(moved[0].bass, Some(note(Step::E, 0)));
+    assert_eq!(moved[1].root, note(Step::G, 1));
+    assert_eq!(moved[1].bass, None);
+    assert!(
+        moved
+            .iter()
+            .all(|harmony| harmony.text.as_deref() == Some("maj7"))
+    );
+    assert!(
+        moved
+            .iter()
+            .all(|harmony| harmony.kind == ChordKind::MajorSeventh)
+    );
+
+    // An octave moves no chord name.
+    pasted(&mut session, &range(2, 2, 2), &text);
+    assert_eq!(names(session.score(), 2, 2), source);
+
+    // And back to the flute, bars and names as they were.
+    let clarinet = BarRange {
+        from: bar_at(1, 0, 2),
+        to: bar_at(1, 0, 3),
+        stack: false,
+    };
+    let back = session.copy_bars(&clarinet).expect("bars are drawn");
+    pasted(&mut session, &range(0, 3, 3), &back);
+    let score = session.score();
+    assert_eq!(names(score, 0, 3), source);
+    for nth in 0..2 {
+        assert_eq!(
+            shape(bar(score, 0, 3 + nth)),
+            shape(bar(from.score(), 0, nth))
+        );
+    }
+
+    for _ in 0..3 {
+        session.undo().expect("each paste is one step");
+    }
     assert_eq!(session.score(), &before);
 }
