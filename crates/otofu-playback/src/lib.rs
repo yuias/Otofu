@@ -5,6 +5,7 @@
 mod notes;
 mod order;
 mod sounds;
+mod tempo;
 
 use otofu_model::{Beats, Id, Score};
 
@@ -71,7 +72,7 @@ pub struct Performance {
     pub bars: Vec<PlayedBar>,
     /// Sorted by start.
     pub notes: Vec<PlayedNote>,
-    /// Sorted; the first is at 0.
+    /// Sorted; the first is at 0, and none equals the one before it.
     pub tempos: Vec<Tempo>,
     /// Where the last bar ends.
     pub length: Tick,
@@ -98,13 +99,11 @@ pub fn perform(score: &Score, order: &[usize]) -> Performance {
         length = length.saturating_add(bar_length);
     }
     let notes = notes::played_notes(score, &bars);
+    let tempos = tempo::tempos(score, &lengths, &bars);
     Performance {
         bars,
         notes,
-        tempos: vec![Tempo {
-            at: 0,
-            quarters_per_minute: 120.0,
-        }],
+        tempos,
         length,
     }
 }
