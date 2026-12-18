@@ -131,23 +131,7 @@ impl Session {
 
         // A curve with an end in a removed bar has to go before the bar can.
         let separated = separate(&self.score, |_, _, measure| !span.contains(&measure));
-        let mut commands: Vec<Command> = separated
-            .curves
-            .into_iter()
-            .map(|id| Command::RemoveSpanner { id })
-            .collect();
-        commands.extend(
-            separated
-                .directions
-                .into_iter()
-                .map(|(event, directions)| Command::SetDirections { event, directions }),
-        );
-        commands.extend(separated.accidentals.into_iter().map(|(note, accidental)| {
-            Command::SetAccidental {
-                note,
-                accidental: Some(accidental),
-            }
-        }));
+        let mut commands = separated.into_commands();
 
         for (part, held) in self.score.parts.iter().enumerate() {
             for (staff, held) in held.staves.iter().enumerate() {
@@ -533,6 +517,30 @@ pub(super) struct Separated {
     pub(super) directions: Vec<(Id, Vec<Direction>)>,
     /// Notes whose tie was cut, with the sign they now need.
     pub(super) accidentals: Vec<(Id, Accidental)>,
+}
+
+impl Separated {
+    /// The commands that make the cuts, in an order a measure's contents can
+    /// then be replaced or removed: curves first, since they refuse that.
+    pub(super) fn into_commands(self) -> Vec<Command> {
+        let mut commands: Vec<Command> = self
+            .curves
+            .into_iter()
+            .map(|id| Command::RemoveSpanner { id })
+            .collect();
+        commands.extend(
+            self.directions
+                .into_iter()
+                .map(|(event, directions)| Command::SetDirections { event, directions }),
+        );
+        commands.extend(self.accidentals.into_iter().map(|(note, accidental)| {
+            Command::SetAccidental {
+                note,
+                accidental: Some(accidental),
+            }
+        }));
+        commands
+    }
 }
 
 /// Cuts what crosses an edge between the bars `kept` (given part, staff and

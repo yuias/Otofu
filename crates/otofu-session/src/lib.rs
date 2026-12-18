@@ -4218,26 +4218,36 @@ impl<I: Iterator<Item = Id>> Mint<I> {
     /// Gives every id in `event` that has none one: the event's, its notes',
     /// and its graces' and their notes'.
     fn adopt(&mut self, event: &mut Event) {
-        let mut give = |id: &mut Id| {
+        for id in ids_mut(event) {
             if !id.is_assigned() {
                 *id = self.id();
             }
-        };
-        match event {
-            Event::Chord(chord) => {
-                give(&mut chord.id);
-                for note in &mut chord.notes {
-                    give(&mut note.id);
-                }
-                for grace in &mut chord.graces {
-                    give(&mut grace.id);
-                    for note in &mut grace.notes {
-                        give(&mut note.id);
-                    }
-                }
-            }
-            Event::Rest(rest) => give(&mut rest.id),
         }
+    }
+
+    /// Gives every id in `event` a new one, and answers each old id with the
+    /// one that replaced it.
+    fn renew(&mut self, event: &mut Event) -> Vec<(Id, Id)> {
+        ids_mut(event)
+            .into_iter()
+            .map(|id| (std::mem::replace(id, self.id()), *id))
+            .collect()
+    }
+}
+
+/// The ids of an event in the order [`Event::ids`] lists them.
+fn ids_mut(event: &mut Event) -> Vec<&mut Id> {
+    match event {
+        Event::Chord(chord) => {
+            let mut ids = vec![&mut chord.id];
+            ids.extend(chord.notes.iter_mut().map(|note| &mut note.id));
+            for grace in &mut chord.graces {
+                ids.push(&mut grace.id);
+                ids.extend(grace.notes.iter_mut().map(|note| &mut note.id));
+            }
+            ids
+        }
+        Event::Rest(rest) => vec![&mut rest.id],
     }
 }
 

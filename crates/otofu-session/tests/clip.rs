@@ -1,0 +1,820 @@
+//! Copied bars put over other bars: what ends up in them and what is left alone.
+
+use otofu_document::Document;
+use otofu_engrave::EngraveOptions;
+use otofu_font::{NominalText, SmuflFont};
+use otofu_model::{
+    Barline, Beats, Chord, Direction, DirectionKind, Duration, Enclosure, Event, Grace, Hairpin,
+    Id, Key, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
+    TimeSignature, Voice,
+};
+use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
+use std::collections::BTreeSet;
+
+macro_rules! assets_or_skip {
+    () => {
+        if otofu_font::assets_dir().is_none() {
+            eprintln!("skipping: no music font assets; run scripts/fetch-assets.sh");
+            return;
+        }
+    };
+}
+
+/// Needs the assets, which the tests have checked for.
+fn opened(score: Score) -> Session {
+    let assets = otofu_font::assets_dir().expect("the assets are there");
+    Session::open(
+        Document::new(score, EngraveOptions::default()),
+        SmuflFont::load_bravura(&assets).expect("assets are there but unreadable"),
+        Box::new(NominalText),
+    )
+}
+
+const STEPS: [Step; 7] = [
+    Step::C,
+    Step::D,
+    Step::E,
+    Step::F,
+    Step::G,
+    Step::A,
+    Step::B,
+];
+
+fn pitch(step: Step) -> Pitch {
+    Pitch::new(step, 0, 4)
+}
+
+fn chord(step: Step, value: NoteValue) -> Event {
+    Event::Chord(Chord::single(pitch(step), Duration::new(value)))
+}
+
+/// A bar holding one whole note in voice 1.
+fn played(number: u32, step: Step) -> Measure {
+    let mut measure = Measure::new(number);
+    let mut voice = Voice::new(1);
+    voice.events.push(chord(step, NoteValue::Whole));
+    measure.voices.push(voice);
+    measure
+}
+
+/// `count` bars numbered from 1, each a different step.
+fn numbered(count: usize) -> Vec<Measure> {
+    (0..count)
+        .map(|at| played(at as u32 + 1, STEPS[at % STEPS.len()]))
+        .collect()
+}
+
+/// One staff in each of the parts.
+fn score_of(staves: Vec<Vec<Measure>>) -> Score {
+    let mut score = Score {
+        parts: staves
+            .into_iter()
+            .enumerate()
+            .map(|(at, measures)| Part {
+                source_id: format!("P{}", at + 1),
+                staves: vec![Staff::new(measures)],
+                ..Part::default()
+            })
+            .collect(),
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+fn bar_at(part: usize, staff: usize, measure: usize) -> BarAt {
+    BarAt {
+        part,
+        staff,
+        measure,
+    }
+}
+
+fn range(part: usize, first: usize, last: usize) -> BarRange {
+    BarRange {
+        from: bar_at(part, 0, first),
+        to: bar_at(part, 0, last),
+        stack: false,
+    }
+}
+
+fn bar(score: &Score, part: usize, at: usize) -> &Measure {
+    &score.parts[part].staves[0].measures[at]
+}
+
+fn events(measure: &Measure) -> Vec<&Event> {
+    measure
+        .voices
+        .iter()
+        .flat_map(|voice| &voice.events)
+        .collect()
+}
+
+fn chord_of(event: &Event) -> &Chord {
+    match event {
+        Event::Chord(chord) => chord,
+        Event::Rest(_) => unreachable!("the bar holds a chord"),
+    }
+}
+
+/// What a bar holds, with the ids left out, to compare bars that are copies.
+fn shape(measure: &Measure) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("id");
+                map.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(&measure.voices).expect("voices are plain data");
+    strip(&mut value);
+    value
+}
+
+fn assert_ids_unique(score: &Score) {
+    let ids: Vec<Id> = score.ids().collect();
+    assert!(ids.iter().all(|id| id.is_assigned()));
+    assert_eq!(ids.len(), ids.iter().collect::<BTreeSet<_>>().len());
+}
+
+fn pasted(session: &mut Session, range: &BarRange, text: &str) -> BarEdit {
+    let edit = session.paste_bars(range, text).expect("the text pastes");
+    session
+        .apply(edit.commands.clone())
+        .expect("the batch applies");
+    edit
+}
+
+fn mark(kind: DirectionKind, offset: Beats) -> Direction {
+    Direction {
+        kind,
+        placement: None,
+        source_height: None,
+        offset,
+        shift: 0,
+        align: None,
+    }
+}
+
+#[test]
+fn paste_replaces_in_one_undo() {
+    assets_or_skip!();
+    let mut bars = numbered(6);
+    bars[3].attributes.key = Some(Key::Fifths(2));
+    bars[4].right_barline = Barline::Double;
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+    let text = session.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    // One bar is selected and two are copied: both are put in.
+    let edit = pasted(&mut session, &range(0, 3, 3), &text);
+
+    let score = session.score();
+    for nth in 0..2 {
+        let (now, then) = (bar(score, 0, 3 + nth), bar(&before, 0, nth));
+        assert_eq!(shape(now), shape(then));
+        let new: Vec<_> = events(now).iter().flat_map(|event| event.ids()).collect();
+        let old: Vec<_> = events(then).iter().flat_map(|event| event.ids()).collect();
+        assert!(new.iter().all(|id| !old.contains(id)));
+        // What belongs to the place stays.
+        let target = bar(&before, 0, 3 + nth);
+        assert_eq!(now.id, target.id);
+        assert_eq!(now.number, target.number);
+        assert_eq!(now.attributes, target.attributes);
+        assert_eq!(now.right_barline, target.right_barline);
+    }
+    assert_eq!(bar(score, 0, 3).attributes.key, Some(Key::Fifths(2)));
+    assert_eq!(bar(score, 0, 4).right_barline, Barline::Double);
+    for untouched in [0, 1, 2, 5] {
+        assert_eq!(bar(score, 0, untouched), bar(&before, 0, untouched));
+    }
+    assert_ids_unique(score);
+
+    // What is selected is what was pasted.
+    let select = edit.select.expect("the pasted bars are selected");
+    assert_eq!(select, range(0, 3, 4));
+    let held = session.bars_held(&select).expect("the bars are drawn");
+    let notes: Vec<_> = (3..5)
+        .flat_map(|at| events(bar(score, 0, at)))
+        .flat_map(|event| chord_of(event).notes.iter().map(|note| note.id))
+        .collect();
+    assert_eq!(held.ids, notes);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_twice_keeps_ids_unique() {
+    assets_or_skip!();
+    let mut score = score_of(vec![numbered(7), numbered(7)]);
+    // A grace and a tie onto it, a tie from it and a slur, all in the copy.
+    let main = chord_of(events(bar(&score, 0, 1))[0]).clone();
+    let mut with_grace = main.clone();
+    with_grace.id = Id::UNASSIGNED;
+    with_grace.notes[0].id = Id::UNASSIGNED;
+    with_grace
+        .graces
+        .push(Grace::single(pitch(Step::C), NoteValue::Eighth));
+    score.parts[0].staves[0].measures[1].voices[0].events = vec![Event::Chord(with_grace)];
+    score.assign_ids();
+    let first = chord_of(events(bar(&score, 0, 0))[0]);
+    let second = chord_of(events(bar(&score, 0, 1))[0]);
+    let grace = second.graces[0].notes[0].id;
+    score.parts[0].spanners = vec![
+        Spanner::new(SpannerKind::Slur, first.id, second.id),
+        Spanner::new(SpannerKind::Tie, first.notes[0].id, grace),
+        Spanner::new(SpannerKind::Tie, grace, second.notes[0].id),
+    ];
+    score.assign_ids();
+    let mut session = opened(score);
+    let before = session.score().clone();
+
+    let both_parts = BarRange {
+        from: bar_at(0, 0, 0),
+        to: bar_at(1, 0, 1),
+        stack: false,
+    };
+    let text = session.copy_bars(&both_parts).expect("bars are drawn");
+    pasted(&mut session, &range(0, 2, 2), &text);
+    pasted(&mut session, &range(0, 4, 4), &text);
+
+    let score = session.score();
+    assert_ids_unique(score);
+    assert_eq!(score.parts[0].spanners.len(), 9);
+    assert_eq!(score.parts[1].spanners.len(), 0);
+    for part in 0..2 {
+        for at in [2, 4] {
+            assert_eq!(
+                shape(bar(score, part, at)),
+                shape(bar(&before, part, 0)),
+                "part {part} bar {at}"
+            );
+            assert_eq!(
+                shape(bar(score, part, at + 1)),
+                shape(bar(&before, part, 1)),
+                "part {part} bar {}",
+                at + 1
+            );
+        }
+    }
+
+    session.undo().expect("the second paste undoes");
+    session.undo().expect("the first paste undoes");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_into_another_document() {
+    assets_or_skip!();
+    // Both documents number their ids from 1, so the clip's ids are taken.
+    let mut source = score_of(vec![numbered(4)]);
+    let first = chord_of(events(bar(&source, 0, 0))[0]).id;
+    let second = chord_of(events(bar(&source, 0, 1))[0]).id;
+    source.parts[0].spanners = vec![Spanner::new(SpannerKind::Slur, first, second)];
+    source.assign_ids();
+    let from = opened(source);
+    let text = from.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    let mut target = numbered(5);
+    target.reverse();
+    let mut into = opened(score_of(vec![target, numbered(5)]));
+    let before = into.score().clone();
+
+    pasted(&mut into, &range(1, 2, 2), &text);
+
+    let score = into.score();
+    assert_ids_unique(score);
+    assert_eq!(shape(bar(score, 1, 2)), shape(bar(from.score(), 0, 0)));
+    assert_eq!(shape(bar(score, 1, 3)), shape(bar(from.score(), 0, 1)));
+    assert_eq!(score.parts[0], before.parts[0]);
+    // The slur is there, between the pasted chords and not the source's.
+    let [slur] = &score.parts[1].spanners[..] else {
+        panic!("one slur came along");
+    };
+    assert_eq!(slur.from, chord_of(events(bar(score, 1, 2))[0]).id);
+    assert_eq!(slur.to, chord_of(events(bar(score, 1, 3))[0]).id);
+    assert!(score.parts[0].spanners.is_empty());
+
+    into.undo().expect("one step undoes it");
+    assert_eq!(into.score(), &before);
+}
+
+#[test]
+fn paste_brings_ties_and_slurs_inside() {
+    assets_or_skip!();
+    let mut score = score_of(vec![numbered(6)]);
+    let mut with_grace = chord_of(events(bar(&score, 0, 1))[0]).clone();
+    with_grace.id = Id::UNASSIGNED;
+    with_grace.notes[0].id = Id::UNASSIGNED;
+    with_grace
+        .graces
+        .push(Grace::single(pitch(Step::D), NoteValue::Eighth));
+    score.parts[0].staves[0].measures[1].voices[0].events = vec![Event::Chord(with_grace)];
+    score.assign_ids();
+    let one = chord_of(events(bar(&score, 0, 0))[0]);
+    let two = chord_of(events(bar(&score, 0, 1))[0]);
+    let grace = two.graces[0].notes[0].id;
+    score.parts[0].spanners = vec![
+        Spanner::new(SpannerKind::Slur, one.id, two.id),
+        // Ends on a grace, then starts from it.
+        Spanner::new(SpannerKind::Tie, one.notes[0].id, grace),
+        Spanner::new(SpannerKind::Tie, grace, two.notes[0].id),
+    ];
+    score.assign_ids();
+    let mut session = opened(score);
+    let before = session.score().clone();
+    let text = session.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 3, 3), &text);
+
+    let score = session.score();
+    let (one, two) = (
+        chord_of(events(bar(score, 0, 3))[0]),
+        chord_of(events(bar(score, 0, 4))[0]),
+    );
+    let grace = two.graces[0].notes[0].id;
+    let ends = |spanners: &[Spanner]| -> Vec<(SpannerKind, Id, Id)> {
+        spanners
+            .iter()
+            .map(|spanner| (spanner.kind, spanner.from, spanner.to))
+            .collect()
+    };
+    let spanners = ends(&score.parts[0].spanners);
+    assert_eq!(spanners[..3], ends(&before.parts[0].spanners)[..]);
+    assert_eq!(
+        spanners[3..],
+        [
+            (SpannerKind::Slur, one.id, two.id),
+            (SpannerKind::Tie, one.notes[0].id, grace),
+            (SpannerKind::Tie, grace, two.notes[0].id),
+        ]
+    );
+    assert_ids_unique(score);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_drops_a_slur_into_the_replaced_bars() {
+    assets_or_skip!();
+    let mut bars = numbered(6);
+    // F sharp in bars 4 and 5, the second reached by a tie and printing nothing.
+    for at in [4, 5] {
+        bars[at].voices[0].events = vec![Event::Chord(Chord::single(
+            Pitch::new(Step::F, 1, 4),
+            Duration::new(NoteValue::Whole),
+        ))];
+    }
+    let start = mark(
+        DirectionKind::HairpinStart {
+            number: 1,
+            shape: Hairpin::Crescendo,
+        },
+        Beats::from_integer(0),
+    );
+    let stop = mark(
+        DirectionKind::HairpinStop { number: 1 },
+        Beats::from_integer(0),
+    );
+    // One hairpin runs into the block and one over it.
+    for (at, direction) in [
+        (1, start.clone()),
+        (3, stop.clone()),
+        (0, start.clone()),
+        (5, stop.clone()),
+    ] {
+        bars[at].voices[0].events[0]
+            .directions_mut()
+            .push(direction);
+    }
+    // Over the same bars the second pair is numbered 2.
+    for at in [0, 5] {
+        let number = |kind: &mut DirectionKind| match kind {
+            DirectionKind::HairpinStart { number, .. } | DirectionKind::HairpinStop { number } => {
+                *number = 2;
+            }
+            _ => {}
+        };
+        let directions = bars[at].voices[0].events[0].directions_mut();
+        number(&mut directions.last_mut().expect("just pushed").kind);
+    }
+    let mut score = score_of(vec![bars]);
+    let id = |score: &Score, at| events(bar(score, 0, at))[0].id();
+    let chord_id = |at| id(&score, at);
+    let note = |at| chord_of(events(bar(&score, 0, at))[0]).notes[0].id;
+    let slur = |from, to| Spanner::new(SpannerKind::Slur, from, to);
+    score.parts[0].spanners = vec![
+        // Ends in the block, begins in it, lies in it, and runs over it.
+        slur(chord_id(1), chord_id(3)),
+        slur(chord_id(4), chord_id(5)),
+        slur(chord_id(3), chord_id(4)),
+        slur(chord_id(0), chord_id(5)),
+        slur(chord_id(1), chord_id(2)),
+        Spanner::new(SpannerKind::Tie, note(2), note(3)),
+        Spanner::new(SpannerKind::Tie, note(4), note(5)),
+    ];
+    score.assign_ids();
+    let mut session = opened(score);
+    let before = session.score().clone();
+
+    let other = opened(score_of(vec![numbered(2)]));
+    let text = other.copy_bars(&range(0, 0, 1)).expect("bars are drawn");
+    pasted(&mut session, &range(0, 3, 4), &text);
+
+    let score = session.score();
+    let kept: Vec<_> = score.parts[0]
+        .spanners
+        .iter()
+        .map(|spanner| (spanner.kind, spanner.from, spanner.to))
+        .collect();
+    let (over, beside) = (
+        (
+            SpannerKind::Slur,
+            events(bar(&before, 0, 0))[0].id(),
+            events(bar(&before, 0, 5))[0].id(),
+        ),
+        (
+            SpannerKind::Slur,
+            events(bar(&before, 0, 1))[0].id(),
+            events(bar(&before, 0, 2))[0].id(),
+        ),
+    );
+    assert_eq!(kept, [over, beside]);
+
+    // The hairpin that ran into the block lost its start; the one over it stays.
+    let hairpins = |at| {
+        events(bar(score, 0, at))[0]
+            .directions()
+            .iter()
+            .map(|direction| direction.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(hairpins(1).is_empty());
+    assert_eq!(hairpins(0).len(), 1);
+    assert_eq!(hairpins(5).len(), 1);
+    // The tie that reached the F sharp is cut, so it prints its sharp.
+    assert_eq!(
+        chord_of(events(bar(score, 0, 5))[0]).notes[0].accidental,
+        Some(otofu_model::Accidental::Sharp)
+    );
+    assert_ids_unique(score);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_refuses_another_metre_and_takes_an_equal_length() {
+    assets_or_skip!();
+    let in_metre = |time: TimeSignature, bars: usize| {
+        let mut measures = numbered(bars);
+        measures[0].attributes.time = Some(time);
+        measures
+    };
+    let mut session = opened(score_of(vec![in_metre(TimeSignature::new(4, 4), 5)]));
+    let before = session.score().clone();
+    let text_in = |time: TimeSignature, bars: usize| {
+        opened(score_of(vec![in_metre(time, bars)]))
+            .copy_bars(&range(0, 0, 1))
+            .expect("bars are drawn")
+    };
+
+    let waltz = text_in(TimeSignature::new(3, 4), 3);
+    assert_eq!(
+        session.paste_bars(&range(0, 1, 1), &waltz).err(),
+        Some(BarRefusal::Metre)
+    );
+    let free = text_in(TimeSignature::Free, 3);
+    assert_eq!(
+        session.paste_bars(&range(0, 1, 1), &free).err(),
+        Some(BarRefusal::Metre)
+    );
+    // A later bar of the target is in another metre than the copied one.
+    let mut score = before.clone();
+    score.parts[0].staves[0].measures[2].attributes.time = Some(TimeSignature::new(3, 4));
+    let changing = opened(score);
+    let common = text_in(TimeSignature::new(4, 4), 3);
+    assert_eq!(
+        changing.paste_bars(&range(0, 1, 1), &common).err(),
+        Some(BarRefusal::Metre)
+    );
+    assert!(changing.paste_bars(&range(0, 0, 0), &common).is_ok());
+
+    // Two half notes' worth in each of two beats is as long as four quarters.
+    let cut_time = text_in(TimeSignature::new(2, 2), 3);
+    pasted(&mut session, &range(0, 1, 1), &cut_time);
+    let score = session.score();
+    assert_eq!(bar(score, 0, 1).number, 2);
+    assert_ne!(bar(score, 0, 1), bar(&before, 0, 1));
+    // The copied first bar states 2/2 and the target does not take it.
+    assert_eq!(bar(score, 0, 1).attributes, bar(&before, 0, 1).attributes);
+    assert_eq!(
+        bar(score, 0, 0).attributes.time,
+        Some(TimeSignature::new(4, 4))
+    );
+}
+
+#[test]
+fn paste_renumbers_voices_for_the_staff() {
+    assets_or_skip!();
+    let mut bars = numbered(4);
+    // The lower staff of a part writes its voices from 5.
+    bars[2].voices[0].number = 5;
+    let mut two_voices = played(1, Step::C);
+    let mut upper = Voice::new(2);
+    upper.events.push(chord(Step::E, NoteValue::Whole));
+    two_voices.voices.push(upper);
+    let score = score_of(vec![
+        bars,
+        vec![
+            two_voices,
+            played(2, Step::D),
+            played(3, Step::E),
+            played(4, Step::F),
+        ],
+    ]);
+    let before = score.clone();
+    let mut session = opened(score);
+    let text = session.copy_bars(&range(1, 0, 1)).expect("bars are drawn");
+
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    let score = session.score();
+    let numbers = |at| -> Vec<u8> {
+        bar(score, 0, at)
+            .voices
+            .iter()
+            .map(|voice| voice.number)
+            .collect()
+    };
+    assert_eq!(numbers(2), [5, 6]);
+    // The next bar has one voice, which takes the shift too.
+    assert_eq!(numbers(3), [5]);
+    let again = |at, number: u8| {
+        let mut staff = shape(bar(score, 0, at));
+        staff[0]["number"] = number.into();
+        staff
+    };
+    assert_eq!(
+        again(3, 1),
+        shape(bar(&before, 1, 1)),
+        "only the number moves"
+    );
+    assert_ids_unique(score);
+}
+
+#[test]
+fn paste_keeps_the_rehearsal_mark() {
+    assets_or_skip!();
+    let at = |measure: &mut Measure, number: usize, direction: Direction| {
+        measure.voices[0].events[number]
+            .directions_mut()
+            .push(direction);
+    };
+    let rehearsal = DirectionKind::Rehearsal {
+        text: "B".to_owned(),
+        enclosure: Enclosure::Rectangle,
+    };
+    let mut bars = numbered(5);
+    // Two half notes, the mark on the second, which starts half a bar in.
+    bars[2].voices[0].events = vec![
+        chord(Step::C, NoteValue::Half),
+        chord(Step::D, NoteValue::Half),
+    ];
+    at(
+        &mut bars[2],
+        1,
+        mark(rehearsal.clone(), Beats::from_integer(0)),
+    );
+    at(
+        &mut bars[2],
+        1,
+        mark(
+            DirectionKind::Dynamic("p".to_owned()),
+            Beats::from_integer(0),
+        ),
+    );
+    at(
+        &mut bars[3],
+        0,
+        mark(DirectionKind::Segno, Beats::new(1, 4)),
+    );
+    at(&mut bars[3], 0, mark(DirectionKind::Coda, Beats::new(1, 8)));
+
+    // The copy starts with a rest, and has a dynamic of its own.
+    let mut copied = numbered(2);
+    copied[0].voices[0].events = vec![
+        Event::Rest(Rest::new(Duration::new(NoteValue::Half))),
+        chord(Step::E, NoteValue::Half),
+    ];
+    at(
+        &mut copied[0],
+        1,
+        mark(
+            DirectionKind::Dynamic("f".to_owned()),
+            Beats::from_integer(0),
+        ),
+    );
+    let text = opened(score_of(vec![copied]))
+        .copy_bars(&range(0, 0, 1))
+        .expect("bars are drawn");
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    let score = session.score();
+    let first = events(bar(score, 0, 2))[0];
+    assert!(matches!(first, Event::Rest(_)));
+    let written = |event: &Event| -> Vec<(DirectionKind, Beats)> {
+        event
+            .directions()
+            .iter()
+            .map(|direction| (direction.kind.clone(), direction.offset))
+            .collect()
+    };
+    // Half a bar in, where the mark stood, and no dynamic of the old bar.
+    assert_eq!(written(first), [(rehearsal, Beats::new(1, 2))]);
+    let second = events(bar(score, 0, 2))[1];
+    assert_eq!(
+        written(second),
+        [(
+            DirectionKind::Dynamic("f".to_owned()),
+            Beats::from_integer(0)
+        )]
+    );
+    // The next bar's marks, written on its note, are those of the place.
+    let marks = written(events(bar(score, 0, 3))[0]);
+    assert_eq!(
+        marks,
+        [
+            (DirectionKind::Segno, Beats::new(1, 4)),
+            (DirectionKind::Coda, Beats::new(1, 8)),
+        ]
+    );
+    assert_ne!(bar(score, 0, 2), bar(&before, 0, 2));
+}
+
+#[test]
+fn paste_leaves_out_staves_past_the_last() {
+    assets_or_skip!();
+    let mut source = numbered(3);
+    let tall = score_of(vec![
+        source.clone(),
+        {
+            source.reverse();
+            source.clone()
+        },
+        (0..3).map(|at| played(at + 1, Step::B)).collect(),
+    ]);
+    let from = opened(tall);
+    let all = BarRange {
+        from: bar_at(0, 0, 0),
+        to: bar_at(2, 0, 1),
+        stack: false,
+    };
+    let text = from.copy_bars(&all).expect("bars are drawn");
+
+    let mut session = opened(score_of(vec![numbered(5), numbered(5), numbered(5)]));
+    let before = session.score().clone();
+    let edit = pasted(&mut session, &range(1, 2, 2), &text);
+
+    let score = session.score();
+    assert_eq!(score.parts[0], before.parts[0]);
+    for (part, copied) in [(1, 0), (2, 1)] {
+        assert_eq!(
+            shape(bar(score, part, 2)),
+            shape(bar(from.score(), copied, 0))
+        );
+        assert_eq!(
+            shape(bar(score, part, 3)),
+            shape(bar(from.score(), copied, 1))
+        );
+        assert_eq!(bar(score, part, 1), bar(&before, part, 1));
+        assert_eq!(bar(score, part, 4), bar(&before, part, 4));
+    }
+    // The third copied staff has nowhere to go: the B in it is in no bar.
+    let has_b = score
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves[0].measures)
+        .flat_map(events)
+        .any(|event| chord_of(event).notes[0].pitch() == Some(pitch(Step::B)));
+    assert!(!has_b);
+    assert_eq!(
+        edit.select,
+        Some(BarRange {
+            from: bar_at(1, 0, 2),
+            to: bar_at(2, 0, 3),
+            stack: false,
+        })
+    );
+    assert_ids_unique(score);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+/// A part of two staves, a slur from the upper one's first chord to the lower
+/// one's, over `bars` bars.
+fn piano(bars: usize) -> Score {
+    let mut score = Score {
+        parts: vec![Part {
+            staves: vec![Staff::new(numbered(bars)), Staff::new(numbered(bars))],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    let chord_in = |staff: usize| events(&score.parts[0].staves[staff].measures[0])[0].id();
+    let slur = Spanner::new(SpannerKind::Slur, chord_in(0), chord_in(1));
+    score.parts[0].spanners.push(slur);
+    score.assign_ids();
+    score
+}
+
+#[test]
+fn paste_across_parts_drops_a_cross_staff_slur() {
+    assets_or_skip!();
+    let open = |score| opened(score);
+    let from = open(piano(3));
+    let both_staves = BarRange {
+        from: bar_at(0, 0, 0),
+        to: bar_at(0, 1, 1),
+        stack: false,
+    };
+    let text = from.copy_bars(&both_staves).expect("bars are drawn");
+    assert_eq!(from.score().parts[0].spanners.len(), 1);
+
+    // The ends land in two parts, and then one of them nowhere.
+    for target in [
+        score_of(vec![numbered(4), numbered(4)]),
+        score_of(vec![numbered(4)]),
+    ] {
+        let mut session = open(target);
+        let before = session.score().clone();
+        let edit = pasted(&mut session, &range(0, 1, 1), &text);
+        let score = session.score();
+        assert!(score.parts.iter().all(|part| part.spanners.is_empty()));
+        assert_eq!(shape(bar(score, 0, 1)), shape(bar(from.score(), 0, 0)));
+        assert_eq!(
+            edit.select.map(|select| select.to.part),
+            Some(before.parts.len() - 1)
+        );
+        session.undo().expect("one step undoes it");
+        assert_eq!(session.score(), &before);
+    }
+
+    // Inside one part it stays.
+    let mut session = opened(piano(4));
+    session
+        .apply(vec![otofu_model::Command::RemoveSpanner {
+            id: session.score().parts[0].spanners[0].id,
+        }])
+        .expect("the slur goes");
+    pasted(&mut session, &range(0, 1, 1), &text);
+    let score = session.score();
+    let [slur] = &score.parts[0].spanners[..] else {
+        panic!("the slur came along");
+    };
+    assert_eq!(
+        slur.from,
+        events(&score.parts[0].staves[0].measures[1])[0].id()
+    );
+    assert_eq!(
+        slur.to,
+        events(&score.parts[0].staves[1].measures[1])[0].id()
+    );
+}
+
+#[test]
+fn paste_in_a_part_view_stays_in_the_part() {
+    assets_or_skip!();
+    let from = opened(score_of(vec![numbered(3), numbered(3)]));
+    let text = from
+        .copy_bars(&BarRange {
+            from: bar_at(0, 0, 0),
+            to: bar_at(1, 0, 0),
+            stack: false,
+        })
+        .expect("bars are drawn");
+
+    let mut session = opened(score_of(vec![numbered(4), numbered(4), numbered(4)]));
+    let before = session.score().clone();
+    let id = session.score().parts[1].id;
+    session.set_view(View::Part(id)).expect("the part exists");
+
+    let edit = pasted(&mut session, &range(1, 2, 2), &text);
+
+    // The second copied staff would go to the part below, which is not shown.
+    let score = session.score();
+    assert_eq!(shape(bar(score, 1, 2)), shape(bar(from.score(), 0, 0)));
+    assert_eq!(score.parts[0], before.parts[0]);
+    assert_eq!(score.parts[2], before.parts[2]);
+    assert_eq!(edit.select, Some(range(1, 2, 2)));
+}

@@ -5,16 +5,16 @@
 //! their own.
 
 use super::bars::separate;
-use super::{BarAt, BarRange, Session};
+use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
 use otofu_model::{
-    Accidental, Beats, Clef, Direction, DirectionKind, Duration, Event, Id, Part, Rest, Score,
-    Staff, Voice,
+    Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Part, Rest,
+    Score, Spanner, Staff, TimeSignature, Voice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use crate::BarRefusal;
+use crate::{BarEdit, BarRefusal};
 
 #[derive(Serialize, Deserialize)]
 struct Clip {
@@ -43,7 +43,6 @@ impl Clip {
     /// Reads copied text back, in the order a `.otofu` file is read: parse,
     /// version, deserialise, repair. The text is external data, so anything
     /// that is not a clip of this build's format is [`BarRefusal::NotBars`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "paste is the caller"))]
     fn read(text: &str) -> Result<Self, BarRefusal> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|_| BarRefusal::NotBars)?;
@@ -215,6 +214,163 @@ impl Session {
             score,
         };
         Some(serde_json::to_string(&clip).expect("a score is plain data"))
+    }
+
+    /// Puts the bars `text` holds over the bars from the first one `range`
+    /// covers, on the staves from its top one downwards. What belongs to the
+    /// place, from barlines to rehearsal marks, stays; the rest of the bars is
+    /// replaced under new ids.
+    pub fn paste_bars(&self, range: &BarRange, text: &str) -> Result<BarEdit, BarRefusal> {
+        let clip = Clip::read(text)?;
+        let at = self.span(range).ok_or(BarRefusal::Gone)?.start;
+        let len = self.even_len().ok_or(BarRefusal::Uneven)?;
+
+        // Staves are matched downwards from the top one selected, over every
+        // staff of the view, so that a hidden one is not skipped; the clip's
+        // staves past the last one there are left out.
+        let top = *self.rows(range).first().ok_or(BarRefusal::Gone)?;
+        let view = self.rows(&BarRange {
+            stack: true,
+            ..*range
+        });
+        let pairs: Vec<(&Staff, (usize, usize))> = clip
+            .score
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .zip(view.into_iter().skip_while(|&row| row != top))
+            .collect();
+        let count = pairs.first().map_or(0, |(staff, _)| staff.measures.len());
+
+        // Each bar is read under the metre in force where it lands; bars past
+        // the end go on in the last one's.
+        let free = |time: &TimeSignature| matches!(time, TimeSignature::Free);
+        let mut times = Vec::new();
+        for &(staff, (part, row)) in &pairs {
+            let target = &self.score.parts[part].staves[row];
+            let mut was = TimeSignature::new(4, 4);
+            let mut now = self.entering(part, row, at).ok_or(BarRefusal::Gone)?.time;
+            let mut bars = Vec::new();
+            for (nth, bar) in staff.measures.iter().enumerate() {
+                if let Some(stated) = &bar.attributes.time {
+                    was = stated.clone();
+                }
+                if let Some(stated) = target
+                    .measures
+                    .get(at + nth)
+                    .and_then(|bar| bar.attributes.time.as_ref())
+                {
+                    now = stated.clone();
+                }
+                if free(&was) != free(&now) || was.measure_length() != now.measure_length() {
+                    return Err(BarRefusal::Metre);
+                }
+                bars.push(now.clone());
+            }
+            times.push(bars);
+        }
+        if at + count > len {
+            return Err(BarRefusal::Gone);
+        }
+
+        // What crosses the block's edge goes before its bars can be replaced.
+        let block = at..at + count;
+        let rows: HashSet<(usize, usize)> = pairs.iter().map(|&(_, row)| row).collect();
+        let mut commands = separate(&self.score, |part, staff, measure| {
+            !(rows.contains(&(part, staff)) && block.contains(&measure))
+        })
+        .into_commands();
+
+        let mut mint = Mint(self.score.unminted());
+        // Each old id with its new one and the part it was pasted into.
+        let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
+        for (&(staff, (part, row)), times) in pairs.iter().zip(&times) {
+            let target = &self.score.parts[part].staves[row];
+            // The staff keeps its own voice numbers, which tell its voices
+            // from those of the staves around it.
+            let copied = staff
+                .measures
+                .iter()
+                .flat_map(|bar| &bar.voices)
+                .map(|voice| voice.number)
+                .min();
+            let here = target.measures[block.clone()]
+                .iter()
+                .find_map(|bar| bar.voices.iter().map(|voice| voice.number).min());
+            let shift = match (copied, here) {
+                (Some(copied), Some(here)) => i16::from(here) - i16::from(copied),
+                _ => 0,
+            };
+            for (nth, bar) in staff.measures.iter().enumerate() {
+                let old = &target.measures[at + nth];
+
+                // Marks of the place stay at the position they were written.
+                let mut marks = Vec::new();
+                for voice in &old.voices {
+                    let mut onset = Beats::from_integer(0);
+                    for event in &voice.events {
+                        let here = event
+                            .directions()
+                            .iter()
+                            .filter(|direction| of_the_place(&direction.kind))
+                            .cloned()
+                            .collect();
+                        marks.extend(rehomed(here, onset, Beats::from_integer(0)));
+                        onset += event.whole_notes(&times[nth]);
+                    }
+                }
+
+                let mut voices = bar.voices.clone();
+                for voice in &mut voices {
+                    let number = i16::from(voice.number) + shift;
+                    voice.number = u8::try_from(number).unwrap_or(u8::MAX);
+                    for event in &mut voice.events {
+                        for (was, now) in mint.renew(event) {
+                            renamed.insert(was, (now, part));
+                        }
+                    }
+                }
+                if let Some(voice) = voices.iter_mut().find(|voice| !voice.events.is_empty()) {
+                    prepend_directions(&mut voice.events, &marks);
+                }
+                commands.push(Command::SetVoices {
+                    measure: old.id,
+                    voices,
+                });
+            }
+        }
+
+        // A curve needs both its ends pasted into one part.
+        for curve in clip.score.parts.iter().flat_map(|part| &part.spanners) {
+            if let (Some(&(from, a)), Some(&(to, b))) =
+                (renamed.get(&curve.from), renamed.get(&curve.to))
+                && a == b
+            {
+                commands.push(Command::AddSpanner {
+                    spanner: Spanner {
+                        id: mint.id(),
+                        from,
+                        to,
+                        ..*curve
+                    },
+                });
+            }
+        }
+
+        let corner = |(part, staff), measure| BarAt {
+            part,
+            staff,
+            measure,
+        };
+        let (first, last) = (pairs[0].1, pairs[pairs.len() - 1].1);
+        Ok(BarEdit {
+            commands,
+            select: Some(BarRange {
+                from: corner(first, at),
+                to: corner(last, block.end - 1),
+                stack: false,
+            }),
+        })
     }
 }
 
