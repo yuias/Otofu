@@ -10,7 +10,8 @@ use otofu_engrave::{
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
 use otofu_session::{
-    Bar, BarAt, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading, Toward,
+    Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading,
+    Toward,
 };
 
 use crate::{
@@ -1117,6 +1118,55 @@ impl Editor {
         self.refit();
     }
 
+    /// Applies what a command on bars made and selects the bars it names, or
+    /// says why there was nothing to apply.
+    fn apply_bars(&mut self, edit: Result<BarEdit, BarRefusal>) -> Option<Changed> {
+        match edit {
+            Ok(edit) => {
+                let changed = self.carry_out(Some(edit.commands));
+                if changed.is_some() {
+                    // Before `settle`, which would otherwise read the old
+                    // range and select bars that slid into its place.
+                    match edit.select {
+                        Some(select) => {
+                            if let Some(bars) = self.picks.first_mut().and_then(|p| p.bars.as_mut())
+                            {
+                                bars.range = select;
+                            }
+                        }
+                        None => self.picks.clear(),
+                    }
+                }
+                changed
+            }
+            Err(BarRefusal::Gone) => None,
+            Err(refusal) => {
+                self.status = Status::BarsRefused(refusal);
+                None
+            }
+        }
+    }
+
+    /// The selected bars as text for the clipboard, or nothing where no bars
+    /// are held.
+    pub fn copied(&self) -> Option<String> {
+        self.doc.session().copy_bars(&self.bars()?.range)
+    }
+
+    /// Puts the bars `text` holds over the selected ones. Nothing happens
+    /// where no bars are held, so a paste into a text field or an empty
+    /// selection leaves the score alone.
+    pub fn paste(&mut self, text: &str) -> Effect {
+        let Some(bars) = self.bars() else {
+            return Effect::None;
+        };
+        let edit = self.doc.session().paste_bars(&bars.range, text);
+        match self.apply_bars(edit) {
+            Some(changed) if self.settle(&changed) => Effect::Redraw,
+            _ => Effect::None,
+        }
+    }
+
     /// Acts on one action. The ones whose feature has not been built yet do
     /// nothing.
     pub fn perform(&mut self, action: Action) -> Effect {
@@ -1268,31 +1318,7 @@ impl Editor {
                     Action::RemoveBars => session.remove_bars(&range),
                     _ => session.insert_bars(&range, action == Action::InsertBarsAfter),
                 };
-                match edit {
-                    Ok(edit) => {
-                        let changed = self.carry_out(Some(edit.commands));
-                        if changed.is_some() {
-                            // Before `settle`, which would otherwise read the old
-                            // range and select bars that slid into its place.
-                            match edit.select {
-                                Some(select) => {
-                                    if let Some(bars) =
-                                        self.picks.first_mut().and_then(|p| p.bars.as_mut())
-                                    {
-                                        bars.range = select;
-                                    }
-                                }
-                                None => self.picks.clear(),
-                            }
-                        }
-                        changed
-                    }
-                    Err(BarRefusal::Gone) => None,
-                    Err(refusal) => {
-                        self.status = Status::BarsRefused(refusal);
-                        None
-                    }
-                }
+                self.apply_bars(edit)
             }
             Action::Delete => {
                 let picks: Vec<_> = self.picks.iter().map(|p| (p.source, p.role)).collect();

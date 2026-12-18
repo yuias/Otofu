@@ -1,12 +1,12 @@
-//! Insert and delete on selected bars, driven through the window's key events
-//! and the page menu as a user would.
+//! Insert, delete, cut, copy and paste on selected bars, driven through the
+//! window's key and clipboard events and the page menu as a user would.
 
 mod ui_font;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use eframe::egui::{
-    self, Event, Key, Modifiers, PointerButton, Pos2, Theme, accesskit::Role, vec2,
+    self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme, accesskit::Role, vec2,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use otofu_app::{
@@ -118,8 +118,8 @@ fn screen(harness: &Harness<'_, App>, at: Point) -> Pos2 {
     sheet.min + vec2(at.x, at.y) * harness.state().editor.zoom()
 }
 
-/// Right-clicks a bar and chooses `item` from the page menu that opens.
-fn choose(harness: &mut Harness<'_, App>, staff: usize, measure: usize, item: Msg) {
+/// Right-clicks a bar, which opens the page menu.
+fn open_menu(harness: &mut Harness<'_, App>, staff: usize, measure: usize) {
     let at = screen(harness, on_bar(harness, staff, measure));
     harness.event(Event::PointerMoved(at));
     for pressed in [true, false] {
@@ -131,6 +131,11 @@ fn choose(harness: &mut Harness<'_, App>, staff: usize, measure: usize, item: Ms
         });
     }
     harness.run();
+}
+
+/// Right-clicks a bar and chooses `item` from the page menu that opens.
+fn choose(harness: &mut Harness<'_, App>, staff: usize, measure: usize, item: Msg) {
+    open_menu(harness, staff, measure);
     harness
         .get_by_role_and_label(Role::MenuItem, tr(item))
         .click();
@@ -221,6 +226,34 @@ fn enter_note(harness: &mut Harness<'_, App>, measure: usize) -> Id {
         .expect("a note was entered")
 }
 
+/// Clicks the head of `note`, which then is what is held.
+fn click_note(harness: &mut Harness<'_, App>, note: Id) {
+    let head = {
+        let page = harness.state().editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        harness
+            .state()
+            .editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.source.id == note && target.role == MarkRole::Notehead)
+            .expect("the note is drawn")
+    };
+    let at = Point::new(
+        (head.rect.left + head.rect.right) / 2.0,
+        (head.rect.top + head.rect.bottom) / 2.0,
+    );
+    harness.state_mut().editor.click(at, false, false);
+    harness.run();
+}
+
 /// What the page menu offers an item for, as the page would draw it.
 fn menu_item(harness: &Harness<'_, App>, action: Action) -> Option<Msg> {
     context(&harness.state().editor)
@@ -229,6 +262,51 @@ fn menu_item(harness: &Harness<'_, App>, action: Action) -> Option<Msg> {
             Entry::Item(item) if item.action == action => Some(item.text),
             _ => None,
         })
+}
+
+/// Gives the score a title and opens it for typing, which leaves the field
+/// with the keyboard.
+fn open_title(harness: &mut Harness<'_, App>) {
+    let mut info = harness.state().editor.doc().session().info().clone();
+    info.title = Some("Title".to_owned());
+    let changed = harness
+        .state_mut()
+        .editor
+        .doc_mut()
+        .session_mut()
+        .apply(vec![Command::SetInfo { info }])
+        .expect("a title can be set");
+    harness.state_mut().editor.settle(&changed);
+    harness.run();
+    let title = {
+        let editor = &harness.state().editor;
+        let page = editor.page().unwrap();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            page.size.width_mm / page.staff_space_mm,
+            page.size.height_mm / page.staff_space_mm,
+        );
+        editor
+            .doc()
+            .session()
+            .within(0, whole)
+            .into_iter()
+            .find(|target| target.role == MarkRole::Heading)
+            .map(|target| {
+                Point::new(
+                    (target.rect.left + target.rect.right) / 2.0,
+                    (target.rect.top + target.rect.bottom) / 2.0,
+                )
+            })
+    };
+    let title = title.expect("premise: the score draws its title");
+    harness.state_mut().editor.double_click(title);
+    harness.run();
+    assert!(
+        harness.state().editor.typing().is_some(),
+        "the title opened"
+    );
 }
 
 #[test]
@@ -371,6 +449,9 @@ fn the_menu_offers_bar_commands_for_bars_only() {
     let _turn = turn();
     let Some(mut harness) = window() else { return };
     let bar_actions = [
+        Action::Cut,
+        Action::Copy,
+        Action::Paste,
         Action::InsertBarsBefore,
         Action::InsertBarsAfter,
         Action::RemoveBars,
@@ -389,45 +470,31 @@ fn the_menu_offers_bar_commands_for_bars_only() {
 
     // A note picked by itself is not a bar.
     let note = enter_note(&mut harness, 0);
-    let head = {
-        let page = harness.state().editor.page().unwrap();
-        let whole = Rect::new(
-            0.0,
-            0.0,
-            page.size.width_mm / page.staff_space_mm,
-            page.size.height_mm / page.staff_space_mm,
-        );
-        harness
-            .state()
-            .editor
-            .doc()
-            .session()
-            .within(0, whole)
-            .into_iter()
-            .find(|target| target.source.id == note && target.role == MarkRole::Notehead)
-            .expect("the note is drawn")
-    };
-    let at = Point::new(
-        (head.rect.left + head.rect.right) / 2.0,
-        (head.rect.top + head.rect.bottom) / 2.0,
-    );
-    harness.state_mut().editor.click(at, false, false);
-    harness.run();
+    click_note(&mut harness, note);
     assert!(!harness.state().editor.held().notes.is_empty());
     assert!(offered(&harness).is_empty(), "a note is not a bar");
     assert_eq!(menu_item(&harness, Action::Delete), Some(Msg::CtxDelete));
 
     select(&mut harness, 1, 2);
     assert_eq!(offered(&harness), bar_actions);
-    // The group comes first, and Delete says what it does to bars.
+    // The clipboard group comes first, then this one, and Delete says what it
+    // does to bars.
     let entries = context(&harness.state().editor);
     assert!(matches!(
         &entries[0],
+        Entry::Item(item) if item.action == Action::Cut
+    ));
+    assert!(matches!(&entries[3], Entry::Separator));
+    assert!(matches!(
+        &entries[4],
         Entry::Item(item) if item.action == Action::InsertBarsBefore
     ));
     assert_eq!(menu_item(&harness, Action::Delete), Some(Msg::CtxClearBars));
-    // Before has no key; the other two show theirs.
+    // Before has no key; the others show theirs.
     let keys = |action: Action| action.keys(cfg!(target_os = "macos"));
+    for action in [Action::Cut, Action::Copy, Action::Paste] {
+        assert!(!keys(action).is_empty(), "{action:?}");
+    }
     assert!(keys(Action::InsertBarsBefore).is_empty());
     assert!(!keys(Action::InsertBarsAfter).is_empty());
     assert!(!keys(Action::RemoveBars).is_empty());
@@ -449,46 +516,7 @@ fn the_menu_offers_bar_commands_for_bars_only() {
 fn the_keys_leave_a_title_being_typed() {
     let _turn = turn();
     let Some(mut harness) = window() else { return };
-    let mut info = harness.state().editor.doc().session().info().clone();
-    info.title = Some("Title".to_owned());
-    let changed = harness
-        .state_mut()
-        .editor
-        .doc_mut()
-        .session_mut()
-        .apply(vec![Command::SetInfo { info }])
-        .expect("a title can be set");
-    harness.state_mut().editor.settle(&changed);
-    harness.run();
-    let title = {
-        let editor = &harness.state().editor;
-        let page = editor.page().unwrap();
-        let whole = Rect::new(
-            0.0,
-            0.0,
-            page.size.width_mm / page.staff_space_mm,
-            page.size.height_mm / page.staff_space_mm,
-        );
-        editor
-            .doc()
-            .session()
-            .within(0, whole)
-            .into_iter()
-            .find(|target| target.role == MarkRole::Heading)
-            .map(|target| {
-                Point::new(
-                    (target.rect.left + target.rect.right) / 2.0,
-                    (target.rect.top + target.rect.bottom) / 2.0,
-                )
-            })
-    };
-    let title = title.expect("premise: the score draws its title");
-    harness.state_mut().editor.double_click(title);
-    harness.run();
-    assert!(
-        harness.state().editor.typing().is_some(),
-        "the title opened"
-    );
+    open_title(&mut harness);
     // Bars selected under the open field, which has the keyboard.
     select(&mut harness, 1, 2);
     assert!(harness.state().editor.holds_bars());
@@ -501,4 +529,266 @@ fn the_keys_leave_a_title_being_typed() {
         assert!(harness.state().editor.holds_bars(), "{key:?}");
         assert_eq!(revision(&harness), was, "{key:?}");
     }
+}
+
+/// What the frame last run put on the clipboard.
+fn clipboard(harness: &Harness<'_, App>) -> Vec<String> {
+    harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the frame last run asked the window for the clipboard's text.
+fn asked_for_paste(harness: &Harness<'_, App>) -> bool {
+    harness
+        .output()
+        .viewport_output
+        .values()
+        .flat_map(|viewport| &viewport.commands)
+        .any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+}
+
+/// Sends `events` together in one frame, as the window does for a key press
+/// that egui turns into an event, and returns what that frame put on the
+/// clipboard and whether it asked the window for the clipboard's text.
+fn send_asking(
+    harness: &mut Harness<'_, App>,
+    events: impl IntoIterator<Item = Event>,
+) -> (Vec<String>, bool) {
+    harness.input_mut().events.extend(events);
+    harness.step();
+    let sent = (clipboard(harness), asked_for_paste(harness));
+    harness.run();
+    sent
+}
+
+fn send(harness: &mut Harness<'_, App>, events: impl IntoIterator<Item = Event>) -> Vec<String> {
+    send_asking(harness, events).0
+}
+
+fn press_event(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: PRIMARY,
+    }
+}
+
+#[test]
+fn copy_puts_bars_on_the_clipboard() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 1);
+    select(&mut harness, 1, 2);
+    let was = revision(&harness);
+    let text = harness
+        .state()
+        .editor
+        .copied()
+        .expect("premise: two bars are held");
+
+    assert_eq!(
+        send(&mut harness, [Event::Copy]),
+        std::slice::from_ref(&text)
+    );
+    assert_eq!(revision(&harness), was, "copying changes nothing");
+    assert_eq!(picked(&harness), [(0, 1), (0, 2)], "the bars stay selected");
+
+    // Were the key delivered besides the event, the copy would still be one.
+    let both = [press_event(Key::C), Event::Copy];
+    assert_eq!(send(&mut harness, both), std::slice::from_ref(&text));
+
+    // With nothing held there is nothing to copy, and what is on the
+    // clipboard is left alone.
+    press(&mut harness, Key::Backspace, Modifiers::NONE);
+    assert!(!harness.state().editor.holds_bars());
+    assert!(send(&mut harness, [Event::Copy]).is_empty());
+}
+
+#[test]
+fn paste_event_replaces_the_selected_bars() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 0);
+    select(&mut harness, 0, 1);
+    let text = harness.state().editor.copied().expect("two bars are held");
+    // The copy is two bars long, so it runs one past the end from the last bar.
+    select(&mut harness, 3, 3);
+    assert_eq!(chords(&harness), 1, "premise: one note, in the first bar");
+    let was = revision(&harness);
+
+    // A key delivered besides the event must not paste again, nor ask the
+    // window for a second one.
+    let pasted = [press_event(Key::V), Event::Paste(text.clone())];
+    let (_, asked) = send_asking(&mut harness, pasted);
+    assert!(!asked);
+    assert_eq!(chords(&harness), 2, "the note came over bar 4");
+    assert_eq!(revision(&harness), was + 1);
+    // The bars the paste ran past the end of were added, and are selected.
+    assert_eq!(lengths(&harness), [5, 5]);
+    assert_eq!(picked(&harness), [(0, 3), (0, 4)]);
+
+    undo(&mut harness);
+    assert_eq!(chords(&harness), 1, "one undo takes the paste back");
+    assert_eq!(lengths(&harness), [4, 4]);
+}
+
+#[test]
+fn cut_empties_the_bars() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 1);
+    select(&mut harness, 1, 2);
+    let text = harness.state().editor.copied().expect("two bars are held");
+    let was = revision(&harness);
+
+    assert_eq!(send(&mut harness, [Event::Cut]), [text]);
+    assert_eq!(chords(&harness), 0);
+    assert_eq!(lengths(&harness), [4, 4], "Cut empties, as Delete does");
+    assert_eq!(picked(&harness), [(0, 1), (0, 2)], "the bars stay selected");
+    assert_eq!(revision(&harness), was + 1);
+
+    undo(&mut harness);
+    assert_eq!(chords(&harness), 1, "one undo brings the note back");
+}
+
+#[test]
+fn paste_while_typing_a_title_leaves_the_score() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 0);
+    open_title(&mut harness);
+    select(&mut harness, 0, 0);
+    let text = harness.state().editor.copied().expect("a bar is held");
+    select(&mut harness, 2, 2);
+    assert!(harness.state().editor.holds_bars());
+    assert!(harness.state().editor.typing().is_some());
+
+    let was = revision(&harness);
+    send(&mut harness, [Event::Paste(text.clone())]);
+    assert_eq!(chords(&harness), 1);
+    assert_eq!(revision(&harness), was);
+    assert_eq!(lengths(&harness), [4, 4]);
+    assert_eq!(picked(&harness), [(0, 2)]);
+
+    // Copy and Cut belong to the field too: whatever it copies is its own text.
+    for event in [Event::Copy, Event::Cut] {
+        let copied = send(&mut harness, [event]);
+        assert!(!copied.contains(&text), "{copied:?}");
+    }
+    assert_eq!(chords(&harness), 1);
+    assert_eq!(revision(&harness), was);
+    assert_eq!(picked(&harness), [(0, 2)]);
+}
+
+#[test]
+fn paste_of_other_text_says_so() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    select(&mut harness, 1, 2);
+    let was = revision(&harness);
+
+    send(
+        &mut harness,
+        [Event::Paste("not a copy of bars".to_owned())],
+    );
+    assert_eq!(revision(&harness), was);
+    assert_eq!(picked(&harness), [(0, 1), (0, 2)], "the selection stands");
+    assert_eq!(
+        harness.state().editor.status(),
+        "No copied measures to paste"
+    );
+
+    Locale::Ja.set();
+    let japanese = harness.state().editor.status();
+    Locale::En.set();
+    assert_eq!(japanese, "貼り付ける小節がコピーされていません");
+}
+
+#[test]
+fn cut_with_a_note_held_changes_nothing() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 0);
+    select(&mut harness, 0, 0);
+    let text = harness.state().editor.copied().expect("a bar is held");
+    press(&mut harness, Key::Backspace, Modifiers::NONE);
+    let note = enter_note(&mut harness, 1);
+    click_note(&mut harness, note);
+    assert!(!harness.state().editor.held().notes.is_empty());
+    assert!(!harness.state().editor.holds_bars(), "premise: a note");
+    assert_eq!(chords(&harness), 2);
+    let was = revision(&harness);
+
+    // Windows sends a cut for Shift+Delete as well; a note is no bar.
+    for event in [Event::Cut, Event::Copy, Event::Paste(text.clone())] {
+        assert!(send(&mut harness, [event]).is_empty());
+        assert_eq!(chords(&harness), 2);
+        assert_eq!(revision(&harness), was);
+        assert!(!harness.state().editor.held().notes.is_empty());
+    }
+
+    // Nor does anything happen with nothing held.
+    press(&mut harness, Key::Backspace, Modifiers::NONE);
+    assert!(harness.state().editor.held().notes.is_empty());
+    for event in [Event::Cut, Event::Copy, Event::Paste(text)] {
+        assert!(send(&mut harness, [event]).is_empty());
+        assert_eq!(chords(&harness), 2);
+        assert_eq!(revision(&harness), was);
+    }
+}
+
+#[test]
+fn the_menu_pastes_what_the_window_returns() {
+    let _turn = turn();
+    let Some(mut harness) = window() else { return };
+    enter_note(&mut harness, 0);
+    select(&mut harness, 0, 0);
+    let text = harness.state().editor.copied().expect("a bar is held");
+    select(&mut harness, 2, 3);
+    let was = revision(&harness);
+
+    // The menu cannot read the clipboard; it asks the window, which answers
+    // with a paste event in a later frame.
+    open_menu(&mut harness, 0, 2);
+    let paste = harness.get_by_role_and_label(Role::MenuItem, tr(Msg::CtxPaste));
+    paste.click();
+    harness.step();
+    assert!(asked_for_paste(&harness), "the menu asked the window");
+    assert_eq!(
+        revision(&harness),
+        was,
+        "nothing is pasted before it answers"
+    );
+    send(&mut harness, [Event::Paste(text.clone())]);
+    assert_eq!(chords(&harness), 2);
+    assert_eq!(revision(&harness), was + 1);
+    assert_eq!(picked(&harness), [(0, 2)], "the bar that came is selected");
+    undo(&mut harness);
+    assert_eq!(chords(&harness), 1);
+
+    // The answer can come while the menu still counts as open, which keeps
+    // the keys; one that nobody asked for does not get through then.
+    select(&mut harness, 2, 3);
+    open_menu(&mut harness, 0, 2);
+    harness.get_by_role_and_label(Role::MenuItem, tr(Msg::CtxPaste));
+    send(&mut harness, [Event::Paste(text.clone())]);
+    assert_eq!(
+        chords(&harness),
+        1,
+        "a paste with a menu open is not asked for"
+    );
+    let ctx = harness.ctx.clone();
+    harness.state_mut().perform(&ctx, Action::Paste);
+    send(&mut harness, [Event::Paste(text)]);
+    assert_eq!(chords(&harness), 2, "the answer to the menu is taken");
 }

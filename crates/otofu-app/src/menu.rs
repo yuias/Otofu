@@ -259,8 +259,12 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
     // Delete only empties selected bars, so it is told apart from taking them
     // out of the score.
     let bars = editor.holds_bars();
+    let mut clipboard = Vec::new();
     let mut measures = Vec::new();
     if bars {
+        clipboard.push(plain(Action::Cut, Msg::CtxCut));
+        clipboard.push(plain(Action::Copy, Msg::CtxCopy));
+        clipboard.push(plain(Action::Paste, Msg::CtxPaste));
         measures.push(plain(Action::InsertBarsBefore, Msg::CtxInsertBefore));
         measures.push(plain(Action::InsertBarsAfter, Msg::CtxInsertAfter));
         measures.push(plain(Action::RemoveBars, Msg::CtxRemoveBars));
@@ -358,7 +362,7 @@ pub fn context(editor: &Editor) -> Vec<Entry> {
 
     let mut entries = Vec::new();
     let info = vec![plain(Action::FileInfo, Msg::MenuFileInfo)];
-    for group in [measures, top, kinds, info] {
+    for group in [clipboard, measures, top, kinds, info] {
         if group.is_empty() {
             continue;
         }

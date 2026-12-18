@@ -40,6 +40,12 @@ pub enum Action {
     InsertBarsAfter,
     /// Takes the selected bars out of the score, which Delete does not.
     RemoveBars,
+    /// Copies the selected bars to the clipboard and empties them.
+    Cut,
+    /// Copies the selected bars to the clipboard.
+    Copy,
+    /// Replaces bars from the first selected one with the copy on the clipboard.
+    Paste,
     Rest,
     Head,
     Stem,
@@ -115,6 +121,9 @@ impl Action {
             "delete" => Action::Delete,
             "insertBars" => Action::InsertBarsAfter,
             "removeBars" => Action::RemoveBars,
+            "cut" => Action::Cut,
+            "copy" => Action::Copy,
+            "paste" => Action::Paste,
             "rest" => Action::Rest,
             "head" => Action::Head,
             "stem" => Action::Stem,
@@ -245,14 +254,34 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
         .map(|(action, bindings)| (*action, bindings.as_slice()))
 }
 
-/// The actions that the key presses among `events` ask for.
+/// The actions that the key presses among `events` ask for, and Cut and Copy
+/// from egui's own events for them.
+///
+/// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
+/// `Event::Paste` and sends no key, so the events are what arrives. A key for
+/// one of the three is left out when its event is in the same frame, so that
+/// the two together do not run it twice. Paste carries the text it puts in
+/// and is read by the caller.
 ///
 /// `mac` makes Command the primary modifier, otherwise Ctrl is. With
 /// `native_menu`, the keys the menu bar takes as accelerators are left out, so
 /// that a press does not act twice, or, for a disabled item, not at all.
 pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Action> {
     let mut actions = Vec::new();
+    let has = |wanted: Action| {
+        events.iter().any(|event| match event {
+            egui::Event::Cut => wanted == Action::Cut,
+            egui::Event::Copy => wanted == Action::Copy,
+            egui::Event::Paste(_) => wanted == Action::Paste,
+            _ => false,
+        })
+    };
     for event in events {
+        match event {
+            egui::Event::Cut => actions.push(Action::Cut),
+            egui::Event::Copy => actions.push(Action::Copy),
+            _ => {}
+        }
         let egui::Event::Key {
             key,
             physical_key,
@@ -280,6 +309,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
             Some((*action, at))
         });
         if let Some((action, at)) = found
+            && !(matches!(action, Action::Cut | Action::Copy | Action::Paste) && has(action))
             && !(native_menu && at == 0 && action.in_menu())
         {
             actions.push(action);
@@ -371,5 +401,60 @@ mod tests {
             Some(Action::InsertBarsAfter)
         );
         assert_eq!(Action::from_name("removeBars"), Some(Action::RemoveBars));
+    }
+
+    #[test]
+    fn copy_and_cut_events_are_actions() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        let cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            pressed(&[egui::Event::Copy, egui::Event::Cut], false, false),
+            [Action::Copy, Action::Cut]
+        );
+        // A menu bar item never takes these.
+        assert_eq!(pressed(&[egui::Event::Copy], true, true), [Action::Copy]);
+        // egui sends no key for them; one that came besides the event must not
+        // run the action a second time.
+        let text = || egui::Event::Paste("text".to_owned());
+        for (mac, primary) in [(false, ctrl), (true, cmd)] {
+            // Paste's event gives no action here: the caller reads its text.
+            for (key, event, action, together) in [
+                (
+                    egui::Key::C,
+                    egui::Event::Copy,
+                    Action::Copy,
+                    vec![Action::Copy],
+                ),
+                (
+                    egui::Key::X,
+                    egui::Event::Cut,
+                    Action::Cut,
+                    vec![Action::Cut],
+                ),
+                (egui::Key::V, text(), Action::Paste, vec![]),
+            ] {
+                let key = press(key, primary);
+                assert_eq!(
+                    pressed(std::slice::from_ref(&key), mac, false),
+                    [action],
+                    "{action:?}"
+                );
+                assert_eq!(pressed(&[key, event], mac, false), together, "{action:?}");
+            }
+        }
+        // The text of a paste is for the caller to read.
+        assert!(pressed(&[egui::Event::Paste("text".to_owned())], false, false).is_empty());
+        // The table still gives the menu its labels.
+        assert_eq!(Action::Cut.keys(false), ["Ctrl", "X"]);
+        assert_eq!(Action::Copy.keys(true), ["⌘", "C"]);
+        assert_eq!(Action::Paste.keys(false), ["Ctrl", "V"]);
     }
 }

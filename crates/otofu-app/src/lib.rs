@@ -141,6 +141,10 @@ pub struct App {
     /// Whether a menu was open when the last frame ended. egui forgets its open
     /// popups when a pass begins, so the keys cannot ask at the start of one.
     popup_open: bool,
+    /// Set by the page menu's Paste, which asks the window for the clipboard.
+    /// The text comes back as an event in a later frame, perhaps before
+    /// `popup_open` has noticed that the menu closed.
+    paste_requested: bool,
     /// Attached once the window exists, so a test's `App` has none.
     #[cfg(any(target_os = "macos", windows))]
     menu: Option<menu_native::NativeMenu>,
@@ -170,6 +174,7 @@ impl App {
             orphans: Vec::new(),
             title: String::new(),
             popup_open: false,
+            paste_requested: false,
             #[cfg(any(target_os = "macos", windows))]
             menu: None,
             #[cfg(any(target_os = "macos", windows))]
@@ -488,6 +493,29 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        match action {
+            // Nothing goes to the clipboard where there are no bars to copy,
+            // and Cut deletes only what it copied: Windows also sends a cut
+            // for Shift+Delete.
+            Action::Copy | Action::Cut => {
+                if let Some(text) = self.editor.copied() {
+                    ctx.copy_text(text);
+                    if action == Action::Cut {
+                        self.perform(ctx, Action::Delete);
+                    }
+                }
+                return;
+            }
+            // The text comes back as `Event::Paste`.
+            Action::Paste => {
+                if self.editor.holds_bars() {
+                    self.paste_requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
+                return;
+            }
+            _ => {}
+        }
         match self.editor.perform(action) {
             Effect::None => {}
             Effect::Redraw => {
@@ -549,10 +577,32 @@ impl eframe::App for App {
         // A text field being typed in keeps its keys.
         // A menu that is open takes the keys, as in the web: Escape closes it
         // and an arrow does not move the note under it.
-        if !asking && !ctx.egui_wants_keyboard_input() && !self.popup_open {
+        let free = !asking && !ctx.egui_wants_keyboard_input();
+        if free && !self.popup_open {
             let actions = ctx.input(|input| actions::pressed(&input.events, MAC, NATIVE_MENU));
             for action in actions {
                 self.perform(ctx, action);
+            }
+        }
+        // A paste the menu asked for is let through although the menu was
+        // open when it was asked.
+        let requested = std::mem::take(&mut self.paste_requested);
+        if free && (requested || !self.popup_open) {
+            let texts: Vec<String> = ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Paste(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for text in texts {
+                if self.editor.paste(&text) == Effect::Redraw {
+                    self.page.invalidate();
+                    ctx.request_repaint();
+                }
             }
         }
         // After every way an action can arrive, so that an item turned off by

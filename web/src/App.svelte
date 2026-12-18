@@ -1493,6 +1493,9 @@
 
     const action = actionFor(event);
     if (!action) return;
+    // The browser fires its own copy, cut and paste events, which the page
+    // handles; preventing the key would stop them.
+    if (action === 'cut' || action === 'copy' || action === 'paste') return;
     // Escape's other meaning, leaving entry mode, waits for a drag to give up
     // the pointer first: the two share a key, not a moment.
     if (action === 'select' && dragged.length > 0) {

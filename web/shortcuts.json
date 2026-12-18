@@ -47,6 +47,12 @@
       { "code": "Backspace", "primary": true }
     ]
   },
+  "cut": {
+    "why": "The desktop app gets the clipboard keys from egui as events, not keys, and the browser as its own events; the entries give the menus their labels.",
+    "bindings": [{ "code": "KeyX", "primary": true }]
+  },
+  "copy": { "bindings": [{ "code": "KeyC", "primary": true }] },
+  "paste": { "bindings": [{ "code": "KeyV", "primary": true }] },
   "rest": {
     "why": "Finale's Simple Entry key for swapping a note and a rest in place.",
     "bindings": [{ "code": "KeyR" }]
