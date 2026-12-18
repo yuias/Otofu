@@ -22,6 +22,7 @@ midi = ["otofu-formats/midi", "dep:otofu-midi"]
 musx = ["otofu-formats/musx"]
 
 [dependencies]
+otofu-audio.workspace = true
 otofu-document.workspace = true
 otofu-drawlist.workspace = true
 otofu-engrave.workspace = true
@@ -30,6 +31,7 @@ otofu-format.workspace = true
 otofu-formats.workspace = true
 otofu-midi = { workspace = true, optional = true }
 otofu-model.workspace = true
+otofu-playback.workspace = true
 otofu-quantise.workspace = true
 otofu-render-pdf.workspace = true
 otofu-session.workspace = true

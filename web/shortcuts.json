@@ -79,6 +79,15 @@
   "value:Eighth": { "bindings": [{ "code": "Digit8" }, { "code": "Numpad4" }] },
   "value:Sixteenth": { "bindings": [{ "code": "Digit6" }, { "code": "Numpad3" }] },
   "value:ThirtySecond": { "bindings": [{ "code": "Digit3" }, { "code": "Numpad2" }] },
+  "play": {
+    "why": "Plays and stops the score. A menu item would give Space to the platform as an accelerator before the text fields saw it, and no one could type a space in a title.",
+    "native": true,
+    "bindings": [{ "code": "Space" }]
+  },
+  "playFromStart": {
+    "native": true,
+    "bindings": [{ "code": "Space", "shift": true }]
+  },
   "new": {
     "native": true,
     "bindings": [{ "code": "KeyN", "primary": true }]

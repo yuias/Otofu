@@ -266,3 +266,81 @@ fn the_app_feeds_key_events_through_perform() {
     assert!(!harness.state().editor.doc().session().can_redo());
     assert!(harness.state().editor.doc().session().can_undo());
 }
+
+#[test]
+fn space_plays_and_shift_space_plays_from_the_start() {
+    let space = |modifiers| press(Key::Space, Some(Key::Space), modifiers);
+    // Neither is a menu accelerator, so a native menu bar leaves both to egui.
+    for native_menu in [false, true] {
+        assert_eq!(
+            pressed(&[space(Modifiers::NONE)], true, native_menu),
+            [Action::Play],
+            "native menu: {native_menu}"
+        );
+        assert_eq!(
+            pressed(&[space(SHIFT)], true, native_menu),
+            [Action::PlayFromStart],
+            "native menu: {native_menu}"
+        );
+    }
+    // With an input method on, the physical key still says Space.
+    assert_eq!(
+        pressed(
+            &[press(Key::Enter, Some(Key::Space), Modifiers::NONE)],
+            true,
+            true
+        ),
+        [Action::Play]
+    );
+    // The primary modifier makes it another chord, such as Command+Space.
+    assert!(pressed(&[space(CMD)], true, false).is_empty());
+    assert!(pressed(&[space(CTRL)], false, false).is_empty());
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::NONE
+    };
+    assert!(pressed(&[space(alt)], true, false).is_empty());
+
+    assert_eq!(Action::from_name("play"), Some(Action::Play));
+    assert_eq!(
+        Action::from_name("playFromStart"),
+        Some(Action::PlayFromStart)
+    );
+    assert_eq!(Action::Play.keys(true), ["Space"]);
+    assert_eq!(Action::PlayFromStart.keys(false), ["Shift", "Space"]);
+}
+
+#[test]
+fn a_held_space_does_not_play_again() {
+    let held = |key, modifiers| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: true,
+        modifiers,
+    };
+    for native_menu in [false, true] {
+        assert!(pressed(&[held(Key::Space, Modifiers::NONE)], true, native_menu).is_empty());
+        assert!(pressed(&[held(Key::Space, SHIFT)], true, native_menu).is_empty());
+    }
+    // The press that started the hold still counts, with its repeats beside it.
+    let first = press(Key::Space, Some(Key::Space), Modifiers::NONE);
+    assert_eq!(
+        pressed(&[first, held(Key::Space, Modifiers::NONE)], true, true),
+        [Action::Play]
+    );
+    // Other keys go on repeating: an arrow key moves a note on every repeat.
+    assert_eq!(
+        pressed(&[held(Key::ArrowUp, Modifiers::NONE)], true, true),
+        [Action::Up]
+    );
+}
+
+#[test]
+fn clipboard_events_and_play_arrive_together() {
+    let space = press(Key::Space, Some(Key::Space), Modifiers::NONE);
+    assert_eq!(
+        pressed(&[Event::Copy, space], true, true),
+        [Action::Copy, Action::Play]
+    );
+}

@@ -28,6 +28,7 @@ pub mod menu_native;
 pub mod midi;
 pub mod page;
 pub mod palette;
+pub mod playback;
 pub mod prefs;
 pub mod print;
 #[cfg(target_os = "macos")]
@@ -49,10 +50,12 @@ use dialogs::{
 use doc::{Doc, Opening};
 use editor::{Editor, Effect, Leave};
 use eframe::egui;
-use i18n::{Msg, tr};
+use i18n::{Msg, tr, trf};
 use menu::MenuModel;
+use otofu_audio::Output;
 use otofu_session::NewDocument;
 use page::PageView;
+use playback::Playback;
 use prefs::Prefs;
 use recovery::{Orphan, Poll, Recovery, Schedule};
 use std::{path::Path, time::Duration};
@@ -133,6 +136,9 @@ pub struct App {
     /// Where unsaved edits are kept in case the app goes down. Attached by
     /// `main`, so a test's `App` keeps none.
     recovery: Option<Recovery>,
+    /// Attached by `main` where there is a sound device to play through, so a
+    /// test's `App` has none and the window shows no Play button.
+    playback: Option<Playback>,
     schedule: Schedule,
     /// Copies left behind, newest last, offered one at a time.
     orphans: Vec<Orphan>,
@@ -170,6 +176,7 @@ impl App {
             job: None,
             closing: false,
             recovery: None,
+            playback: None,
             schedule,
             orphans: Vec::new(),
             title: String::new(),
@@ -202,6 +209,17 @@ impl App {
         quit::attach(&cc.egui_ctx);
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = cc;
+    }
+
+    /// Plays through `output`, which opens its device at the first Play.
+    pub fn attach_playback(&mut self, output: Output) {
+        self.playback = Some(Playback::new(output));
+    }
+
+    /// Whether a score is playing. `None` without an output, where there is
+    /// nothing to play with.
+    pub fn playing(&self) -> Option<bool> {
+        self.playback.as_ref().map(Playback::playing)
     }
 
     /// Keeps recovery copies in `dir` and offers the ones left there by an
@@ -268,8 +286,17 @@ impl App {
         if matches!(doc.origin(), otofu_document::Origin::Newer { .. }) {
             self.ask = Some(Ask::Newer);
         }
+        self.close_playback();
         self.editor = Editor::new(doc);
         self.page.invalidate();
+    }
+
+    /// Stops the sound and closes the device. The performance belongs to the
+    /// document, and a new one may have the same revision as the old.
+    fn close_playback(&mut self) {
+        if let Some(playback) = &mut self.playback {
+            playback.close();
+        }
     }
 
     /// Whether a notice or prompt is over the page.
@@ -493,6 +520,20 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        if matches!(action, Action::Play | Action::PlayFromStart) {
+            if let Some(playback) = &mut self.playback {
+                let now = ctx.input(|input| input.time);
+                let session = self.editor.doc().session();
+                if let Err(error) = playback.toggle(session, action == Action::PlayFromStart, now) {
+                    self.ask = Some(Ask::Failed(trf(
+                        Msg::AppPlayFailed,
+                        &[("reason", &error.to_string())],
+                    )));
+                }
+                ctx.request_repaint();
+            }
+            return;
+        }
         match action {
             // Nothing goes to the clipboard where there are no bars to copy,
             // and Cut deletes only what it copied: Windows also sends a cut
@@ -554,12 +595,13 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Every way of closing the window arrives here, including Quit, which
         // sends the request itself.
-        if ctx.input(|input| input.viewport().close_requested())
-            && !self.closing
-            && self.editor.doc().unsaved()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
+        if ctx.input(|input| input.viewport().close_requested()) {
+            if !self.closing && self.editor.doc().unsaved() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.ask.get_or_insert(Ask::Unsaved(Leave::Close));
+            } else {
+                self.close_playback();
+            }
         }
         #[cfg(target_os = "macos")]
         quit::set_free_to_quit(self.closing || !self.editor.doc().unsaved());
@@ -603,6 +645,22 @@ impl eframe::App for App {
                     self.page.invalidate();
                     ctx.request_repaint();
                 }
+            }
+        }
+        // After the actions, so that an edit made by one of them ends playback
+        // in the same frame.
+        if let Some(playback) = &mut self.playback {
+            let now = ctx.input(|input| input.time);
+            let update = playback.update(self.editor.doc().session(), now);
+            if let Some(error) = update.failed {
+                self.ask.get_or_insert(Ask::Failed(trf(
+                    Msg::AppPlayFailed,
+                    &[("reason", &error.to_string())],
+                )));
+                ctx.request_repaint();
+            }
+            if let Some(seconds) = update.repaint_after {
+                ctx.request_repaint_after(Duration::from_secs_f64(seconds));
             }
         }
         // After every way an action can arrive, so that an item turned off by
@@ -661,7 +719,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some(action) = bar::show(ui, &self.editor) {
+        if let Some(action) = bar::show(ui, &self.editor, self.playing()) {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
         }
@@ -705,6 +763,7 @@ impl eframe::App for App {
                 Some(new_score::Outcome::Create(settings)) => {
                     // Unsaved edits were asked about before the dialog opened,
                     // and nothing could be edited behind it since.
+                    self.close_playback();
                     self.editor = Editor::new(Doc::new_blank(&settings, &self.fonts));
                     self.page.invalidate();
                     true

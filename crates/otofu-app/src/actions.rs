@@ -56,6 +56,10 @@ pub enum Action {
     /// Switches between inserting and overwriting while entering.
     EntryMode,
     Value(NoteValue),
+    /// Plays from where playback last stopped, or stops what plays.
+    Play,
+    /// Plays from the beginning.
+    PlayFromStart,
     New,
     Open,
     SaveAs,
@@ -132,6 +136,8 @@ impl Action {
             "select" => Action::Select,
             "enter" => Action::Enter,
             "entryMode" => Action::EntryMode,
+            "play" => Action::Play,
+            "playFromStart" => Action::PlayFromStart,
             "new" => Action::New,
             "open" => Action::Open,
             "saveAs" => Action::SaveAs,
@@ -257,6 +263,9 @@ pub fn table() -> impl Iterator<Item = (Action, &'static [Binding])> {
 /// The actions that the key presses among `events` ask for, and Cut and Copy
 /// from egui's own events for them.
 ///
+/// Holding Space sends repeats, which would toggle playback every few
+/// milliseconds, so a repeated key gives neither play action.
+///
 /// egui-winit turns primary+X, C and V into `Event::Cut`, `Event::Copy` and
 /// `Event::Paste` and sends no key, so the events are what arrives. A key for
 /// one of the three is left out when its event is in the same frame, so that
@@ -286,8 +295,8 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
             key,
             physical_key,
             pressed: true,
+            repeat,
             modifiers,
-            ..
         } = event
         else {
             continue;
@@ -311,6 +320,7 @@ pub fn pressed(events: &[egui::Event], mac: bool, native_menu: bool) -> Vec<Acti
         if let Some((action, at)) = found
             && !(matches!(action, Action::Cut | Action::Copy | Action::Paste) && has(action))
             && !(native_menu && at == 0 && action.in_menu())
+            && !(*repeat && matches!(action, Action::Play | Action::PlayFromStart))
         {
             actions.push(action);
         }

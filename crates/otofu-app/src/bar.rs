@@ -1,4 +1,4 @@
-//! The top bar: undo and redo, the view, the page, and the zoom.
+//! The top bar: play, undo and redo, the view, the page, and the zoom.
 
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Panel, Popup, RectAlign, Response, Sense, Ui,
@@ -30,8 +30,9 @@ const DIVIDER_MARGIN: f32 = 6.0;
 /// `--radius-md`.
 const RADIUS: u8 = 8;
 
-/// Draws the bar and returns what the user asked for.
-pub fn show(ui: &mut Ui, editor: &Editor) -> Option<Action> {
+/// Draws the bar and returns what the user asked for. `playing` is whether a
+/// score plays, or `None` where nothing can play, which leaves out the button.
+pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>) -> Option<Action> {
     let p = palette_of(ui);
     let frame = Frame::NONE.fill(p.surface).inner_margin(Margin {
         left: 12,
@@ -83,6 +84,42 @@ pub fn show(ui: &mut Ui, editor: &Editor) -> Option<Action> {
                 }
                 if button(ui, Icon::Undo, Msg::BarUndo, session.can_undo()) {
                     asked = Some(Action::Undo);
+                }
+                if let Some(playing) = playing {
+                    divider(ui);
+                    let (icon, name) = if playing {
+                        (Icon::Stop, Msg::BarStop)
+                    } else {
+                        (Icon::Play, Msg::BarPlay)
+                    };
+                    if button(ui, icon, name, true) {
+                        // egui also clicks a focused button on Space, which the
+                        // key table binds as well: a repeat must not toggle
+                        // again, and Shift starts over as it does elsewhere.
+                        let (held, shifted) = ui.input(|input| {
+                            let mut presses = input.events.iter().filter_map(|event| match event {
+                                egui::Event::Key {
+                                    key: key @ (egui::Key::Space | egui::Key::Enter),
+                                    pressed: true,
+                                    repeat,
+                                    modifiers,
+                                    ..
+                                } => Some((*key, *repeat, modifiers.shift)),
+                                _ => None,
+                            });
+                            let held = presses.clone().any(|(_, repeat, _)| repeat);
+                            let shifted =
+                                presses.any(|(key, _, shift)| key == egui::Key::Space && shift);
+                            (held, shifted)
+                        });
+                        if !held {
+                            asked = Some(if shifted {
+                                Action::PlayFromStart
+                            } else {
+                                Action::Play
+                            });
+                        }
+                    }
                 }
                 if let Some(action) = view_menu(ui, editor) {
                     asked = Some(action);

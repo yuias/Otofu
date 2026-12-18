@@ -41,6 +41,8 @@ fn main() -> eframe::Result {
                 app.attach_recovery(&dir);
             }
             app.attach_menu(cc);
+            #[cfg(target_os = "macos")]
+            app.attach_playback(otofu_audio::system());
             Ok(Box::new(app))
         }),
     )
