@@ -12,6 +12,10 @@ nod-audio-io.workspace = true
 nod-plugin.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nod-plugin-au.workspace = true
+nod-audio-coreaudio.workspace = true
+
 [dev-dependencies]
 otofu-model.workspace = true
 nod-audio-null.workspace = true

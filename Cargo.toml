@@ -27,6 +27,8 @@ otofu-playback = { path = "crates/otofu-playback" }
 nod-engine = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
 nod-audio-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
 nod-plugin = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
+nod-plugin-au = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
+nod-audio-coreaudio = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
 nod-audio-null = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
 
 anyhow = "1"

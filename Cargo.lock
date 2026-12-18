@@ -2399,6 +2399,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nod-audio-coreaudio"
+version = "0.1.0"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+dependencies = [
+ "nod-audio-io",
+ "objc2-audio-toolbox",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "nod-audio-io"
 version = "0.1.0"
 source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
@@ -2442,6 +2454,23 @@ dependencies = [
  "nod-engine",
  "raw-window-handle",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nod-plugin-au"
+version = "0.1.0"
+source = "git+ssh://git@github.com/yuias/nod.git?rev=5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c#5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c"
+dependencies = [
+ "block2 0.6.2",
+ "nod-engine",
+ "nod-plugin",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2579,6 +2608,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-audio-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
+dependencies = [
+ "bitflags 2.13.1",
+ "objc2 0.6.5",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2600,6 +2642,25 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags 2.13.1",
+ "objc2 0.6.5",
 ]
 
 [[package]]
@@ -2959,10 +3020,12 @@ name = "otofu-audio"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "nod-audio-coreaudio",
  "nod-audio-io",
  "nod-audio-null",
  "nod-engine",
  "nod-plugin",
+ "nod-plugin-au",
  "otofu-model",
  "otofu-playback",
  "thiserror 2.0.21",
