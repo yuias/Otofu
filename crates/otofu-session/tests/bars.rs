@@ -494,3 +494,329 @@ fn insert_refuses_bars_that_are_gone() {
         Err(BarRefusal::Gone)
     );
 }
+
+/// The chord a played bar holds.
+fn chord_in(score: &Score, part: usize, bar: usize) -> Id {
+    let Event::Chord(chord) = &score.parts[part].staves[0].measures[bar].voices[0].events[0] else {
+        unreachable!("a played bar holds a chord");
+    };
+    chord.id
+}
+
+/// The step of the note a played bar holds.
+fn step_in(score: &Score, part: usize, bar: usize) -> Step {
+    let Event::Chord(chord) = &score.parts[part].staves[0].measures[bar].voices[0].events[0] else {
+        unreachable!("a played bar holds a chord");
+    };
+    chord.notes[0].pitch().expect("a pitched note").step
+}
+
+fn steps(score: &Score, part: usize) -> Vec<Step> {
+    (0..score.parts[part].staves[0].measures.len())
+        .map(|bar| step_in(score, part, bar))
+        .collect()
+}
+
+/// Six bars, each on a note of its own.
+fn lettered() -> Vec<Measure> {
+    [Step::C, Step::D, Step::E, Step::F, Step::G, Step::A]
+        .into_iter()
+        .zip(1..)
+        .map(|(step, number)| played(number, step))
+        .collect()
+}
+
+#[test]
+fn remove_takes_every_staff_in_one_undo() {
+    let font = font_or_skip!();
+    let score = score_of(vec![lettered(), lettered()]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .remove_bars(&range(0, 2, 3))
+        .expect("two bars are selected");
+    assert_eq!(edit.select, None);
+    applied(&mut session, &edit);
+
+    let score = session.score();
+    assert_eq!(lengths(score), [4, 4]);
+    for part in 0..2 {
+        assert_eq!(
+            steps(score, part),
+            [Step::C, Step::D, Step::G, Step::A],
+            "part {part}"
+        );
+        assert_eq!(numbers(score, part), [1, 2, 3, 4], "part {part}");
+        // What stays is the same bar, not a copy.
+        let kept = [0, 1, 4, 5];
+        assert!(
+            score.parts[part].staves[0]
+                .measures
+                .iter()
+                .zip(kept)
+                .all(|(now, then)| now.id == before.parts[part].staves[0].measures[then].id)
+        );
+    }
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn remove_restates_clef_key_and_metre() {
+    let font = font_or_skip!();
+    let mut bars = lettered();
+    bars[0].attributes.clef = Some(Clef::TREBLE);
+    bars[0].attributes.key = Some(Key::Fifths(1));
+    bars[0].attributes.time = Some(TimeSignature::new(3, 4));
+    bars[1].attributes.clef = Some(Clef::BASS);
+    bars[1].attributes.key = Some(Key::Fifths(-2));
+    bars[2].attributes.time = Some(TimeSignature::new(2, 4));
+    // A change inside the bar outlasts it, so the bar after reads in alto.
+    let Event::Chord(change) = &mut bars[2].voices[0].events[0] else {
+        unreachable!("a played bar holds a chord");
+    };
+    change.clef_change = Some(Clef::ALTO);
+    // Bar 3 states nothing and bar 4 states its own key only.
+    bars[4].attributes.key = Some(Key::Fifths(3));
+    // A staff with nothing to restate, and one that already states its metre.
+    let mut stated = lettered();
+    stated[3].attributes.time = Some(TimeSignature::new(5, 4));
+    let score = score_of(vec![bars, lettered(), stated]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .remove_bars(&range(0, 1, 2))
+        .expect("two bars are selected");
+    applied(&mut session, &edit);
+
+    let attributes = |part: usize, bar: usize| {
+        session.score().parts[part].staves[0].measures[bar]
+            .attributes
+            .clone()
+    };
+    // Bar 3 is bar 1 now and reads as bar 3 did.
+    let restated = attributes(0, 1);
+    assert_eq!(restated.clef, Some(Clef::ALTO));
+    assert_eq!(restated.key, Some(Key::Fifths(-2)));
+    assert_eq!(restated.time, Some(TimeSignature::new(2, 4)));
+    assert_eq!(
+        attributes(0, 3).clef,
+        None,
+        "bars beyond the next are not touched"
+    );
+    assert_eq!(attributes(0, 2).key, Some(Key::Fifths(3)));
+    assert_eq!(attributes(1, 1), Default::default());
+    assert_eq!(attributes(2, 1).time, Some(TimeSignature::new(5, 4)));
+    assert_eq!(attributes(2, 1).clef, None);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn remove_the_first_bar_states_all_three() {
+    let font = font_or_skip!();
+    let mut bars = lettered();
+    bars[0].attributes.clef = Some(Clef::BASS);
+    bars[0].attributes.key = Some(Key::Fifths(2));
+    bars[0].attributes.time = Some(TimeSignature::new(3, 4));
+    bars[1].attributes.key = Some(Key::Fifths(-1));
+    let score = score_of(vec![bars, lettered()]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .remove_bars(&range(0, 0, 0))
+        .expect("a bar is selected");
+    applied(&mut session, &edit);
+
+    let first = |part: usize| {
+        session.score().parts[part].staves[0].measures[0]
+            .attributes
+            .clone()
+    };
+    let carried = first(0);
+    assert_eq!(carried.clef, Some(Clef::BASS));
+    assert_eq!(carried.key, Some(Key::Fifths(-1)), "its own key stays");
+    assert_eq!(carried.time, Some(TimeSignature::new(3, 4)));
+    // With nothing written before, the defaults are written out.
+    let defaults = first(1);
+    assert_eq!(defaults.clef, Some(Clef::TREBLE));
+    assert_eq!(defaults.key, Some(Key::C_MAJOR));
+    assert_eq!(defaults.time, Some(TimeSignature::new(4, 4)));
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn remove_drops_a_slur_into_the_block_and_keeps_one_over_it() {
+    let font = font_or_skip!();
+    let mut score = score_of(vec![lettered()]);
+    let chords: Vec<Id> = (0..6).map(|bar| chord_in(&score, 0, bar)).collect();
+    let slur = |from: usize, to: usize| Spanner::new(SpannerKind::Slur, chords[from], chords[to]);
+    score.parts[0].spanners = vec![slur(0, 2), slur(1, 4), slur(2, 3), slur(3, 5)];
+    score.assign_ids();
+    let over = score.parts[0].spanners[1];
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .remove_bars(&range(0, 2, 3))
+        .expect("two bars are selected");
+    applied(&mut session, &edit);
+
+    assert_eq!(
+        session.score().parts[0].spanners,
+        [over],
+        "only the slur over the block stays"
+    );
+    assert_eq!(lengths(session.score()), [4]);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn remove_the_last_bar_moves_the_final_barline() {
+    let font = font_or_skip!();
+    let mut ended = lettered();
+    ended[5].right_barline = Barline::Final;
+    ended[5].closing_clef = Some(Clef::BASS);
+    let mut doubled = lettered();
+    doubled[3].right_barline = Barline::Double;
+    doubled[5].right_barline = Barline::Final;
+    // Not ending in a final barline: nothing is moved.
+    let open = lettered();
+    let score = score_of(vec![ended, doubled, open]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    let edit = session
+        .remove_bars(&range(0, 4, 5))
+        .expect("two bars are selected");
+    applied(&mut session, &edit);
+
+    let score = session.score();
+    let barlines = |part: usize| -> Vec<Barline> {
+        score.parts[part].staves[0]
+            .measures
+            .iter()
+            .map(|bar| bar.right_barline)
+            .collect()
+    };
+    assert_eq!(
+        barlines(0),
+        [
+            Barline::Regular,
+            Barline::Regular,
+            Barline::Regular,
+            Barline::Final
+        ]
+    );
+    assert_eq!(barlines(1)[3], Barline::Final);
+    assert_eq!(barlines(2), [Barline::Regular; 4]);
+    // The clef that closed the staff goes with its bar, and the bars left
+    // read as they did.
+    assert_eq!(
+        score.parts[0].staves[0].measures[..3],
+        before.parts[0].staves[0].measures[..3]
+    );
+    assert_eq!(score.parts[0].staves[0].measures[3].closing_clef, None);
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn remove_a_pickup_keeps_the_numbers() {
+    let bars = |numbers: &[u32]| -> Vec<Measure> {
+        numbers
+            .iter()
+            .map(|&number| played(number, Step::C))
+            .collect()
+    };
+    let cases: [(&[u32], usize, &[u32]); 3] = [
+        // The pickup goes, and the first full bar is still the first.
+        (&[0, 1, 2, 3, 4], 0, &[1, 2, 3, 4]),
+        // A bar after the pickup goes: what follows counts on from it.
+        (&[0, 1, 2, 3, 4], 1, &[0, 1, 2, 3]),
+        // Only up to the place where the source counts afresh.
+        (&[1, 2, 3, 1, 2, 3], 1, &[1, 2, 1, 2, 3]),
+    ];
+    for (given, removed, expected) in cases {
+        let score = score_of(vec![bars(given), bars(given)]);
+        let before = score.clone();
+        let mut session = opened(score, font_or_skip!());
+
+        let edit = session
+            .remove_bars(&range(0, removed, removed))
+            .expect("a bar is selected");
+        applied(&mut session, &edit);
+        for part in 0..2 {
+            assert_eq!(numbers(session.score(), part), expected, "{given:?}");
+        }
+        session.undo().expect("one step undoes it");
+        assert_eq!(session.score(), &before);
+    }
+}
+
+#[test]
+fn remove_every_bar_is_refused() {
+    let font = font_or_skip!();
+    let score = score_of(vec![numbered(3), numbered(3)]);
+    let before = score.clone();
+    let mut session = opened(score, font);
+
+    assert_eq!(
+        session.remove_bars(&range(0, 0, 2)),
+        Err(BarRefusal::EveryBar)
+    );
+    let mut every = range(0, 2, 0);
+    every.stack = true;
+    assert_eq!(session.remove_bars(&every), Err(BarRefusal::EveryBar));
+    assert_eq!(session.score(), &before);
+    // One short of every bar is allowed.
+    let edit = session.remove_bars(&range(0, 0, 1)).expect("a bar is left");
+    applied(&mut session, &edit);
+    assert_eq!(lengths(session.score()), [1, 1]);
+
+    let uneven = opened(score_of(vec![numbered(6), numbered(5)]), font_or_skip!());
+    assert_eq!(uneven.remove_bars(&range(0, 1, 2)), Err(BarRefusal::Uneven));
+    assert_eq!(uneven.remove_bars(&range(0, 40, 41)), Err(BarRefusal::Gone));
+}
+
+#[test]
+fn remove_a_gathered_rest_takes_all_its_bars() {
+    let font = font_or_skip!();
+    let mut resting: Vec<Measure> = (1..=7).map(Measure::new).collect();
+    resting[1].multiple_rest = Some(3);
+    let score = score_of(vec![numbered(7), resting]);
+    let cello = score.parts[1].id;
+    let before = score.clone();
+    let mut session = opened(score, font);
+    // The rest is gathered only where every staff drawn is silent.
+    session.set_view(View::Part(cello)).expect("a part");
+
+    // The bar that shows the rest stands for the bars 1 to 3.
+    let edit = session
+        .remove_bars(&range(1, 1, 1))
+        .expect("a bar is selected");
+    applied(&mut session, &edit);
+
+    let score = session.score();
+    assert_eq!(lengths(score), [4, 4]);
+    assert_eq!(numbers(score, 0), [1, 2, 3, 4]);
+    assert!(
+        score.parts[1].staves[0]
+            .measures
+            .iter()
+            .all(|bar| bar.multiple_rest.is_none())
+    );
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}

@@ -119,6 +119,111 @@ impl Session {
         })
     }
 
+    /// Takes the bars `range` covers out of every staff of the score, leaving
+    /// the bar after them reading as it did.
+    pub fn remove_bars(&self, range: &BarRange) -> Result<BarEdit, BarRefusal> {
+        let span = self.span(range).ok_or(BarRefusal::Gone)?;
+        let len = self.even_len().ok_or(BarRefusal::Uneven)?;
+        if span.start == 0 && span.end >= len {
+            return Err(BarRefusal::EveryBar);
+        }
+        let (a, b) = (span.start, span.end);
+
+        // A curve with an end in a removed bar has to go before the bar can.
+        let separated = separate(&self.score, |_, _, measure| !span.contains(&measure));
+        let mut commands: Vec<Command> = separated
+            .curves
+            .into_iter()
+            .map(|id| Command::RemoveSpanner { id })
+            .collect();
+        commands.extend(
+            separated
+                .directions
+                .into_iter()
+                .map(|(event, directions)| Command::SetDirections { event, directions }),
+        );
+        commands.extend(separated.accidentals.into_iter().map(|(note, accidental)| {
+            Command::SetAccidental {
+                note,
+                accidental: Some(accidental),
+            }
+        }));
+
+        for (part, held) in self.score.parts.iter().enumerate() {
+            for (staff, held) in held.staves.iter().enumerate() {
+                // The bar that follows inherited its clef, key and metre from
+                // the bars that go, and the first bar has nothing to inherit
+                // from but the defaults.
+                if let Some(next) = held.measures.get(b)
+                    && let Some(after) = self.entering(part, staff, b)
+                    && let Some(before) = self.entering(part, staff, a)
+                {
+                    let mut attributes = next.attributes.clone();
+                    let moved = |differs: bool| a == 0 || differs;
+                    if attributes.clef.is_none() && moved(after.clef != before.clef) {
+                        attributes.clef = Some(after.clef);
+                    }
+                    if attributes.key.is_none() && moved(after.key != before.key) {
+                        attributes.key = Some(after.key);
+                    }
+                    if attributes.time.is_none() && moved(after.time != before.time) {
+                        attributes.time = Some(after.time);
+                    }
+                    if attributes != next.attributes {
+                        commands.push(Command::SetAttributes {
+                            measure: next.id,
+                            attributes,
+                        });
+                    }
+                }
+
+                // The ending moves up to the bar that is last now.
+                if b == len
+                    && held.measures[b - 1].right_barline == Barline::Final
+                    && matches!(
+                        held.measures[a - 1].right_barline,
+                        Barline::Regular | Barline::Double
+                    )
+                {
+                    commands.push(Command::SetRightBarline {
+                        measure: held.measures[a - 1].id,
+                        barline: Barline::Final,
+                    });
+                }
+            }
+        }
+
+        commands.extend((a..b).map(|_| Command::RemoveMeasure { at: a }));
+
+        // The bars after count on from the last one before them, until the
+        // source starts counting again.
+        if b < len {
+            let numbers: Vec<u32> = self.score.parts[0].staves[0]
+                .measures
+                .iter()
+                .map(|bar| bar.number)
+                .collect();
+            let by = i64::from(numbers[a].max(1)) - i64::from(numbers[b]);
+            if by < 0
+                && let Ok(by) = i32::try_from(by)
+            {
+                let stop = (b + 1..len)
+                    .find(|&bar| numbers[bar] < numbers[bar - 1])
+                    .unwrap_or(len);
+                commands.push(Command::ShiftMeasureNumbers {
+                    from: a,
+                    to: stop - (b - a),
+                    by,
+                });
+            }
+        }
+
+        Ok(BarEdit {
+            commands,
+            select: None,
+        })
+    }
+
     /// The measures `range` covers: from the first one drawn in it to the end
     /// of the last, a gathered rest counting as every bar it stands for.
     fn span(&self, range: &BarRange) -> Option<Range<usize>> {
@@ -298,7 +403,6 @@ fn cut_ties(
 }
 
 /// What has to change so that nothing is left running into a bar that is gone.
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Default)]
 struct Separated {
     /// Curves with an end in a bar that is not kept.
@@ -317,7 +421,6 @@ struct Separated {
 /// kind and number after it. A pair with both ends kept, or neither, stays as
 /// it is, whatever lies between; a mark that pairs with nothing is not ours to
 /// touch.
-#[cfg_attr(not(test), expect(dead_code))]
 fn separate(score: &Score, kept: impl Fn(usize, usize, usize) -> bool) -> Separated {
     /// A direction on its event, in the order the engraver collects them.
     struct Mark<'a> {
