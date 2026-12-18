@@ -3,10 +3,12 @@
 //! The crate depends on the model only, so a front end of any kind can use it.
 
 mod order;
+mod sounds;
 
 use otofu_model::Beats;
 
 pub use order::{bar_lengths, played_order};
+pub use sounds::{PartSound, drum_key, part_sound};
 
 /// A point in time, counted in ticks of the written (not the heard) tempo.
 pub type Tick = u64;
