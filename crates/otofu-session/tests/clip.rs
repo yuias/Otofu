@@ -4,9 +4,9 @@ use otofu_document::Document;
 use otofu_engrave::EngraveOptions;
 use otofu_font::{NominalText, SmuflFont};
 use otofu_model::{
-    Barline, Beats, Chord, Direction, DirectionKind, Duration, Enclosure, Event, Grace, Hairpin,
-    Id, Key, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
-    TimeSignature, Voice,
+    Barline, Beats, Chord, Clef, Direction, DirectionKind, Duration, Enclosure, Event, Grace,
+    Hairpin, Id, Key, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
+    Step, TimeSignature, Voice,
 };
 use otofu_session::{BarAt, BarEdit, BarRange, BarRefusal, Session, View};
 use std::collections::BTreeSet;
@@ -817,4 +817,212 @@ fn paste_in_a_part_view_stays_in_the_part() {
     assert_eq!(score.parts[0], before.parts[0]);
     assert_eq!(score.parts[2], before.parts[2]);
     assert_eq!(edit.select, Some(range(1, 2, 2)));
+}
+
+#[test]
+fn paste_past_the_end_adds_bars_on_every_staff() {
+    assets_or_skip!();
+    let from = opened(score_of(vec![numbered(3)]));
+    let text = from.copy_bars(&range(0, 0, 2)).expect("bars are drawn");
+
+    let mut score = score_of(vec![numbered(4), numbered(4)]);
+    for part in &mut score.parts {
+        let last = &mut part.staves[0].measures[3];
+        last.right_barline = Barline::Final;
+        last.closing_clef = Some(Clef::BASS);
+    }
+    // A slur and a tie in the part left alone, both ending in the old last bar.
+    let held = |at| chord_of(events(bar(&score, 1, at))[0]).clone();
+    let (third, fourth) = (held(2), held(3));
+    score.parts[1].spanners = vec![
+        Spanner::new(SpannerKind::Slur, third.id, fourth.id),
+        Spanner::new(SpannerKind::Tie, third.notes[0].id, fourth.notes[0].id),
+    ];
+    score.assign_ids();
+    let mut session = opened(score);
+    let before = session.score().clone();
+
+    // Bar 4 is selected, and three bars go in from there: two do not exist.
+    let edit = pasted(&mut session, &range(0, 3, 3), &text);
+
+    let score = session.score();
+    assert!(
+        score
+            .parts
+            .iter()
+            .all(|part| part.staves[0].measures.len() == 6)
+    );
+    for nth in 0..3 {
+        assert_eq!(
+            shape(bar(score, 0, 3 + nth)),
+            shape(bar(from.score(), 0, nth))
+        );
+    }
+    // The other staff has a whole-bar rest in each new bar.
+    for at in [4, 5] {
+        let rest = events(bar(score, 1, at));
+        assert!(matches!(
+            rest[..],
+            [Event::Rest(rest)] if rest.duration == Duration::Measure
+        ));
+    }
+    for part in 0..2 {
+        let numbers: Vec<u32> = (0..6).map(|at| bar(score, part, at).number).collect();
+        assert_eq!(numbers, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(bar(score, part, 3).right_barline, Barline::Regular);
+        assert_eq!(bar(score, part, 5).right_barline, Barline::Final);
+    }
+    // The clef closing the staff is stated by the first new bar, unless the
+    // copy says better.
+    assert_eq!(bar(score, 1, 4).attributes.clef, Some(Clef::BASS));
+    assert_eq!(bar(score, 0, 4).attributes.clef, None);
+    assert_eq!(score.parts[1].spanners, before.parts[1].spanners);
+    assert_ids_unique(score);
+
+    let select = edit.select.expect("the pasted bars are selected");
+    assert_eq!(select, range(0, 3, 5));
+    assert!(session.bars_held(&select).is_some());
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+/// Bars with the clef one of them states, so that a copy of them holds it.
+fn clefs_in(staff: usize, stated: &[(usize, Clef)]) -> Vec<Measure> {
+    let mut bars = numbered(staff);
+    for &(at, clef) in stated {
+        bars[at].attributes.clef = Some(clef);
+    }
+    bars
+}
+
+fn copy_of(bars: Vec<Measure>, first: usize, last: usize) -> String {
+    opened(score_of(vec![bars]))
+        .copy_bars(&range(0, first, last))
+        .expect("bars are drawn")
+}
+
+#[test]
+fn paste_carries_a_clef_change_inside() {
+    assets_or_skip!();
+    // The second bar states bass, and the third changes inside.
+    let mut copied = clefs_in(4, &[(1, Clef::BASS)]);
+    *copied[2].voices[0].events[0].clef_change_mut() = Some(Clef::ALTO);
+    let text = copy_of(copied, 0, 2);
+
+    let mut bars = numbered(7);
+    bars[3].attributes.key = Some(Key::Fifths(2));
+    bars[3].attributes.key_hidden = true;
+    bars[3].attributes.time = Some(TimeSignature::new(4, 4));
+    // A clef the copy does not state in this bar goes, and the bar after it
+    // reads it.
+    bars[4].attributes.clef = Some(Clef::ALTO);
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+
+    pasted(&mut session, &range(0, 2, 2), &text);
+
+    let score = session.score();
+    assert_eq!(bar(score, 0, 2).attributes, bar(&before, 0, 2).attributes);
+    let second = &bar(score, 0, 3).attributes;
+    assert_eq!(second.clef, Some(Clef::BASS));
+    assert_eq!(second.key, Some(Key::Fifths(2)));
+    assert!(second.key_hidden);
+    assert_eq!(second.time, Some(TimeSignature::new(4, 4)));
+    let third = bar(score, 0, 4);
+    assert_eq!(third.attributes.clef, None);
+    assert_eq!(events(third)[0].clef_change(), Some(Clef::ALTO));
+    // The block ends in the clef the change gave, which the next bar read as
+    // well.
+    assert_eq!(bar(score, 0, 5), bar(&before, 0, 5));
+
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_restores_the_clef_after_the_block() {
+    assets_or_skip!();
+    let ends_in_treble = copy_of(clefs_in(3, &[(0, Clef::BASS), (1, Clef::TREBLE)]), 0, 1);
+    let ends_in_bass = copy_of(clefs_in(3, &[(1, Clef::BASS)]), 0, 1);
+
+    // Everything from the first bar is in bass, then the block's own bars.
+    let in_bass = || {
+        let mut bars = numbered(6);
+        bars[0].attributes.clef = Some(Clef::BASS);
+        bars
+    };
+    let mut session = opened(score_of(vec![in_bass()]));
+    let before = session.score().clone();
+
+    pasted(&mut session, &range(0, 1, 1), &ends_in_treble);
+    let score = session.score();
+    // The bar after reads bass as it did.
+    assert_eq!(bar(score, 0, 3).attributes.clef, Some(Clef::BASS));
+    assert_eq!(bar(score, 0, 4), bar(&before, 0, 4));
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+
+    // A block that ends in the clef the next bar read has nothing to restate.
+    let edit = session
+        .paste_bars(&range(0, 1, 1), &ends_in_bass)
+        .expect("the text pastes");
+    let writes_clef = |edit: &BarEdit, bar: &Measure| {
+        edit.commands.iter().any(|command| {
+            matches!(command, otofu_model::Command::SetAttributes { measure, .. } if *measure == bar.id)
+        })
+    };
+    assert!(!writes_clef(&edit, bar(&before, 0, 3)));
+
+    // A bar that states its own clef is left as it is.
+    let mut own = in_bass();
+    own[3].attributes.clef = Some(Clef::ALTO);
+    let mut session = opened(score_of(vec![own]));
+    let before = session.score().clone();
+    pasted(&mut session, &range(0, 1, 1), &ends_in_treble);
+    assert_eq!(bar(session.score(), 0, 3), bar(&before, 0, 3));
+
+    // The replaced bar stated a clef the copy does not: the bar after reads
+    // what that clef gave it, though the block now ends in bass.
+    let mut stated = in_bass();
+    stated[2].attributes.clef = Some(Clef::TREBLE);
+    let mut session = opened(score_of(vec![stated]));
+    let before = session.score().clone();
+    pasted(&mut session, &range(0, 1, 1), &copy_of(numbered(3), 0, 1));
+    let score = session.score();
+    assert_eq!(bar(score, 0, 2).attributes.clef, None);
+    assert_eq!(bar(score, 0, 3).attributes.clef, Some(Clef::TREBLE));
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+}
+
+#[test]
+fn paste_ignores_the_opening_clef() {
+    assets_or_skip!();
+    // The copy opens in bass, and the bar it goes in states alto.
+    let text = copy_of(clefs_in(3, &[(0, Clef::BASS)]), 0, 1);
+    let clip: serde_json::Value = serde_json::from_str(&text).expect("a clip is JSON");
+    let opening = &clip["score"]["parts"][0]["staves"][0]["measures"][0]["attributes"]["clef"];
+    assert!(!opening.is_null());
+
+    let mut bars = numbered(5);
+    bars[1].attributes.clef = Some(Clef::ALTO);
+    let mut session = opened(score_of(vec![bars]));
+    let before = session.score().clone();
+    pasted(&mut session, &range(0, 1, 1), &text);
+    let score = session.score();
+    assert_eq!(bar(score, 0, 1).attributes.clef, Some(Clef::ALTO));
+    assert_eq!(bar(score, 0, 2).attributes.clef, None);
+    // The block ends in the clef the first bar states, as the next bar read.
+    assert_eq!(bar(score, 0, 3), bar(&before, 0, 3));
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
+
+    // Where the bar states none, it is not given the copy's either.
+    let mut session = opened(score_of(vec![numbered(5)]));
+    let before = session.score().clone();
+    pasted(&mut session, &range(0, 1, 1), &text);
+    assert_eq!(bar(session.score(), 0, 1).attributes.clef, None);
+    session.undo().expect("one step undoes it");
+    assert_eq!(session.score(), &before);
 }

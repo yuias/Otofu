@@ -355,7 +355,7 @@ impl Session {
     /// `count` empty bars put in at `at` on every staff, which read as the bar
     /// before them: they state no clef, key or metre. Each holds one whole-bar
     /// rest in the lowest voice number its neighbour has.
-    fn blank_bars(
+    pub(super) fn blank_bars(
         &self,
         at: usize,
         count: usize,

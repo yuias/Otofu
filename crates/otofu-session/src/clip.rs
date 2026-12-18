@@ -8,8 +8,8 @@ use super::bars::separate;
 use super::{BarAt, BarRange, Mint, Session, prepend_directions, rehomed};
 use otofu_document::{VERSION, repair};
 use otofu_model::{
-    Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Part, Rest,
-    Score, Spanner, Staff, TimeSignature, Voice,
+    Accidental, Beats, Clef, Command, Direction, DirectionKind, Duration, Event, Id, Measure,
+    MeasureAttributes, Part, Rest, Score, Spanner, Staff, TimeSignature, Voice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -219,7 +219,8 @@ impl Session {
     /// Puts the bars `text` holds over the bars from the first one `range`
     /// covers, on the staves from its top one downwards. What belongs to the
     /// place, from barlines to rehearsal marks, stays; the rest of the bars is
-    /// replaced under new ids.
+    /// replaced under new ids. What runs past the last bar goes in new bars,
+    /// added on every staff.
     pub fn paste_bars(&self, range: &BarRange, text: &str) -> Result<BarEdit, BarRefusal> {
         let clip = Clip::read(text)?;
         let at = self.span(range).ok_or(BarRefusal::Gone)?.start;
@@ -269,23 +270,45 @@ impl Session {
             }
             times.push(bars);
         }
-        if at + count > len {
-            return Err(BarRefusal::Gone);
+
+        // The bars past the end are made first, from the same ids, so that a
+        // command later in the batch can name them.
+        let block = at..at + count;
+        let mut mint = Mint(self.score.unminted());
+        let mut commands = self.blank_bars(len, block.end.saturating_sub(len), &mut mint);
+        let mut added: HashMap<(usize, usize, usize), Measure> = HashMap::new();
+        for command in &commands {
+            if let Command::InsertMeasure { at, measures } = command {
+                for (part, staves) in measures.iter().enumerate() {
+                    for (row, bar) in staves.iter().enumerate() {
+                        added.insert((part, row, *at), bar.clone());
+                    }
+                }
+            }
         }
 
         // What crosses the block's edge goes before its bars can be replaced.
-        let block = at..at + count;
         let rows: HashSet<(usize, usize)> = pairs.iter().map(|&(_, row)| row).collect();
-        let mut commands = separate(&self.score, |part, staff, measure| {
-            !(rows.contains(&(part, staff)) && block.contains(&measure))
-        })
-        .into_commands();
+        commands.extend(
+            separate(&self.score, |part, staff, measure| {
+                !(rows.contains(&(part, staff)) && block.contains(&measure))
+            })
+            .into_commands(),
+        );
 
-        let mut mint = Mint(self.score.unminted());
         // Each old id with its new one and the part it was pasted into.
         let mut renamed: HashMap<Id, (Id, usize)> = HashMap::new();
         for (&(staff, (part, row)), times) in pairs.iter().zip(&times) {
             let target = &self.score.parts[part].staves[row];
+            let old_bars: Vec<&Measure> = block
+                .clone()
+                .map(|bar| {
+                    target
+                        .measures
+                        .get(bar)
+                        .unwrap_or_else(|| &added[&(part, row, bar)])
+                })
+                .collect();
             // The staff keeps its own voice numbers, which tell its voices
             // from those of the staves around it.
             let copied = staff
@@ -294,15 +317,16 @@ impl Session {
                 .flat_map(|bar| &bar.voices)
                 .map(|voice| voice.number)
                 .min();
-            let here = target.measures[block.clone()]
+            let here = old_bars
                 .iter()
                 .find_map(|bar| bar.voices.iter().map(|voice| voice.number).min());
             let shift = match (copied, here) {
                 (Some(copied), Some(here)) => i16::from(here) - i16::from(copied),
                 _ => 0,
             };
+            let mut clef = self.entering(part, row, at).ok_or(BarRefusal::Gone)?.clef;
             for (nth, bar) in staff.measures.iter().enumerate() {
-                let old = &target.measures[at + nth];
+                let old = old_bars[nth];
 
                 // Marks of the place stay at the position they were written.
                 let mut marks = Vec::new();
@@ -337,6 +361,44 @@ impl Session {
                     measure: old.id,
                     voices,
                 });
+
+                // The first bar keeps the clef it states: the one the copy
+                // opened in is not carried. A later bar takes the copy's, or
+                // states none and reads as the bar before.
+                let mut attributes = old.attributes.clone();
+                if nth > 0 {
+                    attributes.clef = bar.attributes.clef;
+                }
+                if attributes != old.attributes {
+                    commands.push(Command::SetAttributes {
+                        measure: old.id,
+                        attributes: attributes.clone(),
+                    });
+                }
+                if let Some(stated) = attributes.clef {
+                    clef = stated;
+                }
+                if let Some(&(_, change)) = bar.clef_changes(&times[nth]).last() {
+                    clef = change;
+                }
+            }
+
+            // The bar after the block read the clef the old bars left, which
+            // it keeps unless it states one.
+            if let Some(next) = target.measures.get(block.end) {
+                let was = self
+                    .entering(part, row, block.end)
+                    .ok_or(BarRefusal::Gone)?
+                    .clef;
+                if clef != was && next.attributes.clef.is_none() {
+                    commands.push(Command::SetAttributes {
+                        measure: next.id,
+                        attributes: MeasureAttributes {
+                            clef: Some(was),
+                            ..next.attributes.clone()
+                        },
+                    });
+                }
             }
         }
 
