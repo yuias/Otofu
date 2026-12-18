@@ -483,6 +483,16 @@ pub enum Command {
         source_break: Option<SourceBreak>,
         staff_size: Option<u16>,
     },
+    /// Replaces everything a measure holds, in one command rather than one
+    /// insert and one removal per event. The measure's own old ids may come
+    /// back in `voices`; what carries none is given one. Refuses (`Taken`) an
+    /// id the rest of the score has, or one used twice within `voices`, and
+    /// (`StillSpanned`) a curve ending on an id that `voices` leaves out; a
+    /// refusal changes nothing.
+    SetVoices {
+        measure: Id,
+        voices: Vec<Voice>,
+    },
     SetLeftBarline {
         measure: Id,
         barline: Option<Barline>,
@@ -735,6 +745,7 @@ impl Score {
                     staff_size: mem::replace(&mut target.staff_size, staff_size),
                 })
             }
+            Command::SetVoices { measure, voices } => self.set_voices(measure, voices),
             Command::SetLeftBarline { measure, barline } => Ok(Command::SetLeftBarline {
                 measure,
                 barline: mem::replace(&mut self.measure_mut(measure)?.left_barline, barline),
@@ -1163,6 +1174,61 @@ impl Score {
             Some(id) => Err(EditError::Taken(id)),
             None => Ok(()),
         }
+    }
+
+    fn set_voices(&mut self, measure: Id, voices: Vec<Voice>) -> Result<Command, EditError> {
+        let Located::Measure {
+            part,
+            staff,
+            measure: index,
+        } = self.found(measure)?
+        else {
+            return Err(EditError::WrongKind {
+                id: measure,
+                found: self.found(measure)?,
+            });
+        };
+        let held = &self.parts[part].staves[staff].measures[index].voices;
+        let old: Vec<Id> = held
+            .iter()
+            .flat_map(|voice| &voice.events)
+            .flat_map(Event::ids)
+            .collect();
+        let carried: Vec<Id> = voices
+            .iter()
+            .flat_map(|voice| &voice.events)
+            .flat_map(Event::ids)
+            .filter(|id| id.is_assigned())
+            .collect();
+
+        // The bar's own ids are the ones allowed to come back, so they do not
+        // count as taken; anything else the score holds does. One id used
+        // twice within `voices` would leave two things answering to it.
+        let own: HashSet<Id> = old.iter().copied().collect();
+        let elsewhere: HashSet<Id> = self.ids().filter(|id| !own.contains(id)).collect();
+        let mut seen = HashSet::new();
+        if let Some(&id) = carried
+            .iter()
+            .find(|id| elsewhere.contains(id) || !seen.insert(**id))
+        {
+            return Err(EditError::Taken(id));
+        }
+        // A curve may end on an event that is kept, since the id still names it.
+        let kept: HashSet<Id> = carried.into_iter().collect();
+        self.refuse_if_spanned(
+            part,
+            old.into_iter().filter(|id| !kept.contains(id)).collect(),
+        )?;
+
+        let was = mem::replace(
+            &mut self.parts[part].staves[staff].measures[index].voices,
+            voices,
+        );
+        self.assign_ids();
+        Ok(Command::SetVoices {
+            measure,
+            voices: was,
+        })
     }
 
     fn remove_measure(&mut self, at: usize) -> Result<Command, EditError> {
@@ -1676,6 +1742,21 @@ mod tests {
                 },
             ),
             (
+                "SetVoices",
+                Command::SetVoices {
+                    measure: at.measure,
+                    voices: {
+                        // The tie ends on the first chord, so it has to stay.
+                        let mut voices = score.parts[0].staves[0].measures[0].voices.clone();
+                        voices.push(voice_of(Event::Rest(Rest::new(Duration::new(
+                            NoteValue::Whole,
+                        )))));
+                        voices[1].number = 2;
+                        voices
+                    },
+                },
+            ),
+            (
                 "SetMeasureLayout",
                 Command::SetMeasureLayout {
                     measure: at.measure,
@@ -1863,6 +1944,84 @@ mod tests {
             .expect_err("a shift past u32 should be refused");
         assert_eq!(error, EditError::OutOfRange(1));
         assert_eq!(edited, held);
+    }
+
+    #[test]
+    fn set_voices_refuses_a_spanned_event_and_a_taken_id() {
+        let before = score();
+        let at = named(&before);
+        let fresh = before.unminted().next().expect("ids never run out");
+        let rest_with = |id: Id| {
+            let mut rest = Rest::new(Duration::new(NoteValue::Whole));
+            rest.id = id;
+            voice_of(Event::Rest(rest))
+        };
+        let refused = |voices: Vec<Voice>| {
+            let mut score = before.clone();
+            let error = score
+                .apply(Command::SetVoices {
+                    measure: at.measure,
+                    voices,
+                })
+                .expect_err("this should be refused");
+            assert_eq!(score, before, "a refusal changed the score");
+            error
+        };
+
+        assert_eq!(
+            refused(Vec::new()),
+            EditError::StillSpanned {
+                target: at.note,
+                spanner: at.spanner,
+            }
+        );
+        // Held by the next bar, by a part, and by the bar itself.
+        for taken in [at.next, at.part, at.measure] {
+            assert_eq!(refused(vec![rest_with(taken)]), EditError::Taken(taken));
+        }
+        // Twice within the new voices themselves.
+        let mut twice = rest_with(fresh);
+        twice.events.extend(rest_with(fresh).events);
+        assert_eq!(refused(vec![twice]), EditError::Taken(fresh));
+        let mut other = rest_with(fresh);
+        other.number = 2;
+        assert_eq!(
+            refused(vec![rest_with(fresh), other]),
+            EditError::Taken(fresh)
+        );
+    }
+
+    #[test]
+    fn set_voices_may_keep_the_bars_own_ids() {
+        let before = score();
+        let at = named(&before);
+        // The chord the tie ends on stays, so the tie stays; what carries no
+        // id is given one.
+        let mut voices = before.parts[0].staves[0].measures[0].voices.clone();
+        voices[0]
+            .events
+            .push(Event::Rest(Rest::new(Duration::new(NoteValue::Half))));
+        let mut after = before.clone();
+        let inverse = after
+            .apply(Command::SetVoices {
+                measure: at.measure,
+                voices,
+            })
+            .expect("the bar's own ids are not taken");
+
+        let held = &after.parts[0].staves[0].measures[0].voices[0].events;
+        assert_eq!(held[0].id(), at.chord);
+        assert!(held[1].id().is_assigned());
+        let ids: Vec<Id> = after.ids().filter(|id| id.is_assigned()).collect();
+        assert_eq!(
+            ids.len(),
+            ids.iter().collect::<HashSet<_>>().len(),
+            "an id is answered to twice"
+        );
+        assert_eq!(after.parts[0].spanners, before.parts[0].spanners);
+
+        after.apply(inverse).expect("the undo is accepted");
+        assert_eq!(after, before);
     }
 
     #[test]
