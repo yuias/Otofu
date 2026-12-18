@@ -20,8 +20,8 @@ use crate::pitch::Accidental;
 use crate::score::{
     Arpeggio, Articulation, Barline, BeamAction, Chord, Clef, Direction, EndingStop, Event,
     Fermata, Fingering, Grace, Id, Lyric, Measure, MeasureAttributes, Note, NotePlacement,
-    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, Spanner, SpannerKind,
-    StemDirection, Transpose, Tremolo, Voice,
+    Ornament, Part, PartGroup, Placement, Rest, Score, ScoreInfo, SourceBreak, Spanner,
+    SpannerKind, StemDirection, Transpose, Tremolo, Voice,
 };
 
 /// Where an event sits: which part, which of its staves, which measure of that
@@ -466,6 +466,23 @@ pub enum Command {
         measure: Id,
         number: u32,
     },
+    /// Adds `by` to the numbers of measures `from..to` on every staff. One
+    /// command rather than one `SetMeasureNumber` each, since each of those
+    /// walks the whole score to find its id. Inverts to the same shift by
+    /// `-by`. Refuses (`OutOfRange`) a range past a staff's end, or a number
+    /// that would leave `u32`, before changing anything.
+    ShiftMeasureNumbers {
+        from: usize,
+        to: usize,
+        by: i32,
+    },
+    /// Where the source broke before the measure, and the staff size its page
+    /// is drawn at; the two are set together, as an import states them.
+    SetMeasureLayout {
+        measure: Id,
+        source_break: Option<SourceBreak>,
+        staff_size: Option<u16>,
+    },
     SetLeftBarline {
         measure: Id,
         barline: Option<Barline>,
@@ -703,6 +720,21 @@ impl Score {
                 measure,
                 number: mem::replace(&mut self.measure_mut(measure)?.number, number),
             }),
+            Command::ShiftMeasureNumbers { from, to, by } => {
+                self.shift_measure_numbers(from, to, by)
+            }
+            Command::SetMeasureLayout {
+                measure,
+                source_break,
+                staff_size,
+            } => {
+                let target = self.measure_mut(measure)?;
+                Ok(Command::SetMeasureLayout {
+                    measure,
+                    source_break: mem::replace(&mut target.source_break, source_break),
+                    staff_size: mem::replace(&mut target.staff_size, staff_size),
+                })
+            }
             Command::SetLeftBarline { measure, barline } => Ok(Command::SetLeftBarline {
                 measure,
                 barline: mem::replace(&mut self.measure_mut(measure)?.left_barline, barline),
@@ -1087,6 +1119,36 @@ impl Score {
         }
         self.assign_ids();
         Ok(Command::RemoveMeasure { at })
+    }
+
+    fn shift_measure_numbers(
+        &mut self,
+        from: usize,
+        to: usize,
+        by: i32,
+    ) -> Result<Command, EditError> {
+        let undo = by.checked_neg().ok_or(EditError::OutOfRange(from))?;
+        if from > to {
+            return Err(EditError::OutOfRange(from));
+        }
+        let staves = || self.parts.iter().flat_map(|part| &part.staves);
+        if staves().any(|staff| to > staff.measures.len()) {
+            return Err(EditError::OutOfRange(to));
+        }
+        // Checked before the first write so that a refusal changes nothing.
+        for staff in staves() {
+            for (index, measure) in staff.measures[from..to].iter().enumerate() {
+                if measure.number.checked_add_signed(by).is_none() {
+                    return Err(EditError::OutOfRange(from + index));
+                }
+            }
+        }
+        for staff in self.parts.iter_mut().flat_map(|part| &mut part.staves) {
+            for measure in &mut staff.measures[from..to] {
+                measure.number = measure.number.saturating_add_signed(by);
+            }
+        }
+        Ok(Command::ShiftMeasureNumbers { from, to, by: undo })
     }
 
     /// Refuses an insertion carrying an id the score already has. Insertions
@@ -1606,6 +1668,22 @@ mod tests {
                 },
             ),
             (
+                "ShiftMeasureNumbers",
+                Command::ShiftMeasureNumbers {
+                    from: 0,
+                    to: 2,
+                    by: 3,
+                },
+            ),
+            (
+                "SetMeasureLayout",
+                Command::SetMeasureLayout {
+                    measure: at.measure,
+                    source_break: Some(SourceBreak::Page),
+                    staff_size: Some(9259),
+                },
+            ),
+            (
                 "SetLeftBarline",
                 Command::SetLeftBarline {
                     measure: at.measure,
@@ -1712,6 +1790,79 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{name} was refused: {error:?}"));
             assert_ne!(edited, before, "{name} left the score as it found it");
         }
+    }
+
+    #[test]
+    fn a_shift_past_the_end_or_below_zero_changes_nothing() {
+        let before = score();
+        let numbers = |score: &Score| -> Vec<u32> {
+            score.parts[0]
+                .staves
+                .iter()
+                .flat_map(|staff| staff.measures.iter().map(|measure| measure.number))
+                .collect()
+        };
+        assert_eq!(numbers(&before), [1, 2, 1, 2]);
+
+        for (command, refused_at) in [
+            // Past the end of every staff.
+            (
+                Command::ShiftMeasureNumbers {
+                    from: 0,
+                    to: 3,
+                    by: 1,
+                },
+                3,
+            ),
+            // Below zero, on the first measure written.
+            (
+                Command::ShiftMeasureNumbers {
+                    from: 0,
+                    to: 2,
+                    by: -2,
+                },
+                0,
+            ),
+            // Its inverse could not be written.
+            (
+                Command::ShiftMeasureNumbers {
+                    from: 1,
+                    to: 2,
+                    by: i32::MIN,
+                },
+                1,
+            ),
+            (
+                Command::ShiftMeasureNumbers {
+                    from: 2,
+                    to: 1,
+                    by: 1,
+                },
+                2,
+            ),
+        ] {
+            let mut edited = before.clone();
+            let error = edited
+                .apply(command.clone())
+                .expect_err("the shift should be refused");
+            assert_eq!(error, EditError::OutOfRange(refused_at), "{command:?}");
+            assert_eq!(edited, before, "{command:?}");
+        }
+
+        // Only the last staff holds the number that overflows, so the staves
+        // before it would already have moved had the check come after the write.
+        let mut edited = before.clone();
+        edited.parts[0].staves[1].measures[1].number = u32::MAX;
+        let held = edited.clone();
+        let error = edited
+            .apply(Command::ShiftMeasureNumbers {
+                from: 0,
+                to: 2,
+                by: 1,
+            })
+            .expect_err("a shift past u32 should be refused");
+        assert_eq!(error, EditError::OutOfRange(1));
+        assert_eq!(edited, held);
     }
 
     #[test]
