@@ -13,6 +13,10 @@ way:
 - A backend (`otofu-render-pdf`, `otofu-render-svg`) knows nothing about music.
 - File formats are reached only through `otofu-formats`; see
   [formats.md](formats.md).
+- Playback is split in two. `otofu-playback` works out the order, timing and
+  notes of a performance from the model alone, so it builds for the browser.
+  `otofu-audio` hands a performance to the `nod` audio engine and is not an
+  engine crate: no engine crate depends on it or on `nod`.
 
 ## The browser build
 

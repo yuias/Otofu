@@ -25,6 +25,11 @@ See [docs/notation.md](docs/notation.md) for the notation that is engraved.
 - For the browser build: the `wasm32-unknown-unknown` target, `wasm-pack`, and
   Node.js with pnpm
 - macOS only: `iconutil`, to regenerate the app icon
+- Access to the private `nod` audio engine repository over SSH. Cargo reads it
+  while resolving the workspace, so every build and test needs it once per
+  pinned revision, the web build included, although nothing of it is compiled
+  there. `.cargo/config.toml` makes Cargo fetch with the system `git`, so the
+  SSH key must work for plain `git clone`.
 
 ## Setup
 
@@ -154,6 +159,8 @@ see [docs/formats.md](docs/formats.md).
 | `otofu-render-svg` | SVG output |
 | `otofu-render-pdf` | PDF output with embedded, subsetted fonts |
 | `otofu-document` | The `.otofu` save format |
+| `otofu-playback` | What a score sounds like: bars in playing order, timed notes and tempo, without audio |
+| `otofu-audio` | Turns a performance into what the `nod` engine plays; kept out of the engine crates |
 | `otofu-session` | A document being edited: pages, undo stacks, hit testing |
 | `otofu-cli` | The `otofu` command |
 | `otofu-app` | The desktop editor |

@@ -3,3 +3,8 @@
 # target/ for the font lookup to reach the workspace root, so point it there.
 # An OTOFU_ASSETS_DIR already set in the environment takes precedence.
 OTOFU_ASSETS_DIR = { value = "assets/fonts", relative = true }
+
+[net]
+# The nod repository is private, and Cargo's own git client ignores the
+# IdentityAgent and other settings of ~/.ssh/config that the git command uses.
+git-fetch-with-cli = true

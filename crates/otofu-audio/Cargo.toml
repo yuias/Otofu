@@ -1,0 +1,14 @@
+[package]
+name = "otofu-audio"
+description = "Plays a performance through the nod audio engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+otofu-playback.workspace = true
+nod-engine.workspace = true
+
+[dev-dependencies]
+nod-audio-io.workspace = true
+otofu-model.workspace = true

@@ -22,6 +22,10 @@ otofu-document = { path = "crates/otofu-document" }
 otofu-render-svg = { path = "crates/otofu-render-svg" }
 otofu-render-pdf = { path = "crates/otofu-render-pdf" }
 otofu-session = { path = "crates/otofu-session" }
+otofu-playback = { path = "crates/otofu-playback" }
+
+nod-engine = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
+nod-audio-io = { git = "ssh://git@github.com/yuias/nod.git", rev = "5e8f0f6e4f9ba17b51864b1072153e85dd4cfe5c" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
