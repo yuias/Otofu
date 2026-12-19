@@ -30,6 +30,9 @@ pub(crate) fn place(part: usize, key: Key) -> (usize, u8) {
 /// The MIDI controller of the sustain pedal.
 pub(crate) const SUSTAIN: u8 = 64;
 
+/// The MIDI controller of a channel's volume.
+pub(crate) const VOLUME: u8 = 7;
+
 /// The pedal of one channel of one unit, down from the sample `from` to the
 /// sample `to` of the sequence it was made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +68,15 @@ pub fn sequence(
     speed: f64,
     sample_rate: u32,
 ) -> Sequence {
-    compile(performance, audible, speed, sample_rate).0
+    compile(performance, audible, &|_| 1.0, speed, sample_rate).0
 }
 
-/// `sequence`, and the pedals it puts down, in the order of their start.
+/// `sequence`, the pedals it puts down in the order of their start, and the
+/// parts that have an audible drum note.
+///
+/// `drum_gain` is a factor on the velocity of the drum notes of a part. Drums
+/// of all the parts of a unit share channel 10, so a controller cannot lower
+/// one part's drums alone.
 ///
 /// A part has a pedal when one of its pitched notes is audible, on the channel
 /// its notes have; the staves it is written on do not matter. Drums share a
@@ -78,11 +86,13 @@ pub fn sequence(
 pub(crate) fn compile(
     performance: &Performance,
     audible: &dyn Fn(usize, usize) -> bool,
+    drum_gain: &dyn Fn(usize) -> f32,
     speed: f64,
     sample_rate: u32,
-) -> (Sequence, Vec<Held>) {
+) -> (Sequence, Vec<Held>, HashSet<usize>) {
     let tempo = tempo_map(performance, speed, sample_rate);
     let mut voiced: HashSet<usize> = HashSet::new();
+    let mut drummed: HashSet<usize> = HashSet::new();
 
     // Notes come sorted by start, and rounding keeps that order in samples.
     let mut events = Vec::with_capacity(performance.notes.len());
@@ -90,8 +100,18 @@ pub(crate) fn compile(
         if !audible(note.part, note.staff) {
             continue;
         }
-        if matches!(note.key, Key::Pitch(_)) {
-            voiced.insert(note.part);
+        let mut velocity = note.velocity.clamp(1, 127);
+        match note.key {
+            Key::Pitch(_) => {
+                voiced.insert(note.part);
+            }
+            Key::Drum(_) => {
+                drummed.insert(note.part);
+                let gain = drum_gain(note.part);
+                if gain != 1.0 {
+                    velocity = (f32::from(velocity) * gain).round().clamp(1.0, 127.0) as u8;
+                }
+            }
         }
         let sample = tempo.sample_at(note.start as f64);
         let end = tempo.sample_at(note.start.saturating_add(note.length) as f64);
@@ -108,7 +128,7 @@ pub(crate) fn compile(
             kind: EventKind::NoteOn {
                 channel,
                 key,
-                velocity: scale_up(u32::from(note.velocity.clamp(1, 127)), 7, 16) as u16,
+                velocity: scale_up(u32::from(velocity), 7, 16) as u16,
             },
             target: NodeKey(unit as u64),
         });
@@ -188,6 +208,7 @@ pub(crate) fn compile(
     (
         Sequence::new(tempo, Meter::new(&[(0, 4, 4)], PPQ), events),
         held,
+        drummed,
     )
 }
 
@@ -408,6 +429,31 @@ mod tests {
             [(0, QUARTER), (0, 2 * QUARTER), (QUARTER, 2 * QUARTER)]
         );
         assert_eq!(on(&sequence), [(0, 9, 38), (1, 9, 38), (0, 9, 38)]);
+    }
+
+    #[test]
+    fn sequence_lowers_only_the_drums_of_a_part_by_its_gain() {
+        let performance = steady(vec![
+            note(0, Key::Drum(38), 0, PPQ),
+            note(0, Key::Pitch(60), 0, PPQ),
+            note(1, Key::Drum(42), 0, PPQ),
+        ]);
+        let gain = |part: usize| if part == 0 { 0.5 } else { 1.0 };
+        let (sequence, _, drums) = compile(&performance, ALL, &gain, 1.0, RATE);
+        let velocities: Vec<u32> = sequence
+            .events()
+            .iter()
+            .map(|event| {
+                let EventKind::NoteOn { velocity, .. } = event.kind else {
+                    panic!("not a note on");
+                };
+                u32::from(velocity)
+            })
+            .collect();
+        // 80 halved is 40; the pitched note and the other part's drum keep 80.
+        let wide = |velocity| scale_up(velocity, 7, 16);
+        assert_eq!(velocities, [wide(40), wide(80), wide(80)]);
+        assert_eq!(drums, HashSet::from([0, 1]));
     }
 
     #[test]
@@ -760,7 +806,7 @@ mod tests {
             &[(0, PPQ, 3 * PPQ)],
         );
         // Quarter = 120 for one quarter, then 60 for one.
-        let (_, held) = compile(&performance, ALL, 1.0, RATE);
+        let (_, held, _) = compile(&performance, ALL, &|_| 1.0, 1.0, RATE);
         assert_eq!(
             held,
             [Held {
@@ -770,7 +816,7 @@ mod tests {
                 to: 4 * QUARTER
             }]
         );
-        let (_, held) = compile(&performance, ALL, 2.0, RATE);
+        let (_, held, _) = compile(&performance, ALL, &|_| 1.0, 2.0, RATE);
         assert_eq!((held[0].from, held[0].to), (QUARTER / 2, 2 * QUARTER));
     }
 }

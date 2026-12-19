@@ -7,7 +7,7 @@ pub mod manual;
 mod player;
 mod sequence;
 
-pub use player::{Instruments, Loaded, Output, PlayError, Player, Start, State};
+pub use player::{Instruments, Level, Loaded, Output, PlayError, Player, Start, State};
 pub use sequence::{PARTS_PER_UNIT, sequence};
 
 #[cfg(target_os = "macos")]
