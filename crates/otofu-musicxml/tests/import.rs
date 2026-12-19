@@ -2099,7 +2099,8 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
     assert_eq!(
         placed,
         NotePlacement::Unpitched {
-            display: Some((Step::C, 5))
+            display: Some((Step::C, 5)),
+            sound: None
         }
     );
     assert_eq!(placed.pitch(), None, "a drum does not sound at a pitch");
@@ -2111,7 +2112,10 @@ fn reads_an_unpitched_note_instead_of_dropping_it() {
     // A note that says nothing about where it goes takes the middle line.
     assert_eq!(
         chord(&voice.events[1]).notes[0].placement,
-        NotePlacement::Unpitched { display: None }
+        NotePlacement::Unpitched {
+            display: None,
+            sound: None
+        }
     );
 }
 

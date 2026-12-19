@@ -12,10 +12,11 @@ export type Step = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 export type Pitch = { step: Step; alter_quarters: number; octave: number };
 
 /// What a note is, and so where it goes on a staff. A drum has no pitch and is
-/// written as a position read against a treble clef, or as nothing at all.
+/// written as a position read against a treble clef, or as nothing at all. Its
+/// `sound`, a General MIDI drum key, is there only where the source gave one.
 export type NotePlacement =
   | { Pitched: Pitch }
-  | { Unpitched: { display: [Step, number] | null } };
+  | { Unpitched: { display: [Step, number] | null; sound?: number } };
 
 /// A length in whole notes, exact: the numerator and the denominator, since a
 /// third of a bar is not a number that survives a round trip.

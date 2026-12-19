@@ -8,6 +8,7 @@ use otofu_model::{
     TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
+use crate::drums::general_midi_key;
 use crate::enigma::{Element, Enigma};
 use crate::score::{Spelling, StaffMap};
 
@@ -103,9 +104,10 @@ impl<'a> Drums<'a> {
     /// `map`, in the file's order, with Finale's id for each.
     ///
     /// The map decides where a note is drawn and with what head. The degree
-    /// stored in the note is the key Finale plays, which can be anywhere; it
-    /// places only a note whose type the map does not list. No accidental is
-    /// read: one would be about that key, not about anything printed.
+    /// stored in the note is the key Finale plays on the instrument the file was
+    /// made for, which need not be General MIDI's; it stands in only where the
+    /// note's type says nothing, for the place or for the sound. No accidental
+    /// is read: one would be about that key, not about anything printed.
     fn notes_of(
         &self,
         map: i32,
@@ -125,10 +127,8 @@ impl<'a> Drums<'a> {
             .children_named("note")
             .map(|note| {
                 let id = note_id(note);
-                let info = self
-                    .codes
-                    .get(&(entry_number, id))
-                    .and_then(|code| self.maps.get(&(map, *code)));
+                let code = self.codes.get(&(entry_number, id)).copied();
+                let info = code.and_then(|code| self.maps.get(&(map, code)));
                 // Both count staff positions from middle C on a treble staff,
                 // which is how an unpitched note keeps its place.
                 let position = info.copied().unwrap_or(note).small("harmLev").unwrap_or(0);
@@ -137,6 +137,7 @@ impl<'a> Drums<'a> {
                         Step::from_diatonic_index(position),
                         (4 + position.div_euclid(7)) as i8,
                     )),
+                    sound: code.and_then(general_midi_key).or_else(|| stored_key(note)),
                 });
                 written.head = info
                     .and_then(|info| info.small(head_field))
@@ -146,6 +147,16 @@ impl<'a> Drums<'a> {
             })
             .unzip()
     }
+}
+
+/// The MIDI key stored in a percussion note: its degree and alteration in C.
+fn stored_key(note: &Element) -> Option<u8> {
+    let degree = note.small("harmLev").unwrap_or(0);
+    let alter = note.small("harmAlt").unwrap_or(0);
+    let natural = [0, 2, 4, 5, 7, 9, 11][degree.rem_euclid(7) as usize];
+    u8::try_from(60 + 12 * degree.div_euclid(7) + natural + alter)
+        .ok()
+        .filter(|key| *key <= 127)
 }
 
 /// The shape of a character of a percussion notehead font: Maestro Percussion,

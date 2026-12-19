@@ -452,7 +452,10 @@ fn ensemble() -> otofu_document::Document {
                 let mut chord =
                     Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
                 if drums {
-                    chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+                    chord.notes[0].placement = NotePlacement::Unpitched {
+                        display: None,
+                        sound: None,
+                    };
                 }
                 Event::Chord(chord)
             })

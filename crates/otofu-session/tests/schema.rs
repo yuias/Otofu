@@ -195,6 +195,7 @@ fn what_a_note_is_crosses_as_the_model_names_it() {
 fn a_placement_crosses_out_and_back_in_unchanged() {
     let placement = NotePlacement::Unpitched {
         display: Some((Step::C, 5)),
+        sound: None,
     };
     let json = serde_json::to_string(&placement).expect("a placement is writable");
     assert_eq!(json, r#"{"Unpitched":{"display":["C",5]}}"#);

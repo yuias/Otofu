@@ -176,7 +176,7 @@ fn staff_chords(score: &otofu_model::Score, part: usize, staff: usize) -> Vec<&o
 /// staff.
 fn drum_display(note: &otofu_model::Note) -> (Option<(Step, i8)>, NoteheadShape) {
     let display = match note.placement {
-        NotePlacement::Unpitched { display } => display,
+        NotePlacement::Unpitched { display, .. } => display,
         NotePlacement::Pitched(_) => panic!("expected an unpitched note on a percussion staff"),
     };
     (display, note.head)
@@ -1890,7 +1890,8 @@ fn a_percussion_rows_transposition_is_ignored() {
     assert_eq!(
         chord.notes[0].placement,
         NotePlacement::Unpitched {
-            display: Some((Step::C, 5))
+            display: Some((Step::C, 5)),
+            sound: Some(38),
         },
         "the drum table reads the untransposed key 38, still a snare"
     );

@@ -328,7 +328,10 @@ fn written_note(midi: u8, percussion: bool, key: &Key) -> Note {
         let (display, head) = percussion::drum(midi);
         Note {
             head,
-            ..Note::placed(NotePlacement::Unpitched { display })
+            ..Note::placed(NotePlacement::Unpitched {
+                display,
+                sound: Some(midi),
+            })
         }
     } else {
         Note::new(Pitch::from_midi(midi, key))

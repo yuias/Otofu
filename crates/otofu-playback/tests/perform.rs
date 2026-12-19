@@ -685,7 +685,10 @@ fn graces_on_tied_notes_keep_their_own_time() {
 
 fn unpitched(display: Option<(Step, i8)>, head: NoteheadShape) -> Event {
     let mut chord = chord(Step::C, 4, quarter());
-    chord.notes[0].placement = NotePlacement::Unpitched { display };
+    chord.notes[0].placement = NotePlacement::Unpitched {
+        display,
+        sound: None,
+    };
     chord.notes[0].head = head;
     Event::Chord(chord)
 }
@@ -694,6 +697,42 @@ fn drum_part(name: &str, clef: Clef, events: Vec<Event>) -> Score {
     let mut measure = bar(vec![events]);
     measure.attributes.clef = Some(clef);
     score(vec![part(name, vec![measure])])
+}
+
+#[test]
+fn a_drum_that_states_its_sound_lends_it_to_its_line() {
+    use NoteheadShape::{Normal, X};
+    let stated = |head, sound| {
+        let mut event = unpitched(None, head);
+        if let Event::Chord(chord) = &mut event {
+            chord.notes[0].placement = NotePlacement::Unpitched {
+                display: Some((Step::C, 5)),
+                sound: Some(sound),
+            };
+        }
+        event
+    };
+    let events = vec![
+        // Entered on the woodblock's line, before the first note that says so.
+        unpitched(Some((Step::C, 5)), Normal),
+        stated(Normal, 76),
+        stated(Normal, 77),
+        // Another head is another drum.
+        unpitched(Some((Step::C, 5)), X),
+        // A key no drum set has says nothing.
+        stated(X, 91),
+    ];
+    let performance = play(&drum_part("Percussion", Clef::PERCUSSION, events));
+    assert_eq!(
+        keys(&performance),
+        [
+            Key::Drum(76),
+            Key::Drum(76),
+            Key::Drum(77),
+            Key::Drum(37),
+            Key::Drum(37)
+        ]
+    );
 }
 
 #[test]

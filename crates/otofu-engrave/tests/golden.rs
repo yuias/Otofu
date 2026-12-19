@@ -2363,7 +2363,10 @@ fn hidden_signatures_score() -> Score {
 /// clef says. A note that states nothing goes on the middle line.
 fn percussion_score() -> Score {
     let drum = |display, head| {
-        let mut note = Note::placed(NotePlacement::Unpitched { display });
+        let mut note = Note::placed(NotePlacement::Unpitched {
+            display,
+            sound: None,
+        });
         note.head = head;
         Event::Chord(Chord {
             id: Default::default(),

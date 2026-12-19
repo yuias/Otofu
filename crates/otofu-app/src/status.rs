@@ -87,10 +87,11 @@ fn spelled(placement: NotePlacement) -> String {
         }
         NotePlacement::Unpitched {
             display: Some((step, octave)),
+            ..
         } => {
             format!("unpitched, on {step:?}{octave}")
         }
-        NotePlacement::Unpitched { display: None } => "unpitched".to_owned(),
+        NotePlacement::Unpitched { display: None, .. } => "unpitched".to_owned(),
     }
 }
 

@@ -7,7 +7,7 @@ use otofu_model::{
 
 use crate::dynamics::Dynamics;
 use crate::order::ticks;
-use crate::sounds::drum_key;
+use crate::sounds::{DRUM_KEYS, drum_key};
 use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 
 /// What one grace chord lasts, at most: a 32nd note.
@@ -316,7 +316,10 @@ fn note_key(
         Some(Key::Drum(key))
     };
     match note.placement {
-        NotePlacement::Unpitched { display } => drum(display),
+        NotePlacement::Unpitched {
+            sound: Some(key), ..
+        } if DRUM_KEYS.contains(&key) => Some(Key::Drum(key)),
+        NotePlacement::Unpitched { display, .. } => drum(display),
         // The staff position of a pitched note, which is what the drum is on,
         // read as in a treble clef like an unpitched one.
         NotePlacement::Pitched(pitch) if clef.shape == ClefShape::Percussion => {

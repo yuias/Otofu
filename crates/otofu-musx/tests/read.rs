@@ -384,12 +384,13 @@ fn entries_blank_measure_staff_has_a_hidden_rest() {
     }
 }
 
-/// The places and heads of a drum chord's notes.
-fn drums(event: &Event) -> Vec<(Step, i8, NoteheadShape)> {
+/// The places, heads and sounds of a drum chord's notes.
+fn drums(event: &Event) -> Vec<(Step, i8, NoteheadShape, u8)> {
     let place = |note: &Note| match note.placement {
         NotePlacement::Unpitched {
             display: Some((step, octave)),
-        } => (step, octave, note.head),
+            sound: Some(sound),
+        } => (step, octave, note.head, sound),
         placement => panic!("expected a placed drum, not {placement:?}"),
     };
     chord(event).notes.iter().map(place).collect()
@@ -401,13 +402,16 @@ fn percussion_the_staffs_map_places_the_notes() {
     let imported = read("percussion");
 
     let first = events(&imported, 0, 1);
-    assert_eq!(drums(&first[0]), [(Step::C, 5, Normal), (Step::G, 5, X)]);
-    assert_eq!(drums(&first[1]), [(Step::C, 4, Triangle)]);
-    // The snare stays on its line in another key and under another stored
-    // degree, and the head follows the note's value.
+    assert_eq!(
+        drums(&first[0]),
+        [(Step::C, 5, Normal, 38), (Step::G, 5, X, 51)]
+    );
+    assert_eq!(drums(&first[1]), [(Step::C, 4, Triangle, 76)]);
+    // The snare keeps its line and its sound in another key and under another
+    // stored degree, and the head follows the note's value.
     let second = events(&imported, 0, 2);
-    assert_eq!(drums(&second[0]), [(Step::C, 5, Normal)]);
-    assert_eq!(drums(&second[1]), [(Step::G, 5, CircleX)]);
+    assert_eq!(drums(&second[0]), [(Step::C, 5, Normal, 38)]);
+    assert_eq!(drums(&second[1]), [(Step::G, 5, CircleX, 51)]);
     // The accidental belongs to the stored degree, not to the drum.
     assert_eq!(chord(&first[0]).notes[1].accidental, None);
 }
@@ -416,9 +420,10 @@ fn percussion_the_staffs_map_places_the_notes() {
 fn percussion_a_note_the_map_does_not_list_sits_at_its_stored_degree() {
     let imported = read("percussion");
     let events = events(&imported, 0, 1);
-    // Counted from middle C, not from the tonic, B flat.
-    assert_eq!(drums(&events[2]), [(Step::B, 5, NoteheadShape::Normal)]);
-    assert_eq!(drums(&events[3]), [(Step::E, 5, NoteheadShape::Normal)]);
+    // Counted from middle C, not from the tonic, B flat. The first is a shaker
+    // by its type, the second sounds the key its degree stands for.
+    assert_eq!(drums(&events[2]), [(Step::B, 5, NoteheadShape::Normal, 82)]);
+    assert_eq!(drums(&events[3]), [(Step::E, 5, NoteheadShape::Normal, 76)]);
 }
 
 #[test]

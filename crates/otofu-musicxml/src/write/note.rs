@@ -78,7 +78,7 @@ fn ties(xml: &mut Xml, ends: &[End]) {
 fn placement(xml: &mut Xml, placement: &NotePlacement) {
     match placement {
         NotePlacement::Pitched(note_pitch) => pitch(xml, note_pitch),
-        NotePlacement::Unpitched { display } => {
+        NotePlacement::Unpitched { display, .. } => {
             position_element(xml, "unpitched", &[], *display);
         }
     }

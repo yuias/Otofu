@@ -1277,6 +1277,7 @@ fn flute_bars() -> Vec<Measure> {
     };
     drum.notes[0] = Note::placed(NotePlacement::Unpitched {
         display: Some((Step::C, 5)),
+        sound: None,
     });
     bars
 }

@@ -19,6 +19,7 @@
 //! ```
 
 mod container;
+mod drums;
 mod enigma;
 mod entries;
 mod layout;

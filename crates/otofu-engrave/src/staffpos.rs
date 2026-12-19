@@ -44,10 +44,13 @@ pub fn diatonic(note: &Note) -> i32 {
         NotePlacement::Pitched(pitch) => pitch.diatonic_position(),
         NotePlacement::Unpitched {
             display: Some((step, octave)),
+            ..
         } => octave as i32 * 7 + step.diatonic_index(),
         // The middle line, read the way an unpitched note is read: B in the
         // fourth octave is the middle line of a treble staff.
-        NotePlacement::Unpitched { display: None } => Pitch::new(Step::B, 0, 4).diatonic_position(),
+        NotePlacement::Unpitched { display: None, .. } => {
+            Pitch::new(Step::B, 0, 4).diatonic_position()
+        }
     }
 }
 

@@ -328,7 +328,10 @@ fn grace_notes_keep_their_length_and_take_no_accent() {
 #[test]
 fn drums_follow_the_same_marks() {
     let mut drum = chord(&[Staccato, Accent]);
-    drum.notes[0].placement = NotePlacement::Unpitched { display: None };
+    drum.notes[0].placement = NotePlacement::Unpitched {
+        display: None,
+        sound: None,
+    };
     let mut measure = bar(vec![vec![
         Event::Chord(drum),
         rest(quarter()),

@@ -387,7 +387,8 @@ fn a_spot_on_a_percussion_staff_spells_no_pitch() {
     assert_eq!(
         session.placement_at(middle),
         Some(NotePlacement::Unpitched {
-            display: Some((Step::B, 4))
+            display: Some((Step::B, 4)),
+            sound: None
         })
     );
 }
@@ -575,13 +576,15 @@ fn an_unpitched_note_steps_from_where_it_is_read() {
     assert_eq!(
         session.stepped(bare, 1),
         Some(NotePlacement::Unpitched {
-            display: Some((Step::C, 5))
+            display: Some((Step::C, 5)),
+            sound: None
         })
     );
     assert_eq!(
         session.stepped(bare, -2),
         Some(NotePlacement::Unpitched {
-            display: Some((Step::G, 4))
+            display: Some((Step::G, 4)),
+            sound: None
         })
     );
 }

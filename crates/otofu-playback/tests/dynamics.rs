@@ -682,6 +682,7 @@ fn drums_follow_the_dynamics() {
     let mut drum = Chord::single(Pitch::new(Step::C, 0, 4), quarter());
     drum.notes[0].placement = NotePlacement::Unpitched {
         display: Some((Step::C, 5)),
+        sound: None,
     };
     let events = with(
         vec![Event::Chord(drum.clone()), Event::Chord(drum)],

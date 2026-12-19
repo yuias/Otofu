@@ -651,7 +651,7 @@ fn entry_extent(
                     }
                     // The reader gives every drum a place, counted from the
                     // top line of a treble staff whatever lines this one has.
-                    NotePlacement::Unpitched { display } => {
+                    NotePlacement::Unpitched { display, .. } => {
                         let (step, octave) = display.unwrap_or((Step::B, 4));
                         i32::from(octave) * 7 + step.diatonic_index()
                             - Clef::TREBLE.bottom_line_position()

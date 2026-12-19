@@ -2453,6 +2453,7 @@ fn read_unpitched_note(element: &Element) -> Option<Note> {
         id: Id::UNASSIGNED,
         placement: NotePlacement::Unpitched {
             display: read_display_position(unpitched),
+            sound: None,
         },
         head: read_head(element),
         filled: read_filled(element),

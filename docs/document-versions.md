@@ -161,6 +161,14 @@ the usual warning, ignores `sounds` and does not write them when it saves. The
 web editor and `otofu-wasm` have no sounds panel, but they open and save through
 `Session`, which keeps what the file held.
 
+## Drum sounds
+
+Version 16 adds `sound` to an unpitched note's placement, the General MIDI drum
+key it sounds as: `{ "Unpitched": { "display": ["C", 5], "sound": 76 } }`. It is
+written only where the source gave one, and the step from 15 does nothing, since
+a note without it keeps meaning what its place and head suggest. Playback ignores
+a key outside General MIDI 2's drums, 27 to 87.
+
 ## Changing the format
 
 This applies to any change to the JSON a document is written as (`Document::to_json`; `Document::to_file` writes the same fields compact and compressed): a field or

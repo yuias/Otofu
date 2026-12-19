@@ -909,6 +909,11 @@ pub enum NotePlacement {
     Unpitched {
         #[serde(default)]
         display: Option<(Step, i8)>,
+        /// The General MIDI drum key it sounds as, where the source says. A
+        /// line of a staff means a different drum in every score, so the place
+        /// alone can only be guessed from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<u8>,
     },
 }
 

@@ -2597,6 +2597,8 @@ impl Session {
                     Step::from_diatonic_index(diatonic),
                     diatonic.div_euclid(7) as i8,
                 )),
+                // Another line is another drum.
+                sound: None,
             }),
         }
     }
@@ -4004,6 +4006,7 @@ fn placement_for(force: &InForce, position: i32) -> NotePlacement {
                 Step::from_diatonic_index(diatonic),
                 diatonic.div_euclid(7) as i8,
             )),
+            sound: None,
         };
     }
     NotePlacement::Pitched(spell(

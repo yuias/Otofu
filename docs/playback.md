@@ -110,6 +110,11 @@ app on other systems have no playback and show no control for it.
     it acts on the notes that begin after the change, the music is set up
     again at the moment heard for each step of the slider, and notes that
     sound go on at the old level. For silence, use mute.
+  - Which drum a note is comes from the source where it says so: a Finale file's
+    percussion map and a MIDI file's key are kept with the note. A note with none,
+    such as one entered by hand or read from MusicXML, takes the drum of a note
+    of the part on the same line with the same head, else the usual drum set's
+    for that line and head, else the one the part's name names.
 - Opening another document stops it, closes the sound device, and forgets mute
   and solo.
 

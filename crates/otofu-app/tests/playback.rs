@@ -3660,7 +3660,10 @@ fn band() -> Score {
     kit.attributes.clef = Some(otofu_model::Clef::PERCUSSION);
     for event in &mut kit.voices[0].events {
         if let Note::Chord(chord) = event {
-            chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+            chord.notes[0].placement = NotePlacement::Unpitched {
+                display: None,
+                sound: None,
+            };
         }
     }
     let mut score = Score {
@@ -3846,7 +3849,10 @@ fn kit() -> Score {
     for measure in &mut bars {
         for event in &mut measure.voices[0].events {
             if let Note::Chord(chord) = event {
-                chord.notes[0].placement = NotePlacement::Unpitched { display: None };
+                chord.notes[0].placement = NotePlacement::Unpitched {
+                    display: None,
+                    sound: None,
+                };
             }
         }
     }
