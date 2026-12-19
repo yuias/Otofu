@@ -45,7 +45,7 @@ pub enum Key {
 }
 
 /// One note as played. A chain of tied notes is one of these, from the start of
-/// the first to the end of the last.
+/// the first to where the last stops sounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayedNote {
     /// The written note, or for a chain the first of them.

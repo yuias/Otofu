@@ -1,7 +1,7 @@
 use otofu_model::{
-    Barline, Beats, Chord, Clef, Duration, EndingStop, Event, Grace, Id, Measure, NotePlacement,
-    NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff, Step,
-    TimeSignature, Transpose, TupletRatio, Voice,
+    Articulation, Barline, Beats, Chord, Clef, Duration, EndingStop, Event, Grace, Id, Measure,
+    NotePlacement, NoteValue, NoteheadShape, Part, Pitch, Rest, Score, Spanner, SpannerKind, Staff,
+    Step, TimeSignature, Transpose, TupletRatio, Voice,
 };
 use otofu_playback::{Key, Moment, PPQ, Performance, Tempo, Tick, perform, played_order, sound_of};
 
@@ -30,6 +30,19 @@ fn chord(step: Step, octave: i8, duration: Duration) -> Chord {
 
 fn note(step: Step, octave: i8, duration: Duration) -> Event {
     Event::Chord(chord(step, octave, duration))
+}
+
+/// What a note with no mark sounds of its written length.
+fn unmarked(length: Tick) -> Tick {
+    length * 95 / 100
+}
+
+/// A note held to its written end, for checks of where a note ends.
+fn held(mut event: Event) -> Event {
+    if let Event::Chord(chord) = &mut event {
+        chord.articulations.push(Articulation::Tenuto);
+    }
+    event
 }
 
 fn rest(duration: Duration) -> Event {
@@ -194,8 +207,8 @@ fn a_transposing_part_sounds_where_it_sounds() {
     assert_eq!(
         sounds(&performance),
         [
-            (0, QUARTER, Key::Pitch(70)),
-            (2 * QUARTER, QUARTER, Key::Pitch(0))
+            (0, unmarked(QUARTER), Key::Pitch(70)),
+            (2 * QUARTER, unmarked(QUARTER), Key::Pitch(0))
         ]
     );
 }
@@ -212,8 +225,8 @@ fn a_note_outside_the_midi_range_is_left_out() {
     assert_eq!(
         sounds(&performance),
         [
-            (0, QUARTER, Key::Pitch(0)),
-            (2 * QUARTER, QUARTER, Key::Pitch(127))
+            (0, unmarked(QUARTER), Key::Pitch(0)),
+            (2 * QUARTER, unmarked(QUARTER), Key::Pitch(127))
         ]
     );
 }
@@ -257,11 +270,13 @@ fn tuplets_end_on_the_barline_in_every_part() {
             .map(septuplet),
         )
         .chain([note(Step::C, 5, half())])
+        .map(held)
         .collect();
     let second: Vec<Event> = [Step::C, Step::D, Step::E, Step::F, Step::G]
         .into_iter()
         .map(quintuplet)
         .chain([note(Step::C, 5, quarter()), note(Step::D, 5, quarter())])
+        .map(held)
         .collect();
     let score = score(vec![
         part("A", vec![bar(vec![first.clone()]), bar(vec![first])]),
@@ -315,7 +330,7 @@ fn expected_second() -> Vec<(Tick, Tick)> {
 /// Two bars repeated by an ending, as [0, 1, 0, 2]: bar 0 has a half rest and
 /// a half note, the first ending a half note and the second another.
 fn endings(first: Event, second: Event) -> Score {
-    let mut opening = bar(vec![vec![rest(half()), note(Step::C, 4, half())]]);
+    let mut opening = bar(vec![vec![rest(half()), held(note(Step::C, 4, half()))]]);
     opening.left_barline = Some(Barline::RepeatStart);
     let mut one = bar(vec![vec![first, rest(half())]]);
     one.ending_start = Some(vec![1]);
@@ -338,10 +353,10 @@ fn a_tie_goes_into_the_first_ending_and_not_into_the_second() {
         sounds(&play(&score)),
         [
             // The first time the half note holds on through the ending.
-            (2 * QUARTER, BAR, c),
+            (2 * QUARTER, 2 * QUARTER + unmarked(2 * QUARTER), c),
             // The second time it stops where the bar does.
             (2 * BAR + 2 * QUARTER, 2 * QUARTER, c),
-            (3 * BAR, 2 * QUARTER, Key::Pitch(62)),
+            (3 * BAR, unmarked(2 * QUARTER), Key::Pitch(62)),
         ]
     );
 }
@@ -355,20 +370,20 @@ fn a_tie_is_followed_from_the_previous_played_bar_only() {
     let half = 2 * QUARTER;
 
     // Starting in the middle of a tie, the held note sounds on its own.
-    assert_eq!(sounds(&perform(&score, &[1])), [(0, half, c)]);
+    assert_eq!(sounds(&perform(&score, &[1])), [(0, unmarked(half), c)]);
     // Played bars that are not next to each other are not one note.
     assert_eq!(
         sounds(&perform(&score, &[0, 2, 1])),
         [
             (half, half, c),
-            (BAR, half, Key::Pitch(62)),
-            (2 * BAR, half, c)
+            (BAR, unmarked(half), Key::Pitch(62)),
+            (2 * BAR, unmarked(half), c)
         ]
     );
     // The bar before the later one is the one that counts, not the first.
     assert_eq!(
         sounds(&perform(&score, &[0, 0, 1])),
-        [(half, half, c), (BAR + half, BAR, c)]
+        [(half, half, c), (BAR + half, half + unmarked(half), c)]
     );
 }
 
@@ -392,13 +407,16 @@ fn a_chain_of_ties_is_one_note_whatever_order_the_ties_are_written_in() {
             tie(&mut score, 0, from, to);
         }
         let c = Key::Pitch(60);
-        assert_eq!(sounds(&play(&score)), [(0, 3 * BAR, c)]);
+        assert_eq!(sounds(&play(&score)), [(0, 2 * BAR + unmarked(BAR), c)]);
         // Started in the second bar, the chain begins there.
-        assert_eq!(sounds(&perform(&score, &[1, 2])), [(0, 2 * BAR, c)]);
+        assert_eq!(
+            sounds(&perform(&score, &[1, 2])),
+            [(0, BAR + unmarked(BAR), c)]
+        );
         // A bar left out in between ends it.
         assert_eq!(
             sounds(&perform(&score, &[0, 2])),
-            [(0, BAR, c), (BAR, BAR, c)]
+            [(0, unmarked(BAR), c), (BAR, unmarked(BAR), c)]
         );
     }
 }
@@ -415,7 +433,10 @@ fn a_tie_over_a_repeat_joins_only_the_pass_that_goes_on() {
     let c = Key::Pitch(60);
     assert_eq!(
         sounds(&play(&score)),
-        [(2 * QUARTER, 2 * QUARTER, c), (BAR + 2 * QUARTER, BAR, c)]
+        [
+            (2 * QUARTER, unmarked(2 * QUARTER), c),
+            (BAR + 2 * QUARTER, 2 * QUARTER + unmarked(2 * QUARTER), c)
+        ]
     );
 }
 
@@ -433,7 +454,10 @@ fn a_tie_between_voices_does_not_depend_on_which_voice_comes_first() {
             id_at(&score, 0, 0, to_voice, 1),
         );
         tie(&mut score, 0, from, to);
-        assert_eq!(sounds(&play(&score)), [(0, 3 * QUARTER, Key::Pitch(60))]);
+        assert_eq!(
+            sounds(&play(&score)),
+            [(0, 2 * QUARTER + unmarked(QUARTER), Key::Pitch(60))]
+        );
     }
 }
 
@@ -460,21 +484,24 @@ fn a_tie_with_an_end_that_is_not_played_changes_nothing() {
 
     // A silent cue as the one that is held on to.
     let performance = tied_pair(chord(Step::C, 4, quarter()), silent(Step::C));
-    assert_eq!(sounds(&performance), [(0, QUARTER, c)]);
+    assert_eq!(sounds(&performance), [(0, unmarked(QUARTER), c)]);
     // A silent cue as the one that holds.
     let performance = tied_pair(silent(Step::C), chord(Step::C, 4, quarter()));
-    assert_eq!(sounds(&performance), [(QUARTER, QUARTER, c)]);
+    assert_eq!(sounds(&performance), [(QUARTER, unmarked(QUARTER), c)]);
     // A tie to another pitch is not one.
     let performance = tied_pair(chord(Step::C, 4, quarter()), chord(Step::D, 4, quarter()));
     assert_eq!(
         sounds(&performance),
-        [(0, QUARTER, c), (QUARTER, QUARTER, Key::Pitch(62))]
+        [
+            (0, unmarked(QUARTER), c),
+            (QUARTER, unmarked(QUARTER), Key::Pitch(62))
+        ]
     );
     // A tie to a note that sounds is one, hidden or not.
     let mut hidden = chord(Step::C, 4, quarter());
     hidden.notes[0].visible = false;
     let performance = tied_pair(chord(Step::C, 4, quarter()), hidden);
-    assert_eq!(sounds(&performance), [(0, 2 * QUARTER, c)]);
+    assert_eq!(sounds(&performance), [(0, QUARTER + unmarked(QUARTER), c)]);
 }
 
 #[test]
@@ -519,7 +546,7 @@ fn graces_come_on_the_beat_and_take_the_time_of_the_note() {
         [
             (QUARTER, 480, Key::Pitch(74)),
             (QUARTER + 480, 480, Key::Pitch(76)),
-            (QUARTER + 960, QUARTER - 960, Key::Pitch(72)),
+            (QUARTER + 960, unmarked(QUARTER - 960), Key::Pitch(72)),
         ]
     );
 }
@@ -540,9 +567,9 @@ fn graces_on_the_first_note_of_a_bar_stay_inside_the_bar() {
     assert_eq!(
         sounds(&performance),
         [
-            (0, BAR, Key::Pitch(60)),
+            (0, unmarked(BAR), Key::Pitch(60)),
             (BAR, 480, Key::Pitch(74)),
-            (BAR + 480, QUARTER - 480, Key::Pitch(72)),
+            (BAR + 480, unmarked(QUARTER - 480), Key::Pitch(72)),
         ]
     );
 }
@@ -560,7 +587,7 @@ fn graces_take_at_most_half_of_a_short_note() {
         [
             (0, 60, Key::Pitch(74)),
             (60, 60, Key::Pitch(74)),
-            (120, 120, Key::Pitch(72)),
+            (120, unmarked(120), Key::Pitch(72)),
         ]
     );
     // Three graces on a 60 tick note have 10 ticks each.
@@ -573,7 +600,7 @@ fn graces_take_at_most_half_of_a_short_note() {
             (0, 10, Key::Pitch(74)),
             (10, 10, Key::Pitch(74)),
             (20, 10, Key::Pitch(74)),
-            (30, 30, Key::Pitch(72)),
+            (30, unmarked(30), Key::Pitch(72)),
         ]
     );
     // One tick has no room to give: the note keeps it, and the graces are
@@ -621,8 +648,8 @@ fn several_grace_chords_on_one_event_follow_each_other() {
             (480, 480),
             (960, 480),
             (960, 480),
-            (1440, 2 * QUARTER - 1440),
-            (1440, 2 * QUARTER - 1440),
+            (1440, unmarked(2 * QUARTER - 1440)),
+            (1440, unmarked(2 * QUARTER - 1440)),
         ]
     );
 }
@@ -643,8 +670,13 @@ fn graces_on_tied_notes_keep_their_own_time() {
         sounds(&play(&score)),
         [
             (0, 480, Key::Pitch(74)),
-            // After its grace, up to the end of the note it is tied to.
-            (480, BAR - 480, Key::Pitch(72)),
+            // After its grace, up to the end of the note it is tied to, which
+            // sounds after its own grace.
+            (
+                480,
+                2 * QUARTER + unmarked(2 * QUARTER - 480),
+                Key::Pitch(72)
+            ),
             // The grace of the held-on note still sounds where it is written.
             (2 * QUARTER, 480, Key::Pitch(71)),
         ]
@@ -888,7 +920,7 @@ fn a_long_chain_costs_no_more_than_its_notes() {
     let performance = play(&score);
     assert_eq!(
         sounds(&performance),
-        [(0, count as Tick * BAR, Key::Pitch(60))]
+        [(0, (count as Tick - 1) * BAR + unmarked(BAR), Key::Pitch(60))]
     );
 }
 

@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use otofu_model::{
-    Beats, Clef, ClefShape, Event, Id, Located, Measure, Note, NotePlacement, NoteheadShape, Score,
-    SpannerKind, Step, TimeSignature,
+    Articulation, Beats, Chord, Clef, ClefShape, Event, Id, Located, Measure, Note, NotePlacement,
+    NoteheadShape, Part, Score, SpannerKind, Step, TimeSignature,
 };
 
 use crate::dynamics::Dynamics;
@@ -12,6 +12,130 @@ use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
 
 /// What one grace chord lasts, at most: a 32nd note.
 const GRACE: Tick = PPQ / 8;
+
+/// What a chord's marks do to its notes.
+struct Marks {
+    /// Percent of its written length that the main note sounds.
+    length: u64,
+    /// Added to the velocity.
+    accent: u8,
+}
+
+impl Marks {
+    /// Staccato and staccatissimo shorten; tenuto or a slur holds a note to its
+    /// written end; both together are in between, as a staccato under a slur
+    /// is. A breath mark ends the note early, whatever else it has.
+    fn of(chord: &Chord, slurred: bool) -> Self {
+        let has = |wanted: fn(&Articulation) -> bool| chord.articulations.iter().any(wanted);
+        let held = slurred || has(|mark| *mark == Articulation::Tenuto);
+        let mut length = if has(|mark| *mark == Articulation::Staccatissimo) {
+            25
+        } else if has(|mark| *mark == Articulation::Staccato) {
+            if held { 75 } else { 50 }
+        } else if held {
+            100
+        } else {
+            95
+        };
+        if has(|mark| matches!(mark, Articulation::BreathMark(_))) {
+            length = length.min(75);
+        }
+        let accent = if has(|mark| *mark == Articulation::Marcato) {
+            25
+        } else if has(|mark| *mark == Articulation::Accent) {
+            15
+        } else {
+            0
+        };
+        Self { length, accent }
+    }
+
+    /// Where a note from `from` to `to` ends. At least one tick sounds, and
+    /// the default 95 % ends a note before the barline and before the same key
+    /// starts again.
+    fn end(&self, from: Tick, to: Tick) -> Tick {
+        let sounds = u64::try_from(u128::from(to - from) * u128::from(self.length) / 100)
+            .unwrap_or(to - from);
+        from + sounds.max(1)
+    }
+}
+
+/// Where each voice is under a slur, as half-open spans of written ticks
+/// counted from the start of the score, sorted and apart.
+///
+/// A slur covers the chords of its first chord's voice from there up to, not
+/// including, its last chord, which ends early as a note ending a phrase does. Its
+/// last chord may be in another voice or staff: only the moment counts. A slur
+/// whose end is not a chord of the part, or lies before its start, is ignored.
+type Slurs = HashMap<(usize, u8), Vec<(Tick, Tick)>>;
+
+fn slurs_of(part: &Part, starts: &[Tick]) -> Slurs {
+    let mut slurs = Slurs::new();
+    let ends: HashSet<Id> = part
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
+        .flat_map(|spanner| [spanner.from, spanner.to])
+        .filter(|id| id.is_assigned())
+        .collect();
+    if ends.is_empty() {
+        return slurs;
+    }
+
+    let mut at: HashMap<Id, (usize, u8, Tick)> = HashMap::new();
+    let fallback = TimeSignature::new(4, 4);
+    for (staff_index, staff) in part.staves.iter().enumerate() {
+        let mut time = &fallback;
+        for (measure_index, measure) in staff.measures.iter().enumerate() {
+            if let Some(stated) = &measure.attributes.time {
+                time = stated;
+            }
+            let Some(&start) = starts.get(measure_index) else {
+                continue;
+            };
+            for voice in &measure.voices {
+                let mut onset = Beats::default();
+                for event in &voice.events {
+                    if let Event::Chord(chord) = event
+                        && ends.contains(&chord.id)
+                    {
+                        let tick = start.saturating_add(ticks(onset));
+                        at.insert(chord.id, (staff_index, voice.number, tick));
+                    }
+                    onset += event.whole_notes(time);
+                }
+            }
+        }
+    }
+
+    for spanner in part
+        .spanners
+        .iter()
+        .filter(|spanner| spanner.kind == SpannerKind::Slur)
+    {
+        let (Some(&(staff, voice, from)), Some(&(_, _, to))) =
+            (at.get(&spanner.from), at.get(&spanner.to))
+        else {
+            continue;
+        };
+        if from < to {
+            slurs.entry((staff, voice)).or_default().push((from, to));
+        }
+    }
+    for spans in slurs.values_mut() {
+        spans.sort_unstable();
+        // Nested and overlapping slurs are one span.
+        let mut merged: Vec<(Tick, Tick)> = Vec::with_capacity(spans.len());
+        for &(from, to) in spans.iter() {
+            match merged.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        *spans = merged;
+    }
+    slurs
+}
 
 /// A sounding note of one played bar, as it is before ties join notes.
 struct Sounding {
@@ -46,6 +170,7 @@ pub(crate) fn played_notes(
 
     let mut sounding = Vec::new();
     for (part_index, part) in score.parts.iter().enumerate() {
+        let slurs = slurs_of(part, &dynamics.starts);
         // A drum key off the table is looked up by the part's name, which is
         // too slow to repeat for every note of a drum part.
         let mut drums = Drums::new();
@@ -75,6 +200,13 @@ pub(crate) fn played_notes(
                             && from < to
                         {
                             let clef = clef_at(entering, &changes, onset);
+                            let at = dynamics.starts[measure_index].saturating_add(from);
+                            let spans = slurs
+                                .get(&(staff_index, voice.number))
+                                .map_or(&[][..], Vec::as_slice);
+                            let before = spans.partition_point(|&(start, _)| start <= at);
+                            let slurred = before > 0 && at < spans[before - 1].1;
+                            let marks = Marks::of(chord, slurred);
                             // Looked up at the chord, which the graces before
                             // its main note do not move.
                             let velocity = |grace| {
@@ -113,6 +245,7 @@ pub(crate) fn played_notes(
                                     }
                                 }
                             }
+                            let accented = velocity(false).saturating_add(marks.accent).min(127);
                             for note in &chord.notes {
                                 if let Some(key) = key_of(note, clef) {
                                     written.push(Written {
@@ -120,9 +253,11 @@ pub(crate) fn played_notes(
                                         part: part_index,
                                         staff: staff_index,
                                         key,
-                                        velocity: velocity(false),
+                                        velocity: accented,
                                         from: main,
-                                        to,
+                                        // Cut before ties join, so a chain ends
+                                        // as its last note does.
+                                        to: marks.end(main, to),
                                     });
                                 }
                             }

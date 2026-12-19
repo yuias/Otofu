@@ -120,11 +120,36 @@ error output, and no note tries the device again for five seconds.
   - A tied note has the strength of its first note, and grace notes the level of
     their chord, without its accent. Drums follow the dynamics too.
   - A note that sounds when it is entered or clicked keeps one strength, mf.
+- Articulations, slurs and breath marks, as how long a note sounds of its
+  written length, and accents as strength. A note with no mark sounds 95 % of
+  its length, so that a repeated note is heard again and a note at the end of a
+  bar stops before the barline. Staccato is 50 %, staccatissimo 25 %, tenuto
+  100 %, and a staccato with a tenuto (which includes MusicXML's
+  "detached-legato") 75 %; the shortest staccato mark counts. A breath mark
+  shortens the note it stands on to 75 %, or to the length its other marks give
+  if that is shorter. Accent and marcato lengthen nothing; they add 15 and 25 to
+  the strength, which stays at 127 or less, and together count as the marcato
+  alone. The accent comes on top of the dynamic, a hairpin, and the raise of
+  `sf` or `fp`.
+  - A slur holds the notes of the voice its first chord is in, from that chord
+    up to but not including its last, to their written end (100 %); a staccato
+    there is 75 % (portato). Its last chord is not under it, so it ends early,
+    like a phrase end. That chord may be in another voice or staff; only its moment
+    counts. Slurs inside or across each other hold what any of them holds. They
+    go by the written score, so a slur over a barline or a repeat, a start
+    in the middle of it, and the second pass of a repeat sound alike. A slur
+    written on a grace note belongs to the note it ornaments, as the import
+    reads it; one whose end is not a chord of the part is not played.
+  - A tied note ends as its last note does, taking that note's marks for its
+    own length (staccato on a tied-to quarter note shortens that quarter),
+    and has the accent of its first. A note with a tie that is not played, as
+    over a repeat, sounds by its own marks.
+  - Grace notes keep their length and take no accent. Drums follow the same
+    marks. No note is shorter than a tick.
 
 ## What is not
 
-- Articulations, slurs, fermatas, breath marks and pedal: every note has its
-  full written length.
+- Fermatas, caesuras and pedal.
 - Tempo words such as "Allegro" and "rit."
 - D.C., D.S., Fine and Coda.
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written

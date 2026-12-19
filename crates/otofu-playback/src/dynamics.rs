@@ -74,7 +74,7 @@ struct Levels {
 /// middle and a selection of bars all sound what stands there.
 pub(crate) struct Dynamics {
     /// Where each measure starts, as written.
-    starts: Vec<Tick>,
+    pub(crate) starts: Vec<Tick>,
     levels: Vec<Vec<Levels>>,
 }
 

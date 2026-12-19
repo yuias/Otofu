@@ -633,7 +633,8 @@ fn a_tied_note_has_the_velocity_of_its_first_note() {
         .spanners
         .push(Spanner::new(SpannerKind::Tie, from, to));
     let performance = play(&score);
-    assert_eq!(performance.notes[3].length, 2 * PPQ);
+    // The second note is not marked, so it ends at 95 % of its length.
+    assert_eq!(performance.notes[3].length, PPQ + PPQ * 95 / 100);
     // The line goes from p at the fourth beat to ff a quarter into the next
     // bar; the held note keeps the start of it.
     assert_eq!(performance.notes[3].velocity, 50);
