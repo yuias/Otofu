@@ -54,6 +54,7 @@
   "bar_play": "再生",
   "bar_stop": "停止",
   "bar_view": "表示するスコアまたはパート",
+  "bar_speed": "再生速度",
   "view_score": "フルスコア",
   "view_part_unnamed": "パート {number}",
   "palette": "ツール",

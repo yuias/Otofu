@@ -54,6 +54,7 @@
   "bar_play": "Play",
   "bar_stop": "Stop",
   "bar_view": "Score or part shown",
+  "bar_speed": "Playback speed",
   "view_score": "Full score",
   "view_part_unnamed": "Part {number}",
   "palette": "Tools",

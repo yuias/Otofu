@@ -88,6 +88,8 @@ pub enum Action {
     Fingering(Option<u8>),
     /// A choice from the bar's view menu: the full score or one part.
     ShowView(View),
+    /// A choice from the bar's speed menu: a percentage of the written tempo.
+    Speed(u32),
     /// File › Page Layout…, which acts on the view shown.
     Layout,
     ZoomIn,

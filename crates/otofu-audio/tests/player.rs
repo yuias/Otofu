@@ -909,6 +909,52 @@ fn replace_keeps_the_position() {
 }
 
 #[test]
+fn replace_at_another_speed_keeps_the_tick_and_the_notes() {
+    let (mut player, manual, _) = rig();
+    // The engine renders 5256 frames ahead of what is heard.
+    manual.set_output_latency(5000);
+    // A note of two quarters, which ends at frame 48000 at 120 and 24000 at 240.
+    let piece = performance(vec![note(69, 100, 0, 2 * PPQ)], 4 * PPQ);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 100);
+    let was = heard(&mut player);
+
+    // The same tick and the same notes at twice the speed.
+    let faster = Start {
+        speed: 2.0,
+        ..start(&piece, was)
+    };
+    assert!(player.replace(faster, was, 0.0).unwrap());
+    assert_eq!(player.state(0.0), State::Playing { heard: was });
+    // The engine stood at tick 4096 and now at frame 12800, and what is heard
+    // trails it by the latency in the new tempo, which is twice as many ticks.
+    // The line does not go back.
+    let mut last = was;
+    let held = (0..50)
+        .map(|_| {
+            let peak = peak(&run(&manual, BUFFER));
+            let here = heard(&mut player);
+            assert!(here >= last, "{here} after {last}");
+            last = here;
+            peak
+        })
+        .collect::<Vec<_>>();
+    // The note that sounds ends where its end falls at the new speed, frame
+    // 24000, which is 11200 frames (43.75 buffers) after the swap.
+    assert!(near(&held[..43], unity(100) * 0.5), "{held:?}");
+    assert!(silent(&held[46..]), "{held:?}");
+    let more = {
+        run_many(&manual, 1);
+        heard(&mut player)
+    };
+    // 51 buffers after the swap: frame 12800 + 51 * 256, less the latency.
+    assert_eq!(
+        more,
+        (((12800 + 51 * BUFFER - BUFFER - 5000) as f64) / 3.125).round() as Tick
+    );
+}
+
+#[test]
 fn replace_moves_with_a_longer_bar() {
     let (mut player, manual, _) = rig();
     let old = performance(

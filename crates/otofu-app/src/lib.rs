@@ -222,6 +222,11 @@ impl App {
         self.playback.as_ref().map(Playback::playing)
     }
 
+    /// The speed of playback in percent. Only where there is an output.
+    pub fn speed(&self) -> Option<u32> {
+        self.playback.as_ref().map(Playback::speed)
+    }
+
     /// Sounds what the gestures since the last call entered, clicked or moved,
     /// where the setting is on and there is an output to sound it. True when
     /// it asked for a sound, which the player has to be called back to end.
@@ -558,6 +563,14 @@ impl App {
             }
             return;
         }
+        if let Action::Speed(percent) = action {
+            if let Some(playback) = &mut self.playback {
+                playback.set_speed(percent);
+                // The next frame sets the music up again.
+                ctx.request_repaint();
+            }
+            return;
+        }
         match action {
             // Nothing goes to the clipboard where there are no bars to copy,
             // and Cut deletes only what it copied: Windows also sends a cut
@@ -749,7 +762,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some(action) = bar::show(ui, &self.editor, self.playing()) {
+        if let Some(action) = bar::show(
+            ui,
+            &self.editor,
+            self.playing(),
+            self.speed().unwrap_or(100),
+        ) {
             let ctx = ui.ctx().clone();
             self.perform(&ctx, action);
         }

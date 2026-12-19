@@ -13,7 +13,10 @@ use std::{
 use eframe::egui::{
     self, Event, Key, Modifiers, PointerButton, Theme, ViewportEvent, ViewportId, vec2,
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use otofu_app::{
     App,
     actions::Action,
@@ -191,6 +194,10 @@ fn rig_with(score: Score, theme: Theme) -> Option<Rig> {
 }
 
 fn rig_in(score: Score, attach: bool, dt: f32, theme: Theme) -> Option<Rig> {
+    rig_sized(score, attach, dt, theme, WINDOW)
+}
+
+fn rig_sized(score: Score, attach: bool, dt: f32, theme: Theme, size: egui::Vec2) -> Option<Rig> {
     let fonts = match Fonts::load() {
         Ok(fonts) if ui_font::ui_font().is_some() => fonts,
         _ => {
@@ -202,7 +209,7 @@ fn rig_in(score: Score, attach: bool, dt: f32, theme: Theme) -> Option<Rig> {
     Locale::En.set();
     let (output, manual, notes) = noting_output();
     let mut harness = Harness::builder()
-        .with_size(WINDOW)
+        .with_size(size)
         .with_pixels_per_point(2.0)
         .with_theme(theme)
         .with_step_dt(dt)
@@ -3159,4 +3166,441 @@ fn a_click_and_a_drag_of_the_pointer_sound_the_note_and_ask_for_the_frame_that_e
     assert!(rig.repaint_delay() <= Duration::from_millis(500));
     assert_eq!(sounded(&mut rig, 1), [(true, 0, 76)]);
     assert_eq!(sounded(&mut rig, 3), [(false, 0, 76)]);
+}
+
+/// A moment of a bar, in whole notes.
+fn at(num: i64, den: i64) -> Beats {
+    Beats::new(num, den)
+}
+
+impl Rig {
+    /// Whether the line stands at `onset` of `measure`, give or take the
+    /// buffer that the ear trails the engine by: 0.1 of the 5 that a slice
+    /// moves it.
+    fn line_near(&self, measure: usize, onset: Beats) -> bool {
+        let session = self.app().editor.doc().session();
+        let (Some(line), Some(wanted)) = (self.app().line(), session.playhead(measure, onset))
+        else {
+            return false;
+        };
+        line.playhead.page == wanted.page && (line.playhead.x - wanted.x).abs() < 0.5
+    }
+
+    /// Chooses a speed, as the menu does, and shows the frame.
+    fn speed(&mut self, percent: u32) {
+        self.perform(Action::Speed(percent));
+    }
+
+    /// A speed and edits that reach the window in one frame.
+    fn speed_with(&mut self, percent: u32, commands: Vec<Command>) {
+        let ctx = self.ctx();
+        self.app_mut().perform(&ctx, Action::Speed(percent));
+        self.app_mut()
+            .editor
+            .doc_mut()
+            .session_mut()
+            .apply(commands)
+            .unwrap();
+        self.harness.step();
+    }
+
+    /// Runs the stream a slice at a time and counts the notes that began in
+    /// each.
+    fn begun_per_slice(&mut self, slices: usize) -> Vec<usize> {
+        (0..slices)
+            .map(|_| begun(&sounded(self, 1)).len())
+            .collect()
+    }
+}
+
+#[test]
+fn half_speed_hears_half_the_ticks() {
+    let Some(mut whole) = rig(duet(), true) else {
+        return;
+    };
+    let Some(mut half) = rig(duet(), true) else {
+        return;
+    };
+    half.speed(50);
+    whole.space();
+    half.space();
+    whole.listen(4);
+    half.listen(4);
+    assert!(whole.line_near(0, at(1, 2)));
+    assert!(half.line_near(0, at(1, 4)));
+    half.listen(4);
+    assert!(half.line_near(0, at(1, 2)));
+}
+
+#[test]
+fn speed_changes_while_playing() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    assert_eq!(rig.begun_per_slice(1), [1]);
+    assert!(rig.line_near(0, at(1, 8)));
+
+    rig.speed(50);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_near(0, at(1, 8)), "the moment heard stays");
+    // The note that sounds goes on, and the second begins where the first
+    // ends: half a second of the stream away, not a quarter.
+    assert_eq!(rig.begun_per_slice(3), [0, 0, 1]);
+    assert!(rig.line_near(0, at(5, 16)));
+    assert_eq!(rig.manual.opened(), 1, "nothing was opened again");
+
+    // And faster again, from the moment that is heard.
+    rig.speed(150);
+    assert!(rig.line_near(0, at(5, 16)));
+    let peaks = rig.listen(2);
+    assert!(loud(&peaks), "{peaks:?}");
+    assert!(rig.line_near(0, at(11, 16)));
+}
+
+/// Bar 0 of the flute made longer, which moves every bar after it.
+fn longer_first_bar(rig: &Rig) -> Vec<Command> {
+    vec![Command::SetVoices {
+        measure: rig.measure(0, 0),
+        voices: bar(quarters(6)).voices,
+    }]
+}
+
+#[test]
+fn speed_and_an_edit_in_one_frame_go_on_at_the_moment_heard() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // An edit that leaves every tick where it was.
+    rig.space();
+    rig.listen(3);
+    assert!(rig.line_near(0, at(3, 8)));
+    let mut info = rig.app().editor.doc().session().score().info.clone();
+    info.title = Some("Edited".to_owned());
+    rig.speed_with(50, vec![Command::SetInfo { info }]);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_near(0, at(3, 8)));
+    rig.listen(4);
+    assert!(rig.line_near(0, at(5, 8)));
+
+    // An edit before the moment, which puts the moment on another tick: the
+    // same place in the second bar, at the new speed.
+    rig.speed(100);
+    rig.shift_space();
+    rig.listen(9);
+    assert!(rig.line_near(1, at(1, 8)));
+    let longer = longer_first_bar(&rig);
+    rig.speed_with(50, longer);
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_near(1, at(1, 8)));
+    // The note that began before the moment is not played again, and the next
+    // one is half a second away at this speed.
+    let peaks = rig.listen(4);
+    assert!(quiet(&peaks[1..2]) && loud(&peaks[2..]), "{peaks:?}");
+    assert!(rig.line_near(1, at(3, 8)));
+    assert_eq!(rig.manual.opened(), 1);
+}
+
+#[test]
+fn speed_with_a_play_held_back_by_a_note_still_plays() {
+    for edit in [false, true] {
+        let Some(mut rig) = rig(duet(), true) else {
+            return;
+        };
+        let head = mark(&rig, MarkRole::Notehead, 0);
+        rig.click(head, false);
+        rig.app_mut().editor.perform(Action::Deselect);
+        rig.space();
+        assert_eq!(rig.playing(), Some(true));
+        // No callback has run since the click, so the song waits for the
+        // note's end to be taken in.
+        if edit {
+            let longer = longer_first_bar(&rig);
+            rig.speed_with(50, longer);
+        } else {
+            rig.speed(50);
+        }
+        assert_eq!(rig.playing(), Some(true), "{edit}");
+        let peaks = rig.listen(6);
+        assert!(loud(&peaks[1..]), "{edit}: {peaks:?}");
+        // The song began a slice after the click's, and a second of the
+        // stream is a quarter note at this speed.
+        assert!(rig.line_near(0, at(5, 16)), "{edit} {:?}", rig.app().line());
+        assert_eq!(rig.manual.opened(), 1);
+    }
+}
+
+#[test]
+fn speed_set_while_stopped_or_after_the_end_applies_to_the_next_play() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // Before the first Play: nothing opens, and nothing plays.
+    rig.speed(50);
+    assert_eq!(rig.playing(), Some(false));
+    assert_eq!(rig.manual.opened(), 0);
+    assert!(rig.app().line().is_none());
+    rig.space();
+    rig.listen(4);
+    assert!(rig.line_near(0, at(1, 4)));
+
+    // Stopped: the line stays, and the next Play goes on from it at the new
+    // speed.
+    rig.space();
+    rig.speed(100);
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().line().is_some_and(|line| !line.playing));
+    rig.space();
+    rig.listen(2);
+    assert!(rig.line_near(0, at(1, 4) + at(1, 4)));
+
+    // After the end it starts over, and a choice there starts nothing.
+    rig.speed(150);
+    rig.listen(20);
+    assert_eq!(rig.playing(), Some(false));
+    rig.speed(50);
+    rig.listen(1);
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.app().line().is_none());
+    rig.space();
+    rig.listen(4);
+    assert!(rig.line_near(0, at(1, 4)));
+}
+
+#[test]
+fn speed_keeps_selected_bars_to_their_staff_and_their_end() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // The flute's first bar alone, which lasts 2 s at 120.
+    rig.select_bars((0, 0), (0, 0), false);
+    rig.space();
+    rig.listen(2);
+    rig.speed(50);
+    assert_eq!(rig.playing(), Some(true));
+    // Three quarters of the bar are left, which take 3 s at half speed, and
+    // nothing of the cello's bar after it is heard.
+    let peaks = rig.listen(20);
+    assert!(loud(&peaks[..12]), "{peaks:?}");
+    assert_eq!(rig.playing(), Some(false));
+    assert!(quiet(&peaks[13..]), "{peaks:?}");
+    assert_eq!(rig.manual.opened(), 1);
+
+    // The next Play plays the same bars at the speed it has.
+    rig.space();
+    rig.listen(4);
+    assert!(rig.line_near(0, at(1, 4)));
+}
+
+#[test]
+fn speed_stays_for_the_next_document_and_a_sounded_note_ignores_it() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.speed(50);
+    let scratch = Scratch::new("speed");
+    let path = scratch.0.join("other.otofu");
+    std::fs::write(
+        &path,
+        Document::new(duet(), EngraveOptions::default()).to_file(),
+    )
+    .unwrap();
+    rig.harness.state_mut().open_path(&path).unwrap();
+    rig.harness.step();
+    assert_eq!(rig.app().speed(), Some(50));
+    rig.space();
+    rig.listen(4);
+    assert!(rig.line_near(0, at(1, 4)));
+    rig.space();
+    rig.listen(3);
+    events(&mut rig);
+
+    // A single note lasts half a second at whatever speed.
+    for percent in [50, 150] {
+        rig.speed(percent);
+        let head = mark(&rig, MarkRole::Notehead, 0);
+        rig.click(head, false);
+        assert_eq!(sounded(&mut rig, 1), [(true, 0, 72)], "{percent}");
+        assert!(sounded(&mut rig, 1).is_empty(), "{percent}");
+        assert_eq!(sounded(&mut rig, 1), [(false, 0, 72)], "{percent}");
+        rig.app_mut().editor.perform(Action::Deselect);
+        rig.harness.step();
+    }
+}
+
+impl Rig {
+    /// The speed menu's rows are open.
+    fn speed_menu_open(&self) -> bool {
+        self.harness
+            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "60%")
+            .is_some()
+    }
+
+    /// A click of the pointer on the node labelled `label`.
+    fn tap(&mut self, label: &str) {
+        let at = self.harness.get_by_label(label).rect().center();
+        self.harness.event(Event::PointerMoved(at));
+        self.harness.step();
+        self.press(at, true);
+        self.harness.step();
+        self.press(at, false);
+        self.harness.step();
+        self.harness.step();
+    }
+}
+
+#[test]
+fn speed_menu_sits_beside_play_and_only_with_an_output() {
+    let Some(rig) = rig(duet(), true) else {
+        return;
+    };
+    let speed = rig.harness.get_by_label(tr(Msg::BarSpeed)).rect();
+    let play = rig.harness.get_by_label(tr(Msg::BarPlay)).rect();
+    let undo = rig.harness.get_by_label(tr(Msg::BarUndo)).rect();
+    assert!(play.max.x <= speed.min.x && speed.min.x - play.max.x < 8.0);
+    assert!(speed.max.x < undo.min.x);
+    assert_eq!(speed.center().y, play.center().y);
+
+    let Some(bare) = rig_without_output() else {
+        return;
+    };
+    assert!(bare.harness.query_by_label(tr(Msg::BarSpeed)).is_none());
+    assert_eq!(bare.app().speed(), None);
+}
+
+#[test]
+fn speed_menu_applies_the_choice_and_closes_like_the_others() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    assert_eq!(rig.app().speed(), Some(100));
+    rig.tap(tr(Msg::BarSpeed));
+    assert!(rig.speed_menu_open());
+    let rows = rig
+        .harness
+        .get_all_by_role(egui::accesskit::Role::MenuItem)
+        .filter_map(|row| row.accesskit_node().label())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "50%", "60%", "70%", "80%", "90%", "100%", "110%", "125%", "150%"
+        ]
+    );
+
+    // Space with the menu open belongs to the menu.
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.speed_menu_open());
+
+    rig.tap("80%");
+    assert_eq!(rig.app().speed(), Some(80));
+    assert!(!rig.speed_menu_open(), "choosing closes it");
+    // Then Space plays once and does not open the menu again.
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(!rig.speed_menu_open());
+    rig.listen(1);
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(!rig.speed_menu_open());
+
+    // Escape closes it, and so does a click elsewhere.
+    rig.tap(tr(Msg::BarSpeed));
+    assert!(rig.speed_menu_open());
+    rig.key(Key::Escape, Modifiers::NONE, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(!rig.speed_menu_open());
+    assert_eq!(rig.app().speed(), Some(80));
+    rig.tap(tr(Msg::BarSpeed));
+    let away = rig.over_the_page();
+    rig.harness.event(Event::PointerMoved(away));
+    rig.harness.step();
+    rig.press(away, true);
+    rig.harness.step();
+    rig.press(away, false);
+    rig.harness.step();
+    rig.harness.step();
+    assert!(!rig.speed_menu_open());
+    assert_eq!(rig.app().speed(), Some(80));
+}
+
+#[test]
+fn speed_menu_with_the_keyboard_neither_toggles_twice_nor_reopens() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // Space on the focused menu button opens its menu, as on any button, and
+    // does not also play.
+    rig.harness.get_by_label(tr(Msg::BarSpeed)).focus();
+    rig.harness.step();
+    assert!(rig.ctx().egui_wants_keyboard_input());
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(rig.speed_menu_open());
+
+    // The choice gives the key back: one Space plays, one stops.
+    rig.harness.get_by_label("70%").click();
+    rig.harness.step();
+    rig.harness.step();
+    assert_eq!(rig.app().speed(), Some(70));
+    assert!(!rig.speed_menu_open());
+    assert!(!rig.ctx().egui_wants_keyboard_input());
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(!rig.speed_menu_open());
+    rig.listen(1);
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    assert!(!rig.speed_menu_open());
+}
+
+#[test]
+fn speed_leaves_every_control_of_a_narrow_bar_in_the_window() {
+    // The narrowest window that holds the bar with the view label at its
+    // shortest, with and without an output. The window has no minimum size.
+    for long in [true, false] {
+        for attach in [false, true] {
+            let mut score = duet();
+            score.parts[1].name = Some("Contrabassoon in B flat and a very long name".to_owned());
+            let width = if attach { 520.0 } else { 420.0 };
+            let Some(mut rig) = rig_sized(score, attach, 0.25, Theme::Light, vec2(width, 800.0))
+            else {
+                return;
+            };
+            if long {
+                let cello = rig.part(1);
+                rig.perform(Action::ShowView(cello));
+            }
+            rig.harness.run();
+            let mut names = vec![
+                tr(Msg::BarUndo),
+                tr(Msg::BarZoomIn),
+                tr(Msg::BarView),
+                tr(Msg::BarZoom),
+            ];
+            if attach {
+                names.extend([tr(Msg::BarPlay), tr(Msg::BarSpeed)]);
+            }
+            for name in names {
+                let rect = rig.harness.get_by_label(name).rect();
+                assert!(
+                    rect.min.x >= 0.0 && rect.max.x <= width,
+                    "{long} attach={attach}: {name} at {rect:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn speed_menu_is_in_the_snapshot() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.speed(80);
+    rig.tap(tr(Msg::BarSpeed));
+    assert!(rig.speed_menu_open());
+    rig.harness.snapshot_or_create("speed_menu_light");
 }

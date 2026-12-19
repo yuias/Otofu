@@ -214,6 +214,34 @@ fn japanese_bar() {
 }
 
 #[test]
+fn japanese_bar_keeps_its_controls_in_a_narrow_window() {
+    let _turn = turn();
+    let Some(fonts) = fonts() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../otofu-musicxml/tests/fixtures/clarinet.musicxml");
+    let width = 500.0;
+    let harness = window(Theme::Light, vec2(width, 800.0), &fonts, |app| {
+        app.open_path(&path).unwrap();
+        app.attach_playback(otofu_audio::manual::output().0);
+    });
+    for msg in [
+        Msg::BarUndo,
+        Msg::BarPlay,
+        Msg::BarSpeed,
+        Msg::BarView,
+        Msg::BarZoom,
+        Msg::BarZoomIn,
+    ] {
+        let rect = harness.get_by_label(tr(msg)).rect();
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= width,
+            "{} at {rect:?}",
+            tr(msg)
+        );
+    }
+}
+
+#[test]
 fn japanese_palette() {
     let _turn = turn();
     let Some(fonts) = fonts() else { return };

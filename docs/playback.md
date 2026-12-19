@@ -6,9 +6,9 @@ app on other systems have no playback and show no control for it.
 
 ## Using it
 
-- Space, or the button left of Undo, plays the score shown and stops it. With
-  nothing selected, the next Play goes on from where it stopped; after the end
-  it starts over.
+- Space, or the Play button in the top bar, plays the score shown and stops
+  it. With nothing selected, the next Play goes on from where it stopped; after
+  the end it starts over.
 - Shift+Space plays from the beginning, whatever is selected.
 - With a note, a chord, a rest or a grace note selected, Play starts there and
   goes on to the end. A mark (a dynamic, a lyric) starts where the note or
@@ -56,6 +56,11 @@ app on other systems have no playback and show no control for it.
   sounds while the score plays. "Play notes while editing" in Settings turns it
   off; it is on by default. A Play right after a note starts a moment later
   than usual, at most one frame.
+- The percentage beside the Play button sets the speed, from 50 % to 150 % of
+  the written tempo, and applies at once, also while it plays: the music goes
+  on at the moment heard, and the notes that sound go on to their ends. The
+  choice stays until the app is closed, also for the next document, and is not
+  saved. A note sounded while editing lasts half a second at any speed.
 - Opening another document stops it and closes the sound device.
 
 The sound device is opened at the first Play or the first note that sounds,

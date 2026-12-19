@@ -1,4 +1,5 @@
-//! The top bar: play, undo and redo, the view, the page, and the zoom.
+//! The top bar: play and its speed, undo and redo, the view, the page, and the
+//! zoom.
 
 use eframe::egui::{
     self, Align, CornerRadius, Frame, Layout, Margin, Panel, Popup, RectAlign, Response, Sense, Ui,
@@ -20,10 +21,13 @@ use crate::{
 
 /// The zoom menu's percentages of the printed size.
 const PERCENTS: [u32; 5] = [50, 75, 100, 150, 200];
+/// The speed menu's percentages of the written tempo.
+const SPEEDS: [u32; 9] = [50, 60, 70, 80, 90, 100, 110, 125, 150];
 /// The narrowest a number is, so that the controls do not move as it changes.
 const NUMBER_WIDTH: f32 = 48.0;
 /// The widest the view's label is, so that a long part name does not push the
-/// controls off the bar. The label is cut short with an ellipsis beyond it.
+/// controls off the bar. The label is cut short with an ellipsis beyond it, and
+/// sooner where the window is narrow.
 const VIEW_WIDTH: f32 = 200.0;
 /// Space either side of a divider's rule, besides the bar's own gap.
 const DIVIDER_MARGIN: f32 = 6.0;
@@ -31,8 +35,9 @@ const DIVIDER_MARGIN: f32 = 6.0;
 const RADIUS: u8 = 8;
 
 /// Draws the bar and returns what the user asked for. `playing` is whether a
-/// score plays, or `None` where nothing can play, which leaves out the button.
-pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>) -> Option<Action> {
+/// score plays, or `None` where nothing can play, which leaves out the button
+/// and the menu of its `speed`.
+pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>, speed: u32) -> Option<Action> {
     let p = palette_of(ui);
     let frame = Frame::NONE.fill(p.surface).inner_margin(Margin {
         left: 12,
@@ -87,6 +92,9 @@ pub fn show(ui: &mut Ui, editor: &Editor, playing: Option<bool>) -> Option<Actio
                 }
                 if let Some(playing) = playing {
                     divider(ui);
+                    if let Some(action) = speed_menu(ui, speed) {
+                        asked = Some(action);
+                    }
                     let (icon, name) = if playing {
                         (Icon::Stop, Msg::BarStop)
                     } else {
@@ -186,12 +194,15 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
     }
     divider(ui);
     let shown = session.view();
+    // The label gives way in a narrow window, so that the controls laid out
+    // before it stay in view.
+    let width = ui.available_width().clamp(NUMBER_WIDTH, VIEW_WIDTH);
     let response = number(
         ui,
         &doc.view_label(shown),
         tr(Msg::BarView),
         Sense::click(),
-        VIEW_WIDTH,
+        width,
     );
 
     let mut asked = None;
@@ -211,6 +222,33 @@ fn view_menu(ui: &mut Ui, editor: &Editor) -> Option<Action> {
                 };
                 if menu_item(ui, &item).clicked() {
                     asked = Some(Action::ShowView(view));
+                }
+            }
+        });
+    asked
+}
+
+/// The speed as a percentage of the written tempo, which opens the menu of
+/// percentages.
+fn speed_menu(ui: &mut Ui, speed: u32) -> Option<Action> {
+    let text = format!("{speed}%");
+    let response = number(ui, &text, tr(Msg::BarSpeed), Sense::click(), f32::INFINITY);
+
+    let mut asked = None;
+    Popup::menu(&response)
+        .align(RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .style(style::menu_style)
+        .show(|ui| {
+            menu_body(ui);
+            for percent in SPEEDS {
+                let item = MenuItem {
+                    label: &format!("{percent}%"),
+                    checked: percent == speed,
+                    ..MenuItem::default()
+                };
+                if menu_item(ui, &item).clicked() {
+                    asked = Some(Action::Speed(percent));
                 }
             }
         });

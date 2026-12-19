@@ -17,6 +17,9 @@ pub struct Playback {
     player: Player,
     run: Option<Run>,
     stopped: Option<Stopped>,
+    /// Percent of the written tempo. It outlasts a document and is not saved:
+    /// it is how the user practises, not a property of the score.
+    speed: u32,
 }
 
 /// What the user selected that a Play starts from.
@@ -35,6 +38,8 @@ struct Run {
     performance: Performance,
     revision: u64,
     view: View,
+    /// The speed the music was set up with.
+    speed: u32,
     /// The last tick heard, for a device that is lost before it can be asked.
     heard: Tick,
     following: Following,
@@ -219,7 +224,17 @@ impl Playback {
             player: Player::new(output),
             run: None,
             stopped: None,
+            speed: 100,
         }
+    }
+
+    pub fn speed(&self) -> u32 {
+        self.speed
+    }
+
+    /// Takes effect at once where music plays, in the next `update`.
+    pub fn set_speed(&mut self, percent: u32) {
+        self.speed = percent.max(1);
     }
 
     pub fn playing(&self) -> bool {
@@ -290,7 +305,7 @@ impl Playback {
                 sounds: &sounds,
                 audible: &audible(score, session.view(), &scope),
                 from,
-                speed: 1.0,
+                speed: factor(self.speed),
             },
             now,
         )?;
@@ -298,6 +313,7 @@ impl Playback {
             performance,
             revision: session.revision(),
             view: session.view(),
+            speed: self.speed,
             heard: from,
             following: Following {
                 on: true,
@@ -422,11 +438,11 @@ impl Playback {
                 }
             }
         }
-        if self
-            .run
-            .as_ref()
-            .is_some_and(|run| run.revision != session.revision() || run.view != session.view())
-        {
+        if self.run.as_ref().is_some_and(|run| {
+            run.revision != session.revision()
+                || run.view != session.view()
+                || run.speed != self.speed
+        }) {
             failed = self.renew(session, now).err();
         }
         Update {
@@ -436,10 +452,10 @@ impl Playback {
     }
 
     /// Puts the score as it stands under the music, which goes on at the moment
-    /// that was heard. A view alone changes who sounds; an edit also makes a
-    /// new performance. The music stops, and the moment is kept for the next
-    /// Play, when the measure is gone, nothing is left to play, or the player
-    /// cannot go on with its instruments.
+    /// that was heard. A view or a speed alone changes who sounds or how fast;
+    /// an edit also makes a new performance. The music stops, and the moment is
+    /// kept for the next Play, when the measure is gone, nothing is left to
+    /// play, or the player cannot go on with its instruments.
     fn renew(&mut self, session: &Session, now: f64) -> Result<(), PlayError> {
         let Some(run) = self.run.take() else {
             return Ok(());
@@ -464,7 +480,7 @@ impl Playback {
                 sounds: &sounds,
                 audible: &audible(score, session.view(), &run.scope),
                 from,
-                speed: 1.0,
+                speed: factor(self.speed),
             },
             run.heard,
             now,
@@ -475,6 +491,7 @@ impl Playback {
                     performance,
                     revision: session.revision(),
                     view: session.view(),
+                    speed: self.speed,
                     heard: from,
                     following: run.following,
                     measures,
@@ -512,6 +529,10 @@ impl Playback {
         let from = place(&performance, moment, here.pass)?;
         Some((performance, measures, from))
     }
+}
+
+fn factor(percent: u32) -> f64 {
+    f64::from(percent) / 100.0
 }
 
 fn sounds(score: &Score) -> Vec<PartSound> {
