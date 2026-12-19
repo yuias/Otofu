@@ -196,7 +196,9 @@ Writing follows what the reader reads, so that the round trip holds:
 ### What is left out
 
 - `score-timewise` output, `<sound>` and playback data (tempo, jumps,
-  instruments, MIDI channels) and `<listening>`.
+  instruments, MIDI channels) and `<listening>`. The exception is the drum an
+  unpitched note sounds as, written as `<midi-unpitched>` on an instrument of
+  the part.
 - Engraved positions: `default-x` on notes, stem lengths and beam slopes.
 - The cue-note size. `SourceLayout` has no field for it and the reader does not
   read `<note-size type="cue">`, so the cue size set in the engraving options
