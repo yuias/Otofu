@@ -5201,6 +5201,56 @@ fn a_head_is_set_on_every_held_note_that_differs() {
 }
 
 #[test]
+fn another_head_on_a_drum_drops_the_sound_its_source_gave() {
+    let font = font_or_skip!();
+    let mut score = Score::blank(&Blank {
+        clefs: vec![Clef::PERCUSSION],
+        measures: 1,
+        ..Blank::default()
+    });
+    let display = Some((Step::C, 5));
+    let mut snare = Chord::single(Pitch::new(Step::C, 0, 5), Duration::new(NoteValue::Quarter));
+    snare.notes[0].placement = NotePlacement::Unpitched {
+        display,
+        sound: Some(38),
+    };
+    score.parts[0].staves[0].measures[0].voices[0].events = vec![Event::Chord(snare)];
+    score.assign_ids();
+    let note = note_id_at(&score, 0, 0, 0, 0);
+    let mut session = opened(score, font);
+
+    let commands = session
+        .reheading(&[note], NoteheadShape::X)
+        .expect("a normal head changes to an X");
+    session.apply(commands).expect("the batch applies");
+    let sound_of = |session: &Session| {
+        let held = session.score().note(note).expect("the note is still there");
+        (held.head, held.placement)
+    };
+    assert_eq!(
+        sound_of(&session),
+        (
+            NoteheadShape::X,
+            NotePlacement::Unpitched {
+                display,
+                sound: None
+            }
+        )
+    );
+    session.undo().expect("one step to undo");
+    assert_eq!(
+        sound_of(&session),
+        (
+            NoteheadShape::Normal,
+            NotePlacement::Unpitched {
+                display,
+                sound: Some(38)
+            }
+        )
+    );
+}
+
+#[test]
 fn a_value_sets_chords_and_grace_groups_in_one_batch() {
     let font = font_or_skip!();
     let score = fixture(include_str!(

@@ -2889,6 +2889,8 @@ impl Session {
 
     /// What giving every held note the notehead `head` takes, as one batch: a
     /// pick rather than a cycle, so each note starts from whatever it was.
+    /// Another head on a drum's line is another drum, so the sound its source
+    /// gave it goes.
     ///
     /// `None` where no held note would change.
     pub fn reheading(&self, ids: &[Id], head: NoteheadShape) -> Option<Vec<Command>> {
@@ -2897,7 +2899,23 @@ impl Session {
             .notes
             .into_iter()
             .filter(|&note| self.score.note(note).is_some_and(|note| note.head != head))
-            .map(|note| Command::SetNotehead { note, head })
+            .flat_map(|note| {
+                let silenced = match self.score.note(note).map(|note| note.placement) {
+                    Some(NotePlacement::Unpitched {
+                        display,
+                        sound: Some(_),
+                    }) => Some(Command::SetPlacement {
+                        note,
+                        placement: NotePlacement::Unpitched {
+                            display,
+                            sound: None,
+                        },
+                    }),
+                    _ => None,
+                };
+                [Some(Command::SetNotehead { note, head }), silenced]
+            })
+            .flatten()
             .collect();
         (!commands.is_empty()).then_some(commands)
     }
