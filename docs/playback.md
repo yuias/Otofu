@@ -77,6 +77,32 @@ error output, and no note tries the device again for five seconds.
 
 - Repeats, repeat counts, and first and second endings. A repeat without a
   start goes back to the start of the piece or to where the last one ended.
+- Jumps: "D.C." and "D.S." go back at the end of the bar their words are
+  written in, once each: "D.C." to the start, "D.S." to the nearest segno
+  before the bar, and a "D.S." with none does nothing. The words are read as a
+  whole, in any case and with or without dots ("D.C. al Fine", "Da Capo",
+  "dal segno", "DS"), so "Finale", "accel. molto al fine" and "Capo 4th fret"
+  do nothing, and neither does a rehearsal mark. A mark belongs to the bar of
+  the note it hangs on, whatever its offset, and the same mark in several
+  staves or parts is one.
+  - After a jump the repeats are not taken, only the last ending of each group
+    of endings is played, and "Fine" ends the piece after its bar. Before a
+    jump "Fine" does nothing, so a repeat before it is played the first time.
+    A jump in a repeated section waits for the last pass, and a jump in a bar
+    that also closes a repeat comes after the repeat. A jump in a first
+    ending is not reached, since that ending is played on the first pass
+    only, and the repeat goes back.
+  - With "al Coda", the music leaves at the end of the bar that says "To Coda"
+    (or "al Coda"), or without such words at the first coda sign, and goes on
+    at the last coda sign, or the word "Coda", after it. Without a coda after
+    that point, "al Coda" plays on to the end. A coda that is passed by
+    playing straight on is just played.
+  - The words and signs are all there is: the signs come from MusicXML, and
+    `<sound>` is not read. A Finale file has the words only, since the import
+    reads no segno or coda sign, so its "D.S." does nothing and its "D.C." goes
+    to the start. Play from a note in a bar that a jump leaves out (after
+    the "Fine", or between "To Coda" and the coda) acts as with nothing
+    selected, as it does for a bar that an ending leaves out.
 - Pickup bars, at the length they are written.
 - Ties as one note, also into an ending, when the two notes are played one after
   the other.
@@ -104,7 +130,7 @@ error output, and no note tries the device again for five seconds.
   without one; "Tempo I" and "Tempo primo" go to the first tempo set before
   them, or to 120. Other words, such as "meno
   mosso", "Slowly", "Swing", "Tempo di valse", "In tempo" and a bare number,
-  change nothing, nor do rehearsal marks, "D.C." and "Fine".
+  change nothing, nor do rehearsal marks.
 - Gradual changes: "rit.", "ritard.", "ritenuto", "rall." and "allargando"
   slow to 75 % of the tempo, and "accel." and "stringendo" speed up to 133 %,
   short or written out, in a step at each eighth note, and reach it where the
@@ -212,7 +238,6 @@ error output, and no note tries the device again for five seconds.
 
 ## What is not
 
-- D.C., D.S., Fine and Coda.
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written
   note sounds plainly.
 - Quarter tones, which sound as a semitone beside them.
