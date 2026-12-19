@@ -185,18 +185,21 @@ pub fn bounds(mark: &Mark, metrics: &Metrics) -> Rect {
 }
 
 /// Every point a path command reaches, control points included.
-pub(crate) fn path_points(command: &otofu_drawlist::PathCommand) -> Vec<Point> {
+pub(crate) fn path_points(
+    command: &otofu_drawlist::PathCommand,
+) -> impl Iterator<Item = Point> + use<> {
     use otofu_drawlist::PathCommand as Command;
-    match command {
-        Command::MoveTo(point) | Command::LineTo(point) => vec![*point],
-        Command::QuadTo { control, to } => vec![*control, *to],
+    let points = match command {
+        Command::MoveTo(point) | Command::LineTo(point) => [Some(*point), None, None],
+        Command::QuadTo { control, to } => [Some(*control), Some(*to), None],
         Command::CubicTo {
             control1,
             control2,
             to,
-        } => vec![*control1, *control2, *to],
-        Command::Close => Vec::new(),
-    }
+        } => [Some(*control1), Some(*control2), Some(*to)],
+        Command::Close => [None; 3],
+    };
+    points.into_iter().flatten()
 }
 
 #[cfg(test)]

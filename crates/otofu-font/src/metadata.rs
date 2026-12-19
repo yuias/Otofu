@@ -3,8 +3,7 @@
 //! Every length in this module is expressed in staff spaces, as the SMuFL
 //! specification requires, and the vertical axis points up.
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 
 /// A point in staff spaces, `y` pointing up (SMuFL convention).
@@ -189,8 +188,8 @@ pub struct FontMetadata {
     pub font_name: String,
     pub font_version: FontVersion,
     pub engraving_defaults: EngravingDefaults,
-    pub glyph_advance_widths: HashMap<String, f32>,
-    pub glyph_b_boxes: HashMap<String, GlyphBBox>,
+    pub glyph_advance_widths: FxHashMap<String, f32>,
+    pub glyph_b_boxes: FxHashMap<String, GlyphBBox>,
     /// Attachment points such as `stemUpSE`, keyed by glyph name then anchor name.
-    pub glyphs_with_anchors: HashMap<String, HashMap<String, Point>>,
+    pub glyphs_with_anchors: FxHashMap<String, FxHashMap<String, Point>>,
 }

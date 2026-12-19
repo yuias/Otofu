@@ -3083,6 +3083,7 @@ dependencies = [
  "otofu-model",
  "otofu-render-svg",
  "resvg",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
 ]
@@ -3092,6 +3093,7 @@ name = "otofu-font"
 version = "0.1.0"
 dependencies = [
  "otofu-drawlist",
+ "rustc-hash 2.1.3",
  "rustybuzz",
  "serde",
  "serde_json",

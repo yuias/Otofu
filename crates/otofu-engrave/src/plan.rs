@@ -9,9 +9,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::HashSet;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use otofu_drawlist::{FontStyle, PageSize, Path, Point, Rect, TextAlign};
@@ -1125,7 +1124,7 @@ struct ReadingContext<'a> {
     staff_tops: &'a [f32],
     /// How many octaves an octave line displaces each chord it covers, keyed
     /// by chord id. Built once per score by [`octave_displacements`].
-    octaves: &'a HashMap<Id, i8>,
+    octaves: &'a FxHashMap<Id, i8>,
 }
 
 /// The staff a chord shifted by `shift` away from `staff_index` is drawn on,
@@ -3713,8 +3712,8 @@ fn octave_displacements(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-) -> (HashMap<Id, i8>, Vec<OctaveSpan>) {
-    let mut displaced = HashMap::new();
+) -> (FxHashMap<Id, i8>, Vec<OctaveSpan>) {
+    let mut displaced = FxHashMap::default();
     let mut spans = Vec::new();
     for part in &score.parts {
         for spanner in &part.spanners {
@@ -4434,7 +4433,7 @@ fn plan_measures(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-    octaves: &HashMap<Id, i8>,
+    octaves: &FxHashMap<Id, i8>,
     metrics: &Metrics,
     options: &EngraveOptions,
 ) -> Vec<MeasurePlan> {
@@ -4442,7 +4441,7 @@ fn plan_measures(
     let forced = forced_breaks(score, options.system.breaks);
     // Built once per pass: every measure asks it, and scanning every spanner
     // per measure grows with the square of an orchestral score's length.
-    let tie_stops: HashSet<Id> = score
+    let tie_stops: FxHashSet<Id> = score
         .parts
         .iter()
         .flat_map(|part| &part.spanners)
@@ -4581,12 +4580,12 @@ fn measure_is_silent(
 /// of the whole score, and shared unchanged across every system's
 /// [`visible_staves`] call.
 struct EventPlaces {
-    at: HashMap<Id, (usize, usize)>,
+    at: FxHashMap<Id, (usize, usize)>,
 }
 
 impl EventPlaces {
     fn build(score: &Score, staves: &[StaffKey]) -> Self {
-        let mut at = HashMap::new();
+        let mut at = FxHashMap::default();
         for (staff_index, key) in staves.iter().enumerate() {
             let Some(measures) = score
                 .parts
@@ -4853,8 +4852,8 @@ fn plan_measure(
     score: &Score,
     staves: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-    octaves: &HashMap<Id, i8>,
-    tie_stops: &HashSet<Id>,
+    octaves: &FxHashMap<Id, i8>,
+    tie_stops: &FxHashSet<Id>,
     index: usize,
     span: usize,
     metrics: &Metrics,
@@ -6216,6 +6215,13 @@ fn moved_edge(
 ) -> f32 {
     let mut edge = 0.0f32;
     for (voice_index, voice) in measure.voices.iter().enumerate() {
+        // Asked at every onset of every measure, and few voices step right.
+        if !displaced[voice_index]
+            .iter()
+            .any(|shift| matches!(shift, VoiceShift::Right | VoiceShift::Apart))
+        {
+            continue;
+        }
         let mut voice_onset = Beats::from_integer(0);
         for (event_index, event) in voice.events.iter().enumerate() {
             if voice_onset == onset
@@ -6562,7 +6568,7 @@ fn place_columns(
     // carried no extent for that track (a sparse `Clearance::PerStaff`
     // track). Pooled clearance's one track has an extent on every column,
     // so this is always the immediately preceding column.
-    let mut last: HashMap<Track, (f32, f32, Option<FloorSource>)> = HashMap::new();
+    let mut last: FxHashMap<Track, (f32, f32, Option<FloorSource>)> = FxHashMap::default();
     let mut names = NameRows::default();
     for (index, column) in plan.columns.iter().enumerate() {
         if index == 0 {
@@ -6687,10 +6693,10 @@ fn place_columns(
 struct NameRows {
     /// Per row, the x the next name must not start before: the last name's
     /// right edge plus [`NAME_GAP`].
-    ends: HashMap<(usize, usize), f32>,
+    ends: FxHashMap<(usize, usize), f32>,
     /// The same for the names that must end short of the closing barline:
     /// all but those [`NAME_LATE_SHARE`] lets run over it.
-    settled: HashMap<(usize, usize), f32>,
+    settled: FxHashMap<(usize, usize), f32>,
 }
 
 impl NameRows {
@@ -6723,8 +6729,8 @@ impl NameRows {
             return span;
         }
         // A row's reach while this step is open: `base + share * distance`.
-        let mut open: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
-        let mut settle: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
+        let mut open: FxHashMap<(usize, usize), (f32, f32)> = FxHashMap::default();
+        let mut settle: FxHashMap<(usize, usize), (f32, f32)> = FxHashMap::default();
         let mut distance = span;
         for name in names
             .iter()
@@ -7392,6 +7398,12 @@ fn bisect_stretch(mut low: f32, mut high: f32, width: f32, total: impl Fn(f32) -
         } else {
             high = middle
         }
+        // No float lies between the two any more, so further steps would
+        // find the same answer.
+        let next = 0.5 * (low + high);
+        if next == low || next == high {
+            return next;
+        }
     }
     0.5 * (low + high)
 }
@@ -7549,7 +7561,7 @@ fn emit_system(
     staves: &[StaffKey],
     unfiltered: &[StaffKey],
     attributes: &[Vec<StaffAttributes>],
-    octaves: &HashMap<Id, i8>,
+    octaves: &FxHashMap<Id, i8>,
     octave_spans: &[OctaveSpan],
     trill_spans: &[TrillSpan],
     line_spans: &[LineSpan],
@@ -7609,8 +7621,8 @@ fn emit_system(
     // A shifted chord's marks are gathered here as each staff is emitted, and
     // moved to their target staff once every staff exists to move them into.
     let mut shifted: Vec<Vec<Shifted>> = Vec::with_capacity(staves.len());
-    let mut cross_staff_tuplets: HashSet<Id> = HashSet::new();
-    let mut grace_slurs: HashSet<Id> = HashSet::new();
+    let mut cross_staff_tuplets: FxHashSet<Id> = FxHashSet::default();
+    let mut grace_slurs: FxHashSet<Id> = FxHashSet::default();
     let mut tuplet_sides: Vec<Vec<(Id, bool)>> = Vec::new();
     // Held until every staff's shifted marks have moved, so the lyrics' own
     // measure of the staff's ink is taken after a shifted chord has left (or
@@ -8581,7 +8593,7 @@ fn staff_id(score: &Score, key: StaffKey) -> Id {
 struct PendingLyrics {
     anchors: Vec<LyricAnchor>,
     carried: Vec<(u8, Carried, Source)>,
-    held_to: HashMap<Source, f32>,
+    held_to: FxHashMap<Source, f32>,
 }
 
 /// What a verse carries into a system from the one before.
@@ -8753,7 +8765,7 @@ fn emit_fixed_lyrics(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
-    held_to: &HashMap<Source, f32>,
+    held_to: &FxHashMap<Source, f32>,
     left: f32,
     music_left: f32,
     right: f32,
@@ -8851,7 +8863,7 @@ fn emit_lyrics(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
-    held_to: &HashMap<Source, f32>,
+    held_to: &FxHashMap<Source, f32>,
     first: f32,
     music_left: f32,
     right: f32,
@@ -8877,7 +8889,7 @@ fn emit_verse(
     options: &EngraveOptions,
     anchors: &[LyricAnchor],
     carried: &[(u8, Carried, Source)],
-    held_to: &HashMap<Source, f32>,
+    held_to: &FxHashMap<Source, f32>,
     verse: u8,
     baseline: f32,
     music_left: f32,
@@ -9551,14 +9563,14 @@ fn emit_brace(
 /// would be quadratic, so the question is turned round once per system.
 #[derive(Debug, Default)]
 struct Ends {
-    at: HashMap<Id, Vec<CurveEnd>>,
+    at: FxHashMap<Id, Vec<CurveEnd>>,
     /// Spanner id to whether it was named in reverse, for the octave lines
     /// [`octave_displacements`] accepted. An octave line's own entry in `at`
     /// carries a `starts` flag that only reflects which end the source named
     /// first, not which one sounds first, so [`Ends::touching_octave`] flips it
     /// for a reversed line; a line with no entry here is one
     /// `octave_displacements` rejected, and is not anchored at all.
-    octave_reversed: HashMap<Id, bool>,
+    octave_reversed: FxHashMap<Id, bool>,
     /// Spanner id to whether a trill line is drawn above the staff, for
     /// every [`SpannerKind::TrillLine`] [`trill_spans`] accepted. A line
     /// with no entry here is one it rejected — crossing staves or parts, or
@@ -9568,13 +9580,13 @@ struct Ends {
     /// `trill_spans` rather than re-deriving each line's side here, so a
     /// line's validity (decided by `trill_spans`) and its side cannot
     /// disagree.
-    trill_above: HashMap<Id, bool>,
+    trill_above: FxHashMap<Id, bool>,
     /// Spanner id to whether a trill line was named in reverse, for the
     /// same lines `trill_above` covers. See `octave_reversed`:
     /// [`Ends::touching_trill`] flips the raw `starts` flag for a reversed
     /// line so it still opens at the chord that sounds first, not the one
     /// the source named `from`.
-    trill_reversed: HashMap<Id, bool>,
+    trill_reversed: FxHashMap<Id, bool>,
 }
 
 /// One curve touching one thing: which curve, what it draws, the side the
@@ -9583,7 +9595,7 @@ type CurveEnd = (Id, SpannerKind, Option<Placement>, bool);
 
 impl Ends {
     fn of(score: &Score, octave_spans: &[OctaveSpan], trill_spans: &[TrillSpan]) -> Self {
-        let mut at: HashMap<Id, Vec<_>> = HashMap::new();
+        let mut at: FxHashMap<Id, Vec<_>> = FxHashMap::default();
         for part in &score.parts {
             for spanner in &part.spanners {
                 let mark = |starts| (spanner.id, spanner.kind, spanner.placement, starts);
@@ -9708,7 +9720,7 @@ struct StaffContext<'a> {
     staves: &'a [StaffKey],
     attributes: &'a [Vec<StaffAttributes>],
     /// How many octaves an octave line displaces each chord it covers.
-    octaves: &'a HashMap<Id, i8>,
+    octaves: &'a FxHashMap<Id, i8>,
     staff_index: usize,
     staff_top: f32,
     /// Top of every staff of the system, by `staves` index, so a shifted
@@ -13260,7 +13272,7 @@ struct Spans {
     lyrics: Vec<LyricAnchor>,
     /// The right edge of every chord's noteheads, where a line held over a
     /// melisma ending on that chord stops.
-    chord_ends: HashMap<Id, f32>,
+    chord_ends: FxHashMap<Id, f32>,
     ties: Vec<TieAnchor>,
     glissandi: Vec<GlissandoAnchor>,
     slurs: Vec<SlurAnchor>,
@@ -14529,21 +14541,22 @@ fn gap_marks_of(staff: &StaffLayout) -> GapMarks {
 /// merely sits far from its own staff, which `staff_ink` already counts when
 /// it places that staff's own row.
 fn is_cross_staff_beam(metrics: &Metrics, beam: &Mark, other_staff_stems: &[Mark]) -> bool {
+    let rect = hit::bounds(beam, metrics);
     other_staff_stems
         .iter()
-        .any(|stem| stem_ends_on(metrics, beam, stem))
+        .any(|stem| stem_ends_on(metrics, beam, &rect, stem))
 }
 
 /// Whether the free end of `stem` (its `to`; every stem is drawn from its
 /// notehead root to its free end) lies on `beam`'s ink, to within a beam's
-/// thickness: the stem is then drawn to reach that beam. The root is not
+/// thickness: the stem is then drawn to reach that beam. `rect` is the beam's
+/// bounds, which the caller has for all the stems it asks about. The root is not
 /// tested: where two staves sit close, a staff's own beam can pass the other
 /// staff's noteheads without either stem reaching across.
-fn stem_ends_on(metrics: &Metrics, beam: &Mark, stem: &Mark) -> bool {
+fn stem_ends_on(metrics: &Metrics, beam: &Mark, rect: &Rect, stem: &Mark) -> bool {
     let MarkKind::Line(line) = &stem.kind else {
         return false;
     };
-    let rect = hit::bounds(beam, metrics);
     let tolerance = metrics.beam;
     let tip = line.to;
     tip.x >= rect.left
@@ -14568,7 +14581,7 @@ fn cross_staff_beam_obstacles<'a>(
     upper: &'a GapMarks,
     lower: &'a GapMarks,
 ) -> Vec<&'a Mark> {
-    let crossing: HashSet<Source> = upper
+    let crossing: FxHashSet<Source> = upper
         .beams
         .iter()
         .filter(|beam| is_cross_staff_beam(metrics, beam, &lower.stems))
@@ -14593,7 +14606,7 @@ fn cross_staff_beam_obstacles<'a>(
 /// Such a curve is drawn on the staff it leaves and reaches across the gap to
 /// the other on purpose, so it says nothing about how much room the gap needs.
 /// A tie or slur with one end only (a stub into the next system) is not one.
-fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> HashSet<Id> {
+fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> FxHashSet<Id> {
     let ends = ties
         .iter()
         .flatten()
@@ -14604,8 +14617,8 @@ fn cross_staff_curve_ids(ties: &[Vec<TieAnchor>], slurs: &[Vec<SlurAnchor>]) -> 
                 .flatten()
                 .map(|anchor| (anchor.spanner, anchor.staff)),
         );
-    let mut first_staff: HashMap<Id, usize> = HashMap::new();
-    let mut crossing = HashSet::new();
+    let mut first_staff: FxHashMap<Id, usize> = FxHashMap::default();
+    let mut crossing = FxHashSet::default();
     for (spanner, staff) in ends {
         if *first_staff.entry(spanner).or_insert(staff) != staff {
             crossing.insert(spanner);
@@ -14874,9 +14887,9 @@ struct CrossStaff {
     /// Spanners of ties and slurs whose two ends sit on different staves, and
     /// grace slurs reaching another staff, by the id of the grace note they
     /// leave.
-    curves: HashSet<Id>,
+    curves: FxHashSet<Id>,
     /// Tuplets whose number is set against a beam reaching another staff.
-    tuplets: HashSet<Id>,
+    tuplets: FxHashSet<Id>,
 }
 
 /// Whether `mark` is left out of a boundary's needs: a barline, a curve in
@@ -14894,7 +14907,7 @@ fn spans_the_gap(mark: &Mark, metrics: &Metrics, cross: &CrossStaff, beam_group:
         MarkRole::Beam => beam_group.iter().any(|beam| beam.source == mark.source),
         MarkRole::Stem => beam_group
             .iter()
-            .any(|beam| stem_ends_on(metrics, beam, mark)),
+            .any(|beam| stem_ends_on(metrics, beam, &hit::bounds(beam, metrics), mark)),
         _ => false,
     }
 }
@@ -15887,7 +15900,7 @@ fn dodge_vertically(
         .fold(None, |acc: Option<(f32, f32)>, (top, bottom)| {
             Some(acc.map_or((top, bottom), |(t, b)| (t.min(top), b.max(bottom))))
         })?;
-    let skip_beams: HashSet<Source> = obstacles.iter().filter_map(|mark| mark.source).collect();
+    let skip_beams: FxHashSet<Source> = obstacles.iter().filter_map(|mark| mark.source).collect();
     let skip = |mark: &Mark| {
         mark.role() == MarkRole::Beam
             && mark
@@ -16408,7 +16421,7 @@ fn emit_hairpins(
                 let ink = ink_in_x_range(mark, metrics, x_range)?;
                 beams
                     .iter()
-                    .any(|beam| stem_ends_on(metrics, beam, mark))
+                    .any(|beam| stem_ends_on(metrics, beam, &hit::bounds(beam, metrics), mark))
                     .then_some(ink)
             })
             .collect();
@@ -18306,7 +18319,7 @@ fn clear_tuplets_of_curves(
     metrics: &Metrics,
     curves: &[Vec<Mark>],
     sides: &[Vec<(Id, bool)>],
-    cross_staff: &HashSet<Id>,
+    cross_staff: &FxHashSet<Id>,
 ) {
     for ((staff, curves), sides) in system.staves.iter_mut().zip(curves).zip(sides) {
         let paths: Vec<&Path> = curves
@@ -25562,7 +25575,7 @@ mod tests {
         );
         let slur = score.parts[0].spanners[0].id;
         let cross = CrossStaff {
-            curves: HashSet::from([slur]),
+            curves: FxHashSet::from_iter([slur]),
             ..CrossStaff::default()
         };
         assert_lyrics_settled(&layout, &metrics, &cross);
@@ -26598,7 +26611,7 @@ mod tests {
             &staves,
             &attributes,
             &octaves,
-            &HashSet::new(),
+            &FxHashSet::default(),
             0,
             1,
             &metrics,
@@ -33131,10 +33144,10 @@ mod tests {
                 stroke: None,
             }),
         };
-        let cross: HashSet<Id> = if cross_staff {
-            HashSet::from([id])
+        let cross: FxHashSet<Id> = if cross_staff {
+            FxHashSet::from_iter([id])
         } else {
-            HashSet::new()
+            FxHashSet::default()
         };
         clear_tuplets_of_curves(
             &mut system,
@@ -33761,7 +33774,11 @@ mod tests {
             let stems: Vec<&Mark> = gap_marks[1]
                 .stems
                 .iter()
-                .filter(|stem| beams.iter().any(|beam| stem_ends_on(&metrics, beam, stem)))
+                .filter(|stem| {
+                    beams.iter().any(|beam| {
+                        stem_ends_on(&metrics, beam, &hit::bounds(beam, &metrics), stem)
+                    })
+                })
                 .collect();
             assert!(!stems.is_empty(), "premise: stems end on that beam");
 
@@ -36327,11 +36344,7 @@ mod tests {
                 }
                 MarkKind::Path(shape) => {
                     for command in &shape.path.commands {
-                        points.extend(
-                            path_points(command)
-                                .into_iter()
-                                .map(|point| (point.x, point.y)),
-                        );
+                        points.extend(path_points(command).map(|point| (point.x, point.y)));
                     }
                 }
                 MarkKind::Text(text) => points.push((text.position.x, text.position.y)),

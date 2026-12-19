@@ -18,8 +18,10 @@ pub mod metadata;
 pub mod text;
 
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::Mutex;
 
 use otofu_drawlist::{FontSpec, Path, Point, Text, TextAlign};
+use rustc_hash::FxHashMap;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 pub use glyphnames::GlyphNames;
@@ -257,6 +259,25 @@ pub struct PlacedGlyph {
 pub struct FontLibrary {
     fonts: std::collections::HashMap<String, SmuflFont>,
     text: Vec<TextFont>,
+    measured: Mutex<Vec<MeasuredStyle>>,
+}
+
+/// What the runs set in one style measured.
+///
+/// Laying a score out asks for the same few hundred words, syllables and
+/// digits many times over, and each answer takes shaping the run.
+#[derive(Debug)]
+struct MeasuredStyle {
+    family: Option<String>,
+    italic: bool,
+    bold: bool,
+    runs: FxHashMap<String, Measured>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Measured {
+    width: Option<f32>,
+    ink_descent: Option<f32>,
 }
 
 impl FontLibrary {
@@ -272,6 +293,111 @@ impl FontLibrary {
     /// Appends a text font to the end of the fallback order.
     pub fn insert_text(&mut self, font: TextFont) {
         self.text.push(font);
+        // Another face can change which one sets a character.
+        self.measured = Mutex::default();
+    }
+
+    /// The measurement of a run that `field` picks out of the store, or
+    /// `measure`'s answer, which is then stored.
+    fn measured(
+        &self,
+        (family, text, italic, bold): (Option<&str>, &str, bool, bool),
+        field: fn(&mut Measured) -> &mut Option<f32>,
+        measure: impl FnOnce() -> f32,
+    ) -> f32 {
+        let lock = || self.measured.lock().expect("nothing panics holding it");
+        let is_style = |style: &MeasuredStyle| {
+            (style.family.as_deref(), style.italic, style.bold) == (family, italic, bold)
+        };
+        let known = lock()
+            .iter_mut()
+            .find(|style| is_style(style))
+            .and_then(|style| *field(style.runs.get_mut(text)?));
+        if let Some(value) = known {
+            return value;
+        }
+        // Shaped without the lock, so that another thread need not wait for it.
+        let value = measure();
+        let mut styles = lock();
+        let index = styles.iter().position(is_style).unwrap_or_else(|| {
+            styles.push(MeasuredStyle {
+                family: family.map(str::to_owned),
+                italic,
+                bold,
+                runs: FxHashMap::default(),
+            });
+            styles.len() - 1
+        });
+        *field(styles[index].runs.entry(text.to_owned()).or_default()) = Some(value);
+        value
+    }
+
+    fn measure_width(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
+        let order = self.order(family);
+        let Some(&first) = order.first() else {
+            return NominalText.width(text, italic, bold);
+        };
+        // Runs are measured the way they are set: split by the face that
+        // covers each character, then shaped, so a kerned pair or a ligature
+        // is as narrow here as it will be on the page.
+        let mut runs: Vec<(usize, String)> = Vec::new();
+        for codepoint in text.chars() {
+            let index = self
+                .face_in(&order, codepoint, italic, bold)
+                .unwrap_or(first);
+            match runs.last_mut() {
+                Some((other, source)) if *other == index => source.push(codepoint),
+                _ => runs.push((index, codepoint.to_string())),
+            }
+        }
+        let ems: f32 = runs
+            .iter()
+            .map(|(font, source)| {
+                self.text[*font]
+                    .shape(source)
+                    .iter()
+                    .map(|glyph| glyph.advance)
+                    .sum::<f32>()
+            })
+            .sum();
+        // The caller asks in cap heights, and a run is set at the size the
+        // first face's cap height makes that height.
+        match self.text[first].cap_height() {
+            height if height > 0.0 => ems / height,
+            _ => ems,
+        }
+    }
+
+    fn measure_ink_descent(
+        &self,
+        family: Option<&str>,
+        text: &str,
+        italic: bool,
+        bold: bool,
+    ) -> f32 {
+        let order = self.order(family);
+        let Some(&first) = order.first() else {
+            return NominalText.descent();
+        };
+        // The runs are the ones that get drawn, so the glyphs measured are the
+        // substituted and positioned ones, not the characters' nominal ones.
+        let mut lowest = 0.0_f32;
+        for run in self.plan_in(family, text, italic, bold) {
+            let font = &self.text[run.font];
+            let face = font.face();
+            let units = font.units_per_em();
+            for glyph in &run.glyphs {
+                if let Some(bounds) = face.glyph_bounding_box(glyph.id) {
+                    let bottom = glyph.offset.1 + bounds.y_min as f32 / units;
+                    lowest = lowest.min(bottom);
+                }
+            }
+        }
+        let depth = -lowest;
+        match self.text[first].cap_height() {
+            height if height > 0.0 => depth / height,
+            _ => depth,
+        }
     }
 
     pub fn get(&self, family: &str) -> Option<&SmuflFont> {
@@ -473,39 +599,11 @@ impl TextMetrics for FontLibrary {
     }
 
     fn width_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
-        let order = self.order(family);
-        let Some(&first) = order.first() else {
-            return NominalText.width(text, italic, bold);
-        };
-        // Runs are measured the way they are set: split by the face that
-        // covers each character, then shaped, so a kerned pair or a ligature
-        // is as narrow here as it will be on the page.
-        let mut runs: Vec<(usize, String)> = Vec::new();
-        for codepoint in text.chars() {
-            let index = self
-                .face_in(&order, codepoint, italic, bold)
-                .unwrap_or(first);
-            match runs.last_mut() {
-                Some((other, source)) if *other == index => source.push(codepoint),
-                _ => runs.push((index, codepoint.to_string())),
-            }
-        }
-        let ems: f32 = runs
-            .iter()
-            .map(|(font, source)| {
-                self.text[*font]
-                    .shape(source)
-                    .iter()
-                    .map(|glyph| glyph.advance)
-                    .sum::<f32>()
-            })
-            .sum();
-        // The caller asks in cap heights, and a run is set at the size the
-        // first face's cap height makes that height.
-        match self.text[first].cap_height() {
-            height if height > 0.0 => ems / height,
-            _ => ems,
-        }
+        self.measured(
+            (family, text, italic, bold),
+            |measured| &mut measured.width,
+            || self.measure_width(family, text, italic, bold),
+        )
     }
 
     fn descent_in(&self, family: Option<&str>) -> f32 {
@@ -523,29 +621,11 @@ impl TextMetrics for FontLibrary {
     }
 
     fn ink_descent_in(&self, family: Option<&str>, text: &str, italic: bool, bold: bool) -> f32 {
-        let order = self.order(family);
-        let Some(&first) = order.first() else {
-            return NominalText.descent();
-        };
-        // The runs are the ones that get drawn, so the glyphs measured are the
-        // substituted and positioned ones, not the characters' nominal ones.
-        let mut lowest = 0.0_f32;
-        for run in self.plan_in(family, text, italic, bold) {
-            let font = &self.text[run.font];
-            let face = font.face();
-            let units = font.units_per_em();
-            for glyph in &run.glyphs {
-                if let Some(bounds) = face.glyph_bounding_box(glyph.id) {
-                    let bottom = glyph.offset.1 + bounds.y_min as f32 / units;
-                    lowest = lowest.min(bottom);
-                }
-            }
-        }
-        let depth = -lowest;
-        match self.text[first].cap_height() {
-            height if height > 0.0 => depth / height,
-            _ => depth,
-        }
+        self.measured(
+            (family, text, italic, bold),
+            |measured| &mut measured.ink_descent,
+            || self.measure_ink_descent(family, text, italic, bold),
+        )
     }
 }
 
