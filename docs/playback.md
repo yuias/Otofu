@@ -87,6 +87,47 @@ error output, and no note tries the device again for five seconds.
 - Metronome marks, read by the first number in their text. Without one the
   tempo is 120 quarter notes a minute, which includes every imported MIDI file:
   the import does not keep the file's tempo.
+  - Tempo is read in written order, so a repeat goes back to the tempo written
+    at its start, and starting in the middle, or playing selected bars, sounds
+    as it does after playing up to there, also inside a gradual change or a
+    hold.
+- Tempo words, where no metronome mark stands at the same moment (also in
+  another part, and an unreadable mark does not count). A word counts when it
+  is a whole word of the text, in any case, so "Molto allegro ma non troppo" is
+  allegro and "largamente" is nothing; of several, the longest counts. The rate
+  is in beats of the metre (a dotted quarter in 6/8, a half note in 2/2, an
+  eighth in 5/8, a quarter in free time): grave 40, largo 50, lento 54,
+  larghetto 62, adagio 70, andante 80, andantino 88, moderato 108, allegretto
+  114, allegro 132, vivace 164, presto 184, prestissimo 200. A result outside 5
+  to 1000 quarter notes a minute is ignored. "a tempo" goes back to the tempo
+  from before the gradual changes since a tempo was last set, and does nothing
+  without one; "Tempo I" and "Tempo primo" go to the first tempo set before
+  them, or to 120. Other words, such as "meno
+  mosso", "Slowly", "Swing", "Tempo di valse", "In tempo" and a bare number,
+  change nothing, nor do rehearsal marks, "D.C." and "Fine".
+- Gradual changes: "rit.", "ritard.", "ritenuto", "rall." and "allargando"
+  slow to 75 % of the tempo, and "accel." and "stringendo" speed up to 133 %,
+  short or written out, in a step at each eighth note, and reach it where the
+  change ends: at the next mark or word that sets a tempo, at the end of the
+  dashes written right after the words, or at the start of the fourth bar
+  after the one the words are in, whichever is first. A slowing that reaches
+  its own end, with music after it, is back at the tempo from before, since
+  scores write far fewer "a tempo" than "rit."; a faster tempo stays until a
+  mark, a word or "a tempo". A text with such a word is a gradual change
+  before it is anything else ("rit. al Adagio" slows). A change of the same
+  direction that begins while one runs, as another part's "rit." a little
+  later, is the same change; the opposite direction cuts it short. "no rit.",
+  "senza rit." and "rit. last time" change nothing: the last would slow every
+  pass.
+- Fermatas and caesuras stretch time, not the written length: the tempo is
+  divided by 1.25, 1.5, 2, 3 or 4 for a very short, short, normal, long or very
+  long fermata, for as long as its event lasts (a rest too, to the end of the
+  bar at most), and by 3 for the last eighth note of an event with a caesura.
+  The tempo that holds there comes back afterwards, also when a mark or a step of
+  a gradual change falls inside. Fermatas at one moment in several parts are one
+  hold, as long as the shortest event and of its shape, and of fermatas that end
+  together only the shortest event counts; holds that still overlap use the
+  largest divisor. The tempo does not go under 5.
 - An instrument for each part, chosen from its name, or from its group's name
   where the part is only numbered. The names are recognised in English, Italian,
   German and Japanese; a name that is not recognised is a piano. "Bass" is a
@@ -149,8 +190,7 @@ error output, and no note tries the device again for five seconds.
 
 ## What is not
 
-- Fermatas, caesuras and pedal.
-- Tempo words such as "Allegro" and "rit."
+- Pedal.
 - D.C., D.S., Fine and Coda.
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written
   note sounds plainly.
