@@ -111,6 +111,15 @@ skipped, and the rest of the score is read.
   layer in the measure.
 - Ties, between the matching notes of consecutive chords, across a barline too.
 - Layers 1 to 4 as voices (see *Voices*).
+- **Percussion.** A staff in percussion notation names a percussion map, and the
+  map gives each instrument its staff position and its heads, one for each kind
+  of note value. The notes read as unpitched notes there, with no accidental, and
+  the staff has no key signature. The degree stored in such a note is only the
+  key Finale plays, so it places a note only when the map does not list the note's
+  instrument; it is then counted from middle C, not from the tonic. A head that
+  is not one of Otofu's shapes (a circled head, a slashed one) reads as a normal
+  head. These positions follow the file and musxdom's reading of it; no page
+  printed by Finale was compared.
 
 ### Marks
 
@@ -262,8 +271,8 @@ These are not read yet, and are candidates for later work.
   bracket, a line between two staves, and the plain `solidLine` shape are
   skipped. A style with words that leave nothing once the music-font
   characters are dropped is skipped too.
-- **Cross-staff notes and beams, percussion maps, tablature, slash and rhythmic
-  notation.**
+- **Cross-staff notes and beams, tablature, slash and rhythmic notation**, a
+  staff with fewer than five lines, and a percussion map set by a staff style.
 - **Independent keys or metres per staff, staff styles, and a composite
   metre with a composite denominator.** A measure with one keeps the previous
   metre.

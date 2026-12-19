@@ -1,0 +1,195 @@
+<!-- Hand-written for the tests; not taken from any Finale file. -->
+<finale version="25.1" xmlns="http://www.makemusic.com/2012/finale">
+  <options>
+    <clefOptions>
+      <clefDef index="0">
+        <adjust>-10</adjust>
+        <clefChar>38</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+      <clefDef index="12">
+        <adjust>-10</adjust>
+        <clefChar>139</clefChar>
+        <clefYDisp>-6</clefYDisp>
+      </clefDef>
+    </clefOptions>
+  </options>
+  <others>
+    <!-- Staff 1 reads by map 4; map 3 places the same snare elsewhere. -->
+    <drumStaff cmper="1">
+      <whichDrumLib>4</whichDrumLib>
+    </drumStaff>
+    <frameSpec cmper="1" inci="0">
+      <startEntry>1</startEntry>
+      <endEntry>4</endEntry>
+    </frameSpec>
+    <frameSpec cmper="2" inci="0">
+      <startEntry>5</startEntry>
+      <endEntry>6</endEntry>
+    </frameSpec>
+    <frameSpec cmper="3" inci="0">
+      <startEntry>7</startEntry>
+      <endEntry>7</endEntry>
+    </frameSpec>
+    <instUsed cmper="0" inci="0">
+      <inst>1</inst>
+    </instUsed>
+    <instUsed cmper="0" inci="1">
+      <inst>2</inst>
+    </instUsed>
+    <!-- B flat major, then D major. -->
+    <measSpec cmper="1">
+      <keySig>
+        <key>254</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <measSpec cmper="2">
+      <keySig>
+        <key>2</key>
+      </keySig>
+      <beats>4</beats>
+      <divbeat>1024</divbeat>
+    </measSpec>
+    <percussionNoteInfo cmper="3" inci="0">
+      <percNoteType>1</percNoteType>
+      <harmLev>5</harmLev>
+      <closedNotehead>120</closedNotehead>
+    </percussionNoteInfo>
+    <percussionNoteInfo cmper="4" inci="0">
+      <percNoteType>18</percNoteType>
+      <harmLev>11</harmLev>
+      <closedNotehead>120</closedNotehead>
+      <halfNotehead>88</halfNotehead>
+      <wholeNotehead>88</wholeNotehead>
+      <dwholeNotehead>88</dwholeNotehead>
+    </percussionNoteInfo>
+    <percussionNoteInfo cmper="4" inci="1">
+      <percNoteType>1</percNoteType>
+      <harmLev>7</harmLev>
+      <closedNotehead>207</closedNotehead>
+      <halfNotehead>250</halfNotehead>
+      <wholeNotehead>119</wholeNotehead>
+      <dwholeNotehead>87</dwholeNotehead>
+    </percussionNoteInfo>
+    <!-- No level is middle C, the first line below the staff. -->
+    <percussionNoteInfo cmper="4" inci="2">
+      <percNoteType>10</percNoteType>
+      <closedNotehead>49</closedNotehead>
+    </percussionNoteInfo>
+    <staffSpec cmper="1">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+      <notationStyle>percussion</notationStyle>
+      <transposedClef>12</transposedClef>
+      <defaultClef>12</defaultClef>
+    </staffSpec>
+    <staffSpec cmper="2">
+      <staffLines>5</staffLines>
+      <lineSpace>24</lineSpace>
+    </staffSpec>
+  </others>
+  <details>
+    <gfhold cmper1="1" cmper2="1">
+      <frame1>1</frame1>
+    </gfhold>
+    <gfhold cmper1="1" cmper2="2">
+      <frame1>2</frame1>
+    </gfhold>
+    <gfhold cmper1="2" cmper2="1">
+      <frame1>3</frame1>
+    </gfhold>
+    <percussionNoteCode entnum="1" inci="0">
+      <noteID>1</noteID>
+      <noteCode>1</noteCode>
+    </percussionNoteCode>
+    <percussionNoteCode entnum="1" inci="1">
+      <noteID>2</noteID>
+      <noteCode>18</noteCode>
+    </percussionNoteCode>
+    <percussionNoteCode entnum="2" inci="0">
+      <noteID>1</noteID>
+      <noteCode>10</noteCode>
+    </percussionNoteCode>
+    <!-- A type map 4 does not list. -->
+    <percussionNoteCode entnum="3" inci="0">
+      <noteID>1</noteID>
+      <noteCode>59</noteCode>
+    </percussionNoteCode>
+    <percussionNoteCode entnum="5" inci="0">
+      <noteID>1</noteID>
+      <noteCode>1</noteCode>
+    </percussionNoteCode>
+    <percussionNoteCode entnum="6" inci="0">
+      <noteID>1</noteID>
+      <noteCode>18</noteCode>
+    </percussionNoteCode>
+  </details>
+  <entries>
+    <entry entnum="1" prev="0" next="2">
+      <dura>1024</dura>
+      <numNotes>2</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>-13</harmLev>
+      </note>
+      <note id="2">
+        <harmLev>-5</harmLev>
+        <harmAlt>-1</harmAlt>
+        <showAcci/>
+      </note>
+    </entry>
+    <entry entnum="2" prev="1" next="3">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>9</harmLev>
+      </note>
+    </entry>
+    <entry entnum="3" prev="2" next="4">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>13</harmLev>
+        <harmAlt>-1</harmAlt>
+      </note>
+    </entry>
+    <!-- No type at all. -->
+    <entry entnum="4" prev="3" next="0">
+      <dura>1024</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>9</harmLev>
+      </note>
+    </entry>
+    <entry entnum="5" prev="0" next="6">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+      </note>
+    </entry>
+    <entry entnum="6" prev="5" next="0">
+      <dura>2048</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>-5</harmLev>
+        <harmAlt>-1</harmAlt>
+      </note>
+    </entry>
+    <entry entnum="7" prev="0" next="0">
+      <dura>4096</dura>
+      <numNotes>1</numNotes>
+      <isNote/>
+      <note id="1">
+        <harmLev>0</harmLev>
+      </note>
+    </entry>
+  </entries>
+</finale>

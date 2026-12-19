@@ -8,9 +8,9 @@ use otofu_model::{
     Accidental, Arpeggio, Articulation, Barline, BeamAction, Beats, BreathShape, CaesuraShape,
     Chord, ChordKind, Clef, Direction, DirectionKind, Duration, Enclosure, EndingStop, Event,
     Fermata, FermataShape, GlissandoLine, GroupSymbol, Hairpin, Harmony, HarmonyNote, Id, Key,
-    LineEnd, Lyric, Measure, NoteValue, Ornament, OrnamentKind, Pitch, Placement, Rest,
-    SourceBreak, SpannerKind, StemDirection, Step, Syllabic, TimeSignature, Transpose, Tremolo,
-    TupletBracket, TupletNumber, TupletRatio,
+    LineEnd, Lyric, Measure, Note, NotePlacement, NoteValue, NoteheadShape, Ornament, OrnamentKind,
+    Pitch, Placement, Rest, SourceBreak, SpannerKind, StemDirection, Step, Syllabic, TimeSignature,
+    Transpose, Tremolo, TupletBracket, TupletNumber, TupletRatio,
 };
 use otofu_musx::{FORMAT, MusxError, read_enigma};
 
@@ -382,6 +382,61 @@ fn entries_blank_measure_staff_has_a_hidden_rest() {
         assert!(!blank.visible);
         assert!(rest(&events(&imported, 1, number)[0]).visible);
     }
+}
+
+/// The places and heads of a drum chord's notes.
+fn drums(event: &Event) -> Vec<(Step, i8, NoteheadShape)> {
+    let place = |note: &Note| match note.placement {
+        NotePlacement::Unpitched {
+            display: Some((step, octave)),
+        } => (step, octave, note.head),
+        placement => panic!("expected a placed drum, not {placement:?}"),
+    };
+    chord(event).notes.iter().map(place).collect()
+}
+
+#[test]
+fn percussion_the_staffs_map_places_the_notes() {
+    use NoteheadShape::{CircleX, Normal, Triangle, X};
+    let imported = read("percussion");
+
+    let first = events(&imported, 0, 1);
+    assert_eq!(drums(&first[0]), [(Step::C, 5, Normal), (Step::G, 5, X)]);
+    assert_eq!(drums(&first[1]), [(Step::C, 4, Triangle)]);
+    // The snare stays on its line in another key and under another stored
+    // degree, and the head follows the note's value.
+    let second = events(&imported, 0, 2);
+    assert_eq!(drums(&second[0]), [(Step::C, 5, Normal)]);
+    assert_eq!(drums(&second[1]), [(Step::G, 5, CircleX)]);
+    // The accidental belongs to the stored degree, not to the drum.
+    assert_eq!(chord(&first[0]).notes[1].accidental, None);
+}
+
+#[test]
+fn percussion_a_note_the_map_does_not_list_sits_at_its_stored_degree() {
+    let imported = read("percussion");
+    let events = events(&imported, 0, 1);
+    // Counted from middle C, not from the tonic, B flat.
+    assert_eq!(drums(&events[2]), [(Step::B, 5, NoteheadShape::Normal)]);
+    assert_eq!(drums(&events[3]), [(Step::E, 5, NoteheadShape::Normal)]);
+}
+
+#[test]
+fn percussion_only_the_mapped_staff_loses_its_key() {
+    let imported = read("percussion");
+    let keys = |part: usize| {
+        imported.score.parts[part].staves[0]
+            .measures
+            .iter()
+            .map(|measure| measure.attributes.key.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(0), [None, None]);
+    assert_eq!(keys(1), [Some(Key::Fifths(-2)), Some(Key::Fifths(2))]);
+    assert_eq!(
+        chord(&events(&imported, 1, 1)[0]).notes[0].pitch(),
+        Some(Pitch::new(Step::B, -1, 4))
+    );
 }
 
 /// Whether voice 1 of a measure fills its 4/4 bar exactly.

@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use otofu_model::{
-    Accidental, BeamAction, Beats, Chord, Duration, Event, Grace, Key, Note, NoteValue, Pitch,
-    Placement, Rest, Score, StemDirection, Step, TimeSignature, TupletBracket, TupletNumber,
-    TupletRatio, TupletStyle, Voice,
+    Accidental, BeamAction, Beats, Chord, Duration, Event, Grace, Key, Note, NotePlacement,
+    NoteValue, NoteheadShape, Pitch, Placement, Rest, Score, StemDirection, Step, TimeSignature,
+    TupletBracket, TupletNumber, TupletRatio, TupletStyle, Voice,
 };
 
 use crate::enigma::{Element, Enigma};
@@ -69,15 +69,107 @@ fn notes_of(entry: &Element, spelling: Spelling, hidden: bool) -> (Vec<i32>, Vec
             written.accidental = Accidental::from_alter(alter as i8);
             written.accidental_parentheses = note.flag("parenAcci");
         }
-        // The id is an attribute of `<note>`, not a child.
-        note_ids.push(
-            note.attr("id")
-                .and_then(|id| id.trim().parse().ok())
-                .unwrap_or(0),
-        );
+        note_ids.push(note_id(note));
         notes.push(written);
     }
     (note_ids, notes)
+}
+
+/// Finale's percussion maps and which of their instruments each note plays.
+struct Drums<'a> {
+    /// (map, note type) -> the place and heads the map gives it.
+    maps: HashMap<(i32, i32), &'a Element>,
+    /// (entry, note id) -> note type.
+    codes: HashMap<(i32, i32), i32>,
+}
+
+impl<'a> Drums<'a> {
+    fn new(enigma: &'a Enigma) -> Self {
+        Self {
+            maps: enigma
+                .others_of("percussionNoteInfo")
+                .filter_map(|(&(map, _), info)| Some(((map, info.small("percNoteType")?), info)))
+                .collect(),
+            codes: enigma
+                .details_of("percussionNoteCode")
+                .filter_map(|(&(entry, _, _), code)| {
+                    Some(((entry, code.small("noteID")?), code.small("noteCode")?))
+                })
+                .collect(),
+        }
+    }
+
+    /// The notes of an entry on a staff that reads by the percussion map
+    /// `map`, in the file's order, with Finale's id for each.
+    ///
+    /// The map decides where a note is drawn and with what head. The degree
+    /// stored in the note is the key Finale plays, which can be anywhere; it
+    /// places only a note whose type the map does not list. No accidental is
+    /// read: one would be about that key, not about anything printed.
+    fn notes_of(
+        &self,
+        map: i32,
+        entry_number: i32,
+        entry: &Element,
+        dura: i32,
+        hidden: bool,
+    ) -> (Vec<i32>, Vec<Note>) {
+        // The map has a head for each of four kinds of value.
+        let head_field = match dura {
+            8192.. => "dwholeNotehead",
+            4096.. => "wholeNotehead",
+            2048.. => "halfNotehead",
+            _ => "closedNotehead",
+        };
+        entry
+            .children_named("note")
+            .map(|note| {
+                let id = note_id(note);
+                let info = self
+                    .codes
+                    .get(&(entry_number, id))
+                    .and_then(|code| self.maps.get(&(map, *code)));
+                // Both count staff positions from middle C on a treble staff,
+                // which is how an unpitched note keeps its place.
+                let position = info.copied().unwrap_or(note).small("harmLev").unwrap_or(0);
+                let mut written = Note::placed(NotePlacement::Unpitched {
+                    display: Some((
+                        Step::from_diatonic_index(position),
+                        (4 + position.div_euclid(7)) as i8,
+                    )),
+                });
+                written.head = info
+                    .and_then(|info| info.small(head_field))
+                    .map_or(NoteheadShape::Normal, drum_head);
+                written.visible = !hidden;
+                (id, written)
+            })
+            .unzip()
+    }
+}
+
+/// The shape of a character of a percussion notehead font: Maestro Percussion,
+/// Broadway Copyist Perc and JazzPerc share one layout, and the fonts of
+/// Finale 27 use SMuFL's code points, which no local file does. A
+/// character with no shape in the model is drawn as a normal head.
+fn drum_head(character: i32) -> NoteheadShape {
+    match character {
+        120..=122 | 0xE0A6..=0xE0AB => NoteheadShape::X,
+        88..=90 | 0xE0B0..=0xE0B3 => NoteheadShape::CircleX,
+        35 | 51 | 84 | 116 | 0xE0D7..=0xE0E3 => NoteheadShape::Diamond,
+        33 | 49 | 0xE0BA..=0xE0BE => NoteheadShape::Triangle,
+        43 | 0xE0AC..=0xE0AF => NoteheadShape::Cross,
+        47 | 63 | 85 | 0xE100..=0xE103 => NoteheadShape::Slash,
+        41 | 48 | 54 | 94 | 0xE0B8 | 0xE0B9 => NoteheadShape::Square,
+        _ => NoteheadShape::Normal,
+    }
+}
+
+/// Finale's id of a note, which is an attribute of `<note>`, not a child.
+fn note_id(note: &Element) -> i32 {
+    note.attr("id")
+        .and_then(|id| id.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// An entry's event with what the rhythm passes need to know about it.
@@ -305,6 +397,7 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
     for (&(entry, _, _), def) in enigma.details_of("tupletDef") {
         tuplet_defs.entry(entry).or_default().push(def);
     }
+    let drums = Drums::new(enigma);
     for (&staff_number, addr) in &staff_map.staves {
         let blank = enigma
             .other("staffSpec", staff_number, 0)
@@ -379,10 +472,10 @@ pub(crate) fn fill(enigma: &Enigma, staff_map: &StaffMap, score: &mut Score) -> 
                         entry.flag("v2"),
                     ) {
                         let hidden = entry.flag("ignore");
-                        let (note_ids, notes) = if entry.flag("isNote") {
-                            notes_of(entry, spelling, hidden)
-                        } else {
-                            (Vec::new(), Vec::new())
+                        let (note_ids, notes) = match addr.drum_map {
+                            _ if !entry.flag("isNote") => (Vec::new(), Vec::new()),
+                            Some(map) => drums.notes_of(map, entry_number, entry, dura, hidden),
+                            None => notes_of(entry, spelling, hidden),
                         };
                         // Finale has no cue flag; a note is a cue when its size is
                         // cut. The notes still sound, as the model keeps.

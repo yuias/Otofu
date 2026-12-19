@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use otofu_model::{
-    Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Direction, DirectionKind,
-    Enclosure, Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key, Ornament,
-    OrnamentKind, Placement, Score, Step, Tremolo,
+    Arpeggio, Articulation, Beats, BreathShape, CaesuraShape, ChordKind, Clef, Direction,
+    DirectionKind, Enclosure, Event, Fermata, FermataShape, Fingering, Harmony, HarmonyNote, Key,
+    NotePlacement, Ornament, OrnamentKind, Placement, Score, Step, Tremolo,
 };
 
 use crate::enigma::Enigma;
@@ -606,7 +606,7 @@ fn rehearsal_values(enigma: &Enigma) -> HashMap<(i32, i32), String> {
 /// outer staff positions, a staff space past them on the side with no stem and
 /// a stem's length past them on the side with one (a space again for a note of
 /// a whole or longer). `edu` is the entry's position in its measure. `None`
-/// when the clef or a note's pitch is unknown.
+/// when the clef is unknown.
 fn entry_extent(
     enigma: &Enigma,
     staff_map: &StaffMap,
@@ -642,15 +642,23 @@ fn entry_extent(
     let (high, low) = match &voice.events[at.event] {
         Event::Chord(chord) => {
             let clef = clef?;
-            let positions = chord
+            let positions: Vec<_> = chord
                 .notes
                 .iter()
-                .map(|note| {
-                    note.pitch().map(|pitch| {
+                .map(|note| match note.placement {
+                    NotePlacement::Pitched(pitch) => {
                         pitch.diatonic_position() - clef.bottom_line_position() - top_line
-                    })
+                    }
+                    // The reader gives every drum a place, counted from the
+                    // top line of a treble staff whatever lines this one has.
+                    NotePlacement::Unpitched { display } => {
+                        let (step, octave) = display.unwrap_or((Step::B, 4));
+                        i32::from(octave) * 7 + step.diatonic_index()
+                            - Clef::TREBLE.bottom_line_position()
+                            - 8
+                    }
                 })
-                .collect::<Option<Vec<_>>>()?;
+                .collect();
             (*positions.iter().max()?, *positions.iter().min()?)
         }
         Event::Rest(_) => {

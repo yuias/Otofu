@@ -31,6 +31,10 @@ pub(crate) struct StaffAddr {
     /// One per measure: the clefs the measure changes to part-way through,
     /// as (EDU from the measure's start, clef).
     pub(crate) clef_changes: Vec<Vec<(i32, Clef)>>,
+    /// The percussion map the staff reads its notes with, as the `cmper` of its
+    /// `percussionNoteInfo` records. `None` on a pitched staff, and on one
+    /// in percussion notation that names no map.
+    pub(crate) drum_map: Option<i32>,
 }
 
 /// Finale stores pitch as degrees of the concert key. This is what turns them
@@ -314,6 +318,10 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
             }
 
             let percussion = spec.text_of("notationStyle") == Some("percussion");
+            let drum_map = percussion
+                .then(|| enigma.other("drumStaff", cmper, 0)?.small("whichDrumLib"))
+                .flatten()
+                .filter(|map| *map != 0);
             let first_clef = if percussion {
                 Clef::PERCUSSION
             } else {
@@ -397,7 +405,9 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                     (index == 0 || facts[index - 1].time != fact.time).then(|| fact.time.clone());
                 measure.attributes.key_hidden = fact.key_hidden || spec.flag("hideKeySigs");
                 measure.attributes.time_hidden = fact.time_hidden || spec.flag("hideTimeSigs");
-                if previous_key.as_ref() != Some(&key) {
+                // Finale reads a staff with a percussion map in C whatever the
+                // key, so it has no signature to print.
+                if drum_map.is_none() && previous_key.as_ref() != Some(&key) {
                     measure.attributes.key = Some(key.clone());
                     previous_key = Some(key);
                 }
@@ -415,6 +425,7 @@ pub(crate) fn skeleton(enigma: &Enigma) -> Result<(Score, StaffMap), MusxError> 
                     staff: staff_index,
                     spelling,
                     clef_changes,
+                    drum_map,
                 },
             );
             part.staves.push(Staff::new(measures));
