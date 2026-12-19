@@ -75,9 +75,33 @@ pub(crate) fn general_midi_key(note_type: i32) -> Option<u8> {
         415 => 87, // surdu
         254 | 273 => 91, // snare drum rod
         237 => 93, // snare drum brush
-        // Finale's 128 custom types, one for each key.
-        custom @ 3968..=4095 => custom - 3968,
+        // Finale's custom types: one for each key its named types leave free
+        // below 35 and from 82 up, and more with no key.
+        custom @ 3968..=4002 => custom - 3968,
+        custom @ 4003..=4048 => custom - 3921,
         _ => return None,
     };
     u8::try_from(key).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::general_midi_key;
+
+    #[test]
+    fn a_note_type_sounds_as_its_own_key_or_its_instruments() {
+        let keys = |types: &[i32]| -> Vec<Option<u8>> {
+            types.iter().map(|&code| general_midi_key(code)).collect()
+        };
+        // A snare, its roll, a second copy of it, and a rhythm cue.
+        assert_eq!(
+            keys(&[1, 277, 0x1001, 235]),
+            [Some(38), Some(38), Some(38), None]
+        );
+        // Custom types skip the keys of the named ones.
+        assert_eq!(
+            keys(&[3968, 4002, 4003, 4048, 4049, 4095]),
+            [Some(0), Some(34), Some(82), Some(127), None, None]
+        );
+    }
 }

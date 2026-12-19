@@ -386,7 +386,8 @@ these sources, and from observation.
 - **Public documentation and MIT or CC0 projects**, read for facts:
   - the EnigmaXML documentation of the Project-Attacca project (MIT);
   - `musxdom`, the object model of the `openmusx` project (MIT), for element
-    names, units, defaults and the rules a field follows;
+    names, units, defaults and the rules a field follows, and for the list of
+    percussion note types with their General MIDI keys;
   - `denigma` by the `openmusx` project and its original by Chris Roode (MIT),
     and the `lua-scripts` library of the Finale Lua project (CC0), which
     publish the container's keystream.
