@@ -14,8 +14,8 @@ use otofu_playback::{Key, PartSound, Performance, Tick};
 use crate::sequence::{PARTS_PER_UNIT, place, sequence, tempo_map};
 
 /// Linear gain of the main output. Leaves room for a tutti at the written
-/// dynamics.
-const MAIN_GAIN: f32 = 0.5;
+/// dynamics: thirty parts in a fortissimo chord clip at 0.5.
+const MAIN_GAIN: f32 = 0.4;
 /// Seconds without playback after which the stream stops.
 const IDLE_SECONDS: f64 = 10.0;
 /// Seconds without a new callback after which playing counts as lost.

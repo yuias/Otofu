@@ -93,11 +93,38 @@ error output, and no note tries the device again for five seconds.
   voice in a part with lyrics.
 - Drums, by the line and the head they are drawn with, as the MIDI import draws
   them.
+- Dynamics and hairpins, as a note's strength. A note under no mark sounds at
+  mf; pppp, ppp, pp, p, mp, mf, f, ff, fff and ffff are 16, 24, 36, 50, 64, 80,
+  96, 112, 120 and 127, and a longer run of p or f is the same as four.
+  Other text around a mark does not matter ("p dolce", "sub. p", "più f", any
+  case); text without one, such as "cresc.", changes nothing. `sf`, `sfz`,
+  `sffz`, `rf`, `rfz` and `fz` raise only the chords that start with them, in
+  any voice, to at least 112; `fp` is f for those chords and p after, and `sfp`,
+  `sfzp` and `sfpp` 112 for them and p or pp after. `pf` and `n` are not understood.
+  - A mark counts from where it is written, whichever voice or event holds it
+    and whether it is moved by an offset. It also holds on the other staves of
+    the part that have no mark at that moment (a staff with a mark of its own
+    takes none of another's), as a piano's dynamic written once between the
+    hands.
+  - Marks are read in written order, so a repeat goes back to what stands at its
+    start, and starting in the middle, or playing selected bars, sounds as it does
+    after playing up to there.
+  - A hairpin goes from the level where it opens to the next dynamic at or
+    after its end, in a straight line. That dynamic counts only if it follows
+    before another note of the staff and is louder (or softer, for a
+    diminuendo) than where the hairpin began; otherwise the hairpin goes 16 up
+    or down. The level it reaches holds until the next mark, and a mark inside
+    a hairpin ends it there. A hairpin counts on the part's other staves that
+    have none at that place. A hairpin that is never closed, and a closing one
+    that was not opened, are not played. Levels stay between 1 and 127.
+  - A tied note has the strength of its first note, and grace notes the level of
+    their chord, without its accent. Drums follow the dynamics too.
+  - A note that sounds when it is entered or clicked keeps one strength, mf.
 
 ## What is not
 
-- Dynamics, hairpins, articulations, slurs, fermatas, breath marks and pedal:
-  every note has the same strength and its full written length.
+- Articulations, slurs, fermatas, breath marks and pedal: every note has its
+  full written length.
 - Tempo words such as "Allegro" and "rit."
 - D.C., D.S., Fine and Coda.
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written

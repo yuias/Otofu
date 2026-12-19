@@ -2,6 +2,7 @@
 //!
 //! The crate depends on the model only, so a front end of any kind can use it.
 
+mod dynamics;
 mod notes;
 mod order;
 mod sounds;
@@ -99,7 +100,8 @@ pub fn perform(score: &Score, order: &[usize]) -> Performance {
         });
         length = length.saturating_add(bar_length);
     }
-    let notes = notes::played_notes(score, &bars);
+    let dynamics = dynamics::dynamics(score, &lengths);
+    let notes = notes::played_notes(score, &bars, &dynamics);
     let tempos = tempo::tempos(score, &lengths, &bars);
     Performance {
         bars,

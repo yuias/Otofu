@@ -5,11 +5,10 @@ use otofu_model::{
     SpannerKind, Step, TimeSignature,
 };
 
+use crate::dynamics::Dynamics;
 use crate::order::ticks;
 use crate::sounds::drum_key;
 use crate::{Key, PPQ, PlayedBar, PlayedNote, Tick};
-
-const VELOCITY: u8 = 80;
 
 /// What one grace chord lasts, at most: a 32nd note.
 const GRACE: Tick = PPQ / 8;
@@ -29,12 +28,17 @@ struct Written {
     part: usize,
     staff: usize,
     key: Key,
+    velocity: u8,
     from: Tick,
     to: Tick,
 }
 
 /// The notes of the bars, sorted by start.
-pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote> {
+pub(crate) fn played_notes(
+    score: &Score,
+    bars: &[PlayedBar],
+    dynamics: &Dynamics,
+) -> Vec<PlayedNote> {
     let mut passes: Vec<Vec<usize>> = vec![Vec::new(); score.measure_count()];
     for (index, bar) in bars.iter().enumerate() {
         passes[bar.measure].push(index);
@@ -71,6 +75,17 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
                             && from < to
                         {
                             let clef = clef_at(entering, &changes, onset);
+                            // Looked up at the chord, which the graces before
+                            // its main note do not move.
+                            let velocity = |grace| {
+                                dynamics.velocity(
+                                    part_index,
+                                    staff_index,
+                                    measure_index,
+                                    from,
+                                    grace,
+                                )
+                            };
                             // Graces take at most the first half of the note, on
                             // the beat; one too short to give each a tick has none.
                             let count = chord.graces.len() as Tick;
@@ -91,6 +106,7 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
                                             part: part_index,
                                             staff: staff_index,
                                             key,
+                                            velocity: velocity(true),
                                             from: start,
                                             to: main,
                                         });
@@ -104,6 +120,7 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
                                         part: part_index,
                                         staff: staff_index,
                                         key,
+                                        velocity: velocity(false),
                                         from: main,
                                         to,
                                     });
@@ -122,7 +139,7 @@ pub(crate) fn played_notes(score: &Score, bars: &[PlayedBar]) -> Vec<PlayedNote>
                             part: note.part,
                             staff: note.staff,
                             key: note.key,
-                            velocity: VELOCITY,
+                            velocity: note.velocity,
                             start: start.saturating_add(note.from),
                             length: note.to - note.from,
                         },

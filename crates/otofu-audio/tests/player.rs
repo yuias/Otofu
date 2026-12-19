@@ -94,6 +94,9 @@ fn peak(output: &[f32]) -> f32 {
         .fold(0.0, |peak, sample| peak.max(sample.abs()))
 }
 
+/// The main gain the player sets, which `unity` leaves out.
+const MAIN_GAIN: f32 = 0.4;
+
 /// What one sine note of `velocity` peaks at with a main gain of 1. The synth
 /// keeps 0.2 of headroom.
 fn unity(velocity: u8) -> f32 {
@@ -131,7 +134,7 @@ fn the_first_callback_holds_sound_at_the_settled_level() {
     let later = peak(&run(&manual, BUFFER));
 
     // The main gain would ramp down from 1.0 if it were sent with Play.
-    let settled = unity(100) * 0.5;
+    let settled = unity(100) * MAIN_GAIN;
     assert!(
         (first - settled).abs() < settled * 0.02,
         "{first} {settled}"
@@ -231,8 +234,8 @@ fn a_play_from_the_middle_starts_there() {
     from_middle.play(start(&piece, PPQ), 0.0).unwrap();
     assert_eq!(from_middle.state(0.0), State::Playing { heard: PPQ });
     let loud = peak(&run(&manual_middle, BUFFER));
-    assert!((quiet - unity(40) * 0.5).abs() < unity(40) * 0.5 * 0.02);
-    assert!((loud - unity(120) * 0.5).abs() < unity(120) * 0.5 * 0.02);
+    assert!((quiet - unity(40) * MAIN_GAIN).abs() < unity(40) * MAIN_GAIN * 0.02);
+    assert!((loud - unity(120) * MAIN_GAIN).abs() < unity(120) * MAIN_GAIN * 0.02);
 
     run_many(&manual_middle, 92);
     assert!(matches!(from_middle.state(0.0), State::Playing { .. }));
@@ -252,7 +255,7 @@ fn a_play_while_playing_restarts() {
     assert!(peak(&run(&manual, BUFFER)) > 0.0);
     assert_eq!(player.state(0.1), State::Playing { heard: PPQ });
     let settled = peak(&run(&manual, BUFFER));
-    assert!((settled - unity(120) * 0.5).abs() < unity(120) * 0.5 * 0.02);
+    assert!((settled - unity(120) * MAIN_GAIN).abs() < unity(120) * MAIN_GAIN * 0.02);
 
     // One stream, one load.
     assert_eq!(
@@ -275,7 +278,7 @@ fn a_play_directly_after_stop_starts_over() {
     // starts, so the level is that of the new note from the second callback.
     run_many(&manual, 1);
     let second = peak(&run(&manual, BUFFER));
-    assert!((second - unity(100) * 0.5).abs() < unity(100) * 0.5 * 0.02);
+    assert!((second - unity(100) * MAIN_GAIN).abs() < unity(100) * MAIN_GAIN * 0.02);
     run_many(&manual, 2);
     // 1024 frames rendered, a buffer of them not yet heard, at 6.25 samples a tick.
     assert_eq!(player.state(0.1), State::Playing { heard: 123 });
@@ -886,7 +889,7 @@ fn replace_keeps_the_position() {
     let held = peaks(&manual, 80);
     // The note that sounds is not cut or started again: it goes on to its old
     // end, although the new music has no note there.
-    assert!(near(&held, unity(100) * 0.5), "{held:?}");
+    assert!(near(&held, unity(100) * MAIN_GAIN), "{held:?}");
     // The position went on, with no jump.
     assert_eq!(heard(&mut player), heard_after(180 * BUFFER));
 
@@ -896,7 +899,7 @@ fn replace_keeps_the_position() {
     assert!(silent(&after), "{after:?}");
     // The note that was put in sounds where the new music has it.
     let added = peaks(&manual, 5);
-    assert!(near(&added[3..], unity(60) * 0.5), "{added:?}");
+    assert!(near(&added[3..], unity(60) * MAIN_GAIN), "{added:?}");
     run_many(&manual, 85);
     assert!(matches!(player.state(0.0), State::Playing { .. }));
     run_many(&manual, 10);
@@ -941,7 +944,7 @@ fn replace_at_another_speed_keeps_the_tick_and_the_notes() {
         .collect::<Vec<_>>();
     // The note that sounds ends where its end falls at the new speed, frame
     // 24000, which is 11200 frames (43.75 buffers) after the swap.
-    assert!(near(&held[..43], unity(100) * 0.5), "{held:?}");
+    assert!(near(&held[..43], unity(100) * MAIN_GAIN), "{held:?}");
     assert!(silent(&held[46..]), "{held:?}");
     let more = {
         run_many(&manual, 1);
@@ -990,7 +993,7 @@ fn replace_moves_with_a_longer_bar() {
     let gap = peaks(&manual, to_go as usize - 6);
     assert!(silent(&gap), "{gap:?}");
     let next = peaks(&manual, 12);
-    assert!(near(&next[8..], unity(120) * 0.5), "{next:?}");
+    assert!(near(&next[8..], unity(120) * MAIN_GAIN), "{next:?}");
 }
 
 #[test]
@@ -1009,7 +1012,7 @@ fn replace_ends_at_the_new_length() {
     run_many(&manual, 8);
     assert!(matches!(player.state(0.0), State::Playing { .. }));
     let added = peaks(&manual, 91);
-    assert!(near(&added[2..], unity(120) * 0.5), "{added:?}");
+    assert!(near(&added[2..], unity(120) * MAIN_GAIN), "{added:?}");
     assert!(matches!(player.state(0.0), State::Playing { .. }));
     run_many(&manual, 4);
     assert_eq!(player.state(0.0), State::Ended);
@@ -1026,7 +1029,7 @@ fn replace_ends_at_the_new_length() {
     let here = heard(&mut player);
     assert!(player.replace(start(&new, here), here, 0.0).unwrap());
     let held = peaks(&manual, 85);
-    assert!(near(&held, unity(100) * 0.5), "{held:?}");
+    assert!(near(&held, unity(100) * MAIN_GAIN), "{held:?}");
     assert!(matches!(player.state(0.0), State::Playing { .. }));
     run_many(&manual, 5);
     assert_eq!(player.state(0.0), State::Ended);
@@ -1112,7 +1115,7 @@ fn replace_goes_on_with_the_instruments_it_has_unless_their_number_changed() {
         ..start(&piece, here)
     };
     assert!(player.replace(renamed, here, 0.0).unwrap());
-    assert!(near(&peaks(&manual, 5), unity(100) * 0.5));
+    assert!(near(&peaks(&manual, 5), unity(100) * MAIN_GAIN));
     assert_eq!((manual.opened(), sines.loads()), (1, 1));
 
     // Another number of parts would put them on other channels: it stops, as
@@ -1195,7 +1198,7 @@ fn audition_sounds_and_ends() {
         (1, 1, 1)
     );
     assert!(manual.running());
-    let settled = unity(80) * 0.5;
+    let settled = unity(80) * MAIN_GAIN;
     assert!(near(&peaks(&manual, 1), settled));
     // It does not stop by itself, and it is no play.
     assert!(near(&peaks(&manual, 8), settled));
