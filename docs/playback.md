@@ -6,13 +6,33 @@ app on other systems have no playback and show no control for it.
 
 ## Using it
 
-- Space, or the button left of Undo, plays the score shown and stops it. The
-  next Play goes on from where it stopped; after the end it starts over.
-- Shift+Space plays from the beginning.
+- Space, or the button left of Undo, plays the score shown and stops it. With
+  nothing selected, the next Play goes on from where it stopped; after the end
+  it starts over.
+- Shift+Space plays from the beginning, whatever is selected.
+- With a note, a chord, a rest or a grace note selected, Play starts there and
+  goes on to the end. A mark (a dynamic, a lyric) starts where the note or
+  chord it belongs to does, and a slur where it begins. Of several selected,
+  the earliest counts. A grace note starts at the beat it is played on, so the
+  grace notes of that beat sound with it. A part's name, the title, a clef, a
+  time signature and a barline are nowhere in the music: with only those
+  selected, Play acts as with nothing selected.
+- Each Play starts from the selection again, also right after a stop, since it
+  is still what was chosen. Clear the selection to go on from where it
+  stopped. A note that is played more than once, in a repeat, starts in its
+  first pass.
+- With bars selected, Play plays those bars once, without their repeats, and
+  stops at the end of the last. Only the staves of the selection sound: bars
+  of one staff play that staff, and a range over several staves or a
+  double-click (every staff) plays all of them. A part view plays that part
+  alone. The next Play plays the same bars again.
+- Selecting while it plays does not change what plays. Space stops it, and the
+  Play after that starts from the new selection.
 - A part view plays that part alone, and the full score plays every part.
 - A line on the page shows the moment being heard, and stays, paler, where
-  playback stopped. The page follows it until the page is scrolled or turned by
-  hand, and again once the music reaches the page shown.
+  playback stopped. The page follows it until the page is scrolled or turned
+  by hand, and again once the music reaches the page shown. A Play that starts
+  elsewhere in the score shows that page at once.
 - An edit, an undo or another view stops playback. Opening another document
   stops it and closes the sound device.
 

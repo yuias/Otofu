@@ -529,7 +529,10 @@ impl App {
             if let Some(playback) = &mut self.playback {
                 let now = ctx.input(|input| input.time);
                 let session = self.editor.doc().session();
-                if let Err(error) = playback.toggle(session, action == Action::PlayFromStart, now) {
+                let selected = self.editor.selected_to_play();
+                if let Err(error) =
+                    playback.toggle(session, selected, action == Action::PlayFromStart, now)
+                {
                     self.ask = Some(Ask::Failed(trf(
                         Msg::AppPlayFailed,
                         &[("reason", &error.to_string())],

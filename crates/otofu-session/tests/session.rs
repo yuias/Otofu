@@ -17,7 +17,8 @@ use otofu_model::{
     VoiceRef,
 };
 use otofu_session::{
-    BarAt, BarRange, Entry, EntryMode, Erasure, Marked, PartView, Reading, Session, Toward, View,
+    BarAt, BarRange, BarsTaken, Entry, EntryMode, Erasure, Marked, PartView, Reading, Session,
+    Toward, View,
 };
 use std::collections::BTreeSet;
 
@@ -6884,4 +6885,218 @@ fn playhead_never_goes_back_within_a_bar() {
             }
         }
     }
+}
+
+#[test]
+fn moment_of_notes_graces_and_rests() {
+    let font = font_or_skip!();
+    let (f, g, a) = triplet_fga();
+    let mut graced = quarter_at(Step::E);
+    let Event::Chord(chord) = &mut graced else {
+        unreachable!()
+    };
+    chord
+        .graces
+        .push(Grace::single(Pitch::new(Step::D, 0, 4), NoteValue::Eighth));
+    let mut score = scored(vec![
+        vec![
+            quarter_at(Step::C),
+            rest_of(NoteValue::Quarter),
+            graced,
+            quarter_at(Step::F),
+        ],
+        vec![f, g, a, rest_of(NoteValue::Half)],
+    ]);
+    let slur = (event_id(&score, 0, 0, 0), event_id(&score, 0, 0, 3));
+    score.parts[0]
+        .spanners
+        .push(Spanner::new(SpannerKind::Slur, slur.0, slur.1));
+    score.assign_ids();
+    let session = opened(score, font);
+    let score = session.score();
+    let quarters = |n: i64| Beats::new(n, 4);
+
+    let Event::Chord(first) = &score.parts[0].staves[0].measures[0].voices[0].events[0] else {
+        unreachable!()
+    };
+    assert_eq!(session.moment(first.notes[0].id), Some((0, quarters(0))));
+    assert_eq!(session.moment(first.id), Some((0, quarters(0))));
+    assert_eq!(
+        session.moment(event_id(score, 0, 0, 1)),
+        Some((0, quarters(1))),
+        "a rest"
+    );
+    let Event::Chord(graced) = &score.parts[0].staves[0].measures[0].voices[0].events[2] else {
+        unreachable!()
+    };
+    // The grace notes sound on the beat of the chord they hang off.
+    for id in [graced.graces[0].id, graced.graces[0].notes[0].id] {
+        assert_eq!(session.moment(id), Some((0, quarters(2))), "a grace");
+    }
+    assert_eq!(session.moment(graced.notes[0].id), Some((0, quarters(2))));
+    assert_eq!(
+        session.moment(note_id_at(score, 0, 0, 3, 0)),
+        Some((0, quarters(3)))
+    );
+
+    // The second of a triplet of eighths: a quarter, and a twelfth.
+    assert_eq!(
+        session.moment(note_id_at(score, 1, 0, 1, 0)),
+        Some((1, Beats::new(1, 12)))
+    );
+    assert_eq!(
+        session.moment(event_id(score, 1, 0, 3)),
+        Some((1, Beats::new(1, 4))),
+        "after the triplet"
+    );
+
+    // A slur begins where its first chord does.
+    let spanner = score.parts[0].spanners[0].id;
+    assert_eq!(session.moment(spanner), Some((0, quarters(0))));
+    let measure = score.parts[0].staves[0].measures[1].id;
+
+    // What has no place in the music, and what is not in the score. A bar
+    // names no onset: its clef and barlines would start a bar early or late.
+    assert_eq!(session.moment(measure), None);
+    assert_eq!(session.moment(score.parts[0].id), None);
+    assert_eq!(session.moment(score.parts[0].staves[0].id), None);
+    assert_eq!(session.moment(score.info.id), None);
+    assert_eq!(session.moment(Id::UNASSIGNED), None);
+}
+
+#[test]
+fn moment_in_a_second_voice() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![four_quarters(), four_quarters()]);
+    let mut second = Voice::new(2);
+    second.events = vec![
+        rest_of(NoteValue::Eighth),
+        quarter_at(Step::A),
+        quarter_at(Step::B),
+        Event::Rest(Rest::new(Duration::new(NoteValue::Eighth))),
+        rest_of(NoteValue::Quarter),
+    ];
+    score.parts[0].staves[0].measures[1].voices.push(second);
+    score.assign_ids();
+    let session = opened(score, font);
+    let score = session.score();
+
+    // Counted from the start of its own voice, not from the other's events.
+    assert_eq!(
+        session.moment(note_id_at(score, 1, 1, 1, 0)),
+        Some((1, Beats::new(1, 8)))
+    );
+    assert_eq!(
+        session.moment(note_id_at(score, 1, 1, 2, 0)),
+        Some((1, Beats::new(3, 8)))
+    );
+    assert_eq!(
+        session.moment(event_id(score, 1, 1, 4)),
+        Some((1, Beats::new(3, 4)))
+    );
+    // The first voice of the same bar is unchanged.
+    assert_eq!(
+        session.moment(note_id_at(score, 1, 0, 2, 0)),
+        Some((1, Beats::new(1, 2)))
+    );
+}
+
+fn taken(measures: std::ops::Range<usize>, staves: &[(usize, usize)]) -> Option<BarsTaken> {
+    Some(BarsTaken {
+        measures,
+        staves: staves.to_vec(),
+    })
+}
+
+#[test]
+fn bars_taken_follow_the_range_and_the_view() {
+    let font = font_or_skip!();
+    let mut score = scored(vec![four_quarters(); 4]);
+    let mut lower = score.parts[0].staves[0].clone();
+    lower.id = Id::UNASSIGNED;
+    score.parts[0].staves.push(lower);
+    let mut cello = score.parts[0].clone();
+    cello.id = Id::UNASSIGNED;
+    cello.staves.truncate(1);
+    score.parts.push(cello);
+    score.assign_ids();
+    let mut session = opened(score, font);
+
+    let at = |part: usize, staff: usize, measure: usize| BarAt {
+        part,
+        staff,
+        measure,
+    };
+    let one = BarRange::one(at(0, 0, 1));
+    assert_eq!(session.bars_taken(&one), taken(1..2, &[(0, 0)]));
+    // Two bars of the top staff down to the second staff of the first part.
+    let down = BarRange {
+        from: at(0, 0, 2),
+        to: at(0, 1, 1),
+        stack: false,
+    };
+    assert_eq!(session.bars_taken(&down), taken(1..3, &[(0, 0), (0, 1)]));
+    let stacked = BarRange { stack: true, ..one };
+    assert_eq!(
+        session.bars_taken(&stacked),
+        taken(1..2, &[(0, 0), (0, 1), (1, 0)])
+    );
+
+    // A part view takes the staves of that part only.
+    let cello = session.score().parts[1].id;
+    session.set_view(View::Part(cello)).expect("a part");
+    assert_eq!(
+        session.bars_taken(&BarRange {
+            from: at(1, 0, 0),
+            to: at(1, 0, 0),
+            stack: true,
+        }),
+        taken(0..1, &[(1, 0)])
+    );
+    // A bar that is gone is not taken.
+    let gone = BarRange::one(at(0, 0, 40));
+    assert_eq!(session.bars_taken(&gone), None);
+}
+
+/// A staff the layout leaves out of a system is still taken, as it is when
+/// bars are copied: it plays rests, and the bars drawn are the measures.
+#[test]
+fn bars_taken_include_a_staff_left_out_of_the_system() {
+    let font = font_or_skip!();
+    let mut options = EngraveOptions::default();
+    options.system.hide_empty = HideEmptyStaves::Always;
+    let session = opened_with(hidden_staff_score(), font, options);
+    let measure = hidden_system_measure_index(session.layout());
+    let top = BarAt {
+        part: 0,
+        staff: 0,
+        measure,
+    };
+    let range = BarRange {
+        stack: true,
+        ..BarRange::one(top)
+    };
+    let taken = session.bars_taken(&range).expect("drawn");
+    assert!(taken.measures.contains(&measure));
+    let parts = session.score().parts.len();
+    assert_eq!(taken.staves.len(), parts, "{taken:?}");
+}
+
+/// A gathered rest is every bar it stands for, so playing it keeps its time.
+#[test]
+fn bars_taken_of_a_gathered_rest_are_all_its_measures() {
+    let font = font_or_skip!();
+    let score = cello_resting(6, 1..=4);
+    let cello = score.parts[1].id;
+    let mut session = opened(score, font);
+    session.set_view(View::Part(cello)).expect("a part");
+    let taken = session
+        .bars_taken(&BarRange::one(BarAt {
+            part: 1,
+            staff: 0,
+            measure: 2,
+        }))
+        .expect("drawn");
+    assert_eq!(taken.measures, 0..4);
+    assert_eq!(taken.staves, [(1, 0)]);
 }

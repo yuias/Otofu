@@ -77,7 +77,7 @@ impl Session {
     /// order: those between its corners, or all of them for a stacked range.
     /// A staff the layout leaves out of its systems is counted, since the
     /// bars are there to be copied all the same.
-    fn rows(&self, range: &BarRange) -> Vec<(usize, usize)> {
+    pub(super) fn rows(&self, range: &BarRange) -> Vec<(usize, usize)> {
         let key = |bar: &BarAt| (bar.part, bar.staff);
         let top = key(&range.from).min(key(&range.to));
         let bottom = key(&range.from).max(key(&range.to));

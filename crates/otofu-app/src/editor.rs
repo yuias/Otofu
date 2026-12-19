@@ -9,6 +9,7 @@ use otofu_engrave::{
 };
 use otofu_font::TextMetrics;
 use otofu_model::{Accidental, Command, Id, NoteValue, NoteheadShape, ScoreInfo};
+use otofu_playback::Moment;
 use otofu_session::{
     Bar, BarAt, BarEdit, BarRange, BarRefusal, Changed, EntryMode, HeldBars, Marked, Reading,
     Toward,
@@ -18,6 +19,7 @@ use crate::{
     actions::Action,
     doc::Doc,
     i18n::{Msg, tr, trf},
+    playback::Selected,
     prefs::Paper,
     status::{self, Hint},
 };
@@ -363,6 +365,23 @@ impl Editor {
         self.bars().map_or_else(Vec::new, |bars| {
             self.doc.session().bars_in(self.index, &bars.range)
         })
+    }
+
+    /// What a Play starts from: the selected bars, or else the earliest of
+    /// the selected things that stand somewhere in the music. A mark answers
+    /// for the note, chord or rest it belongs to, and a slur for its first
+    /// chord. A part's name, a title, a clef and a barline stand nowhere, and
+    /// bars the pages no longer draw count as nothing selected.
+    pub fn selected_to_play(&self) -> Option<Selected> {
+        let session = self.doc.session();
+        if let Some(bars) = self.bars() {
+            return Some(Selected::Bars(session.bars_taken(&bars.range)?));
+        }
+        self.picks
+            .iter()
+            .filter_map(|pick| session.moment(pick.source.id))
+            .min()
+            .map(|(measure, onset)| Selected::From(Moment { measure, onset }))
     }
 
     /// Whether a block of bars is what is selected.

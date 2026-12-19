@@ -3,7 +3,7 @@
 
 use otofu_audio::{Output, PlayError, Player, Start, State};
 use otofu_playback::{Moment, PartSound, Performance, Tick, part_sound, perform, played_order};
-use otofu_session::{Playhead, Session, View};
+use otofu_session::{BarsTaken, Playhead, Session, View};
 
 use crate::editor::Editor;
 
@@ -12,6 +12,15 @@ pub struct Playback {
     player: Player,
     run: Option<Run>,
     stopped: Option<Stopped>,
+}
+
+/// What the user selected that a Play starts from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Selected {
+    /// The earliest of the selected notes, marks and rests, to the end.
+    From(Moment),
+    /// Selected bars, once and straight through, on the staves they take.
+    Bars(BarsTaken),
 }
 
 /// What plays now. The performance is only valid for the revision and view it
@@ -78,12 +87,15 @@ impl Playback {
         self.run.is_some()
     }
 
-    /// Stops what plays, or plays the view shown: from where it stopped, or
-    /// from the beginning when `from_start` or when it ended. `now` is the
+    /// Stops what plays, or plays the view shown: from what is `selected`,
+    /// else from where it stopped, or from the beginning when `from_start` or
+    /// when it ended. A selection is played from again at each Play, since it
+    /// is still what the user chose; only Shift+Space ignores it. `now` is the
     /// frame's input time.
     pub fn toggle(
         &mut self,
         session: &Session,
+        selected: Option<Selected>,
         from_start: bool,
         now: f64,
     ) -> Result<(), PlayError> {
@@ -97,7 +109,12 @@ impl Playback {
         self.stop(now);
 
         let score = session.score();
-        let performance = perform(score, &played_order(score));
+        let selected = selected.filter(|_| !from_start);
+        let order = match &selected {
+            Some(Selected::Bars(taken)) => taken.measures.clone().collect(),
+            _ => played_order(score),
+        };
+        let performance = perform(score, &order);
         let sounds: Vec<PartSound> = (0..score.parts.len())
             .map(|part| part_sound(score, part))
             .collect();
@@ -105,17 +122,30 @@ impl Playback {
             View::Score => None,
             View::Part(id) => score.parts.iter().position(|part| part.id == id),
         };
-        let from = match (&self.stopped, from_start) {
-            (Some(stopped), false) => performance
-                .tick_of(stopped.moment.clone(), stopped.near)
-                .unwrap_or(0),
-            _ => 0,
+        let from = match &selected {
+            // The first pass: a note is not in one pass more than another. A
+            // measure that is never played leaves the choice to the rule below.
+            Some(Selected::From(moment)) => performance.tick_of(moment.clone(), 0),
+            Some(Selected::Bars(_)) => Some(0),
+            None => None,
+        }
+        .or_else(|| {
+            let stopped = self.stopped.as_ref().filter(|_| !from_start)?;
+            performance.tick_of(stopped.moment.clone(), stopped.near)
+        })
+        .unwrap_or(0);
+        let staves = match &selected {
+            Some(Selected::Bars(taken)) => Some(&taken.staves),
+            _ => None,
         };
         self.player.play(
             Start {
                 performance: &performance,
                 sounds: &sounds,
-                audible: &|part, _| alone.is_none_or(|only| only == part),
+                audible: &|part, staff| {
+                    alone.is_none_or(|only| only == part)
+                        && staves.is_none_or(|taken| taken.contains(&(part, staff)))
+                },
                 from,
                 speed: 1.0,
             },

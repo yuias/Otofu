@@ -131,6 +131,15 @@ impl BarRange {
     }
 }
 
+/// The measures a [`BarRange`] covers, a gathered rest counting as every bar
+/// it stands for, and the staves it takes as (part, staff): those between its
+/// corners in the view shown, or all of them for a stacked range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarsTaken {
+    pub measures: std::ops::Range<usize>,
+    pub staves: Vec<(usize, usize)>,
+}
+
 /// What a [`BarRange`] holds in the score as it stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HeldBars {
@@ -694,6 +703,16 @@ impl Session {
         Some(HeldBars { first, last, ids })
     }
 
+    /// What playing `range` sounds, or `None` where the pages draw none of it
+    /// any more.
+    pub fn bars_taken(&self, range: &BarRange) -> Option<BarsTaken> {
+        let staves = self.rows(range);
+        (!staves.is_empty()).then_some(BarsTaken {
+            measures: self.span(range)?,
+            staves,
+        })
+    }
+
     /// Every drawn bar of `range`. A gathered rest is in it where any measure
     /// it stands for is, and a staff left out of a system is not, since
     /// nothing shows that it would be edited.
@@ -876,14 +895,39 @@ impl Session {
         let Located::Chord(at) = self.score.locate(id)? else {
             return None;
         };
+        Some((at.part, at.staff, (at.measure, self.onset_of(at)?)))
+    }
+
+    /// Where an event starts in its measure, counted in its own voice.
+    fn onset_of(&self, at: EventAt) -> Option<Beats> {
         let time = self.in_force(at.part, at.staff, at.measure)?.time;
-        let onset = self.score.parts[at.part].staves[at.staff].measures[at.measure].voices
-            [at.voice]
-            .events[..at.event]
-            .iter()
-            .map(|event| event.whole_notes(&time))
-            .sum();
-        Some((at.part, at.staff, (at.measure, onset)))
+        Some(
+            self.score.parts[at.part].staves[at.staff].measures[at.measure].voices[at.voice].events
+                [..at.event]
+                .iter()
+                .map(|event| event.whole_notes(&time))
+                .sum(),
+        )
+    }
+
+    /// The measure and onset an id stands at, which is where playing from it
+    /// starts. A note, a rest and a chord stand at their event; a grace note
+    /// at the beat it is played on, which is its chord's; a tie or a slur where
+    /// it begins. `None` for what has no place in the music: a part, a group,
+    /// the title, a staff, a measure with its clef and barlines.
+    pub fn moment(&self, id: Id) -> Option<(usize, Beats)> {
+        let at = match self.score.locate(id)? {
+            Located::Chord(at)
+            | Located::Rest(at)
+            | Located::Note { event: at, .. }
+            | Located::Grace { event: at, .. }
+            | Located::GraceNote { event: at, .. } => at,
+            Located::Spanner { part, spanner } => {
+                return self.moment(self.score.parts[part].spanners[spanner].from);
+            }
+            _ => return None,
+        };
+        Some((at.measure, self.onset_of(at)?))
     }
 
     /// Where an id sits in the score, for a caller holding one from a click.

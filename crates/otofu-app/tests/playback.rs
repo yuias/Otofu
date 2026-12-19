@@ -27,8 +27,9 @@ use otofu_document::Document;
 use otofu_drawlist::Point;
 use otofu_engrave::{EngraveOptions, layout::MarkRole};
 use otofu_model::{
-    Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note, Measure,
-    NoteValue, Part, Pitch, Rest, Score, Staff, Step, Voice,
+    Barline, Beats, Chord, Command, Direction, DirectionKind, Duration as Length, Event as Note,
+    Grace, Lyric, LyricAlign, Measure, NoteValue, Part, Pitch, Rest, Score, Spanner, SpannerKind,
+    Staff, Step, Syllabic, Voice,
 };
 use otofu_session::View;
 use reference::HarnessExt;
@@ -1607,4 +1608,528 @@ fn a_system_taller_than_the_window_shows_its_top() {
         "the top of the system is at the top of the window: {ends:?}"
     );
     assert!(ends[1].y > WINDOW.y, "{ends:?}");
+}
+
+/// A flute with a repeat over its first three bars, which are played twice:
+/// the bars are 0 1 2 0 1 2 3 in the order they sound.
+fn looped() -> Score {
+    let mut measures: Vec<Measure> = (0..4).map(|_| bar(notes())).collect();
+    measures[2].right_barline = Barline::RepeatEnd;
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Flute".to_owned()),
+            staves: vec![Staff::new(measures)],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// A flute in which each kind of thing that can be selected stands at a
+/// different moment: in the first bar a chord, a rest, a note after a grace
+/// note with a lyric, and a note with a dynamic; in the second a slur.
+fn marked() -> Score {
+    let chord = |step: Step| Chord::single(Pitch::new(step, 0, 5), Length::new(NoteValue::Quarter));
+    let mut graced = chord(Step::E);
+    graced
+        .graces
+        .push(Grace::single(Pitch::new(Step::D, 0, 5), NoteValue::Eighth));
+    graced.lyrics = vec![Lyric {
+        number: 1,
+        text: "la".into(),
+        syllabic: Syllabic::Single,
+        extend: false,
+        align: LyricAlign::Center,
+    }];
+    let mut loud = chord(Step::F);
+    loud.directions = vec![Direction {
+        kind: DirectionKind::Dynamic("f".into()),
+        placement: None,
+        source_height: None,
+        offset: Beats::default(),
+        shift: 0,
+        align: None,
+    }];
+    let first = bar(vec![
+        Note::Chord(chord(Step::C)),
+        Note::Rest(Rest::new(Length::new(NoteValue::Quarter))),
+        Note::Chord(graced),
+        Note::Chord(loud),
+    ]);
+    let mut score = Score {
+        parts: vec![Part {
+            name: Some("Flute".to_owned()),
+            staves: vec![Staff::new(vec![first, bar(notes()), bar(notes())])],
+            ..Part::default()
+        }],
+        ..Score::default()
+    };
+    score.info.title = Some("Marked".to_owned());
+    score.assign_ids();
+    let Note::Chord(from) = &score.parts[0].staves[0].measures[1].voices[0].events[1] else {
+        unreachable!()
+    };
+    let Note::Chord(to) = &score.parts[0].staves[0].measures[1].voices[0].events[3] else {
+        unreachable!()
+    };
+    let slur = Spanner::new(SpannerKind::Slur, from.id, to.id);
+    score.parts[0].spanners.push(slur);
+    score.assign_ids();
+    score
+}
+
+/// A cello that rests for four bars, which a part view draws as one, and then
+/// plays two. The flute plays throughout.
+fn gathered() -> Score {
+    let numbered = |n: usize, events: Vec<Note>| {
+        let mut measure = Measure::new(n as u32 + 1);
+        let mut voice = Voice::new(1);
+        voice.events = events;
+        measure.voices.push(voice);
+        measure
+    };
+    let resting = || vec![Note::Rest(Rest::new(Length::Measure))];
+    let part = |name: &str, bars: Vec<Measure>| Part {
+        name: Some(name.to_owned()),
+        staves: vec![Staff::new(bars)],
+        ..Part::default()
+    };
+    let mut score = Score {
+        parts: vec![
+            part("Flute", (0..6).map(|n| numbered(n, notes())).collect()),
+            part(
+                "Cello",
+                (0..6)
+                    .map(|n| numbered(n, if n < 4 { resting() } else { notes() }))
+                    .collect(),
+            ),
+        ],
+        ..Score::default()
+    };
+    score.assign_ids();
+    score
+}
+
+/// The centre of the `nth` mark of `role` on the page shown, in staff spaces,
+/// counted from the left, which suits a score of one system.
+fn mark(rig: &Rig, role: MarkRole, nth: usize) -> Point {
+    let editor = &rig.app().editor;
+    let page = editor.page().unwrap();
+    let whole = otofu_drawlist::Rect::new(
+        0.0,
+        0.0,
+        page.size.width_mm / page.staff_space_mm,
+        page.size.height_mm / page.staff_space_mm,
+    );
+    let mut found: Vec<_> = editor
+        .doc()
+        .session()
+        .within(editor.index(), whole)
+        .into_iter()
+        .filter(|target| target.role == role)
+        .collect();
+    found.sort_by(|a, b| {
+        (a.rect.left, a.rect.top)
+            .partial_cmp(&(b.rect.left, b.rect.top))
+            .unwrap()
+    });
+    let target = found
+        .get(nth)
+        .unwrap_or_else(|| panic!("premise: {role:?} number {nth} is drawn"));
+    Point::new(
+        (target.rect.left + target.rect.right) / 2.0,
+        (target.rect.top + target.rect.bottom) / 2.0,
+    )
+}
+
+/// A point on the staff line of a bar of the first system, clear of what
+/// the bar holds.
+fn on_bar(rig: &Rig, staff: usize, measure: usize) -> Point {
+    let layout = rig.app().editor.doc().session().layout();
+    let system = &layout.pages[0].systems[0];
+    let bar = &system.staves[staff].measures[measure];
+    Point::new(bar.right - 2.5, system.staves[staff].top + 3.0)
+}
+
+impl Rig {
+    fn click(&mut self, at: Point, additive: bool) {
+        self.app_mut().editor.click(at, additive, false);
+        self.harness.step();
+    }
+
+    /// Selects the bars from `(staff, measure)` to `to` of the first system,
+    /// and every staff of them with `stacked`, as a double-click does.
+    fn select_bars(&mut self, from: (usize, usize), to: (usize, usize), stacked: bool) {
+        let (first, last) = (on_bar(self, from.0, from.1), on_bar(self, to.0, to.1));
+        self.click(first, false);
+        if from != to {
+            self.click(last, true);
+        }
+        if stacked {
+            self.app_mut().editor.double_click(last);
+            self.harness.step();
+        }
+        assert!(self.app().editor.holds_bars(), "premise: bars are selected");
+    }
+
+    /// The moment the line stands at, as the page's column of it.
+    fn line_at(&self, measure: usize, onset: Beats) -> bool {
+        let session = self.app().editor.doc().session();
+        self.app().line().map(|line| line.playhead) == session.playhead(measure, onset)
+    }
+}
+
+/// Plays and listens for `slices`, returning the peaks.
+fn played(rig: &mut Rig, slices: usize) -> Vec<f32> {
+    rig.space();
+    rig.listen(slices)
+}
+
+#[test]
+fn play_starts_at_the_selected_note() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let half = Beats::new(1, 2);
+    let third = mark(&rig, MarkRole::Notehead, 2);
+    rig.click(third, false);
+    assert!(!rig.app().editor.picks().is_empty());
+
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, half), "starts at the third note");
+    // Two quarters of the bar are left, and the cello's bar after them.
+    assert!(loud(&rig.listen(3)[1..]));
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+
+    // The note is still selected, so Play goes back to it, as for bars.
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, half), "the selection is played from again");
+    rig.listen(5);
+    // Shift+Space starts at the beginning with the note selected.
+    rig.shift_space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(0, Beats::default()));
+    rig.listen(9);
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    let stopped = rig.app().line().expect("it stopped in the second bar");
+
+    // Nothing selected: it goes on from where it stopped.
+    rig.perform(Action::Deselect);
+    rig.space();
+    assert_eq!(
+        rig.app().line().map(|line| line.playhead),
+        Some(stopped.playhead)
+    );
+    rig.space();
+
+    // The title, a clef and a barline are selected but stand nowhere in the
+    // music: the same.
+    for role in [MarkRole::Heading, MarkRole::Clef, MarkRole::Barline] {
+        let at = mark(&rig, role, 0);
+        rig.click(at, false);
+        assert_eq!(rig.app().editor.picks()[0].role, role);
+        rig.space();
+        assert_eq!(
+            rig.app().line().map(|line| line.playhead),
+            Some(stopped.playhead),
+            "{role:?}"
+        );
+        rig.space();
+    }
+}
+
+#[test]
+fn what_is_selected_decides_where_it_starts() {
+    let Some(mut rig) = rig(marked(), true) else {
+        return;
+    };
+    let quarter = |n: i64| Beats::new(n, 4);
+    // Heads in order: C, the grace note, E, F, then the second bar's four.
+    let cases: [(&str, MarkRole, usize, usize, Beats); 6] = [
+        ("a note", MarkRole::Notehead, 3, 0, quarter(3)),
+        ("a rest", MarkRole::Rest, 0, 0, quarter(1)),
+        ("a grace note", MarkRole::Notehead, 1, 0, quarter(2)),
+        ("a stem", MarkRole::Stem, 2, 0, quarter(2)),
+        ("a lyric", MarkRole::Lyric, 0, 0, quarter(2)),
+        ("a dynamic", MarkRole::Direction, 0, 0, quarter(3)),
+    ];
+    for (what, role, nth, measure, onset) in cases {
+        let at = mark(&rig, role, nth);
+        rig.click(at, false);
+        let picks = rig.app().editor.picks();
+        assert_eq!(picks.len(), 1, "{what}");
+        assert_eq!(picks[0].role, role, "{what}");
+        rig.space();
+        assert_eq!(rig.playing(), Some(true), "{what}");
+        assert!(rig.line_at(measure, onset), "{what}");
+        rig.space();
+    }
+
+    // A slur plays from its first chord, which is in the second bar. The first
+    // one drawn is the grace note's own.
+    let at = mark(&rig, MarkRole::Slur, 1);
+    rig.click(at, false);
+    assert_eq!(rig.app().editor.picks()[0].role, MarkRole::Slur);
+    rig.space();
+    assert!(rig.line_at(1, quarter(1)), "a slur");
+    rig.space();
+
+    // Of several, the earliest in the score, whichever was picked first.
+    let second_bar = mark(&rig, MarkRole::Notehead, 6);
+    let first_bar = mark(&rig, MarkRole::Notehead, 2);
+    rig.click(second_bar, false);
+    rig.click(first_bar, true);
+    assert_eq!(rig.app().editor.picks().len(), 2);
+    rig.space();
+    assert!(rig.line_at(0, quarter(2)), "several notes");
+}
+
+/// Slices of a bar of the duet, which is two seconds long.
+const BAR: usize = 8;
+
+#[test]
+fn selected_bars_play_once_and_stop() {
+    let Some(mut rig) = rig(looped(), true) else {
+        return;
+    };
+    // The second and third bars end the repeat: left to itself the score
+    // would play them again after the first.
+    rig.select_bars((0, 1), (0, 2), false);
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(1, Beats::default()));
+    let peaks = rig.listen(2 * BAR - 1);
+    assert!(loud(&peaks[1..]), "{peaks:?}");
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false), "it stopped at the end of bar 3");
+    assert!(rig.app().line().is_none(), "nothing is left to resume");
+    assert!(quiet(&rig.listen(BAR)), "and nothing comes after");
+
+    // The bars are still selected, so the next Play plays them again.
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(1, Beats::default()));
+    assert!(loud(&rig.listen(2 * BAR - 1)[1..]));
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+
+    // Shift+Space is the whole score from the beginning, selection or not.
+    rig.shift_space();
+    assert!(rig.line_at(0, Beats::default()));
+    rig.listen(3 * BAR);
+    assert_eq!(rig.playing(), Some(true), "the repeat sounds");
+}
+
+#[test]
+fn a_stopped_run_of_bars_resumes_in_the_score() {
+    let Some(mut rig) = rig(looped(), true) else {
+        return;
+    };
+    rig.select_bars((0, 1), (0, 2), false);
+    rig.space();
+    rig.listen(BAR + 4);
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    let stopped = rig.app().line().expect("it stopped in the third bar");
+    assert!(!stopped.playing);
+
+    // Without the bars selected the score goes on from there, in the first
+    // pass of that bar, so that the repeat is still ahead.
+    rig.perform(Action::Deselect);
+    rig.space();
+    assert_eq!(
+        rig.app().line().map(|line| line.playhead),
+        Some(stopped.playhead)
+    );
+    // Half a bar and then four bars are left; the last pass would leave one
+    // and a half.
+    rig.listen(3 * BAR);
+    assert_eq!(rig.playing(), Some(true), "the repeat comes after it");
+    rig.listen(2 * BAR);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_note_in_a_repeat_plays_from_its_first_pass() {
+    let Some(mut rig) = rig(looped(), true) else {
+        return;
+    };
+    // The first note of the second bar, which sounds twice.
+    let at = mark(&rig, MarkRole::Notehead, 4);
+    rig.click(at, false);
+    rig.space();
+    assert!(rig.line_at(1, Beats::default()));
+    // Bars 2 3 1 2 3 4 are six bars: from the last pass it would be over
+    // after three.
+    rig.listen(4 * BAR);
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(3 * BAR);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn bars_of_one_staff_play_alone() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // The cello rests in the first bar, where the flute plays: the flute is
+    // not part of what was selected.
+    rig.select_bars((1, 0), (1, 0), false);
+    let peaks = played(&mut rig, BAR - 1);
+    assert!(quiet(&peaks), "{peaks:?}");
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+
+    rig.select_bars((0, 0), (0, 0), false);
+    let peaks = played(&mut rig, BAR - 1);
+    assert!(loud(&peaks[1..]), "{peaks:?}");
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+
+    // The second bar of the flute is rests, and the cello plays there.
+    rig.select_bars((0, 1), (0, 1), false);
+    let peaks = played(&mut rig, BAR - 1);
+    assert!(quiet(&peaks), "{peaks:?}");
+}
+
+#[test]
+fn a_range_over_several_staves_plays_each_of_them() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.select_bars((0, 0), (1, 1), false);
+    let peaks = played(&mut rig, 2 * BAR - 1);
+    let (flute, cello) = (&peaks[1..BAR - 1], &peaks[BAR + 1..]);
+    assert!(loud(flute) && loud(cello), "{peaks:?}");
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn bars_of_every_staff_play_together() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    // One bar of the top staff, which a double-click makes every staff's.
+    rig.select_bars((0, 0), (0, 1), false);
+    let peaks = played(&mut rig, 2 * BAR - 1);
+    assert!(
+        loud(&peaks[1..BAR - 1]) && quiet(&peaks[BAR + 1..]),
+        "{peaks:?}"
+    );
+    rig.space();
+    rig.select_bars((0, 0), (0, 1), true);
+    let stacked = rig.app().editor.picked_bars().len();
+    assert_eq!(stacked, 4, "premise: both staves of both bars");
+    let peaks = played(&mut rig, 2 * BAR - 1);
+    assert!(
+        loud(&peaks[1..BAR - 1]) && loud(&peaks[BAR + 1..]),
+        "{peaks:?}"
+    );
+    rig.listen(3);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn a_part_view_plays_the_bars_of_that_part_alone() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    let cello = rig.part(1);
+    rig.perform(Action::ShowView(cello));
+    rig.select_bars((0, 0), (0, 1), true);
+    let peaks = played(&mut rig, 2 * BAR - 1);
+    // The flute plays the first bar, and is not in this view.
+    assert!(
+        quiet(&peaks[1..BAR - 1]) && loud(&peaks[BAR + 1..]),
+        "{peaks:?}"
+    );
+}
+
+#[test]
+fn a_gathered_rest_plays_for_every_bar_it_stands_for() {
+    let Some(mut rig) = rig(gathered(), true) else {
+        return;
+    };
+    let cello = rig.part(1);
+    rig.perform(Action::ShowView(cello));
+    rig.select_bars((0, 0), (0, 0), false);
+    let held = rig.app().editor.picked_bars();
+    assert_eq!(held.len(), 1, "premise: one drawn bar");
+    rig.space();
+    // Four bars of rest, in which nothing sounds, and then it stops before
+    // the two bars the cello plays.
+    let peaks = rig.listen(4 * BAR - 4);
+    assert!(quiet(&peaks), "{peaks:?}");
+    assert_eq!(rig.playing(), Some(true));
+    rig.listen(8);
+    assert_eq!(rig.playing(), Some(false));
+}
+
+#[test]
+fn selecting_while_it_plays_does_not_disturb_it() {
+    let Some(mut rig) = rig(duet(), true) else {
+        return;
+    };
+    rig.space();
+    rig.listen(2);
+    let before = rig.app().line().expect("playing").playhead;
+
+    // A note, then bars: the sound and the line go on.
+    let note = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(note, false);
+    let peaks = rig.listen(1);
+    assert!(loud(&peaks), "{peaks:?}");
+    rig.select_bars((1, 1), (1, 1), false);
+    let peaks = rig.listen(1);
+    assert!(loud(&peaks), "{peaks:?}");
+    assert_eq!(rig.playing(), Some(true));
+    let after = rig.app().line().expect("playing");
+    assert!(after.playing && after.playhead.x > before.x);
+
+    // Space stops, and the next Space plays what is selected.
+    rig.space();
+    assert_eq!(rig.playing(), Some(false));
+    rig.space();
+    assert_eq!(rig.playing(), Some(true));
+    assert!(rig.line_at(1, Beats::default()));
+}
+
+#[test]
+fn a_start_in_the_middle_is_followed() {
+    let Some(mut rig) = rig(long(), true) else {
+        return;
+    };
+    let pages = rig.app().editor.doc().session().page_count();
+    assert!(pages > 1, "premise");
+    rig.perform(Action::NextPage);
+    let at = mark(&rig, MarkRole::Notehead, 0);
+    rig.click(at, false);
+    let start = rig.app().editor.index();
+    assert_eq!(start, 1);
+    rig.perform(Action::PreviousPage);
+    assert_eq!(rig.app().editor.index(), 0);
+
+    // Play brings the page where the music is, from the first frame.
+    rig.space();
+    assert_eq!(rig.line_page(), Some(1));
+    assert_eq!(rig.app().editor.index(), 1);
+    let first = rig.app().line().expect("playing");
+    assert!(first.follow);
+    rig.listen(8);
+    let later = rig.app().line().expect("playing");
+    assert!(later.playhead.x != first.playhead.x || later.playhead.top != first.playhead.top);
+    assert_eq!(rig.playing(), Some(true));
+
+    // Turning the page by hand ends the following, as it does from the start.
+    rig.perform(Action::PreviousPage);
+    rig.listen(1);
+    assert_eq!(rig.app().editor.index(), 0);
+    assert!(!rig.app().line().expect("playing").follow);
 }
