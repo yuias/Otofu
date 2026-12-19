@@ -13,7 +13,7 @@ use nod_plugin::{EditorFrame, PluginClass, PluginInstance, PluginState};
 use otofu_audio::manual::{self, Manual, Notes, Sines};
 use otofu_audio::{Instruments, Loaded, Output, PlayError, Player, Start, State};
 use otofu_model::Id;
-use otofu_playback::{Key, PPQ, PartSound, Performance, PlayedNote, Tempo, Tick};
+use otofu_playback::{Key, PPQ, PartSound, Pedal, Performance, PlayedNote, Tempo, Tick};
 
 // Any allocation inside `assert_no_alloc` aborts the test run.
 #[cfg(debug_assertions)]
@@ -42,6 +42,7 @@ fn performance_at(quarters_per_minute: f64, notes: Vec<PlayedNote>, length: Tick
     Performance {
         bars: Vec::new(),
         notes,
+        pedals: Vec::new(),
         tempos: vec![Tempo {
             at: 0,
             quarters_per_minute,
@@ -1454,4 +1455,360 @@ fn audition_failures_are_reported_once_and_not_retried_at_every_click() {
     manual.fail_start(true);
     assert!(player.audition(&PIANO, &note, 20.0).is_err());
     assert_eq!(manual.streams(), 0);
+}
+
+/// `piece` of one note as long as it, with a sustain pedal down for each
+/// `(start, end)` of part 0.
+fn pedalled(length: Tick, pedals: &[(Tick, Tick)]) -> Performance {
+    let mut piece = performance(vec![note(69, 100, 0, length)], length);
+    piece.pedals = pedals
+        .iter()
+        .map(|&(start, end)| Pedal {
+            part: 0,
+            start,
+            end,
+        })
+        .collect();
+    piece
+}
+
+/// What the instruments were last told about each pedal: `true` for down.
+fn last_pedals(log: &[(usize, u8, bool)]) -> Vec<((usize, u8), bool)> {
+    let mut last: Vec<((usize, u8), bool)> = Vec::new();
+    for &(unit, channel, down) in log {
+        match last.iter_mut().find(|(key, _)| *key == (unit, channel)) {
+            Some(found) => found.1 = down,
+            None => last.push(((unit, channel), down)),
+        }
+    }
+    last
+}
+
+const DOWN: bool = true;
+const UP: bool = false;
+
+#[test]
+fn pedal_goes_down_and_up_with_the_music() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(PPQ, 2 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 90);
+    assert!(ears.take_pedals().is_empty());
+    // The pedal goes down at the first quarter, which is 93.75 buffers in.
+    run_many(&manual, 5);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+    run_many(&manual, 94);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+    run_many(&manual, 200);
+    assert!(ears.take_pedals().is_empty());
+}
+
+#[test]
+fn pedal_is_released_by_stop() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(0, 4 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+
+    player.stop();
+    run_many(&manual, 1);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+    // Nothing puts it down again, whether the music is played or a note is
+    // sounded after it.
+    run_many(&manual, 3);
+    assert!(ears.take_pedals().is_empty());
+    player
+        .audition(&PIANO, &[(0, Key::Pitch(60))], 1.0)
+        .unwrap();
+    run_many(&manual, 2);
+    assert!(ears.take_pedals().is_empty());
+}
+
+#[test]
+fn pedal_is_released_at_the_end() {
+    let (mut player, manual, ears) = tapped();
+    // Down to the last sample of the music, where the engine stops and sends
+    // nothing more.
+    let piece = pedalled(PPQ, &[(0, PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 94);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+
+    // The player lets it up when it sees that the music has ended.
+    assert_eq!(player.state(0.0), State::Ended);
+    run_many(&manual, 1);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+    // Seeing the end again does it no more.
+    assert_eq!(player.state(0.0), State::Ended);
+    run_many(&manual, 1);
+    assert!(ears.take_pedals().is_empty());
+}
+
+#[test]
+fn pedal_is_down_when_starting_inside_it() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(PPQ, 3 * PPQ)]);
+    player.play(start(&piece, 2 * PPQ), 0.0).unwrap();
+    run_many(&manual, 1);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+    // It comes up where the score says, a quarter later.
+    run_many(&manual, 94);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+}
+
+#[test]
+fn pedal_is_not_down_when_starting_outside_it() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(PPQ, 2 * PPQ)]);
+    // At its end the pedal is up, whether or not the event at that moment is
+    // sent again; and a start at its beginning has it down.
+    player.play(start(&piece, 2 * PPQ), 0.0).unwrap();
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+    player.play(start(&piece, PPQ), 0.0).unwrap();
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), DOWN)]);
+    player.play(start(&piece, 3 * PPQ), 0.0).unwrap();
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+}
+
+#[test]
+fn pedal_play_from_elsewhere_lets_the_old_pedal_up() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(0, PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+
+    // While it plays, and to a place with no pedal.
+    player.play(start(&piece, 2 * PPQ), 0.1).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+
+    // A piece without a pedal, started over the one that has it.
+    player.play(start(&piece, 0), 0.2).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), DOWN)]);
+    let plain = pedalled(4 * PPQ, &[]);
+    player.play(start(&plain, 0), 0.3).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP)]);
+}
+
+#[test]
+fn pedal_is_up_after_a_play_that_is_over_at_once() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(4 * PPQ, &[(0, 4 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    ears.take_pedals();
+    // From the end there is nothing to play, and what plays stops.
+    player.play(start(&piece, 4 * PPQ), 0.1).unwrap();
+    assert_eq!(player.state(0.1), State::Ended);
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+}
+
+#[test]
+fn pedal_replace_keeps_a_pedal_the_music_still_has_and_lets_a_lost_one_up() {
+    let (mut player, manual, ears) = tapped();
+    let old = pedalled(8 * PPQ, &[(PPQ, 6 * PPQ)]);
+    player.play(start(&old, 0), 0.0).unwrap();
+    run_many(&manual, 200);
+    let was = heard(&mut player);
+    assert!(was > PPQ && was < 6 * PPQ, "{was}");
+    heard_pedals(&ears, DOWN);
+
+    // Another speed, and an edit elsewhere: the pedal stays down, and is not
+    // let up on the way.
+    let faster = Start {
+        speed: 2.0,
+        ..start(&old, was)
+    };
+    assert!(player.replace(faster, was, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(heard_pedals(&ears, DOWN), None);
+    let longer = pedalled(9 * PPQ, &[(PPQ, 6 * PPQ)]);
+    assert!(player.replace(start(&longer, was), was, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(heard_pedals(&ears, DOWN), None);
+
+    // The edit took the pedal away: the music has none where it is.
+    let none = pedalled(9 * PPQ, &[]);
+    assert!(player.replace(start(&none, was), was, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(heard_pedals(&ears, UP), None);
+    // It stays up through where the pedal had been put down.
+    run_many(&manual, 300);
+    assert!(ears.take_pedals().is_empty());
+}
+
+/// The state of the pedal of unit 0 channel 0 since the last call, and `None`
+/// if it was never anything else than `expected` (so it did not flutter).
+fn heard_pedals(ears: &Notes, expected: bool) -> Option<Vec<(usize, u8, bool)>> {
+    let log = ears.take_pedals();
+    let last = last_pedals(&log);
+    assert!(
+        last.iter().all(|&(_, down)| down == expected),
+        "{log:?} is not all {expected}"
+    );
+    log.iter()
+        .any(|&(_, _, down)| down != expected)
+        .then_some(log)
+}
+
+#[test]
+fn pedal_replace_with_the_part_left_out_lets_it_up() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(8 * PPQ, &[(0, 8 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 200);
+    let was = heard(&mut player);
+    assert_eq!(heard_pedals(&ears, DOWN), None);
+
+    let silent = |_: usize, _: usize| false;
+    let filtered = Start {
+        audible: &silent,
+        ..start(&piece, was)
+    };
+    assert!(player.replace(filtered, was, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(heard_pedals(&ears, UP), None);
+}
+
+#[test]
+fn pedal_replace_that_moves_is_down_where_it_lands() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(8 * PPQ, &[(PPQ, 3 * PPQ), (5 * PPQ, 7 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 200);
+    let was = heard(&mut player);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), DOWN)]);
+
+    // Into the gap between the two, and into the second.
+    assert!(player.replace(start(&piece, 4 * PPQ), was, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+    let at = heard(&mut player);
+    assert!(player.replace(start(&piece, 6 * PPQ), at, 0.0).unwrap());
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), DOWN)]);
+    // Out of the pedal altogether, to the end.
+    let at = heard(&mut player);
+    assert!(
+        player
+            .replace(start(&piece, 7 * PPQ + PPQ / 2), at, 0.0)
+            .unwrap()
+    );
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+}
+
+#[test]
+fn pedal_does_not_outlast_an_idle_stop_or_a_close() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(2 * PPQ, &[(0, 2 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    player.stop();
+    run_many(&manual, 2);
+    assert_eq!(last_pedals(&ears.take_pedals()), [((0, 0), UP)]);
+    // The stream idles out, and plays again with the same instrument: no
+    // pedal is down, and a note is not held.
+    assert_eq!(player.poll(0.0), Some(10.0));
+    assert_eq!(player.poll(10.5), None);
+    assert!(!manual.running());
+    let plain = pedalled(2 * PPQ, &[]);
+    player.play(start(&plain, 0), 11.0).unwrap();
+    run_many(&manual, 3);
+    assert!(ears.take_pedals().is_empty());
+
+    // Closed while the pedal is down: the instrument goes with it, and the
+    // next one has none down.
+    player.play(start(&piece, 0), 12.0).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+    player.close();
+    assert_eq!(manual.streams(), 0);
+    player.play(start(&plain, 0), 13.0).unwrap();
+    run_many(&manual, 3);
+    assert!(ears.take_pedals().is_empty());
+}
+
+#[test]
+fn pedal_of_each_part_goes_to_its_unit_and_channel() {
+    let (mut player, manual, ears) = tapped();
+    // Sixteen parts take two units. Part 2 plays drums only, which have no
+    // pedal of their own; part 15 is the first of the second unit.
+    let sounds = vec![PartSound { program: 0 }; 16];
+    let mut piece = performance(
+        vec![
+            note(60, 80, 0, 2 * PPQ),
+            PlayedNote {
+                part: 1,
+                ..note(60, 80, 0, 2 * PPQ)
+            },
+            PlayedNote {
+                part: 2,
+                key: Key::Drum(38),
+                ..note(60, 80, 0, 2 * PPQ)
+            },
+            PlayedNote {
+                part: 15,
+                ..note(60, 80, 0, 2 * PPQ)
+            },
+        ],
+        2 * PPQ,
+    );
+    piece.pedals = [0, 1, 2, 15]
+        .into_iter()
+        .map(|part| Pedal {
+            part,
+            start: 0,
+            end: PPQ,
+        })
+        .collect();
+    player.play(more_start(&piece, &sounds), 0.0).unwrap();
+    run_many(&manual, 3);
+    let mut log = ears.take_pedals();
+    log.sort_unstable();
+    assert_eq!(log, [(0, 0, DOWN), (0, 1, DOWN), (1, 0, DOWN)]);
+    player.stop();
+    run_many(&manual, 2);
+    let mut log = ears.take_pedals();
+    log.sort_unstable();
+    assert_eq!(log, [(0, 0, UP), (0, 1, UP), (1, 0, UP)]);
+}
+
+#[test]
+fn pedal_is_let_up_before_it_goes_down_where_the_music_moves_inside_it() {
+    let (mut player, manual, ears) = tapped();
+    let piece = pedalled(8 * PPQ, &[(0, 8 * PPQ)]);
+    player.play(start(&piece, 0), 0.0).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, DOWN)]);
+
+    // Played again from inside it, while it plays: the notes that were held by
+    // the pedal are not carried to the new place.
+    player.play(start(&piece, 2 * PPQ), 0.1).unwrap();
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP), (0, 0, DOWN)]);
+
+    // Played again from the very place the pedal goes down at: the engine sends
+    // that, and the pedal still ends down.
+    player.play(start(&piece, 0), 0.2).unwrap();
+    run_many(&manual, 3);
+    let log = ears.take_pedals();
+    assert!(log.contains(&(0, 0, UP)), "{log:?}");
+    assert_eq!(log.last(), Some(&(0, 0, DOWN)));
+
+    // The same when an edit moves the music.
+    run_many(&manual, 100);
+    let was = heard(&mut player);
+    ears.take_pedals();
+    assert!(player.replace(start(&piece, was + PPQ), was, 0.3).unwrap());
+    run_many(&manual, 3);
+    assert_eq!(ears.take_pedals(), [(0, 0, UP), (0, 0, DOWN)]);
 }

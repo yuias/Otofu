@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use nod_audio_io::{
@@ -11,7 +12,7 @@ use nod_engine::{
 use nod_plugin::PluginInstance;
 use otofu_playback::{Key, PartSound, Performance, Tick};
 
-use crate::sequence::{PARTS_PER_UNIT, place, sequence, tempo_map};
+use crate::sequence::{Held, PARTS_PER_UNIT, SUSTAIN, compile, place, tempo_map};
 
 /// Linear gain of the main output. Leaves room for a tutti at the written
 /// dynamics: thirty parts in a fortissimo chord clip at 0.5.
@@ -28,6 +29,11 @@ const AUDITION_SECONDS: f64 = 0.5;
 /// again, so that a click on a note does not wait for a device that is not
 /// there each time.
 const AUDITION_RETRY_SECONDS: f64 = 5.0;
+/// How far ahead of where a replaced performance finds the engine its pedals
+/// are set. The engine moves on while the commands are on their way and does
+/// not send an event it has passed again, so a pedal that comes up just after
+/// the position that was read would be left down; a little early is better.
+const PEDAL_LOOKAHEAD_SECONDS: f64 = 0.1;
 /// The loudness of an audition, as the written default of a note in `perform`.
 const AUDITION_VELOCITY: u8 = 80;
 
@@ -147,6 +153,10 @@ struct Open {
     running: bool,
     /// The notes of the last `audition` that have not been ended.
     auditioned: Option<Auditioned>,
+    /// Unit and channel of every pedal the engine's sequence puts down, which
+    /// may be down now. The engine ends notes by itself and pedals not at all,
+    /// so these are let up whenever the sequence stops or is replaced.
+    pedalled: BTreeSet<(usize, u8)>,
 }
 
 /// Notes that were started by hand and end by themselves: the engine ends only
@@ -217,6 +227,7 @@ impl Open {
             info,
             running: false,
             auditioned: None,
+            pedalled: BTreeSet::new(),
         };
 
         for parts in sounds.chunks(PARTS_PER_UNIT) {
@@ -307,6 +318,61 @@ impl Open {
         Ok(())
     }
 
+    /// The commands that leave each pedal as `held` says it is at the sample
+    /// `at` of its sequence: down, or up. A pedal of the sequence before that
+    /// `held` does not have is let up.
+    ///
+    /// With `exact` the engine starts at `at` with the notes ended, so a pedal
+    /// that was down is let up first, or the old notes would ring on from
+    /// under it, and goes down again where the music has it down. The events
+    /// at `at` come from the engine itself, so a pedal that goes down there
+    /// and was up is not asked for. Without it the engine goes on from about
+    /// `at`, and a pedal that stays where it is is not touched, or an edit
+    /// would make it flutter: one that stays down is told so again, which the
+    /// instrument takes for nothing.
+    fn pedal_commands(&mut self, held: &[Held], at: u64, exact: bool) -> Vec<Command> {
+        let key = |held: &Held| (held.unit, held.channel);
+        let down: BTreeSet<(usize, u8)> = held
+            .iter()
+            .filter(|held| held.from <= at && at < held.to)
+            .map(key)
+            .collect();
+        let starting: BTreeSet<(usize, u8)> = held
+            .iter()
+            .filter(|held| held.from == at && at < held.to)
+            .map(key)
+            .collect();
+        let command = |&(unit, channel): &(usize, u8), down: bool| Command::Audition {
+            target: NodeKey(unit as u64),
+            kind: EventKind::Controller {
+                channel,
+                index: SUSTAIN,
+                value: if down { u32::MAX } else { 0 },
+            },
+        };
+        let lifted = self
+            .pedalled
+            .iter()
+            .filter(|channel| exact || !down.contains(channel));
+        let put = down.iter().filter(|channel| {
+            !(exact && starting.contains(channel) && !self.pedalled.contains(channel))
+        });
+        let commands = lifted
+            .map(|channel| command(channel, false))
+            .chain(put.map(|channel| command(channel, true)))
+            .collect();
+        self.pedalled = held.iter().map(key).collect();
+        commands
+    }
+
+    /// Lets every pedal up. A full queue means that the stream is stuck, which
+    /// `Player::state` reports as lost while playing.
+    fn release_pedals(&mut self) {
+        for command in self.pedal_commands(&[], 0, false) {
+            let _ = self.send(command);
+        }
+    }
+
     /// Sends `commands` in order. Returns the number of the last one.
     fn send_all(&mut self, commands: Vec<Command>) -> Result<u64, PlayError> {
         for command in commands {
@@ -320,24 +386,35 @@ impl Open {
 /// no wrong moment for a callback that falls between any two of them. With
 /// `relocate` the song also moves to that tick; without it the song goes on
 /// from the tick it is at, and the notes that sound end where they were due.
-fn exchange(sequence: Sequence, length: Tick, relocate: Option<Tick>) -> Vec<Command> {
+///
+/// `pedals` come after the swap, and before the song starts when it moves: a
+/// pedal is only let up or down in a callback where the song can no longer
+/// play the old sequence's events.
+fn exchange(
+    sequence: Sequence,
+    length: Tick,
+    relocate: Option<Tick>,
+    pedals: Vec<Command>,
+) -> Vec<Command> {
     let swap = Command::SwapSequence(Box::new(sequence));
     match relocate {
         // Paused, so that a callback in between cannot play the new music at
         // the old place or the old at the new. The engine ignores `Locate`
         // before its first sequence, and converts `StopAt` under the tempo map
         // it has by then.
-        Some(tick) => vec![
-            Command::SetPlaying(false),
-            swap,
-            Command::Locate(tick),
-            Command::StopAt(Some(length)),
-            Command::SetPlaying(true),
-        ],
+        Some(tick) => [Command::SetPlaying(false), swap, Command::Locate(tick)]
+            .into_iter()
+            .chain([Command::StopAt(Some(length))])
+            .chain(pedals)
+            .chain([Command::SetPlaying(true)])
+            .collect(),
         // The old stop under the new tempo map would end a piece that has
         // just become longer, were a callback to reach it in between, so the
         // stop is lifted around the swap.
-        None => vec![Command::StopAt(None), swap, Command::StopAt(Some(length))],
+        None => [Command::StopAt(None), swap, Command::StopAt(Some(length))]
+            .into_iter()
+            .chain(pedals)
+            .collect(),
     }
 }
 
@@ -388,8 +465,9 @@ impl Player {
             self.open = None;
             return Err(error);
         }
-        let sequence = sequence(performance, start.audible, start.speed, rate);
-        let mut commands = exchange(sequence, performance.length, Some(start.from));
+        let (sequence, spans) = compile(performance, start.audible, start.speed, rate);
+        let pedals = open.pedal_commands(&spans, tempo.sample_at(start.from as f64), true);
+        let mut commands = exchange(sequence, performance.length, Some(start.from), pedals);
         // The engine puts the events that end an audition after those of the
         // song at one sample, so a note of the same key at the start would be
         // cut at once. The song starts in the callback after they are applied.
@@ -551,11 +629,10 @@ impl Player {
         // the engine stands that moves.
         let latency =
             u64::from(open.info.buffer_frames) + u64::from(open.info.output_latency_frames);
-        let relocate = (start.from != was).then(|| {
-            tempo
-                .tick_at(tempo.sample_at(start.from as f64) + latency)
-                .round() as Tick
-        });
+        let ahead = tempo
+            .tick_at(tempo.sample_at(start.from as f64) + latency)
+            .round() as Tick;
+        let relocate = (start.from != was).then_some(ahead);
         // Past the end the engine would play on in silence.
         let at = relocate.unwrap_or(start.from);
         if tempo.sample_at(at as f64) >= end {
@@ -563,8 +640,17 @@ impl Player {
             return Ok(false);
         }
 
-        let sequence = sequence(performance, start.audible, start.speed, rate);
-        let mark = match open.send_all(exchange(sequence, performance.length, relocate)) {
+        let (sequence, spans) = compile(performance, start.audible, start.speed, rate);
+        // Where the song is put is known; where it goes on from is not.
+        let at = tempo.sample_at(ahead as f64);
+        let pedals = if relocate.is_some() {
+            open.pedal_commands(&spans, at, true)
+        } else {
+            let lookahead = (PEDAL_LOOKAHEAD_SECONDS * f64::from(rate)) as u64;
+            open.pedal_commands(&spans, at + lookahead, false)
+        };
+        let commands = exchange(sequence, performance.length, relocate, pedals);
+        let mark = match open.send_all(commands) {
             Ok(mark) => mark,
             Err(error) => {
                 self.open = None;
@@ -594,6 +680,7 @@ impl Player {
                     // `state` reports as lost while playing and the next
                     // `play` reopens.
                     let _ = open.send(Command::SetPlaying(false));
+                    open.release_pedals();
                 }
             }
             // The device is gone or silent; the next `play` opens the default.
@@ -628,6 +715,7 @@ impl Player {
         // before them: neither its position nor its playing flag is ours.
         let applied = snapshot.commands_applied >= run.mark;
         if applied && !snapshot.playing {
+            open.release_pedals();
             self.mode = Mode::Ended;
             return State::Ended;
         }
@@ -635,6 +723,7 @@ impl Player {
         // where a replaced performance can leave it.
         if applied && snapshot.position_sample >= run.tempo.sample_at(run.length as f64) {
             let _ = open.send(Command::SetPlaying(false));
+            open.release_pedals();
             self.mode = Mode::Ended;
             return State::Ended;
         }
@@ -730,15 +819,25 @@ mod tests {
     };
     const FRAMES: usize = 256;
 
-    /// The note-ons that reach the instrument, by key.
+    /// What a pedal that goes down or up is noted as: not a key.
+    const PEDAL_DOWN: u8 = 200;
+    const PEDAL_UP: u8 = 201;
+
+    /// The note-ons that reach the instrument, by key, and the pedal.
     struct Recorder(Arc<Mutex<Vec<u8>>>);
 
     impl Node for Recorder {
         fn process(&mut self, ctx: &ProcessContext, _: &Block<'_>, output: &mut BlockMut<'_>) {
             let mut seen = self.0.lock().unwrap();
             for event in ctx.events {
-                if let EventKind::NoteOn { key, .. } = event.kind {
-                    seen.push(key);
+                match event.kind {
+                    EventKind::NoteOn { key, .. } => seen.push(key),
+                    EventKind::Controller {
+                        index: SUSTAIN,
+                        value,
+                        ..
+                    } => seen.push(if value == 0 { PEDAL_UP } else { PEDAL_DOWN }),
+                    _ => {}
                 }
             }
             for channel in 0..output.channels() {
@@ -765,13 +864,14 @@ mod tests {
             bars: Vec::new(),
             length: length.unwrap_or(0),
             notes,
+            pedals: Vec::new(),
             tempos: vec![Tempo {
                 at: 0,
                 quarters_per_minute: 120.0,
             }],
         };
         (
-            sequence(&performance, &|_, _| true, 1.0, CONFIG.sample_rate),
+            crate::sequence(&performance, &|_, _| true, 1.0, CONFIG.sample_rate),
             performance.length,
         )
     }
@@ -830,11 +930,11 @@ mod tests {
 
         // The old piece ends 128 samples into the 188th buffer. A callback
         // there falls after the first, the second or the third command.
-        let commands = |sequence| exchange(sequence, new_length, None);
+        let commands = |sequence| exchange(sequence, new_length, None, Vec::new());
         for applied in 1..=3 {
             let (old, _) = piece(&[(60, 0, SHORT)]);
             let mut rig = Rig::new();
-            rig.send(exchange(old, old_length, Some(0)));
+            rig.send(exchange(old, old_length, Some(0), Vec::new()));
             rig.run(187);
             assert!(rig.playing());
 
@@ -857,7 +957,7 @@ mod tests {
         // The swap alone, with the old stop under the new tempo map, would
         // have ended it, which is why the stop is lifted around the swap.
         let mut rig = Rig::new();
-        rig.send(exchange(old, old_length, Some(0)));
+        rig.send(exchange(old, old_length, Some(0), Vec::new()));
         rig.run(187);
         rig.send([Command::SwapSequence(Box::new(new))]);
         rig.run(1);
@@ -877,10 +977,10 @@ mod tests {
             let (old, old_length) = piece(&quarters(40, 0));
             let (new, new_length) = piece(&quarters(80, 1));
             let mut rig = Rig::new();
-            rig.send(exchange(old, old_length, Some(0)));
+            rig.send(exchange(old, old_length, Some(0), Vec::new()));
             // Three quarters in, and then the edit puts a quarter before them.
             rig.run(282);
-            let mut commands = exchange(new, new_length, Some(4 * PPQ));
+            let mut commands = exchange(new, new_length, Some(4 * PPQ), Vec::new());
             let later = commands.split_off(applied);
             rig.send(commands);
             let gap = rig.run(1);
@@ -898,5 +998,77 @@ mod tests {
             "{gap:?}"
         );
         assert!(after.iter().all(|key| *key >= 80), "{after:?}");
+    }
+
+    #[test]
+    fn a_callback_between_the_commands_of_a_move_hears_no_pedal_of_either_music() {
+        // The old music has its pedal down for good; the new one, which the
+        // edit moves to, has none there.
+        let piece = |pedal: bool| {
+            let mut performance = Performance {
+                bars: Vec::new(),
+                length: 8 * PPQ,
+                notes: vec![PlayedNote {
+                    id: Id::default(),
+                    part: 0,
+                    staff: 0,
+                    key: Key::Pitch(60),
+                    velocity: 80,
+                    start: 0,
+                    length: 8 * PPQ,
+                }],
+                pedals: Vec::new(),
+                tempos: vec![Tempo {
+                    at: 0,
+                    quarters_per_minute: 120.0,
+                }],
+            };
+            if pedal {
+                performance.pedals = vec![otofu_playback::Pedal {
+                    part: 0,
+                    start: 0,
+                    end: 8 * PPQ,
+                }];
+            }
+            compile(&performance, &|_, _| true, 1.0, CONFIG.sample_rate)
+        };
+        let moved = |applied: usize| {
+            let (old, _) = piece(true);
+            let (new, _) = piece(false);
+            let mut rig = Rig::new();
+            rig.send(exchange(old, 8 * PPQ, Some(0), Vec::new()));
+            rig.run(100);
+            let up = Command::Audition {
+                target: NodeKey(0),
+                kind: EventKind::Controller {
+                    channel: 0,
+                    index: SUSTAIN,
+                    value: 0,
+                },
+            };
+            let mut commands = exchange(new, 8 * PPQ, Some(4 * PPQ), vec![up]);
+            let later = commands.split_off(applied);
+            rig.send(commands);
+            let gap = rig.run(1);
+            rig.send(later);
+            (gap, rig.run(1))
+        };
+        // The pedal of the old music is let up in the first callback that has
+        // the command, and the song is not playing then.
+        for applied in 1..=6 {
+            let (gap, after) = moved(applied);
+            assert!(!gap.contains(&PEDAL_DOWN), "after {applied}: {gap:?}");
+            assert!(!after.contains(&PEDAL_DOWN), "after {applied}: {after:?}");
+            assert!(
+                gap.iter()
+                    .chain(&after)
+                    .filter(|key| **key == PEDAL_UP)
+                    .count()
+                    <= 1,
+                "after {applied}: {gap:?} {after:?}"
+            );
+        }
+        let (gap, after) = moved(6);
+        assert!(gap.contains(&PEDAL_UP) || after.contains(&PEDAL_UP));
     }
 }

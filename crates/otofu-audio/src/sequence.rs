@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nod_engine::{EventKind, Meter, NodeKey, Sequence, SequenceEvent, TempoMap, scale_up};
 use otofu_playback::{Key, PPQ, Performance};
@@ -27,6 +27,19 @@ pub(crate) fn place(part: usize, key: Key) -> (usize, u8) {
     (unit, channel)
 }
 
+/// The MIDI controller of the sustain pedal.
+pub(crate) const SUSTAIN: u8 = 64;
+
+/// The pedal of one channel of one unit, down from the sample `from` to the
+/// sample `to` of the sequence it was made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) unit: usize,
+    pub(crate) channel: u8,
+    pub(crate) from: u64,
+    pub(crate) to: u64,
+}
+
 /// The tempo map that `sequence` plays by. The player keeps a copy to turn the
 /// engine's position back into ticks, because the sequence itself moves into
 /// the engine.
@@ -39,8 +52,9 @@ pub(crate) fn tempo_map(performance: &Performance, speed: f64, sample_rate: u32)
     TempoMap::new(&tempos, PPQ, sample_rate)
 }
 
-/// The engine's sequence for the notes of `performance` whose part and staff
-/// `audible` accepts. Each note is addressed to `NodeKey(unit)` of its part.
+/// The engine's sequence for the notes and pedals of `performance` whose part
+/// and staff `audible` accepts. Each event is addressed to `NodeKey(unit)` of
+/// its part.
 ///
 /// `speed` is a finite number above 0, with 1.0 the written tempo. The engine
 /// ends each note at the sample given here, and it sends a note off before a
@@ -51,13 +65,33 @@ pub fn sequence(
     speed: f64,
     sample_rate: u32,
 ) -> Sequence {
+    compile(performance, audible, speed, sample_rate).0
+}
+
+/// `sequence`, and the pedals it puts down, in the order of their start.
+///
+/// A part has a pedal when one of its pitched notes is audible, on the channel
+/// its notes have; the staves it is written on do not matter. Drums share a
+/// channel among parts and have none. The engine does not send an event that
+/// stands at its stop, so the pedal that is down at the end of the music is
+/// let up by the player.
+pub(crate) fn compile(
+    performance: &Performance,
+    audible: &dyn Fn(usize, usize) -> bool,
+    speed: f64,
+    sample_rate: u32,
+) -> (Sequence, Vec<Held>) {
     let tempo = tempo_map(performance, speed, sample_rate);
+    let mut voiced: HashSet<usize> = HashSet::new();
 
     // Notes come sorted by start, and rounding keeps that order in samples.
     let mut events = Vec::with_capacity(performance.notes.len());
     for note in &performance.notes {
         if !audible(note.part, note.staff) {
             continue;
+        }
+        if matches!(note.key, Key::Pitch(_)) {
+            voiced.insert(note.part);
         }
         let sample = tempo.sample_at(note.start as f64);
         let end = tempo.sample_at(note.start.saturating_add(note.length) as f64);
@@ -101,7 +135,60 @@ pub fn sequence(
     // A note cut where it starts is replaced by the one that cut it.
     events.retain(|event| event.end > event.sample);
 
-    Sequence::new(tempo, Meter::new(&[(0, 4, 4)], PPQ), events)
+    // One that lasts no sample would go down and up in one go.
+    let held: Vec<Held> = performance
+        .pedals
+        .iter()
+        .filter(|pedal| voiced.contains(&pedal.part))
+        .filter_map(|pedal| {
+            let from = tempo.sample_at(pedal.start as f64);
+            let to = tempo.sample_at(pedal.end as f64);
+            let (unit, channel) = place(pedal.part, Key::Pitch(0));
+            (to > from).then_some(Held {
+                unit,
+                channel,
+                from,
+                to,
+            })
+        })
+        .collect();
+    // Down, then up, for each pedal in turn. The sort keeps that order within a
+    // sample, so a pedal that ends where the next goes down is let up first
+    // (a change of pedal), whatever the pedals before it did.
+    let mut controllers: Vec<SequenceEvent> = held
+        .iter()
+        .flat_map(|held| {
+            let event = |sample, value| SequenceEvent {
+                sample,
+                end: sample,
+                kind: EventKind::Controller {
+                    channel: held.channel,
+                    index: SUSTAIN,
+                    value,
+                },
+                target: NodeKey(held.unit as u64),
+            };
+            [event(held.from, u32::MAX), event(held.to, 0)]
+        })
+        .collect();
+    controllers.sort_by_key(|event| event.sample);
+
+    // A controller goes before the notes of its sample: a note that starts
+    // with the pedal is held by it.
+    let mut notes = events.into_iter().peekable();
+    let mut events = Vec::with_capacity(notes.len() + controllers.len());
+    for controller in controllers {
+        while let Some(note) = notes.next_if(|note| note.sample < controller.sample) {
+            events.push(note);
+        }
+        events.push(controller);
+    }
+    events.extend(notes);
+
+    (
+        Sequence::new(tempo, Meter::new(&[(0, 4, 4)], PPQ), events),
+        held,
+    )
 }
 
 #[cfg(test)]
@@ -113,7 +200,7 @@ mod tests {
         Block, BlockMut, Command, EngineConfig, GraphBuilder, Mix, Node, ProcessContext, engine,
     };
     use otofu_model::Id;
-    use otofu_playback::{PlayedNote, Tempo, Tick};
+    use otofu_playback::{Pedal, PlayedNote, Tempo, Tick};
 
     use super::*;
 
@@ -137,6 +224,7 @@ mod tests {
     fn performance(notes: Vec<PlayedNote>, tempos: &[(Tick, f64)]) -> Performance {
         Performance {
             bars: Vec::new(),
+            pedals: Vec::new(),
             length: notes.iter().map(|n| n.start + n.length).max().unwrap_or(0),
             notes,
             tempos: tempos
@@ -151,6 +239,15 @@ mod tests {
 
     fn steady(notes: Vec<PlayedNote>) -> Performance {
         performance(notes, &[(0, 120.0)])
+    }
+
+    /// `performance` with pedals, each `(part, start, end)`.
+    fn pedalled(mut performance: Performance, pedals: &[(usize, Tick, Tick)]) -> Performance {
+        performance.pedals = pedals
+            .iter()
+            .map(|&(part, start, end)| Pedal { part, start, end })
+            .collect();
+        performance
     }
 
     /// (sample, end) of each event.
@@ -482,5 +579,198 @@ mod tests {
         // The cut note ended once, where the next began.
         assert_eq!(kinds(3 * QUARTER).len(), 0);
         assert_eq!(kinds(2 * QUARTER).iter().filter(|k| !is_on(k)).count(), 2);
+    }
+
+    /// (sample, unit, channel, down) of each pedal event, in sequence order.
+    fn pedal_events(sequence: &Sequence) -> Vec<(u64, u64, u8, bool)> {
+        sequence
+            .events()
+            .iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Controller {
+                    channel,
+                    index: 64,
+                    value,
+                } => Some((event.sample, event.target.0, channel, value > 0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sequence_puts_a_pedal_before_the_notes_of_its_sample() {
+        // The note that starts with the pedal is held by it, the one that
+        // starts where it comes up is not, and the pedal's own sample is where
+        // the note before it ends.
+        let performance = pedalled(
+            steady(vec![
+                note(0, Key::Pitch(60), 0, PPQ),
+                note(0, Key::Pitch(62), 2 * PPQ, PPQ),
+            ]),
+            &[(0, 0, 2 * PPQ)],
+        );
+        let sequence = sequence(&performance, ALL, 1.0, RATE);
+        let kinds: Vec<(u64, bool)> = sequence
+            .events()
+            .iter()
+            .map(|event| {
+                (
+                    event.sample,
+                    matches!(event.kind, EventKind::Controller { .. }),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (0, true),
+                (0, false),
+                (2 * QUARTER, true),
+                (2 * QUARTER, false)
+            ]
+        );
+        assert_eq!(
+            pedal_events(&sequence),
+            [(0, 0, 0, true), (2 * QUARTER, 0, 0, false)]
+        );
+        // What the instrument is sent, in the order of the engine.
+        let heard = heard(sequence, 1, 3 * QUARTER);
+        let kinds: Vec<(u64, &str)> = heard
+            .iter()
+            .map(|(sample, _, kind)| {
+                let name = match kind {
+                    EventKind::Controller { value: 0, .. } => "up",
+                    EventKind::Controller { .. } => "down",
+                    EventKind::NoteOn { .. } => "on",
+                    EventKind::NoteOff { .. } => "off",
+                    _ => "other",
+                };
+                (*sample, name)
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (0, "down"),
+                (0, "on"),
+                (QUARTER, "off"),
+                (2 * QUARTER, "up"),
+                (2 * QUARTER, "on"),
+                (3 * QUARTER, "off"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sequence_lets_a_pedal_up_before_it_goes_down_again() {
+        // A change, and a pedal that goes down where the one before comes up.
+        let performance = pedalled(
+            steady(vec![note(0, Key::Pitch(60), 0, 4 * PPQ)]),
+            &[(0, 0, PPQ), (0, PPQ + 30, 2 * PPQ), (0, 2 * PPQ, 3 * PPQ)],
+        );
+        let sequence = sequence(&performance, ALL, 1.0, RATE);
+        // 30 ticks are 187.5 samples.
+        assert_eq!(
+            pedal_events(&sequence),
+            [
+                (0, 0, 0, true),
+                (QUARTER, 0, 0, false),
+                (QUARTER + 188, 0, 0, true),
+                (2 * QUARTER, 0, 0, false),
+                (2 * QUARTER, 0, 0, true),
+                (3 * QUARTER, 0, 0, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn sequence_gives_a_pedal_the_channel_of_its_part() {
+        let performance = pedalled(
+            steady(vec![
+                note(0, Key::Pitch(60), 0, PPQ),
+                note(1, Key::Pitch(60), 0, PPQ),
+                note(10, Key::Pitch(60), 0, PPQ),
+                note(PARTS_PER_UNIT + 1, Key::Pitch(60), 0, PPQ),
+            ]),
+            &[
+                (0, 0, PPQ),
+                (1, 0, PPQ),
+                (10, 0, PPQ),
+                (PARTS_PER_UNIT + 1, 0, PPQ),
+            ],
+        );
+        let sequence = sequence(&performance, ALL, 1.0, RATE);
+        let downs: Vec<(u64, u8)> = pedal_events(&sequence)
+            .into_iter()
+            .filter(|event| event.3)
+            .map(|event| (event.1, event.2))
+            .collect();
+        // Part 10 is the tenth of its unit, which takes channel 11.
+        assert_eq!(downs, [(0, 0), (0, 1), (0, 11), (1, 1)]);
+    }
+
+    #[test]
+    fn sequence_gives_a_pedal_to_a_part_with_an_audible_pitched_note_only() {
+        let mut second_staff = note(0, Key::Pitch(62), 0, PPQ);
+        second_staff.staff = 1;
+        let performance = pedalled(
+            steady(vec![
+                note(0, Key::Pitch(60), 0, PPQ),
+                second_staff,
+                // Drums share their channel: no pedal.
+                note(1, Key::Drum(38), 0, PPQ),
+                // A part with a pedal and no note.
+            ]),
+            &[(0, 0, PPQ), (1, 0, PPQ), (2, 0, PPQ)],
+        );
+        let ever = |sequence: &Sequence| pedal_events(sequence).len();
+        assert_eq!(ever(&sequence(&performance, ALL, 1.0, RATE)), 2);
+
+        // The pedal is the part's, whichever of its staves is heard.
+        let second_only = |part: usize, staff: usize| (part, staff) == (0, 1);
+        assert_eq!(ever(&sequence(&performance, &second_only, 1.0, RATE)), 2);
+        // Left out of what is heard, the part has no pedal.
+        let silent = |_: usize, _: usize| false;
+        assert_eq!(ever(&sequence(&performance, &silent, 1.0, RATE)), 0);
+        let other = |part: usize, _: usize| part != 0;
+        assert_eq!(ever(&sequence(&performance, &other, 1.0, RATE)), 0);
+    }
+
+    #[test]
+    fn sequence_leaves_out_a_pedal_that_rounds_to_no_length() {
+        // At 8 kHz and quarter = 1000 a tick is 0.125 sample.
+        let performance = pedalled(
+            performance(vec![note(0, Key::Pitch(60), 0, PPQ)], &[(0, 1000.0)]),
+            &[(0, 100, 103), (0, 200, 2000)],
+        );
+        let sequence = sequence(&performance, ALL, 1.0, 8000);
+        assert_eq!(
+            pedal_events(&sequence),
+            [(25, 0, 0, true), (250, 0, 0, false)]
+        );
+    }
+
+    #[test]
+    fn sequence_pedals_follow_the_tempo_and_the_speed() {
+        let performance = pedalled(
+            performance(
+                vec![note(0, Key::Pitch(60), 0, 4 * PPQ)],
+                &[(0, 120.0), (2 * PPQ, 60.0)],
+            ),
+            &[(0, PPQ, 3 * PPQ)],
+        );
+        // Quarter = 120 for one quarter, then 60 for one.
+        let (_, held) = compile(&performance, ALL, 1.0, RATE);
+        assert_eq!(
+            held,
+            [Held {
+                unit: 0,
+                channel: 0,
+                from: QUARTER,
+                to: 4 * QUARTER
+            }]
+        );
+        let (_, held) = compile(&performance, ALL, 2.0, RATE);
+        assert_eq!((held[0].from, held[0].to), (QUARTER / 2, 2 * QUARTER));
     }
 }

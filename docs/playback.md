@@ -187,10 +187,31 @@ error output, and no note tries the device again for five seconds.
     over a repeat, sounds by its own marks.
   - Grace notes keep their length and take no accent. Drums follow the same
     marks. No note is shorter than a tick.
+- The sustain pedal, for the whole part: it holds the notes that end while it
+  is down until it comes up, and no note's length changes. A down goes down, an
+  up comes up, and a change comes up and goes down again 30 ticks later (4 ms at
+  quarter = 120). Drums have none.
+  - The marks are paired as they are drawn: on each staff and side separately,
+    in the order they are collected (a pedal that asks for no side is below the
+    staff, above a staff with lyrics). A down while one is down ends it there,
+    unless it is written at the same moment, which is a sign and a line written
+    together and one pedal. An up, or a change, with nothing down says nothing.
+    A pedal that is never released lasts to the end of the score, as it is
+    drawn. The pedals of the staves of a part add up, so a piano's is written on
+    either hand.
+  - Marks are read in written order, so a repeat goes back to what stands at its
+    start. A bar starts with the pedal down only where the score has it down
+    there. A pedal that goes down at the start of a bar comes up and down again
+    when the music jumps to that bar. Starting in the middle, or playing
+    selected bars, sounds as it does after playing up to there.
+  - The pedal comes up when playback stops or ends, and is set to what the score
+    says where playback starts or moves to (a pedal that was down comes up
+    first, so the old notes do not ring on), also after an edit, another view or
+    another speed while it plays. A staff that is not heard still gives its
+    part the pedal; a part that is not heard has none.
 
 ## What is not
 
-- Pedal.
 - D.C., D.S., Fine and Coda.
 - Trills, mordents, turns, rolled chords, glissandi and tremolos: the written
   note sounds plainly.

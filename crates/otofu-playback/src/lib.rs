@@ -5,6 +5,7 @@
 mod dynamics;
 mod notes;
 mod order;
+mod pedal;
 mod sounds;
 mod tempo;
 
@@ -66,14 +67,30 @@ pub struct Tempo {
     pub quarters_per_minute: f64,
 }
 
-/// What a score sounds like: its bars in the order played, their notes and the
-/// tempo.
+/// A stretch where the sustain pedal of a part is down. The notes of the part
+/// that end inside it go on sounding until it comes up; it changes no note's
+/// length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pedal {
+    pub part: usize,
+    /// Where it goes down.
+    pub start: Tick,
+    /// Where it comes up, after `start` and at most at the end of the
+    /// performance.
+    pub end: Tick,
+}
+
+/// What a score sounds like: its bars in the order played, their notes, the
+/// pedal and the tempo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Performance {
     /// In playing order, without gaps.
     pub bars: Vec<PlayedBar>,
     /// Sorted by start.
     pub notes: Vec<PlayedNote>,
+    /// Sorted by start. Those of one part do not overlap, and one that ends
+    /// where the next starts is a change of pedal there.
+    pub pedals: Vec<Pedal>,
     /// Sorted; the first is at 0, and none equals the one before it.
     pub tempos: Vec<Tempo>,
     /// Where the last bar ends.
@@ -102,10 +119,12 @@ pub fn perform(score: &Score, order: &[usize]) -> Performance {
     }
     let dynamics = dynamics::dynamics(score, &lengths);
     let notes = notes::played_notes(score, &bars, &dynamics);
+    let pedals = pedal::pedals(score, &lengths, &bars);
     let tempos = tempo::tempos(score, &lengths, &bars);
     Performance {
         bars,
         notes,
+        pedals,
         tempos,
         length,
     }

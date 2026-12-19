@@ -235,13 +235,18 @@ impl Instruments for Sines {
 }
 
 type Seen = Arc<Mutex<Vec<(usize, bool, u8, u8)>>>;
+type Pedals = Arc<Mutex<Vec<(usize, u8, bool)>>>;
+
+/// The controller of the sustain pedal.
+const SUSTAIN: u8 = 64;
 
 /// A sine synth for every unit that also notes the note events it is given, as
 /// (unit, on, channel, key) in the order they came, so that a test can tell
-/// what was played and when it was ended.
+/// what was played and when it was ended. The sustain pedal is noted apart.
 #[derive(Clone)]
 pub struct Notes {
     seen: Seen,
+    pedals: Pedals,
     loads: Arc<AtomicUsize>,
 }
 
@@ -260,10 +265,27 @@ impl Notes {
             seen.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        let pedals = Arc::new(Mutex::new(Vec::with_capacity(4096)));
+        drop(
+            pedals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         Self {
             seen,
+            pedals,
             loads: Arc::default(),
         }
+    }
+
+    /// The pedal events since the last call, as (unit, channel, down) in the
+    /// order they came.
+    pub fn take_pedals(&self) -> Vec<(usize, u8, bool)> {
+        let mut pedals = self
+            .pedals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pedals.drain(..).collect()
     }
 
     /// The note events since the last call.
@@ -280,6 +302,7 @@ impl Notes {
 struct Noting {
     unit: usize,
     seen: Seen,
+    pedals: Pedals,
     sine: SineSynth,
 }
 
@@ -290,6 +313,10 @@ impl Node for Noting {
                 .seen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pedals = self
+                .pedals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for event in ctx.events {
                 match event.kind {
                     EventKind::NoteOn { channel, key, .. } => {
@@ -298,6 +325,11 @@ impl Node for Noting {
                     EventKind::NoteOff { channel, key, .. } => {
                         seen.push((self.unit, false, channel, key));
                     }
+                    EventKind::Controller {
+                        channel,
+                        index: SUSTAIN,
+                        value,
+                    } => pedals.push((self.unit, channel, value >= 1 << 31)),
                     _ => {}
                 }
             }
@@ -313,6 +345,7 @@ impl Instruments for Notes {
             node: Box::new(Noting {
                 unit,
                 seen: Arc::clone(&self.seen),
+                pedals: Arc::clone(&self.pedals),
                 sine: SineSynth::new(),
             }),
             instance: None,

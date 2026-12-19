@@ -6,7 +6,7 @@ use nod_engine::{Block, BlockMut, EngineConfig, Node, ProcessContext};
 use otofu_audio::manual::Manual;
 use otofu_audio::{Output, PARTS_PER_UNIT, Player, Start, system};
 use otofu_model::Id;
-use otofu_playback::{Key, PPQ, PartSound, Performance, PlayedNote, Tempo};
+use otofu_playback::{Key, PPQ, PartSound, Pedal, Performance, PlayedNote, Tempo};
 
 const ALL: &dyn Fn(usize, usize) -> bool = &|_, _| true;
 const BUFFER: usize = 256;
@@ -29,6 +29,7 @@ fn render(sounds: &[PartSound], notes: Vec<PlayedNote>) -> Vec<f32> {
     let performance = Performance {
         bars: Vec::new(),
         notes,
+        pedals: Vec::new(),
         tempos: vec![Tempo {
             at: 0,
             quarters_per_minute: 120.0,
@@ -183,4 +184,90 @@ fn loading_leaves_no_sound_and_fits_a_small_buffer() {
         let heard = after_loading(&programs(0, 3), &config, 4);
         assert_eq!(peak(&heard), 0.0, "{max_frames} frames");
     }
+}
+
+/// One piano note of a quarter note, with the sustain pedal down for each of
+/// `pedals` in a piece of five quarters, rendered for the whole piece. At 120 to
+/// the minute a quarter is half a second.
+fn under_the_pedal(pedals: &[(u64, u64)]) -> Vec<f32> {
+    let performance = Performance {
+        bars: Vec::new(),
+        notes: vec![note(0, Key::Pitch(60))],
+        pedals: pedals
+            .iter()
+            .map(|&(start, end)| Pedal {
+                part: 0,
+                start,
+                end,
+            })
+            .collect(),
+        tempos: vec![Tempo {
+            at: 0,
+            quarters_per_minute: 120.0,
+        }],
+        length: 5 * PPQ,
+    };
+    let manual = Manual::new();
+    let mut player = Player::new(Output {
+        backend: Box::new(manual.clone()),
+        instruments: system().instruments,
+    });
+    player
+        .play(
+            Start {
+                performance: &performance,
+                sounds: &programs(0, 1),
+                audible: ALL,
+                from: 0,
+                speed: 1.0,
+            },
+            0.0,
+        )
+        .unwrap();
+    let mut heard = Vec::new();
+    // Two and a half seconds of 48 kHz in buffers of 256 frames, and a few
+    // more for the end.
+    for _ in 0..480 {
+        let mut block = vec![f32::NAN; BUFFER * 2];
+        assert!(manual.run_into(&mut block, BUFFER, 2));
+        heard.extend(block);
+    }
+    heard
+}
+
+/// The level of the samples between two moments, in seconds.
+fn level(heard: &[f32], from: f32, to: f32) -> f32 {
+    let at = |seconds: f32| (seconds * 48_000.0) as usize * 2;
+    let window = &heard[at(from)..at(to)];
+    (window.iter().map(|sample| sample * sample).sum::<f32>() / window.len() as f32).sqrt()
+}
+
+#[test]
+fn a_released_key_goes_on_sounding_while_the_pedal_is_down_and_not_after_it_is_up() {
+    let pedalled = under_the_pedal(&[(0, 3 * PPQ)]);
+    let bare = under_the_pedal(&[]);
+    // The key is let go at half a second, and the pedal comes up at one and a
+    // half. Between them only the pedal keeps the note.
+    let held = level(&pedalled, 1.0, 1.4);
+    let released = level(&bare, 1.0, 1.4);
+    assert!(held > 0.001, "{held}");
+    assert!(held > 3.0 * released, "{held} against {released}");
+    // A while after the pedal came up it is as quiet as the note without it.
+    let after = level(&pedalled, 2.1, 2.4);
+    assert!(after < held / 5.0, "{after} against {held}");
+    assert!(after < 3.0 * level(&bare, 2.1, 2.4) + 0.0002, "{after}");
+}
+
+#[test]
+fn a_pedal_that_comes_up_and_goes_down_at_one_moment_lets_the_held_note_go() {
+    // One long pedal, and two that touch at one and a half seconds, where the
+    // note let go of at half a second has been held until now.
+    let long = under_the_pedal(&[(0, 4 * PPQ)]);
+    let changed = under_the_pedal(&[(0, 3 * PPQ), (3 * PPQ, 4 * PPQ)]);
+    let before = level(&changed, 1.0, 1.4);
+    assert!(before > 0.001, "{before}");
+    let kept = level(&long, 1.7, 2.0);
+    let after = level(&changed, 1.7, 2.0);
+    assert!(kept > 0.0008, "{kept}");
+    assert!(after < kept / 3.0, "{after} against {kept}");
 }
